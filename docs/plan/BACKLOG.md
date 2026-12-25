@@ -20,19 +20,21 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
+- **A merge can be asked for twice.** An order stays `mergeable` while its merge runs, and a reopened roster forgets that it asked, so it shows Merge again. The second run waits for the first and then does nothing.
+- **The roster shows nothing while the foreman decides what follows an ended task.** Only an order with no tasks says "The foreman is deciding".
 - **A foreman decision takes 5 to 34 seconds** on `gemini-4-neon` at pi's default thinking level. The role file sets no `effort`.
 
 ## Cleanup
 
 - `createHcDriver` spawns `hc connect` with the process environment, so a caller cannot choose the hc session per driver. Accept an optional `env`. Until then, a roster read under another `HC_SESSION` than the wrappers' marks live attempts `lost`.
 - `packages/journal` is now three small functions. Fold it into `packages/sf`.
-- `wtDriver.merge` (the squash) has no caller.
 
 ## Not verified yet
 
-- Nobody has seen the roster or the intake dialog drawn in herdr-app, or used its buttons: New work order, Reply, Merge.
-- The foreman with the real model on a failed check, on a task out of attempts, on a worker's question, and on a reply to a blocked order. Three real work orders ran with no failure.
-- A real merge that needs a rebase, and one that conflicts. The one real merge found the target unmoved.
+- The Reply button. The owner has handed in an order from the dialog and merged one from the roster.
+- The dialog opening the roster after "Hand in", with the roster open and with it closed.
+- The foreman with the real model on a failed check, on a task out of attempts, on a worker's question, and on a reply to a blocked order. Four real work orders ran with no failure.
+- A real merge that conflicts. One real merge rebased onto a moved target, ran both checks again, and landed.
 - The foreman's `merge` tool with the real model, under `merge.policy: auto`.
 - Whether hc can show a real agent as stopped while it is only between two tool calls. Eight attempts ended correctly.
 - A worker that ends its turn while a background command still runs is ended after 5 seconds.
