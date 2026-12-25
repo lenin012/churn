@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +70,12 @@ function writeShim(path: string) {
 export function terminalName(order: string, role: string): string {
   const safe = (text: string) => text.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
   const kept = safe(role);
-  const slug = safe(order).slice(0, Math.max(0, 31 - kept.length)).replace(/-+$/, "");
+  const whole = safe(order);
+  const room = Math.max(0, 31 - kept.length);
+  const cut = whole.length > room;
+  // A cut slug ends in "-" and 6 characters of its hash, so that two orders keep different names.
+  let slug = whole.slice(0, cut ? Math.max(0, room - 7) : room).replace(/-+$/, "");
+  if (cut && slug) slug += `-${createHash("sha256").update(order).digest("hex").slice(0, 6)}`;
   // A role too long to leave room for any slug stands alone.
   return (slug ? `${slug}-${kept}` : kept).slice(0, 32);
 }
