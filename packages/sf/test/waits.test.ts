@@ -227,17 +227,6 @@ test("sf reconcile does not wake an order that a wake is at work on", options, a
   assert.deepEqual(attempts("slow"), [{ attempt_id: "slow/implementer/1" }]);
 });
 
-test("a merge moves the updated time of the orders that waited for it", () => {
-  const dependency = create("early");
-  create("late", [dependency]);
-  withDb((db) => db.prepare("UPDATE orders SET updated_at = 'before' WHERE slug = 'late'").run());
-
-  withDb((db) => setMerged(db, dependency, "c"));
-
-  const [early, late] = ["early", "late"].map((slug) => rows("SELECT updated_at FROM orders WHERE slug = ?", slug)[0]);
-  assert.equal(late.updated_at, early.updated_at);
-});
-
 test("sf roster names what each order still waits for", () => {
   const open = create("roster-open");
   const stuck = create("roster-stuck");
@@ -255,6 +244,19 @@ test("sf roster names what each order still waits for", () => {
 
   withDb((db) => setMerged(db, open, "c"));
   assert.deepEqual(waitsOf("roster-waiter"), [blocked]);
+});
+
+// This leaves `late` released, so it comes after the last test that runs sf: a reconcile would wake it, and the wake
+// would outlive the tests and write into the directory that they delete.
+test("a merge moves the updated time of the orders that waited for it", () => {
+  const dependency = create("early");
+  create("late", [dependency]);
+  withDb((db) => db.prepare("UPDATE orders SET updated_at = 'before' WHERE slug = 'late'").run());
+
+  withDb((db) => setMerged(db, dependency, "c"));
+
+  const [early, late] = ["early", "late"].map((slug) => rows("SELECT updated_at FROM orders WHERE slug = ?", slug)[0]);
+  assert.equal(late.updated_at, early.updated_at);
 });
 
 test("an unknown dependency leaves no order behind", () => {
