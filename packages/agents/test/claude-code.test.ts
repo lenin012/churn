@@ -54,6 +54,25 @@ test("renders guidance, MCP servers, and skills", async () => {
   assert.equal(argv[argv.indexOf("--plugin-dir") + 1], join(request.runDir, "plugin"));
 });
 
+test("merges the hooks of every source into settings.json, in order", async () => {
+  const group = (command: string) => ({ hooks: [{ type: "command", command }] });
+  const hooks: Role["hooks"] = [
+    { format: "claude-code", path: "a", events: { Stop: [group("one")], SessionStart: [group("start")] } },
+    { format: "claude-code", path: "b", events: { Stop: [group("two")] } },
+  ];
+  const settings = async (role: Role) => {
+    const { request, adapter } = sandbox(role);
+    await adapter.prepare(request);
+    return JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8"));
+  };
+
+  assert.deepEqual((await settings({ ...full, hooks })).hooks, {
+    Stop: [group("one"), group("two")],
+    SessionStart: [group("start")],
+  });
+  assert.ok(!("hooks" in (await settings(full))));
+});
+
 test("denies .env files by name and leaves .env.example readable", async () => {
   const { request, adapter } = sandbox(full);
   await adapter.prepare(request);

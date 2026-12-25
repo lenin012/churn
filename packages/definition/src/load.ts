@@ -4,6 +4,7 @@ import { buildSuites, checkInactive, toChecks } from "./benchmarks.ts";
 import { buildBlueprint } from "./blueprint.ts";
 import { readDocuments } from "./documents.ts";
 import { guidanceWarnings, readGuidance } from "./guidance.ts";
+import { readHooks } from "./hooks.ts";
 import { buildRoles, type Report } from "./roles.ts";
 import type { Source } from "./sources.ts";
 import { unsupportedProblems } from "./unsupported.ts";
@@ -42,7 +43,8 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     report("factory.yaml", "/repositories/0", "codeForge is required when there is more than one code forge");
 
   const guidance = await readGuidance(source, documents, report);
-  const roles = buildRoles(files, factory, documents, guidance, report);
+  const hooks = await readHooks(source, documents, report);
+  const roles = buildRoles(files, factory, documents, guidance, hooks, report);
   await guidanceWarnings(source, Object.values(roles), warn);
   const foremen = Object.values(roles).filter((r) => r.kind === "foreman");
   if (foremen.length !== 1) report("factory.yaml", "", `there must be exactly one foreman, found ${foremen.length}`);

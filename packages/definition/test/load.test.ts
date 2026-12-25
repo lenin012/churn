@@ -71,6 +71,16 @@ test("factory MCP servers reach every role, and a worker's skill wins over the s
   assert.deepEqual(d.roles.planner!.skills, [{ name: "durable-tasks", files: { "SKILL.md": skill } }]);
 });
 
+const hooksJson = ".factory/hooks/a/hooks.json";
+const command = { type: "command", command: "true" };
+const hooksFile = (events: Record<string, unknown>) => JSON.stringify({ hooks: events });
+const withSource = (source: string, text = hooksFile({ Stop: [{ hooks: [command] }] })) => (files: Files) => ({
+  ...replace(files, planner, "workerRole: spec", `workerRole: spec\nhooks: [${source}]`),
+  [hooksJson]: text,
+});
+const source = "{ format: claude-code, path: .factory/hooks/a }";
+const withFlag = (flag: string) => withSource(source.replace(" }", `, ${flag} }`));
+
 type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
 
 const stage = "/blueprint/stages";
@@ -137,9 +147,22 @@ const cases: Case[] = [
   ["a worker without frontmatter", add(".factory/workers/x/worker.md", "Just text.\n"), "workers/x/worker.md", ""],
   ["no factory.yaml", (files) => Object.fromEntries(Object.entries(files).filter(([p]) => p !== factory)), "factory.yaml", ""],
   // Unsupported features (ADR 0004).
-  ["hooks on the factory", inFactory("workerDefaults:\n", "hooks: []\nworkerDefaults:\n"), "factory.yaml", "/hooks"],
-  ["hooks in workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  hooks: []\n"), "factory.yaml", "/workerDefaults/hooks"],
-  ["hooks on a worker", edit(planner, "workerRole: spec", "workerRole: spec\nhooks: []"), "workers/planner/worker.md", "/hooks"],
+  // Hooks (ADR 0029).
+  ["another hook format", withSource("{ format: cursor, path: .factory/hooks/a }"), "workers/planner/worker.md", "/hooks/0/format"],
+  ["an absolute hook path", withSource("{ format: claude-code, path: /etc }"), "workers/planner/worker.md", "/hooks/0/path"],
+  ["a hook path outside the repository", withSource("{ format: claude-code, path: a/../../x }"), "workers/planner/worker.md", "/hooks/0/path"],
+  ["a hook folder without hooks.json", withSource("{ format: claude-code, path: .factory/hooks/b }"), "workers/planner/worker.md", "/hooks/0/path"],
+  ["hooks.json that is not JSON", withSource(source, "{"), "hooks/a/hooks.json", ""],
+  ["hooks.json without hooks", withSource(source, "{}"), "hooks/a/hooks.json", "/hooks"],
+  ["a hook that is not a command", withSource(source, hooksFile({ Stop: [{ hooks: [{ ...command, type: "prompt" }] }] })), "hooks/a/hooks.json", "/hooks/Stop/0/hooks/0/type"],
+  ["an unknown key in hooks.json", withSource(source, hooksFile({ Stop: [{ hooks: [{ ...command, async: true }] }] })), "hooks/a/hooks.json", "/hooks/Stop/0/hooks/0/async"],
+  ["a strict hook source", withFlag("strict: true"), "workers/planner/worker.md", "/hooks/0/strict"],
+  ["onAsk fail_run", withFlag("onAsk: fail_run"), "workers/planner/worker.md", "/hooks/0/onAsk"],
+  ["a hook source in a repository", withFlag("repository: { owner: a, name: b }"), "workers/planner/worker.md", "/hooks/0/repository"],
+  ["allowDeferred", withFlag("allowDeferred: false"), "workers/planner/worker.md", "/hooks/0/allowDeferred"],
+  ["an unsupported default hook source", inFactory("  runner: mac\n", "  runner: mac\n  hooks: [{ format: cursor, path: h }]\n"), "factory.yaml", "/workerDefaults/hooks/0/format"],
+  ["an unsupported factory hook source", inFactory("workerDefaults:\n", "hooks: [{ format: cursor, path: h }]\nworkerDefaults:\n"), "factory.yaml", "/hooks/0/format"],
+  ["hooks on a role that is not claude-code", (files) => withSource(source)(replace(files, planner, "  model: opus\n", "  type: codex\n  model: gpt\n")), "workers/planner/worker.md", "/hooks"],
   ["networkPolicy on the factory", inFactory("workerDefaults:\n", "networkPolicy: {}\nworkerDefaults:\n"), "factory.yaml", "/networkPolicy"],
   ["networkPolicy on a worker", edit(planner, "workerRole: spec", "workerRole: spec\nnetworkPolicy: {}"), "workers/planner/worker.md", "/networkPolicy"],
   ["an import file", add(".factory/imports/team.yaml", "source: a/b\n"), "imports/team.yaml", ""],
@@ -174,6 +197,22 @@ for (const [name, change, file, path] of cases) {
     );
   });
 }
+
+test("a worker's hooks replace workerDefaults.hooks, and the factory's are added after", async () => {
+  const at = (name: string) => `[{ format: claude-code, path: h/${name}, strict: false, onAsk: deny }]`;
+  let files = replace(example, factory, "workerDefaults:\n", `hooks: ${at("factory")}\nworkerDefaults:\n`);
+  files = replace(files, factory, "  runner: mac\n", `  runner: mac\n  hooks: ${at("default")}\n`);
+  files = replace(files, planner, "workerRole: spec", `workerRole: spec\nhooks: ${at("worker")}`);
+  files = replace(files, ".factory/workers/reviewer/worker.md", "workerRole: review", "workerRole: review\nhooks: []");
+  // The example's foreman is a claude-code role, so it may take the factory's source.
+  for (const name of ["factory", "default", "worker"]) files[`h/${name}/hooks.json`] = hooksFile({ [name]: [] });
+  const d = await definitionOf(files);
+  const paths = (role: string) => d.roles[role]!.hooks.map((h) => h.path);
+  assert.deepEqual(paths("implementer"), ["h/default", "h/factory"]);
+  assert.deepEqual(paths("planner"), ["h/worker", "h/factory"]);
+  assert.deepEqual(paths("reviewer"), ["h/factory"]);
+  assert.deepEqual(d.roles.planner!.hooks[0], { format: "claude-code", path: "h/worker", events: { worker: [] } });
+});
 
 test("inactive features warn and still load", async () => {
   const result = await load({

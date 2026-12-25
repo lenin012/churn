@@ -37,6 +37,7 @@ export interface Role {
   mcpServers: Record<string, McpServer>;
   skills: SkillRef[]; // worker-scoped skills first; a name appears once
   setupCommands: string[]; // from the role's runner
+  hooks: HookSource[]; // in the order their commands are declared to the agent
 }
 
 /** An attempt over a limit fails. */
@@ -55,6 +56,13 @@ export interface Permissions {
 export type McpServer =
   | { command: string; args?: string[]; env?: Record<string, string> }
   | { url: string; headers?: Record<string, string> };
+
+/** `events` is the "hooks" object of the folder's hooks.json, so an applied definition is self-contained. */
+export interface HookSource {
+  format: "claude-code";
+  path: string; // folder, relative to the repository root
+  events: Record<string, unknown[]>;
+}
 
 /** `files` maps a path inside the skill to its text, so an applied definition is self-contained. */
 export interface SkillRef {

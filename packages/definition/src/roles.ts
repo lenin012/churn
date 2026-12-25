@@ -1,4 +1,4 @@
-import type { McpServer, Permissions, Role, SkillRef } from "@sf/contracts";
+import type { HookSource, McpServer, Permissions, Role, SkillRef } from "@sf/contracts";
 import type { Document } from "./documents.ts";
 import { normalizeText, parseFile } from "./parse.ts";
 import { pointer } from "./schemas.ts";
@@ -74,6 +74,7 @@ export function buildRoles(
   factory: Record<string, any>,
   documents: Document[],
   guidance: Map<string, Role["guidance"][number]>,
+  hooks: Map<string, HookSource>,
   report: Report,
 ): Record<string, Role> {
   const defaults = factory.workerDefaults ?? {};
@@ -104,6 +105,11 @@ export function buildRoles(
       if (data.spawnableBy !== undefined && factory.blueprint !== undefined)
         report(file, "/spawnableBy", "spawnableBy is not allowed with a blueprint");
 
+      // A worker's list replaces the default one, also when empty; the factory's own list is always added.
+      const hookSources: { path: string }[] = [...(data.hooks ?? defaults.hooks ?? []), ...(factory.hooks ?? [])];
+      if (harness.type !== "claude-code" && hookSources.length > 0)
+        report(file, "/hooks", `harness type "${harness.type}" cannot run claude-code hooks`);
+
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
         name,
@@ -117,6 +123,8 @@ export function buildRoles(
         limits: { minutes: 60, ...defaults["x-sf"]?.limits, ...data["x-sf"]?.limits },
         mcpServers: toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) }),
         skills: [...own, ...sharedSkills.filter((s) => !own.some((o) => o.name === s.name))],
+        // A source that could not be read has already been reported.
+        hooks: hookSources.flatMap((h) => hooks.get(h.path) ?? []),
         setupCommands: (runners.get(runner ?? "")?.setupCommands ?? []).filter((c: unknown) => c !== null),
       };
       return [name, role];

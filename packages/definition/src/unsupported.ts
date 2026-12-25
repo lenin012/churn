@@ -16,10 +16,22 @@ export function unsupportedProblems(documents: Document[]): Problem[] {
       }
     };
 
+    const hookSources = (sources: unknown, at: string) => {
+      for (const [i, source] of (Array.isArray(sources) ? sources : []).entries()) {
+        const here = at + pointer("hooks", i);
+        reject(source, here, "repository", "allowDeferred");
+        if (source?.format !== undefined && source.format !== "claude-code")
+          error(here + "/format", `hook format "${source.format}" is not supported`);
+        if (source?.strict === true) error(here + "/strict", "strict: true is not supported");
+        if (source?.onAsk === "fail_run") error(here + "/onAsk", "onAsk: fail_run is not supported");
+      }
+    };
+
     reject(data, "", "extends");
     if (kind === "factory") {
-      reject(data, "", "hooks", "networkPolicy", "cloudProviders", "agentDefaults");
-      reject(data.workerDefaults, "/workerDefaults", "hooks");
+      reject(data, "", "networkPolicy", "cloudProviders", "agentDefaults");
+      hookSources(data.hooks, "");
+      hookSources(data.workerDefaults?.hooks, "/workerDefaults");
       reject(data.blueprint, "/blueprint", "extends");
       for (const [name, stage] of Object.entries<any>(data.blueprint?.stages ?? {})) {
         const at = pointer("blueprint", "stages", name);
@@ -32,7 +44,10 @@ export function unsupportedProblems(documents: Document[]): Problem[] {
         error("/repositories", "exactly one repository is supported");
       if (data.integrations !== undefined) warn("/integrations", "integrations are not active in this version");
     }
-    if (kind === "worker") reject(data, "", "hooks", "networkPolicy", "requiredRepos");
+    if (kind === "worker") {
+      reject(data, "", "networkPolicy", "requiredRepos");
+      hookSources(data.hooks, "");
+    }
     if (kind === "automation") reject(data, "", "requiredRepos");
     if (kind === "runner") {
       // The spec's default OS is linux, so a runner must say macos.

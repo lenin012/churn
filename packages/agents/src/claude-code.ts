@@ -62,6 +62,15 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
 // Claude Code needs `type` to read a server with a `url`.
 const mcpServer = (server: McpServer) => ("url" in server ? { type: "http", ...server } : server);
 
+/** Each event's groups from every source, in the sources' order. */
+function hooks(sources: Role["hooks"]) {
+  const events: Record<string, unknown[]> = {};
+  for (const source of sources) {
+    for (const [event, groups] of Object.entries(source.events)) (events[event] ??= []).push(...groups);
+  }
+  return events;
+}
+
 /** Writes the role's files into the run directory and returns the flags that name them. */
 function render(request: LaunchRequest, runDir: string, brief: string, configDir: string): string[] {
   const { role } = request;
@@ -78,6 +87,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     autoMemoryEnabled: false,
     disableBundledSkills: true,
     env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" },
+    ...(role.hooks.length && { hooks: hooks(role.hooks) }),
   });
   const mcp = json("mcp.json", {
     mcpServers: Object.fromEntries(Object.entries(role.mcpServers).map(([name, s]) => [name, mcpServer(s)])),
