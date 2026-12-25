@@ -23,7 +23,6 @@ const good: WorkOrder = {
   decisions: { follows: ["0030"], needs_adr: null },
   assumptions: [],
   decided: [],
-  route: "direct",
 };
 
 test("a grounded order has no problem", () => {
@@ -52,8 +51,6 @@ const cases: [string, (order: WorkOrder) => void, RegExp][] = [
     (o) => (o.evidence[0] = { claim: "c", file: "docs/adr/0001-daemon.md", quote: "# Daemon" }),
     /^ADR 0001 is superseded by 0030; do not rely on it\.$/,
   ],
-  ["a split route with no split", (o) => (o.route = "split"), /split is empty/],
-  ["a split with another route", (o) => (o.split = [{ title: "t", need: "n" }]), /route is direct/],
   ["an absolute path", (o) => (o.scope.leave = ["/etc"]), /"\/etc" leaves the repository/],
   ["a path with ..", (o) => (o.evidence[0]!.file = "../a.ts"), /"\.\.\/a\.ts" leaves the repository/],
 ];
@@ -119,4 +116,22 @@ test("a decided entry of any field is accepted once the owner has answered", () 
   const order = structuredClone(good);
   order.decided = [{ field: "outcome.o1", text: "43" }];
   assert.deepEqual(ground(order, repo, { ...rules, answers: "43" }), []);
+});
+
+const many = (count: number) => Array.from({ length: count }, (_, i) => `new-${i}.ts`);
+
+test("an order that names more files than the limit", () => {
+  const order = structuredClone(good);
+  order.scope.add = many(10);
+  assert.deepEqual(ground(order, repo), [
+    "This work order names 11 files; the limit is 10. Call propose_feature and split it.",
+  ]);
+  order.scope.add = many(9);
+  assert.deepEqual(ground(order, repo), []);
+});
+
+test("the rules set the file limit of an order", () => {
+  assert.deepEqual(ground(good, repo, { ...rules, size: { files: 1 } }), [
+    "This work order names 2 files; the limit is 1. Call propose_feature and split it.",
+  ]);
 });

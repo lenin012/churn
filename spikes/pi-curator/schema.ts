@@ -1,4 +1,4 @@
-// The curator's two answers, and the check of a work order against the repository.
+// The curator's three answers, and the check of a work order or feature against the repository.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import { Type, type Static } from "typebox";
@@ -15,18 +15,47 @@ export const KINDS = {
   internal: "How it is built inside; no user can tell.",
 };
 
-export const workOrder = Type.Object({
-  title: Type.String({ minLength: 1, maxLength: 70, description: "A plain sentence that names the change." }),
-  kind: Type.Enum(["feat", "fix", "refactor", "docs", "test", "chore"], { description: "The kind of change." }),
-  need: text("What is wrong or missing today, in the owner's terms, with no solution in it."),
-  evidence: Type.Array(
-    Type.Object({
-      claim: text("One thing the repository shows."),
-      file: text("The file's path from the repository root."),
-      quote: text("One line copied from that file, word for word."),
+const title = Type.String({ minLength: 1, maxLength: 70, description: "A plain sentence that names the change." });
+const kind = Type.Enum(["feat", "fix", "refactor", "docs", "test", "chore"], { description: "The kind of change." });
+const need = text("What is wrong or missing today, in the owner's terms, with no solution in it.");
+const evidence = Type.Array(
+  Type.Object({
+    claim: text("One thing the repository shows."),
+    file: text("The file's path from the repository root."),
+    quote: text("One line copied from that file, word for word."),
+  }),
+  { minItems: 1, description: "What the repository shows that bears on the need." },
+);
+const decisions = Type.Object({
+  follows: Type.Array(Type.String(), { description: 'Numbers of the ADRs this work must obey, such as "0030".' }),
+  needs_adr: Type.Union([Type.String(), Type.Null()], {
+    description: "A decision that no ADR covers, or one this would change, else null.",
+  }),
+});
+const assumptions = Type.Array(
+  Type.Object({
+    field: text('The field the guess is about, such as "outcome.o1" or "scope.leave".'),
+    text: text("The guess."),
+    kind: Type.Enum(Object.keys(KINDS) as (keyof typeof KINDS)[], {
+      description: Object.entries(KINDS).map(([kind, meaning]) => `${kind}: ${meaning}`).join(" "),
     }),
-    { minItems: 1, description: "What the repository shows that bears on the need." },
-  ),
+  }),
+  { description: "Guesses made instead of asking." },
+);
+const decided = Type.Array(
+  Type.Object({
+    field: text("The field of the work order that the answer fills."),
+    text: text("The owner's answer."),
+  }),
+  { description: "The owner's answers that this order relies on. Empty until the owner has answered." },
+);
+const check = Type.Enum(["test", "command", "inspect"], { description: "How the outcome is checked." });
+
+export const workOrder = Type.Object({
+  title,
+  kind,
+  need,
+  evidence,
   outcome: Type.Array(
     Type.Object({
       id: text("o1, o2, and so on."),
@@ -37,7 +66,7 @@ export const workOrder = Type.Object({
   acceptance: Type.Array(
     Type.Object({
       outcome: text("The id of the outcome this proves."),
-      check: Type.Enum(["test", "command", "inspect"], { description: "How the outcome is checked." }),
+      check,
       where: text("A test file's path, which may be new, or the exact command."),
       shows: text("What the check shows when the outcome holds."),
     }),
@@ -48,37 +77,38 @@ export const workOrder = Type.Object({
     add: paths("New files."),
     leave: paths("Paths or globs that must not change."),
   }),
-  decisions: Type.Object({
-    follows: Type.Array(Type.String(), { description: 'Numbers of the ADRs this work must obey, such as "0030".' }),
-    needs_adr: Type.Union([Type.String(), Type.Null()], {
-      description: "A decision that no ADR covers, or one this would change, else null.",
-    }),
-  }),
-  assumptions: Type.Array(
+  decisions,
+  assumptions,
+  decided,
+});
+
+export const feature = Type.Object({
+  title,
+  need,
+  evidence,
+  decisions,
+  assumptions,
+  decided,
+  slices: Type.Array(
     Type.Object({
-      field: text('The field the guess is about, such as "outcome.o1" or "scope.leave".'),
-      text: text("The guess."),
-      kind: Type.Enum(Object.keys(KINDS) as (keyof typeof KINDS)[], {
-        description: Object.entries(KINDS).map(([kind, meaning]) => `${kind}: ${meaning}`).join(" "),
-      }),
+      id: text("s1, s2, and so on."),
+      title,
+      kind,
+      change: text("What this slice changes."),
+      outcome: text("One thing that is true after it merges and false before."),
+      proof: Type.Object(
+        {
+          check,
+          where: text("A test file's path, which may be new, or the exact command."),
+          shows: text("What the check shows when the outcome holds."),
+        },
+        { description: "How the factory proves the outcome." },
+      ),
+      touches: paths("Existing files it changes."),
+      adds: paths("Files it creates."),
+      after: Type.Array(Type.String(), { description: "Ids of the slices that must merge first." }),
     }),
-    { description: "Guesses made instead of asking." },
-  ),
-  decided: Type.Array(
-    Type.Object({
-      field: text("The field of the work order that the answer fills."),
-      text: text("The owner's answer."),
-    }),
-    { description: "The owner's answers that this order relies on. Empty until the owner has answered." },
-  ),
-  route: Type.Enum(["direct", "plan", "split"], {
-    description: "direct if one session can do it, plan if it needs steps, split if it is too big for one order.",
-  }),
-  split: Type.Optional(
-    Type.Array(
-      Type.Object({ title: text("The smaller order's title."), need: text("The smaller order's need.") }),
-      { description: "Only with route split: the smaller orders, in order." },
-    ),
+    { minItems: 2, description: "The slices, in the order they merge." },
   ),
 });
 
@@ -100,6 +130,7 @@ export const questions = Type.Object({
 });
 
 export type WorkOrder = Static<typeof workOrder>;
+export type Feature = Static<typeof feature>;
 export type Questions = Static<typeof questions>;
 
 const leaves = (path: string) => isAbsolute(path) || path.split("/").includes("..");
@@ -114,22 +145,25 @@ export interface Rules {
   answers: string;
   /** Whether the name occurs anywhere in the repository. */
   exists(name: string): boolean;
+  /** Most files of one work order or slice. */
+  size?: { files: number };
 }
 
-function unasked(order: WorkOrder, rules: Rules): string[] {
+const SIZE = { files: 10 };
+
+function unasked(
+  { assumptions, decided }: Pick<WorkOrder, "assumptions" | "decided">,
+  texts: string[],
+  rules: Rules,
+): string[] {
   const problems: string[] = [];
-  for (const { field, kind } of order.assumptions) {
+  for (const { field, kind } of assumptions) {
     if (!rules.mustAsk.includes(kind)) continue;
     problems.push(
       `The assumption on ${field} is a ${kind} decision. In this repository the owner decides those: call ask_owner about it.`,
     );
   }
 
-  const texts = [
-    order.title,
-    ...order.outcome.map((outcome) => outcome.text),
-    ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
-  ];
   const names = new Set(
     rules.publicNames.flatMap((expression) =>
       texts.flatMap((value) => Array.from(value.matchAll(new RegExp(expression, "g")), (match) => match[0])),
@@ -142,14 +176,14 @@ function unasked(order: WorkOrder, rules: Rules): string[] {
     );
   }
 
-  if (order.decided.length && !rules.answers) {
+  if (decided.length && !rules.answers) {
     problems.push("decided must be empty until the owner has answered a question.");
   }
   return problems;
 }
 
-/** One sentence per problem of the order against the files under `repo`, and against `rules`. */
-export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] {
+/** Checks what an order and a feature share, and returns what their other checks need. */
+function grounding({ evidence, decisions }: Pick<WorkOrder, "evidence" | "decisions">, repo: string) {
   const problems: string[] = [];
   const inside = (field: string, path: string) => {
     if (!leaves(path)) return true;
@@ -166,7 +200,7 @@ export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] 
     problems.push(`ADR ${name.split("-")[0]} is superseded${by ? ` by ${by}` : ""}; do not rely on it.`);
   };
 
-  for (const { file, quote } of order.evidence) {
+  for (const { file, quote } of evidence) {
     if (!inside("evidence.file", file)) continue;
     if (!exists(file) || !statSync(join(repo, file)).isFile()) {
       problems.push(`evidence.file "${file}" is not a file in the repository.`);
@@ -178,6 +212,18 @@ export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] 
       problems.push(`The quote "${quote}" does not occur in ${file}.`);
     }
   }
+  for (const number of decisions.follows) {
+    const adr = adrs.find((name) => name.startsWith(`${number}-`));
+    if (adr) refuseSuperseded(adr);
+    else problems.push(`decisions.follows "${number}" has no file docs/adr/${number}-*.md.`);
+  }
+
+  return { problems, inside, exists };
+}
+
+/** One sentence per problem of the order against the files under `repo`, and against `rules`. */
+export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] {
+  const { problems, inside, exists } = grounding(order, repo);
   for (const path of order.scope.change) {
     if (inside("scope.change", path) && !exists(path)) problems.push(`scope.change "${path}" does not exist.`);
   }
@@ -195,15 +241,99 @@ export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] 
     if (!order.acceptance.some((entry) => entry.outcome === id)) problems.push(`Outcome "${id}" has no acceptance.`);
   }
 
-  for (const number of order.decisions.follows) {
-    const adr = adrs.find((name) => name.startsWith(`${number}-`));
-    if (adr) refuseSuperseded(adr);
-    else problems.push(`decisions.follows "${number}" has no file docs/adr/${number}-*.md.`);
+  const files = new Set([...order.scope.change, ...order.scope.add].map((path) => normalize(path))).size;
+  const limit = (rules?.size ?? SIZE).files;
+  if (files > limit) {
+    problems.push(`This work order names ${files} files; the limit is ${limit}. Call propose_feature and split it.`);
+  }
+  if (rules) {
+    const texts = [
+      order.title,
+      ...order.outcome.map((outcome) => outcome.text),
+      ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
+    ];
+    problems.push(...unasked(order, texts, rules));
+  }
+  return problems;
+}
+
+/** For each slice, the slices it waits for, directly or through other slices. */
+function waited(slices: Feature["slices"]) {
+  const all = new Map<string, Set<string>>();
+  for (const { id, after } of slices) {
+    all.set(id, new Set(after.flatMap((other) => [other, ...(all.get(other) ?? [])])));
+  }
+  return all;
+}
+
+/** One sentence per problem of the feature against the files under `repo`, and against `rules`. */
+export function groundFeature(feature: Feature, repo: string, rules?: Rules): string[] {
+  const { problems, inside, exists } = grounding(feature, repo);
+  const { slices } = feature;
+  const limit = (rules?.size ?? SIZE).files;
+  const waits = waited(slices);
+  const waitsFor = (a: string, b: string) => waits.get(a)!.has(b);
+  const named = slices.map(({ touches, adds }) => new Set([...touches, ...adds].map((path) => normalize(path))));
+  const earlier = new Set<string>();
+  const added = new Map<string, string[]>();
+  for (const { id, adds } of slices) {
+    for (const path of adds.map((path) => normalize(path))) added.set(path, [...(added.get(path) ?? []), id]);
   }
 
-  const split = order.split?.length ?? 0;
-  if (order.route === "split" && !split) problems.push("route is split, but split is empty.");
-  if (order.route !== "split" && split) problems.push(`split is filled, but route is ${order.route}.`);
-  if (rules) problems.push(...unasked(order, rules));
+  slices.forEach((slice, index) => {
+    const { id, touches, adds, after, proof } = slice;
+    if (earlier.has(id)) problems.push(`Slice id ${id} is used twice.`);
+    for (const other of after) {
+      if (!earlier.has(other)) problems.push(`Slice ${id} is after ${other}, which is not an earlier slice.`);
+    }
+    earlier.add(id);
+    for (const path of adds) {
+      if (inside(`Slice ${id} adds`, path) && exists(path)) {
+        problems.push(`Slice ${id} adds ${path}, which already exists.`);
+      }
+    }
+    for (const path of touches) {
+      if (!inside(`Slice ${id} touches`, path) || exists(path)) continue;
+      if (added.get(normalize(path))?.some((other) => waitsFor(id, other))) continue;
+      problems.push(`Slice ${id} touches ${path}, which does not exist and no slice it waits for adds.`);
+    }
+    if (named[index]!.size > limit) {
+      problems.push(`Slice ${id} names ${named[index]!.size} files; the limit is ${limit}. Split it.`);
+    }
+    if (proof.check === "test" && inside(`Slice ${id} proof.where`, proof.where) && !named[index]!.has(normalize(proof.where))) {
+      problems.push(`Slice ${id} proves itself with ${proof.where}, which it neither touches nor adds.`);
+    }
+    slices.slice(0, index).forEach((other, before) => {
+      if (waitsFor(id, other.id)) return;
+      for (const path of [...named[index]!].filter((path) => named[before]!.has(path))) {
+        problems.push(
+          `Slices ${other.id} and ${id} both change ${path} and neither waits for the other; they would collide at merge. Add one to the other's after, or move the change.`,
+        );
+      }
+    });
+  });
+  for (const [path, ids] of added) {
+    if (ids.length > 1) problems.push(`Slices ${ids.join(" and ")} both add ${path}.`);
+  }
+
+  if (rules) {
+    const texts = [
+      feature.title,
+      ...slices.flatMap(({ title, change, outcome, proof }) => [title, change, outcome, proof.where, proof.shows]),
+    ];
+    problems.push(...unasked(feature, texts, rules));
+  }
   return problems;
+}
+
+/** The slices that can be built at the same time, wave by wave. Each `after` names an earlier slice. */
+export function waves({ slices }: Feature): string[][] {
+  const depth = new Map<string, number>();
+  const out: string[][] = [];
+  for (const { id, after } of slices) {
+    const wave = Math.max(0, ...after.map((other) => depth.get(other)! + 1));
+    depth.set(id, wave);
+    (out[wave] ??= []).push(id);
+  }
+  return out;
 }

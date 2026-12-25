@@ -5,11 +5,21 @@ import { join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ground, questions, workOrder, type Questions, type Rules } from "./schema.ts";
+import {
+  feature,
+  ground,
+  groundFeature,
+  questions,
+  workOrder,
+  type Questions,
+  type Rules,
+} from "./schema.ts";
 
 export interface CuratorSettings {
   repo: string;
   out: string;
+  /** The tools that hand in a result. */
+  tools: ("propose_order" | "propose_feature")[];
   /** Most lines a reading tool may return. */
   cap?: number;
   /** Most reading calls of one run. */
@@ -22,6 +32,7 @@ export interface CuratorSettings {
   publicNames?: string[];
   /** The text of the owner's answers so far. */
   answers?: string;
+  size?: { files: number };
 }
 
 const READING = ["read", "grep", "find", "ls", "search"];
@@ -126,11 +137,11 @@ function occurs(rg: string, repo: string, name: string): boolean {
 export default function curator(pi: ExtensionAPI) {
   if (!process.env.SF_CURATOR) throw new Error("SF_CURATOR is not set");
   const settings: CuratorSettings = JSON.parse(process.env.SF_CURATOR);
-  const { repo, out, cap, budget, search, rg, mustAsk, publicNames, answers = "" } = settings;
+  const { repo, out, tools, cap, budget, search, rg, mustAsk, publicNames, answers = "", size } = settings;
 
   const rules = (): Rules | undefined => {
     if (!mustAsk || !publicNames) return undefined;
-    return { mustAsk, publicNames, answers, exists: (name) => occurs(rg, repo, name) };
+    return { mustAsk, publicNames, answers, size, exists: (name) => occurs(rg, repo, name) };
   };
 
   const finish = (file: string, value: object) => {
@@ -138,20 +149,39 @@ export default function curator(pi: ExtensionAPI) {
     return { content: [{ type: "text" as const, text: `wrote ${file}` }], details: {}, terminate: true };
   };
 
-  pi.registerTool({
-    name: "propose_order",
-    label: "propose_order",
-    description: "Hand in the work order. It is checked against the repository; fix what is refused and call again.",
-    parameters: workOrder,
-    async execute(_callId, order) {
-      const problems = ground(order, repo, rules());
-      if (problems.length) {
-        appendFileSync(join(out, "rejections.jsonl"), `${JSON.stringify({ problems, order })}\n`);
-        throw new Error(`The work order is refused:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
-      }
-      return finish("order.json", order);
-    },
-  });
+  const refuse = (what: string, problems: string[], entry: object) => {
+    appendFileSync(join(out, "rejections.jsonl"), `${JSON.stringify({ problems, ...entry })}\n`);
+    throw new Error(`The ${what} is refused:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
+  };
+
+  if (tools.includes("propose_order")) {
+    pi.registerTool({
+      name: "propose_order",
+      label: "propose_order",
+      description: "Hand in the work order. It is checked against the repository; fix what is refused and call again.",
+      parameters: workOrder,
+      async execute(_callId, order) {
+        const problems = ground(order, repo, rules());
+        if (problems.length) refuse("work order", problems, { order });
+        return finish("order.json", order);
+      },
+    });
+  }
+
+  if (tools.includes("propose_feature")) {
+    pi.registerTool({
+      name: "propose_feature",
+      label: "propose_feature",
+      description:
+        "Hand in a feature as slices. It is checked against the repository; fix what is refused and call again.",
+      parameters: feature,
+      async execute(_callId, proposed) {
+        const problems = groundFeature(proposed, repo, rules());
+        if (problems.length) refuse("feature", problems, { feature: proposed });
+        return finish("feature.json", proposed);
+      },
+    });
+  }
 
   pi.registerTool({
     name: "ask_owner",
@@ -205,7 +235,7 @@ export default function curator(pi: ExtensionAPI) {
     let calls = 0;
     pi.on("tool_call", (event) => {
       if (!READING.includes(event.toolName) || ++calls <= budget) return;
-      return { block: true, reason: "The reading budget is used. Call propose_order or ask_owner now." };
+      return { block: true, reason: `The reading budget is used. Call ${[...tools, "ask_owner"].join(" or ")} now.` };
     });
   }
 }
