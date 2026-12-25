@@ -4,12 +4,11 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Slices
 
-1. **The factory writes each work order's record to memory** (ADR 0029): the goal, each attempt's report, failed checks, refused calls, and the owner's replies, as one page for each order. Until then the memory holds session records only, which name prompts and tools, not what was learned.
-2. **A reviewer.** A second model family reads the change and returns one checked verdict; agy is the candidate (ADR 0026). Until then the checks are the only sign-off of a merge under `merge.policy: auto` (ADR 0030).
-3. **A queue for a free worker** (ADR 0031). A work order that finds every worker busy waits and starts when one ends, instead of being blocked.
-4. **Other sources of work.** A backlog file in the repository, then GitHub issues.
-5. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
-6. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
+1. **A reviewer.** A second model family reads the change and returns one checked verdict; agy is the candidate (ADR 0026). Until then the checks are the only sign-off of a merge under `merge.policy: auto` (ADR 0030).
+2. **A queue for a free worker** (ADR 0031). A work order that finds every worker busy waits and starts when one ends, instead of being blocked.
+3. **Other sources of work.** A backlog file in the repository, then GitHub issues.
+4. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
+5. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
 
 ## Known gaps
 
@@ -22,7 +21,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
 - **A merge that dies while it waits in line is not started again**, for example at a reboot. Its decision is settled and no event is left. The owner gives the command.
-- **A failed merge finds every worker busy.** The foreman's attempt is refused and it blocks the order. A queue for a free worker (slice 3) removes this.
+- **A failed merge finds every worker busy.** The foreman's attempt is refused and it blocks the order. A queue for a free worker (slice 2) removes this.
 - **An implementer cannot delete a file**, so it cannot resolve a conflict between a change and a deletion by deleting.
 - **The roster marks an order "Merging" until it is `merged` or `blocked`.** After a `merge_failed` event the order is `open`, so the mark stays until the roster is opened again. The mods of the `factory-carbon` layout are not in this repository.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
