@@ -253,7 +253,7 @@ test("with policy auto an order goes from sf order to merged with no other comma
     assert.equal(order("auto").state, "merged", mergeLog("auto"));
     assert.equal(order("auto").merged_commit, head("main"));
     assert.ok(toolNames(model.bodies[0]!).includes("merge"));
-    assert.equal(mergeLog("auto").match(/merge t\/auto, asked by the foreman$/gm)!.length, 1);
+    assert.equal(mergeLog("auto").match(/merge t\/auto after waiting \d+ s, asked by the foreman$/gm)!.length, 1);
     assert.ok(!existsSync(worktree("auto")));
   } finally {
     writeFileSync(factory, manual);
@@ -275,6 +275,7 @@ test("two orders of one repository merged at once both land, one after the other
 
   const slugs = ["first", "second"];
   for (const slug of slugs) assert.equal(order(slug).state, "merged", mergeLog(slug));
+  for (const slug of slugs) assert.match(mergeLog(slug), new RegExp(` merge t/${slug} after waiting \\d+ s, asked by the owner$`, "m"));
   const time = (slug: string, line: RegExp) => mergeLog(slug).split("\n").find((l) => line.test(l))!.split(" ")[0]!;
   const [early, late] = slugs.sort((a, b) => time(a, / merged /).localeCompare(time(b, / merged /)));
   assert.ok(time(late!, / waiting for the merges of /) < time(early!, / merged /), mergeLog(late!));
@@ -328,10 +329,8 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
     await merge("guard");
     assert.equal(order("guard").state, "merged", mergeLog("guard"));
     assert.equal(order("guard").merged_commit, head("main"));
-    assert.deepEqual(mergeLog("guard").match(/merge t\/guard, asked by the (owner|foreman)$/gm), [
-      "merge t/guard, asked by the foreman",
-      "merge t/guard, asked by the owner",
-    ]);
+    const asked = mergeLog("guard").matchAll(/merge t\/guard after waiting \d+ s, asked by the (owner|foreman)$/gm);
+    assert.deepEqual([...asked].map((match) => match[1]), ["foreman", "owner"]);
   } finally {
     writeFileSync(factory, manual);
   }

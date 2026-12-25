@@ -113,10 +113,12 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     // One merge at a time for a repository. Always this lock before the order's.
     log(`waiting for the merges of ${repo}`);
     const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
+    const asked = Date.now();
     unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
+    const waited = Math.floor((Date.now() - asked) / 1000);
     const order = orderById(db, orderId);
-    log(`merge ${orderId}, asked by the ${by}`);
+    log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
     if (order.state !== "merged") {
       // The order may have changed since `sf merge` or the foreman asked. That is no failure of the merge.
       const refusal = mergeRefusal(db, orderId, by);
