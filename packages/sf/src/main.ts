@@ -1,18 +1,44 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
+import { openDb } from "./db.ts";
+import { reconcile } from "./reconcile.ts";
+import { roster } from "./roster.ts";
 import { start } from "./start.ts";
 
 const usage = `usage:
-  sf start <role> --brief <file> --order <slug> [--repo <path>]
-  sf attempt <run directory>`;
+  sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
+  sf attempt <run directory>
+  sf reconcile
+  sf roster --json`;
+
+/** `sf reconcile` and `sf roster`, which first reconciles. */
+async function reconciled(print: boolean) {
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const hc = createHcDriver();
+  try {
+    await reconcile(db, hc, paths);
+    if (print) console.log(JSON.stringify(roster(db)));
+  } finally {
+    await hc.close();
+    db.close();
+  }
+}
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { brief: { type: "string" }, order: { type: "string" }, repo: { type: "string" } },
+    options: {
+      brief: { type: "string" },
+      order: { type: "string" },
+      repo: { type: "string" },
+      event: { type: "string" },
+      json: { type: "boolean" },
+    },
   });
   const [command, first] = positionals;
   // A worker reports in its last message, so it has no reason to run sf at all.
@@ -23,9 +49,13 @@ async function main() {
   process.env.SF_CONFIG_DIR = resolve(process.env.SF_CONFIG_DIR || join(homedir(), ".config/software-factories"));
 
   if (command === "start" && first && values.brief && values.order) {
-    await start({ role: first, brief: values.brief, order: values.order, repo: values.repo });
+    await start({ role: first, brief: values.brief, order: values.order, repo: values.repo, event: values.event });
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
+  } else if (command === "reconcile") {
+    await reconciled(false);
+  } else if (command === "roster" && values.json) {
+    await reconciled(true);
   } else {
     throw new Error(usage);
   }

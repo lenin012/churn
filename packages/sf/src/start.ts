@@ -9,6 +9,9 @@ import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@
 import { createHcDriver } from "@sf/hc";
 import { statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
+import type { Check } from "./checks.ts";
+import { attemptByEvent, claimAttempt, openDb, setBaseCommit, setNotStarted, setTerminal } from "./db.ts";
+import { reconcile } from "./reconcile.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
 export interface AttemptRecord {
@@ -20,6 +23,7 @@ export interface AttemptRecord {
   base: string;
   definition: string;
   limits: Limits;
+  checks: Check[];
   account: string;
   secrets: string[];
   argv: string[];
@@ -33,6 +37,7 @@ export interface StartOptions {
   brief: string;
   order: string;
   repo?: string;
+  event?: string;
 }
 
 /** git lists the main checkout first, from anywhere in the repository. */
@@ -56,11 +61,12 @@ function writeShim(path: string) {
   renameSync(`${path}.new`, path);
 }
 
-function nextAttempt(attempts: string, role: string): number {
+/** The highest attempt number of the role that has a run directory, or 0. */
+function lastRunDir(attempts: string, role: string): number {
   const taken = readdirSync(attempts).flatMap((name) =>
     name.slice(0, name.lastIndexOf("-")) === role ? [Number(name.slice(role.length + 1))] : [],
   );
-  return Math.max(0, ...taken) + 1;
+  return Math.max(0, ...taken);
 }
 
 /** hc takes at most 32 characters. The slug gives way, so that the roles of one order keep different names. */
@@ -100,78 +106,108 @@ export async function start(options: StartOptions): Promise<void> {
   const brief = readFileSync(options.brief, "utf8");
 
   const paths = statePaths(process.env);
+  const db = openDb(paths.db);
   const hc = createHcDriver();
+  const print = (terminal: string | null, runDir: string) => console.log(JSON.stringify({ terminal, runDir }));
   try {
+    await reconcile(db, hc, paths);
+    const earlier = options.event === undefined ? undefined : attemptByEvent(db, options.event);
+    if (earlier) return print(earlier.terminal, earlier.runDir);
     const [running] = await hc.list({ "sf.state": paths.root, "sf.repo": repo, "sf.order": order, "sf.role": role.name });
-    if (running) {
-      console.log(JSON.stringify({ terminal: running.address, runDir: paths.attempt(running.labels["sf.attempt"]!) }));
-      return;
-    }
-
-    const branch = `sf/${order}`;
-    const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
-    assertAccount(worktree.path);
-
-    mkdirSync(paths.attempts(order), { recursive: true, mode: 0o700 });
-    const id = `${order}/${role.name}/${nextAttempt(paths.attempts(order), role.name)}`;
-    const runDir = paths.attempt(id);
-    mkdirSync(runDir, { mode: 0o700 });
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief });
-
-    const launch = await adapter.prepare({
-      runId: id,
-      role,
-      worktree: worktree.path,
-      runDir,
-      briefPath,
-      sessionId: randomUUID(),
-      message: "start",
-      sfPath: paths.sf,
-      account,
-    });
-    const startedAt = new Date().toISOString();
-    const record: AttemptRecord = {
-      id,
-      role: role.name,
-      repo,
-      worktree: worktree.path,
-      branch,
-      base: worktree.head,
-      definition: hash,
-      limits: role.limits,
-      account: definition.account,
-      secrets: role.secrets,
-      argv: launch.argv,
-      env: launch.env,
-      transcriptPath: launch.transcriptPath,
-      startedAt,
-    };
-    await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    writeShim(paths.sf);
+    if (running) return print(running.address, paths.attempt(running.labels["sf.attempt"]!));
 
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";
-    const terminal = await hc.run({
-      // hc refuses a second live terminal of this name, which also stops two starts at once.
-      name: terminalName(order, role.name),
-      cwd: worktree.path,
-      command: { argv: [paths.sf, "attempt", runDir] },
-      env: {},
-      labels: {
-        "sf.state": paths.root,
-        "sf.factory": definition.id,
-        "sf.repo": repo,
-        "sf.order": order,
-        "sf.role": role.name,
-        "sf.attempt": id,
-        "sf.branch": branch,
-        "sf.title": title.slice(0, 80),
-        "sf.started": startedAt,
-        "sf.minutes": String(role.limits.minutes),
-        "sf.result": "running",
-      },
+    const stageChecks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
+    mkdirSync(paths.attempts(order), { recursive: true, mode: 0o700 });
+    const claim = claimAttempt(db, {
+      factory: definition.id,
+      repo,
+      slug: order,
+      title,
+      goal: brief,
+      definitionHash: hash,
+      role: role.name,
+      checks: [...new Set(stageChecks)],
+      eventId: options.event,
+      minutes: role.limits.minutes,
+      lastRunDir: lastRunDir(paths.attempts(order), role.name),
+      runDir: paths.attempt,
     });
-    console.log(JSON.stringify({ terminal: terminal.address, runDir }));
+    if ("existing" in claim) return print(claim.existing.terminal, claim.existing.runDir);
+    const { attemptId: id, runDir, startedAt } = claim;
+
+    try {
+      const checks = claim.checks.map((name): Check => {
+        if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
+        return { name, ...definition.checks[name]! };
+      });
+      const branch = `sf/${order}`;
+      const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
+      assertAccount(worktree.path);
+      setBaseCommit(db, id, worktree.head);
+
+      mkdirSync(runDir, { mode: 0o700 });
+      const briefPath = await writeBrief(runDir, { attemptId: id, brief });
+
+      const launch = await adapter.prepare({
+        runId: id,
+        role,
+        worktree: worktree.path,
+        runDir,
+        briefPath,
+        sessionId: randomUUID(),
+        message: "start",
+        sfPath: paths.sf,
+        account,
+      });
+      const record: AttemptRecord = {
+        id,
+        role: role.name,
+        repo,
+        worktree: worktree.path,
+        branch,
+        base: worktree.head,
+        definition: hash,
+        limits: role.limits,
+        checks,
+        account: definition.account,
+        secrets: role.secrets,
+        argv: launch.argv,
+        env: launch.env,
+        transcriptPath: launch.transcriptPath,
+        startedAt,
+      };
+      await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
+      writeShim(paths.sf);
+
+      const terminal = await hc.run({
+        // hc refuses a second live terminal of this name, which also stops two starts at once.
+        name: terminalName(order, role.name),
+        cwd: worktree.path,
+        command: { argv: [paths.sf, "attempt", runDir] },
+        env: {},
+        labels: {
+          "sf.state": paths.root,
+          "sf.factory": definition.id,
+          "sf.repo": repo,
+          "sf.order": order,
+          "sf.role": role.name,
+          "sf.attempt": id,
+          "sf.branch": branch,
+          "sf.title": title.slice(0, 80),
+          "sf.started": startedAt,
+          "sf.minutes": String(role.limits.minutes),
+          "sf.result": "running",
+        },
+      });
+      setTerminal(db, id, terminal.address);
+      print(terminal.address, runDir);
+    } catch (error) {
+      setNotStarted(db, id, (error as Error).message);
+      throw error;
+    }
   } finally {
     await hc.close();
+    db.close();
   }
 }

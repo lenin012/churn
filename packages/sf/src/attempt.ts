@@ -6,7 +6,10 @@ import { launchEnvironment, readDirection } from "@sf/agents";
 import { loadUserConfig } from "@sf/definition";
 import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
-import { readReport, writeFileAtomic } from "@sf/journal";
+import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
+import { wtDriver } from "@sf/wt";
+import { runCheck } from "./checks.ts";
+import { type Db, finishAttempt, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
@@ -85,6 +88,8 @@ async function runAgent(record: AttemptRecord, hc: HcDriver): Promise<AgentEnd> 
     clearTimeout(stopped);
     clearTimeout(kill);
     watching.abort();
+    // The handlers end the agent, which is gone. From here a signal ends the wrapper.
+    for (const signal of ["SIGWINCH", "SIGINT", "SIGHUP", "SIGTERM"]) process.removeAllListeners(signal);
   }
 }
 
@@ -111,6 +116,23 @@ function changedLines(worktree: string, base: string): number {
   return lines;
 }
 
+/** Commits the work and records a proof of each check against that commit. */
+async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: string): Promise<boolean[]> {
+  const slug = record.id.split("/")[0];
+  const message = `${subject ?? orderTitle(db, record.id)}\n\nWork order ${slug}, attempt ${record.id}.`;
+  const { head } = await wtDriver.commit(record.worktree, message);
+  setHeadCommit(db, record.id, head);
+
+  const passed: boolean[] = [];
+  for (const check of record.checks) {
+    const logPath = join(runDir, "checks", `${check.name}.log`);
+    const proof = await runCheck(check, record.worktree, logPath);
+    recordProof(db, record.id, { name: check.name, commit: head, logPath, ...proof });
+    passed.push(proof.passed);
+  }
+  return passed;
+}
+
 export async function attempt(runDir: string): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
@@ -127,9 +149,10 @@ export async function attempt(runDir: string): Promise<void> {
   let result = ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
 
+  const { commit, ...said } = report ?? {};
   const summary = {
     result,
-    ...report,
+    ...said,
     denied: direction?.denied ?? [],
     changedLines: changed,
     exitCode: ended.exitCode,
@@ -138,7 +161,25 @@ export async function attempt(runDir: string): Promise<void> {
     endedAt: new Date().toISOString(),
   };
   await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
-  if (process.env.HC_TERMINAL_ID) await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result });
+
+  const db = openDb(statePaths(process.env).db);
+  recordResult(db, record.id, summary);
+  let checked: boolean[] | undefined;
+  let failure: string | undefined;
+  if (result === "reported" && summary.outcome === "done") {
+    try {
+      checked = await prove(db, record, runDir, commit);
+    } catch (error) {
+      // A commit that git refuses, for example because signing failed, leaves nothing to prove.
+      failure = (error as Error).message;
+      console.error(failure);
+    }
+  }
+  finishAttempt(db, record.id, checked?.every(Boolean) ?? false, failure);
+  db.close();
+
+  const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";
+  if (process.env.HC_TERMINAL_ID) await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result, "sf.proofs": proofs });
   await hc.close();
-  process.exitCode = result === "reported" ? 0 : 1;
+  process.exitCode = result === "reported" && !failure ? 0 : 1;
 }

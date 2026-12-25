@@ -8,6 +8,7 @@ export function statePaths(env: NodeJS.ProcessEnv) {
   const attempts = (order: string) => join(root, "orders", order, "attempts");
   return {
     root,
+    db: join(root, "sf.sqlite"),
     sf: join(root, "bin", "sf"),
     attempts,
     /** The run directory of `<order>/<role>/<n>`. */

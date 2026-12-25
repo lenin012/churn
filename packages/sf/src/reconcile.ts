@@ -1,0 +1,24 @@
+import type { HcDriver } from "@sf/contracts";
+import type { StatePaths } from "@sf/journal";
+import { type Db, settleLost, unfinishedAttempts } from "./db.ts";
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Ends the attempts that no terminal runs any more. */
+export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths): Promise<void> {
+  // An attempt has no terminal while `sf start` is still making it. Ask about the starter before asking hc,
+  // so that a terminal made by a starter that has ended is in hc's answer.
+  const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
+  if (gone.length === 0) return;
+  const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
+  for (const { attemptId } of gone) {
+    if (!live.has(attemptId)) settleLost(db, attemptId);
+  }
+}

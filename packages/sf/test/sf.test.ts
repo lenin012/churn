@@ -1,47 +1,12 @@
-// The real hc, wt, and git, each in throwaway directories and a throwaway hc session.
-// The stub agent stands in for a model.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
-import { after, test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import type { HcTerminal } from "@sf/contracts";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
 import { directorySource, loadDefinition } from "@sf/definition";
-import { createHcDriver } from "@sf/hc";
-
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-
-// A short root, because hc's socket path has a length limit.
-const root = realpathSync(mkdtempSync("/tmp/sfs-"));
-// Nothing of the caller's hc terminal, factory directories, or worker mark may come along.
-for (const name of Object.keys(process.env)) if (/^(HC_|SF_|XDG_)/.test(name)) delete process.env[name];
-Object.assign(process.env, {
-  HOME: join(root, "h"),
-  HC_SESSION: `sfs${randomBytes(3).toString("hex")}`,
-  SF_STATE_DIR: join(root, "state"),
-  SF_CONFIG_DIR: join(root, "config"),
-  PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
-});
-const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
-const repo = join(root, "repo");
-const hc = createHcDriver();
-
-after(async () => {
-  try {
-    for (const { address, state } of await hc.list({}, { all: true })) {
-      if (state === "live") await hc.kill(address);
-      await hc.rm(address);
-    }
-    await hc.close();
-  } finally {
-    // HC_SESSION is the one made above, so this stops only the server this file started.
-    execFileSync("hc", ["server", "stop"], { stdio: "ignore" });
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+import {
+  agentRunning, configure, finished, git, hc, json, makeRepo, processes, repo, root, SF_STATE_DIR, sf, start, started,
+  terminals, until, worker,
+} from "./env.ts";
 
 const factory = `schemaVersion: "0.2.0"
 name: test
@@ -70,13 +35,6 @@ blueprint:
       to: end
 `;
 
-const worker = (workerRole: string, extra = "") => `---
-description: The ${workerRole} of the test factory.
-workerRole: ${workerRole}
-${extra}---
-Do what the brief says.
-`;
-
 const files: Record<string, string> = {
   ".factory/factory.yaml": factory,
   ".factory/workers/foreman/worker.md": worker("foreman"),
@@ -87,62 +45,7 @@ const files: Record<string, string> = {
   "README.md": "one\ntwo\n",
   ".gitignore": "ignored\n",
 };
-for (const [name, text] of Object.entries(files)) {
-  mkdirSync(dirname(join(repo, name)), { recursive: true });
-  writeFileSync(join(repo, name), text);
-}
-mkdirSync(HOME!);
-mkdirSync(SF_CONFIG_DIR!);
-writeFileSync(join(HOME!, ".claude.json"), '{"projects":{}}');
-
-const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
-git(repo, "init", "-q", "-b", "main");
-git(repo, "config", "user.name", "test");
-git(repo, "config", "user.email", "test@example.invalid");
-git(repo, "config", "commit.gpgsign", "false");
-git(repo, "add", ".");
-git(repo, "commit", "-q", "-m", "factory");
-
-const configure = (extra = "") =>
-  writeFileSync(join(SF_CONFIG_DIR!, "config.yaml"), `accounts:\n  personal: {}\n  work: {}\n${extra}`);
-configure();
-
-const sf = (args: string[], env: Record<string, string> = {}) =>
-  spawnSync(process.execPath, [cli, ...args], { cwd: repo, env: { ...process.env, ...env }, encoding: "utf8" });
-
-/** `sf start` on a brief that holds the stub's script. */
-function start(role: string, order: string, script: string) {
-  const brief = join(root, `${order}.md`);
-  writeFileSync(brief, `# Work on ${order}\n\nstub:\n${script}\n`);
-  return sf(["start", role, "--brief", brief, "--order", order]);
-}
-
-function started(role: string, order: string, script: string): { terminal: string; runDir: string } {
-  const result = start(role, order, script);
-  assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
-}
-
-async function until<T>(found: () => T | Promise<T>, what: string): Promise<Exclude<NonNullable<T>, false>> {
-  for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(50)) {
-    const value = await found();
-    if (value) return value as Exclude<NonNullable<T>, false>;
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
-
-async function finished(address: string): Promise<HcTerminal> {
-  return until(async () => {
-    const terminal = await hc.get(address);
-    return terminal?.state === "finished" && terminal;
-  }, `${address} to finish`);
-}
-
-const json = (runDir: string, name: string) => JSON.parse(readFileSync(join(runDir, name), "utf8"));
-/** The processes whose command line names the run directory: the wrapper and the stub agent. */
-const processes = (runDir: string) => spawnSync("pgrep", ["-f", runDir], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-const agentRunning = (runDir: string) => () => processes(runDir).length === 2;
-const terminals = () => hc.list({}, { all: true });
+makeRepo(files);
 
 test("start makes the worktree, the run directory, and one labelled terminal", async () => {
   const { terminal, runDir } = started("implementer", "first", "sleep 60");

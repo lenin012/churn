@@ -15,19 +15,30 @@ export async function writeBrief(runDir: string, { attemptId, brief }: { attempt
     brief.trim(),
     `## Outcomes\n\n${Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n")}`,
     "## Report\n\nFinish with a final message that says what you did. Put the outcome alone on its last line, as " +
-      `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.`,
+      `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}. ` +
+      "Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work.",
   ];
   const path = join(runDir, "brief.md");
   await writeFileAtomic(path, `${sections.join("\n\n")}\n`);
   return path;
 }
 
-/** The outcome is the last `OUTCOME:` line of the agent's last message; the summary is the rest. */
-export function readReport(message: string): { outcome?: string; summary: string } {
+/** The last line that starts with `key:`. A model may set it in bold or code. */
+function findLine(lines: string[], key: string, value: string) {
+  const at = lines.findLastIndex((line) => new RegExp(`^[*\`]*\\s*${key}:`).test(line.trim()));
+  return { at, value: lines[at]?.trim().match(new RegExp(`^(\\*+|\`+)?\\s*${key}:\\s*(${value})\\s*\\1$`))?.[2] };
+}
+
+/**
+ * The outcome and the commit subject are the last `OUTCOME:` and `COMMIT:` lines of the agent's last message;
+ * the summary is the rest.
+ */
+export function readReport(message: string): { outcome?: string; commit?: string; summary: string } {
   const lines = message.split("\n");
-  // A model may set the line in bold or code.
-  const at = lines.findLastIndex((line) => /^[*`]*\s*OUTCOME:/.test(line.trim()));
-  const outcome = lines[at]?.trim().match(/^(\*+|`+)?\s*OUTCOME:\s*(\w+)\s*\1$/)?.[2];
+  const { at, value: outcome } = findLine(lines, "OUTCOME", "\\w+");
   if (!outcome || !Object.hasOwn(outcomes, outcome)) return { summary: message.trim() };
-  return { outcome, summary: lines.toSpliced(at, 1).join("\n").trim() };
+  const rest = lines.toSpliced(at, 1);
+  const commit = findLine(rest, "COMMIT", ".+?");
+  if (commit.value) rest.splice(commit.at, 1);
+  return { outcome, ...(commit.value && { commit: commit.value }), summary: rest.join("\n").trim() };
 }

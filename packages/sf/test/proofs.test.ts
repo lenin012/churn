@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { openDb } from "../src/db.ts";
+import {
+  agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, SF_STATE_DIR, sf, started,
+  until, worker,
+} from "./env.ts";
+
+const stage = (name: string, role: string, checks: string) => `    ${name}:
+      worker: ${role}
+      prompt: Do the work.
+      x-sf: { checks: [${checks}] }
+      to: end
+`;
+
+makeRepo({
+  ".factory/factory.yaml": `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-sf:
+  id: t
+  account: personal
+  merge:
+    target: main
+  checks:
+    unit: { run: "test ! -e broken && echo unit ok" }
+    lint: { run: "echo lint worker=\${SF_WORKER-unset} key=\${AGENT_KEY-unset} >&2" }
+    hang: { run: "echo hanging; sleep 3171 & sleep 3172", timeoutMinutes: 0.02 }
+blueprint:
+  worker: foreman
+  start:
+    to: work
+  stages:
+${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}`,
+  ".factory/workers/foreman/worker.md": worker("foreman"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/sleeper/worker.md": worker("custom"),
+  ".factory/workers/quick/worker.md": worker("custom", "x-sf:\n  limits: { minutes: 0.03 }\n"),
+  ".factory/workers/small/worker.md": worker("custom", "x-sf:\n  limits: { diffLines: 1 }\n"),
+});
+// The agent gets a key that the checks must not get.
+writeFileSync(
+  join(process.env.SF_CONFIG_DIR!, "config.yaml"),
+  "accounts:\n  personal: { secretEnv: { AGENT_KEY: key } }\nsecrets:\n  key: { command: [echo, shh] }\n",
+);
+
+function rows(sql: string, ...values: string[]): any[] {
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  try {
+    return db.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+const attemptRow = (order: string) => rows("SELECT * FROM attempts WHERE attempt_id LIKE ? ORDER BY rowid DESC", `${order}/%`)[0];
+const taskStates = (order: string) => rows("SELECT state FROM tasks WHERE order_id = ? ORDER BY n", `t/${order}`).map((r) => r.state);
+const proofs = (order: string) => rows("SELECT * FROM proofs WHERE order_id = ? ORDER BY rowid", `t/${order}`);
+const events = (order: string) =>
+  rows("SELECT * FROM events WHERE order_id = ?", `t/${order}`).map((e) => ({ ...e, payload: JSON.parse(e.payload) }));
+
+function roster() {
+  const result = sf(["roster", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+const rosterOrder = (slug: string) => roster().repos[0].orders.find((order: any) => order.slug === slug);
+
+/** Starts an attempt and waits for its wrapper to end. */
+async function run(role: string, order: string, script: string) {
+  const attempt = started(role, order, script);
+  const terminal = await finished(attempt.terminal);
+  return { ...attempt, done: terminal };
+}
+
+test("a done attempt is committed, checked, and proved", async () => {
+  const { runDir, done, terminal } = await run("implementer", "good", "write a.txt a\nsay Added a.\\nOUTCOME: done");
+  assert.equal(done.exit_code, 0, await hc.read(terminal, 50));
+  assert.deepEqual([done.labels["sf.result"], done.labels["sf.proofs"]], ["reported", "passed"]);
+  assert.match(await hc.read(terminal, 50), /unit ok/);
+
+  const head = git(repo, "rev-parse", "sf/good");
+  assert.equal(git(repo, "rev-list", "--count", "main..sf/good"), "1");
+  assert.equal(git(repo, "log", "-1", "--format=%B", "sf/good"), "Work on good\n\nWork order good, attempt good/implementer/1.");
+  assert.equal(git(repo, "show", "--format=", "--name-only", "sf/good"), "a.txt");
+
+  const found = proofs("good");
+  assert.deepEqual(found.map((p) => [p.name, p.commit_sha, p.passed, p.exit_code, p.timed_out]), [
+    ["unit", head, 1, 0, 0],
+    ["lint", head, 1, 0, 0],
+  ]);
+  assert.equal(found[0].log_path, join(runDir, "checks/unit.log"));
+  assert.equal(readFileSync(found[0].log_path, "utf8"), "unit ok\n");
+  assert.equal(readFileSync(found[1].log_path, "utf8"), "lint worker=unset key=unset\n");
+  assert.equal(found[0].output_sha256, createHash("sha256").update("unit ok\n").digest("hex"));
+
+  const row = attemptRow("good");
+  assert.deepEqual([row.result, row.outcome, row.summary, row.changed_lines, row.head_commit, row.terminal], [
+    "reported", "done", "Added a.", 1, head, terminal,
+  ]);
+  assert.equal(row.base_commit, git(repo, "rev-parse", "main"));
+  assert.deepEqual(taskStates("good"), ["passed"]);
+  assert.deepEqual(events("good").map((e) => [e.event_id, e.kind, e.payload]), [
+    ["ended:good/implementer/1", "attempt_ended", {
+      result: "reported",
+      outcome: "done",
+      headCommit: head,
+      proofs: [{ name: "unit", passed: true }, { name: "lint", passed: true }],
+    }],
+  ]);
+});
+
+test("every check runs when one fails", async () => {
+  const { done } = await run("implementer", "bad", "write broken x\nsay Broke it.\\nOUTCOME: done");
+  assert.equal(done.labels["sf.proofs"], "failed");
+  assert.deepEqual(proofs("bad").map((p) => [p.name, p.passed, p.exit_code]), [["unit", 0, 1], ["lint", 1, 0]]);
+  assert.deepEqual(taskStates("bad"), ["failed"]);
+});
+
+test("the roster shows each work order, newest first, with the newest commit's proofs", async () => {
+  const first = git(repo, "rev-parse", "--short=7", "sf/good");
+  const { runDir } = await run("implementer", "good", "write b.txt b\nsay Added b.\\nOUTCOME: done");
+  const second = git(repo, "rev-parse", "--short=7", "sf/good");
+
+  const shown = roster();
+  assert.deepEqual(Object.keys(shown), ["repos"]);
+  const [{ orders, ...heading }] = shown.repos;
+  assert.deepEqual(heading, { repo, name: "repo", running: 0 });
+  assert.deepEqual(orders.map((o: any) => o.slug), ["bad", "good"]);
+
+  const { updatedAt, tasks, ...order } = orders[1];
+  assert.deepEqual(order, {
+    order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
+  });
+  assert.ok(Date.parse(updatedAt));
+  assert.deepEqual(tasks.map((t: any) => [t.n, t.role, t.state]), [[1, "implementer", "passed"], [2, "implementer", "passed"]]);
+  const [{ terminal, startedAt, endedAt, ...attempt }] = tasks[1].attempts;
+  assert.deepEqual(attempt, {
+    attempt: "good/implementer/2", result: "reported", outcome: "done", summary: "Added b.", changedLines: 1, minutes: 60,
+    headCommit: second,
+  });
+  assert.ok(terminal && Date.parse(startedAt) && Date.parse(endedAt));
+  const [{ ranAt, ...proof }] = tasks[1].proofs;
+  assert.deepEqual(proof, {
+    name: "unit", passed: true, timedOut: false, commit: second, logPath: join(runDir, "checks/unit.log"),
+  });
+  assert.ok(Date.parse(ranAt));
+  assert.deepEqual(tasks.map((t: any) => t.proofs.map((p: any) => p.commit)), [[first, first], [second, second]]);
+  assert.deepEqual(rosterOrder("bad").tasks[0].proofs.map((p: any) => [p.name, p.passed]), [["unit", false], ["lint", true]]);
+});
+
+test("a check past its limit is stopped with everything it started", async () => {
+  const { done } = await run("sleeper", "hung", "write a.txt a\nsay Done.\\nOUTCOME: done");
+  assert.equal(done.labels["sf.proofs"], "failed");
+  const [proof] = proofs("hung");
+  assert.deepEqual([proof.passed, proof.timed_out], [0, 1]);
+  assert.equal(readFileSync(proof.log_path, "utf8"), "hanging\n");
+  assert.equal(spawnSync("pgrep", ["-f", "sleep 317[12]"]).status, 1);
+  assert.deepEqual(taskStates("hung"), ["failed"]);
+});
+
+for (const [result, role, script] of [
+  ["no_report", "implementer", "write a.txt a\nexit 0"],
+  ["over_minutes", "quick", "write a.txt a\nsleep 60"],
+  ["over_diff", "small", "write a.txt a\\nb\nwrite b.txt b\nsay Big.\\nOUTCOME: done"],
+] as const) {
+  test(`${result}: no commit, no proofs, a failed task, and an event`, async () => {
+    const order = result.replace("_", "-");
+    const { done } = await run(role, order, script);
+    assert.deepEqual([done.labels["sf.result"], done.labels["sf.proofs"]], [result, "none"]);
+    assert.equal(git(repo, "rev-parse", `sf/${order}`), git(repo, "rev-parse", "main"));
+    assert.deepEqual(proofs(order), []);
+    assert.deepEqual(taskStates(order), ["failed"]);
+    assert.deepEqual(events(order).map((e) => [e.payload.result, e.payload.headCommit, e.payload.proofs]), [[result, null, []]]);
+  });
+}
+
+test("a COMMIT line is the subject and is not in the summary", async () => {
+  await run("implementer", "named", "write a.txt a\nsay Added a.\\n`COMMIT: feat: add a`\\nOUTCOME: done");
+  assert.equal(git(repo, "log", "-1", "--format=%s", "sf/named"), "feat: add a");
+  assert.equal(attemptRow("named").summary, "Added a.");
+});
+
+test("an attempt with nothing to commit proves its base commit", async () => {
+  await run("implementer", "idle", "say Nothing to do.\\nOUTCOME: done");
+  assert.equal(attemptRow("idle").head_commit, git(repo, "rev-parse", "main"));
+  assert.deepEqual(taskStates("idle"), ["passed"]);
+});
+
+test("a commit that git refuses fails the task and says why", async () => {
+  git(repo, "config", "commit.gpgsign", "true");
+  git(repo, "config", "gpg.program", "false");
+  try {
+    const { done } = await run("implementer", "unsigned", "write a.txt a\nsay Done.\\nOUTCOME: done");
+    assert.deepEqual([done.exit_code, done.labels["sf.proofs"]], [1, "none"]);
+    assert.deepEqual(taskStates("unsigned"), ["failed"]);
+    assert.deepEqual(proofs("unsigned"), []);
+    assert.match(events("unsigned")[0].payload.error, /gpg|sign/);
+  } finally {
+    git(repo, "config", "commit.gpgsign", "false");
+    git(repo, "config", "--unset", "gpg.program");
+  }
+});
+
+test("the same event starts one attempt", async () => {
+  const brief = join(root, "once.md");
+  writeFileSync(brief, "# Once\n\nstub:\nsay Once.\\nOUTCOME: done\n");
+  const args = ["start", "implementer", "--brief", brief, "--order", "once", "--event", "input:1"];
+  const first = JSON.parse(sf(args).stdout);
+  await finished(first.terminal);
+  const again = sf(args);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout), first);
+  assert.equal(rows("SELECT * FROM attempts WHERE order_id = 't/once'").length, 1);
+  assert.equal(rows("SELECT * FROM tasks WHERE order_id = 't/once'").length, 1);
+});
+
+test("an attempt that cannot start is not_started, and its task waits for the next", async () => {
+  const holder = await hc.run({ name: "held-implementer", cwd: root, labels: {}, command: { line: "exec sleep 60" }, env: {} });
+  const brief = join(root, "held.md");
+  writeFileSync(brief, "# Held\n\nstub:\nexit 0\n");
+  const refused = sf(["start", "implementer", "--brief", brief, "--order", "held"]);
+  assert.equal(refused.status, 1);
+  assert.equal(attemptRow("held").result, "not_started");
+  assert.match(attemptRow("held").summary, /name/);
+  assert.deepEqual(taskStates("held"), ["waiting"]);
+
+  await hc.kill(holder.address);
+  await run("implementer", "held", "exit 0");
+  assert.equal(attemptRow("held").attempt_id, "held/implementer/2");
+  assert.deepEqual(taskStates("held"), ["failed"]);
+  assert.equal(events("held").length, 1);
+});
+
+test("reconcile ends an attempt whose wrapper was killed, once", async () => {
+  const { runDir } = started("implementer", "killed", "sleep 60");
+  await until(agentRunning(runDir), "the agent");
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.equal(attemptRow("killed").result, "running");
+  assert.equal(roster().repos[0].running, 1);
+
+  const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+  const agents = processes(runDir).filter((pid) => pid !== wrapper);
+  process.kill(Number(wrapper), "SIGKILL");
+  try {
+    await until(() => {
+      assert.equal(sf(["reconcile"]).status, 0);
+      return attemptRow("killed").result === "lost";
+    }, "the attempt to be lost");
+    assert.equal(sf(["reconcile"]).status, 0);
+    roster();
+  } finally {
+    // The agent has a group of its own, so it outlives a wrapper that is killed this way.
+    for (const pid of agents) spawnSync("kill", ["-9", pid]);
+  }
+  assert.deepEqual(taskStates("killed"), ["failed"]);
+  assert.deepEqual(events("killed").map((e) => e.payload.result), ["lost"]);
+});
+
+test("two work orders at once both end with their rows", async () => {
+  const orders = ["left", "right"];
+  const results = await Promise.all(
+    orders.map(async (order) => {
+      const brief = join(root, `${order}.md`);
+      writeFileSync(brief, `# ${order}\n\nstub:\nwrite ${order} x\nsleep 2\nsay Done.\\nOUTCOME: done\n`);
+      const child = spawn(process.execPath, [cli, "start", "implementer", "--brief", brief, "--order", order], { cwd: repo });
+      let out = "";
+      let error = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.stderr.on("data", (chunk) => (error += chunk));
+      const [status] = await once(child, "close");
+      assert.equal(status, 0, error);
+      return finished(JSON.parse(out).terminal);
+    }),
+  );
+  for (const [i, order] of orders.entries()) {
+    assert.equal(results[i]!.exit_code, 0, await hc.read(results[i]!.address, 50));
+    assert.deepEqual(taskStates(order), ["passed"]);
+    assert.equal(proofs(order).length, 2);
+    assert.equal(events(order).length, 1);
+  }
+});
+
+test("a file at schema version 0 is brought to the current version, also by many at once", async () => {
+  const path = join(root, "old.sqlite");
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (0)");
+  old.close();
+  openDb(path).close();
+  const db = openDb(path);
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 1 });
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
+  db.close();
+
+  const module = JSON.stringify(new URL("../src/db.ts", import.meta.url).href);
+  const fresh = JSON.stringify(join(root, "raced.sqlite"));
+  const openers = Array.from({ length: 12 }, () =>
+    spawn(process.execPath, ["--input-type=module", "-e", `(await import(${module})).openDb(${fresh}).close()`], {
+      stdio: "inherit",
+    }),
+  );
+  const statuses = await Promise.all(openers.map(async (child) => (await once(child, "exit"))[0]));
+  assert.deepEqual(statuses, Array(12).fill(0));
+});

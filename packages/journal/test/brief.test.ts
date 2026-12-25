@@ -11,7 +11,7 @@ test("the brief holds the owner's text and asks for an outcome line", async (t) 
   assert.equal(path, join(runDir, "brief.md"));
   const brief = await readFile(path, "utf8");
   assert.match(brief, /^# Attempt health\/implementer\/2\n\n# Add a health route\n\nReturn 200\.\n\n## Outcomes\n/);
-  assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\.\n$/);
+  assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\. Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work\.\n$/);
 });
 
 test("the report is the last OUTCOME line and the rest of the message", () => {
@@ -29,4 +29,10 @@ test("the outcome line may be set in bold or code", () => {
   for (const message of ["OUTCOME: done, mostly", "**OUTCOME: done, mostly**", "**OUTCOME: done", "`OUTCOME: done**", "OUTCOME: done\n**OUTCOME: done, mostly**"]) {
     assert.deepEqual(readReport(message), { summary: message }, message);
   }
+});
+
+test("the commit subject is the last COMMIT line and is not in the summary", () => {
+  assert.deepEqual(readReport("Added it.\nCOMMIT: feat: add it\nOUTCOME: done"), { outcome: "done", commit: "feat: add it", summary: "Added it." });
+  assert.deepEqual(readReport("COMMIT: a\n**COMMIT: fix: b**\nOUTCOME: done"), { outcome: "done", commit: "fix: b", summary: "COMMIT: a" });
+  assert.deepEqual(readReport("I wrote COMMIT: x.\nOUTCOME: done"), { outcome: "done", summary: "I wrote COMMIT: x." });
 });
