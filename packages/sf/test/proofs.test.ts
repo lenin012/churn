@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { openDb } from "../src/db.ts";
+import { migrations, openDb } from "../src/db.ts";
 import {
   agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, SF_STATE_DIR, sf, started,
   until, worker,
@@ -379,7 +379,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 3 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 4 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
@@ -392,4 +392,29 @@ test("a file at schema version 0 is brought to the current version, also by many
   );
   const statuses = await Promise.all(openers.map(async (child) => (await once(child, "exit"))[0]));
   assert.deepEqual(statuses, Array(12).fill(0));
+});
+
+test("a file at schema version 3 keeps its events and decisions, and takes a failed merge", () => {
+  const path = join(root, "three.sqlite");
+  const old = new DatabaseSync(path);
+  for (const migration of migrations.slice(0, 3)) old.exec(migration);
+  old.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (3);
+    INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+      VALUES ('t/o', 't', '/repo', 'o', 'o', 'g', 'open', 'sf/o', 'h', 'at', 'at');
+    INSERT INTO events (rowid, event_id, order_id, kind, payload, created_at)
+      VALUES (7, 'b', 't/o', 'input', '{}', 'at'), (3, 'a', 't/o', 'attempt_ended', '{}', 'at');
+    INSERT INTO decisions (rowid, event_id, tool, args, result, is_error, at)
+      VALUES (9, 'b', 'second', '{}', '', 0, 'at'), (2, 'a', 'first', '{}', '', 0, 'at');`);
+  old.close();
+
+  const db = openDb(path);
+  const all = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
+  assert.deepEqual(all("SELECT rowid, event_id FROM events ORDER BY rowid"), [{ rowid: 3, event_id: "a" }, { rowid: 7, event_id: "b" }]);
+  assert.deepEqual(all("SELECT rowid, tool FROM decisions ORDER BY rowid"), [{ rowid: 2, tool: "first" }, { rowid: 9, tool: "second" }]);
+  const insert = db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, 't/o', ?, '{}', 'at')");
+  insert.run("c", "merge_failed");
+  assert.throws(() => insert.run("d", "other"), /CHECK constraint failed/);
+  assert.throws(() => db.exec("INSERT INTO decisions VALUES ('none', NULL, 't', '{}', '', 0, 'at', 0)"), /FOREIGN KEY/);
+  assert.deepEqual(all("PRAGMA foreign_key_check"), []);
+  db.close();
 });

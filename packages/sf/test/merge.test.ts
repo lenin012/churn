@@ -1,18 +1,21 @@
 // `sf merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { protectedChanges } from "../src/merge.ts";
 import { finished, git, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const files = foremanFactory();
-// A test can make the check fail with a file `broken`, or move main while the check runs with a file `move`.
+// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, or make the
+// check slow with a file `slow`.
+const slow = join(root, "slow");
 const move = join(root, "move");
-const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; test ! -e broken`;
+const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; if test -e ${slow}; then sleep 2; fi; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(/fixed: \{ run: .*\}/, `fixed: { run: "${check}" }`);
 makeRepo(files);
 const model = await fakeModel(SF_STATE_DIR!, join(root, "h"));
@@ -30,7 +33,7 @@ function sql(statement: string, ...values: string[]): any[] {
 const order = (slug: string) => sql("SELECT state, reason, merged_commit FROM orders WHERE slug = ?", slug)[0];
 const proofs = (slug: string, commit: string) =>
   sql("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, commit);
-const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} t/${slug}$`]).status === 0;
+const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} (--foreman )?t/${slug}$`]).status === 0;
 const mergeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "merge.log"), "utf8");
 const worktree = (slug: string) => `${repo}.sf-${slug}`;
 const head = (ref: string) => git(repo, "rev-parse", ref);
@@ -123,7 +126,6 @@ test("a check that fails after the rebase blocks the order, and the target stays
   assert.equal(order("failing").reason, `merge: fixed failed on ${tip.slice(0, 7)}`);
   assert.equal(head("main"), main);
   assert.deepEqual(proofs("failing", tip), [{ name: "fixed", passed: 0 }]);
-  refused("failing", /the work order is blocked/);
   git(repo, "rm", "-q", "broken");
   git(repo, "commit", "-q", "-m", "mended");
 });
@@ -199,12 +201,15 @@ test("sf merge killed after the fast-forward ends merged when run again", option
 const brief = (file: string) => `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nOUTCOME: done`;
 const toolNames = (body: string): string[] => JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
 
+const firstTask = (file: string): Call[] => [["add_task", { role: "implementer", brief: brief(file) }], ["start_attempt", { task: 1 }]];
+
 /** The model adds one task, and asks to merge when it has passed. */
 function script(slug: string) {
-  model.scripts[slug] = (prompt): Call[] =>
-    prompt.includes("a new work order")
-      ? [["add_task", { role: "implementer", brief: brief(`${slug}-a`) }], ["start_attempt", { task: 1 }]]
-      : [["merge", {}]];
+  model.scripts[slug] = (prompt): Call[] => (prompt.includes("a new work order") ? firstTask(`${slug}-a`) : [["merge", {}]]);
+  handIn(slug);
+}
+
+function handIn(slug: string) {
   const goal = join(root, `${slug}.goal`);
   writeFileSync(goal, "The goal.\n");
   model.bodies.length = 0;
@@ -241,4 +246,132 @@ test("with policy auto an order goes from sf order to merged with no other comma
   } finally {
     writeFileSync(factory, manual);
   }
+});
+
+test("two orders of one repository merged at once both land, one after the other", options, async () => {
+  await task("first", "first-a");
+  await task("second", "second-a");
+  commitOnMain("before-both", "x\n");
+  writeFileSync(slow, "");
+  try {
+    accepted("first");
+    accepted("second");
+    await until(() => !running("merge-run", "first") && !running("merge-run", "second"), "both merges");
+  } finally {
+    rmSync(slow);
+  }
+
+  const slugs = ["first", "second"];
+  for (const slug of slugs) assert.equal(order(slug).state, "merged", mergeLog(slug));
+  const time = (slug: string, line: RegExp) => mergeLog(slug).split("\n").find((l) => line.test(l))!.split(" ")[0]!;
+  const [early, late] = slugs.sort((a, b) => time(a, / merged /).localeCompare(time(b, / merged /)));
+  assert.ok(time(late!, / waiting for the merges of /) < time(early!, / merged /), mergeLog(late!));
+  assert.ok(time(late!, / merge t\//) >= time(early!, / merged /), mergeLog(late!));
+  assert.equal(order(late!).merged_commit, head("main"));
+});
+
+test("protectedChanges finds changed, deleted, and nested files", async () => {
+  const dir = join(root, "guarded");
+  mkdirSync(dir);
+  const write = (name: string, text: string) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  const commit = () => {
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "x");
+  };
+  git(dir, "init", "-q", "-b", "main");
+  for (const [name, value] of [["user.name", "test"], ["user.email", "test@example.invalid"], ["commit.gpgsign", "false"]]) {
+    git(dir, "config", name!, value!);
+  }
+  for (const name of ["AGENTS.md", "gone.pem", "package.json", "plain"]) write(name, "1\n");
+  commit();
+  git(dir, "checkout", "-q", "-b", "change");
+  rmSync(join(dir, "gone.pem"));
+  for (const name of ["AGENTS.md", "plain", ".factory/workers/x.md", "sub/AGENTS.md", "packages/a/tsconfig.json"]) write(name, "2\n");
+  commit();
+
+  const patterns = [".factory/**", "AGENTS.md", "**/package.json", "tsconfig*.json", "**/*.pem"];
+  assert.deepEqual(await protectedChanges(dir, "main", patterns), [
+    ".factory/workers/x.md", "AGENTS.md", "gone.pem", "packages/a/tsconfig.json", "sub/AGENTS.md",
+  ]);
+  assert.deepEqual(await protectedChanges(dir, "main", []), []);
+});
+
+test("the foreman's merge of a protected path blocks the order, and the owner's lands it", withPi, async () => {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  const auto = manual.replace("    target: main\n", "    target: main\n    policy: auto\n");
+  writeFileSync(factory, auto.replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n'));
+  try {
+    model.scripts.guard = (prompt): Call[] => (prompt.includes("a new work order") ? firstTask("guard-a") : [["merge", {}]]);
+    const main = head("main");
+    handIn("guard");
+    await until(() => order("guard")?.state === "blocked" && idle("guard"), "guard to be blocked");
+    assert.equal(order("guard").reason, "merge: changes protected paths guard-a; only the owner merges it", mergeLog("guard"));
+    assert.equal(head("main"), main);
+    assert.equal(rosterOrder("guard").mergeable, true);
+
+    await merge("guard");
+    assert.equal(order("guard").state, "merged", mergeLog("guard"));
+    assert.equal(order("guard").merged_commit, head("main"));
+  } finally {
+    writeFileSync(factory, manual);
+  }
+});
+
+const mergeFailures = (slug: string) =>
+  sql("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid", `t/${slug}`).map((e) =>
+    JSON.parse(e.payload),
+  );
+
+/** An order of the foreman whose only task has passed, not merged because the policy is manual. */
+async function passed(slug: string, onFailure: Call[] = []) {
+  model.scripts[slug] = (prompt): Call[] => {
+    if (prompt.includes("a new work order")) return firstTask(`${slug}-a`);
+    return prompt.includes("Event: the merge failed") ? onFailure : [];
+  };
+  handIn(slug);
+  await until(
+    () => idle(slug) && sql("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NOT NULL", `t/${slug}`).length === 2,
+    `${slug} to pass`,
+  );
+}
+
+test("a check that fails the merge goes to the foreman, whose worker is told the log", withPi, async () => {
+  await passed("told", [
+    ["add_task", { role: "implementer", brief: "Mend it.\n\nstub:\nsleep 30" }],
+    ["start_attempt", { task: 2 }],
+  ]);
+  commitOnMain("broken", "x\n");
+  try {
+    await merge("told");
+    const attempt = () => sql("SELECT run_dir, terminal FROM attempts WHERE attempt_id = 'told/implementer/2'")[0];
+    await until(() => attempt()?.terminal && idle("told"), "the second attempt");
+
+    assert.equal(order("told").state, "open", mergeLog("told"));
+    const [failure] = mergeFailures("told");
+    assert.deepEqual([failure.cause, failure.checks.map((c: { name: string }) => c.name)], ["check", ["fixed"]]);
+    assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
+    const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
+    assert.match(told, /## The merge failed the check `fixed` on the commit rebased onto main\. The end of its log:\n\n~~~~\nBROKEN-FILE\n~~~~/);
+    await hc.kill(attempt().terminal);
+    await finished(attempt().terminal);
+    await until(() => idle("told"), "told to settle");
+  } finally {
+    git(repo, "rm", "-q", "broken");
+    git(repo, "commit", "-q", "-m", "mended again");
+  }
+});
+
+test("a conflict goes to the foreman with the files, and a foreman that does nothing leaves the order blocked", withPi, async () => {
+  await passed("torn");
+  commitOnMain("torn-a", "main\n");
+  await merge("torn");
+  await until(() => order("torn").state === "blocked" && idle("torn"), "torn to be blocked");
+
+  assert.deepEqual(mergeFailures("torn"), [{ cause: "conflict", files: ["torn-a"] }]);
+  assert.equal(order("torn").reason, "foreman took no action: That is all.", mergeLog("torn"));
+  assert.match(model.prompts.torn!.at(-1)!, /the merge failed: the branch conflicts with the target in torn-a\. Nothing was merged/);
 });

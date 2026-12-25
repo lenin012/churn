@@ -112,7 +112,7 @@ export default function foreman(pi: Pi) {
 
   if (context.merge) {
     tool("merge", "Merge the finished work order into the target branch.", schema({}, []), () => {
-      const refused = mergeRefusal(db, context.order);
+      const refused = mergeRefusal(db, context.order, "foreman");
       return refused ? `refused: ${refused}` : "the merge starts when you stop";
     });
   }

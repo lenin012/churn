@@ -1,4 +1,4 @@
-import { type Event, orderHistory } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory } from "./db.ts";
 
 const OLD_SUMMARY_LINES = 3;
 
@@ -50,6 +50,14 @@ function describe(
     return eventId === history.firstInput
       ? "a new work order. Its goal is above."
       : `the owner says:\n${payload.text.trim()}`;
+  }
+  if (kind === "merge_failed") {
+    const failure: MergeFailure = payload;
+    const why =
+      failure.cause === "conflict"
+        ? `the branch conflicts with the target in ${failure.files.join(", ")}`
+        : `the checks ${failure.checks.map((check) => check.name).join(", ")} failed on the commit rebased onto the target`;
+    return `the merge failed: ${why}. Nothing was merged. Every task has passed, so fixing it needs a new task.`;
   }
   const attemptId = eventId.slice("ended:".length);
   const task = history.tasks.find((t) => t.attempts.some((a) => a.attemptId === attemptId))!;

@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const migrations = [
+export const migrations = [
   `CREATE TABLE orders (
      order_id TEXT PRIMARY KEY,
      factory TEXT NOT NULL,
@@ -86,6 +86,34 @@ const migrations = [
    );
    ALTER TABLE attempts ADD COLUMN note TEXT;`,
   `ALTER TABLE orders ADD COLUMN merged_commit TEXT;`,
+  // SQLite cannot change a CHECK, and replacing events alone fails the foreign key of decisions. The rowids are copied
+  // because nextEvent orders by them.
+  `CREATE TABLE events_new (
+     event_id TEXT PRIMARY KEY,
+     order_id TEXT NOT NULL REFERENCES orders,
+     kind TEXT NOT NULL CHECK (kind IN ('input', 'attempt_ended', 'merge_failed')),
+     payload TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     settled_at TEXT
+   );
+   INSERT INTO events_new (rowid, event_id, order_id, kind, payload, created_at, settled_at)
+     SELECT rowid, event_id, order_id, kind, payload, created_at, settled_at FROM events;
+   CREATE TABLE decisions_new (
+     event_id TEXT NOT NULL REFERENCES events_new,
+     model TEXT,
+     tool TEXT NOT NULL,
+     args TEXT NOT NULL,
+     result TEXT NOT NULL,
+     is_error INTEGER NOT NULL,
+     at TEXT NOT NULL,
+     voided INTEGER NOT NULL DEFAULT 0
+   );
+   INSERT INTO decisions_new (rowid, event_id, model, tool, args, result, is_error, at, voided)
+     SELECT rowid, event_id, model, tool, args, result, is_error, at, voided FROM decisions;
+   DROP TABLE decisions;
+   DROP TABLE events;
+   ALTER TABLE events_new RENAME TO events;
+   ALTER TABLE decisions_new RENAME TO decisions;`,
 ];
 
 export type Db = DatabaseSync;
@@ -376,7 +404,7 @@ export function rosterRows(db: Db) {
   return transaction(db, () =>
     orders.all().map((order) => ({
       ...order,
-      mergeable: !mergeRefusal(db, order.order_id as string),
+      mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -462,19 +490,19 @@ export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug
 }
 
 /**
- * Holds the lock of a work order until the returned function is called, or the process ends. It waits as long as it
- * takes: a merge holds the lock while its checks run.
+ * Holds the lock of a file until the returned function is called, or the process ends. It waits as long as it takes: a
+ * merge holds its locks while its checks run.
  */
-export function lockOrder(path: string): () => void {
+export function lock(path: string): () => void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lock = new DatabaseSync(path, { timeout: 2 ** 31 - 1 });
-  lock.exec("BEGIN IMMEDIATE");
-  return () => lock.close();
+  const held = new DatabaseSync(path, { timeout: 2 ** 31 - 1 });
+  held.exec("BEGIN IMMEDIATE");
+  return () => held.close();
 }
 
 export interface Event {
   eventId: string;
-  kind: "input" | "attempt_ended";
+  kind: "input" | "attempt_ended" | "merge_failed";
   payload: any;
 }
 
@@ -518,10 +546,24 @@ export function blockOrder(db: Db, orderId: string, reason: string) {
     .run(reason, now(), orderId);
 }
 
+/** Who gives the command to merge. */
+export type Merger = "owner" | "foreman";
+
+/** Why a merge that a worker can fix did not land. */
+export type MergeFailure =
+  | { cause: "conflict"; files: string[] }
+  | { cause: "check"; commit: string; checks: { name: string; logPath: string }[] };
+
+const newestKind = (db: Db, orderId: string) =>
+  db.prepare("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.kind;
+
 /** Why the order may not be merged, or nothing if it may. */
-export function mergeRefusal(db: Db, orderId: string): string | undefined {
+export function mergeRefusal(db: Db, orderId: string, by: Merger): string | undefined {
   const { state } = orderById(db, orderId);
-  if (state !== "open") return `the work order is ${state}`;
+  if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
+  if (by === "foreman" && newestKind(db, orderId) === "merge_failed") {
+    return "the merge failed, and only a later event allows another";
+  }
   if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
   const task = db.prepare("SELECT n, state FROM tasks WHERE order_id = ? AND state != 'passed' ORDER BY n").get(orderId);
   return task && `task ${task.n} is ${task.state}`;
@@ -537,6 +579,26 @@ export function mergeDecided(db: Db, eventId: string): boolean {
       )
       .get(eventId),
   );
+}
+
+/**
+ * Makes a failed merge an event of the order, and reopens it. Returns false, and writes nothing, when the order has had
+ * `cap` of them since the owner's last input.
+ */
+export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailure, cap: number): boolean {
+  return transaction(db, () => {
+    const { n } = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM events WHERE order_id = ?1 AND kind = 'merge_failed'
+         AND rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND kind = 'input'), 0)`,
+      )
+      .get(orderId)!;
+    if (Number(n) >= cap) return false;
+    db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'merge_failed', ?, ?)").run(
+      `merge_failed:${randomUUID()}`, orderId, JSON.stringify(failure), now());
+    db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    return true;
+  });
 }
 
 /** Every check named by a task of the order. */
@@ -575,7 +637,7 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
   });
 }
 
-/** An open order with nothing running, no event waiting, and work left would stand still for ever. */
+/** An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. */
 export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
   return transaction(db, () => {
     const idle = db
@@ -584,7 +646,8 @@ export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
          AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
          AND (NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
-           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed'))`,
+           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed')
+           OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
       )
       .get(orderId);
     if (idle) blockOrder(db, orderId, reason);

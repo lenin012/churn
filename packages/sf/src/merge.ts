@@ -1,13 +1,15 @@
 // `sf merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  blockOrder, type Db, hasPassingProof, lockOrder, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordProof,
-  requiredChecks, setMerged,
+  blockOrder, type Db, foremanOrder, hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
+  openDb, type Order, orderById, recordMergeFailure, recordProof, requiredChecks, setMerged,
 } from "./db.ts";
-import { mergeDetached } from "./detach.ts";
+import { mergeDetached, wakeDetached } from "./detach.ts";
 import { loadFactory } from "./start.ts";
 
 /** How often a target that moved under us is rebased onto again. */
@@ -22,35 +24,53 @@ export async function merge(orderId: string): Promise<void> {
   const db = openDb(paths.db);
   try {
     const order = orderById(db, orderId);
-    const refusal = mergeRefusal(db, orderId);
+    const refusal = mergeRefusal(db, orderId, "owner");
     // A merge killed before it removed the branch is finished by running it again.
     const leftover = order.state === "merged" && (await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
     if (refusal && !leftover) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
-    mergeDetached(paths, order);
+    mergeDetached(paths, order, "owner");
   } finally {
     db.close();
   }
 }
 
-/** Runs each required check that has no passing proof for `head`. Returns the names still without one. */
-async function prove(db: Db, paths: StatePaths, order: Order, worktree: string, head: string): Promise<string[]> {
+/** Runs each required check that has no passing proof for `head`. Returns those still without one. */
+async function prove(db: Db, paths: StatePaths, order: Order, worktree: string, head: string) {
   const { definition, assertAccount } = await loadFactory(order.repo);
   assertAccount(worktree);
   const required = requiredChecks(db, order.orderId);
+  const logOf = (name: string) => join(paths.order(order.slug), "merge", head.slice(0, 7), `${name}.log`);
   for (const name of required) {
     if (hasPassingProof(db, order.orderId, name, head)) continue;
     if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
     log(`running ${name} on ${head.slice(0, 7)}`);
-    const logPath = join(paths.order(order.slug), "merge", head.slice(0, 7), `${name}.log`);
+    const logPath = logOf(name);
     const proof = await runCheck({ name, ...definition.checks[name]! }, worktree, logPath);
     recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
   }
-  return required.filter((name) => !hasPassingProof(db, order.orderId, name, head));
+  return required
+    .filter((name) => !hasPassingProof(db, order.orderId, name, head))
+    .map((name) => ({ name, logPath: logOf(name) }));
 }
 
-/** Rebases, proves, and fast-forwards. Returns the commit that landed. */
-async function land(db: Db, paths: StatePaths, order: Order): Promise<string> {
+/** The paths that the branch changes and that match a gitignore-style pattern. Git's own matcher decides. */
+export async function protectedChanges(worktree: string, target: string, patterns: string[]): Promise<string[]> {
+  // Without a pattern, `ls-files -i` fails.
+  if (!patterns.length) return [];
+  // `--with-tree` adds the files that the branch deletes, which its index no longer lists.
+  const args = ["ls-files", "-c", "-i", "-z", `--with-tree=${target}`, ...patterns.flatMap((pattern) => ["-x", pattern])];
+  const matched = new Set(execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity }).split("\0"));
+  return (await wtDriver.changedPaths(worktree, target)).filter((path) => matched.has(path));
+}
+
+/** Rebases, proves, and fast-forwards. Returns the commit that landed, or the failure that a worker can fix. */
+async function land(
+  db: Db,
+  paths: StatePaths,
+  order: Order,
+  by: Merger,
+): Promise<{ commit: string } | { failure: MergeFailure }> {
   const { definition } = await loadFactory(order.repo);
   const { target } = definition.merge;
   const worktree = await wtDriver.find(order.repo, order.branch);
@@ -59,10 +79,15 @@ async function land(db: Db, paths: StatePaths, order: Order): Promise<string> {
 
   for (let tries = 0; tries <= RETRIES; tries++) {
     const rebased = await wtDriver.rebase(worktree.path, target);
-    if (rebased.status === "conflict") throw new Error(`conflict with ${target} in ${rebased.files.join(", ")}`);
+    if (rebased.status === "conflict") return { failure: { cause: "conflict", files: rebased.files } };
     const { head } = rebased;
-    const failed = await prove(db, paths, order, worktree.path, head);
-    if (failed.length) throw new Error(`${failed.join(", ")} failed on ${head.slice(0, 7)}`);
+    if (by === "foreman") {
+      // The patterns are the main checkout's, so a branch cannot loosen them.
+      const changed = await protectedChanges(worktree.path, target, definition.protectedPaths);
+      if (changed.length) throw new Error(`changes protected paths ${changed.join(", ")}; only the owner merges it`);
+    }
+    const checks = await prove(db, paths, order, worktree.path, head);
+    if (checks.length) return { failure: { cause: "check", commit: head, checks } };
     // Otherwise the checks may have run on something other than the commit.
     const after = await wtDriver.find(order.repo, order.branch);
     if (after?.head !== head || after.dirty) throw new Error(`the worktree changed while the checks ran: ${worktree.path}`);
@@ -73,26 +98,43 @@ async function land(db: Db, paths: StatePaths, order: Order): Promise<string> {
     if (result.targetHead !== head) {
       throw new Error(`${target} is at ${result.targetHead.slice(0, 7)}, not at the proved commit ${head.slice(0, 7)}`);
     }
-    return head;
+    return { commit: head };
   }
   throw new Error(`${target} moved during each of ${RETRIES + 1} tries`);
 }
 
-export async function mergeRun(orderId: string): Promise<void> {
+export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
-  let unlock: (() => void) | undefined;
+  const unlocks: (() => void)[] = [];
   try {
-    unlock = lockOrder(join(paths.order(orderById(db, orderId).slug), "wake.lock"));
+    const { repo, slug } = orderById(db, orderId);
+    // One merge at a time for a repository. Always this lock before the order's.
+    log(`waiting for the merges of ${repo}`);
+    const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
+    unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
+    unlocks.push(lock(join(paths.order(slug), "wake.lock")));
     const order = orderById(db, orderId);
     log(`merge ${orderId}`);
     if (order.state !== "merged") {
       // The order may have changed since `sf merge` or the foreman asked. That is no failure of the merge.
-      const refusal = mergeRefusal(db, orderId);
+      const refusal = mergeRefusal(db, orderId, by);
       if (refusal) return log(`not merged: ${refusal}`);
-      const commit = await land(db, paths, order);
-      setMerged(db, orderId, commit);
-      log(`merged ${commit}`);
+      const landed = await land(db, paths, order, by);
+      if ("failure" in landed) {
+        const { failure } = landed;
+        const { definition } = await loadFactory(order.repo);
+        const what =
+          failure.cause === "conflict"
+            ? `conflict with ${definition.merge.target} in ${failure.files.join(", ")}`
+            : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
+        const foreman = foremanOrder(db, newestAttempt(db, orderId));
+        if (!foreman || !recordMergeFailure(db, orderId, failure, definition.limits.attempts)) throw new Error(what);
+        wakeDetached(paths, foreman);
+        return log(`not merged, and the foreman is told: ${what}`);
+      }
+      setMerged(db, orderId, landed.commit);
+      log(`merged ${landed.commit}`);
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
     if (branchKept) log(`kept the branch ${order.branch}: it has commits that did not land`);
@@ -104,6 +146,6 @@ export async function mergeRun(orderId: string): Promise<void> {
     process.exitCode = 1;
   } finally {
     db.close();
-    unlock?.();
+    for (const unlock of unlocks.reverse()) unlock();
   }
 }

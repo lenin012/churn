@@ -6,8 +6,8 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { type StatePaths, statePaths } from "@sf/journal";
 import {
-  blockIfIdle, blockOrder, type Db, type Event, failRun, lockOrder, mergeDecided, mergeRefusal, nextEvent, openDb, type Order,
-  orderById, orderHistory, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt, wasDecided,
+  blockIfIdle, blockOrder, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal, nextEvent, openDb,
+  type Order, orderById, orderHistory, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt, wasDecided,
 } from "./db.ts";
 import { mergeDetached } from "./detach.ts";
 import { runPi } from "./pi.ts";
@@ -51,6 +51,8 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
 
 const tail = (path: string) => readFileSync(path, "utf8").replace(/\n$/, "").split("\n").slice(-LOG_LINES).join("\n");
 
+const failedCheck = (what: string, logPath: string) => `## ${what}. The end of its log:\n\n~~~~\n${tail(logPath)}\n~~~~`;
+
 /** The terminal of an earlier attempt may still be closing, and holds the name. */
 async function freeName(hc: HcDriver, name: string) {
   for (const deadline = Date.now() + CLOSING_MS; Date.now() < deadline; await sleep(100)) {
@@ -70,11 +72,14 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
   setStarter(db, id);
   try {
     const factory = await loadFactory(order.repo);
+    const merge: MergeFailure | undefined = event.kind === "merge_failed" ? event.payload : undefined;
+    const { target } = factory.definition.merge;
     const brief = [
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
-      ...attempt.failedChecks.map(
-        (check) => `## The last attempt failed the check \`${check.name}\`. The end of its log:\n\n~~~~\n${tail(check.logPath)}\n~~~~`,
+      ...attempt.failedChecks.map((check) => failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath)),
+      ...(merge?.cause === "check" ? merge.checks : []).map((check) =>
+        failedCheck(`The merge failed the check \`${check.name}\` on the commit rebased onto ${target}`, check.logPath),
       ),
     ].join("\n\n");
     await freeName(hc, terminalName(order.slug, role));
@@ -97,7 +102,7 @@ export async function wake(orderId: string): Promise<void> {
   let unlock: (() => void) | undefined;
   try {
     const { slug } = orderById(db, orderId);
-    unlock = lockOrder(join(paths.order(slug), "wake.lock"));
+    unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     await reconcile(db, hc, paths);
 
@@ -119,7 +124,7 @@ export async function wake(orderId: string): Promise<void> {
       }
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
-      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId)) mergeDetached(paths, order);
+      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId, "foreman")) mergeDetached(paths, order, "foreman");
       settleEvent(db, event.eventId);
     }
     const reason = `foreman took no action: ${said}`;

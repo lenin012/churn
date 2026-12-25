@@ -4,7 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { createOrder, nextEvent, openDb, orderById, recordDecision, wasDecided } from "../src/db.ts";
+import {
+  addInput, createOrder, type MergeFailure, mergeRefusal, nextEvent, openDb, orderById, recordDecision, recordMergeFailure,
+  wasDecided,
+} from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
 const state = mkdtempSync(join(tmpdir(), "sf-tools-"));
@@ -89,6 +92,39 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
   assert.equal(await merge({}), "the merge starts when you stop");
   set("UPDATE orders SET state = 'blocked' WHERE order_id = ?", order);
   assert.equal(await merge({}), "refused: the work order is blocked");
+});
+
+const conflict: MergeFailure = { cause: "conflict", files: ["f"] };
+
+test("after a failed merge the foreman may not merge until a later event", async () => {
+  const order = orderFor("again");
+  const { merge, add_task } = tools(order, "e", { merge: true });
+  await add_task({ role: "implementer", brief: "b" });
+  set("UPDATE tasks SET state = 'passed' WHERE order_id = ?", order);
+  set("UPDATE orders SET state = 'blocked', reason = 'r' WHERE order_id = ?", order);
+  assert.equal(mergeRefusal(db, order, "owner"), undefined);
+  assert.equal(mergeRefusal(db, order, "foreman"), "the work order is blocked");
+
+  assert.equal(recordMergeFailure(db, order, conflict, 2), true);
+  assert.deepEqual([orderById(db, order).state, orderById(db, order).reason], ["open", null]);
+  assert.equal(await merge({}), "refused: the merge failed, and only a later event allows another");
+  assert.equal(mergeRefusal(db, order, "owner"), undefined);
+
+  set("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('ended:x', ?, 'attempt_ended', '{}', 'at')", order);
+  assert.equal(await merge({}), "the merge starts when you stop");
+});
+
+test("failed merges are events up to the cap, which the owner's input resets", () => {
+  const order = orderFor("cap");
+  assert.equal(recordMergeFailure(db, order, conflict, 2), true);
+  assert.equal(recordMergeFailure(db, order, conflict, 2), true);
+  set("UPDATE orders SET state = 'blocked', reason = 'r' WHERE order_id = ?", order);
+  assert.equal(recordMergeFailure(db, order, conflict, 2), false);
+  assert.deepEqual([orderById(db, order).state, orderById(db, order).reason], ["blocked", "r"]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE order_id = ?").get(order)!.n, 3);
+
+  addInput(db, order, "more");
+  assert.equal(recordMergeFailure(db, order, conflict, 2), true);
 });
 
 test("block sets the reason, and no tool acts for a wake that has ended", async () => {

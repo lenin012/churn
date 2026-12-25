@@ -51,6 +51,7 @@ async function main() {
       "text-file": { type: "string" },
       slug: { type: "string" },
       direct: { type: "boolean" },
+      foreman: { type: "boolean" },
     },
   });
   const [command, first] = positionals;
@@ -73,8 +74,8 @@ async function main() {
   } else if (command === "merge" && first) {
     await merge(first);
   } else if (command === "merge-run" && first) {
-    // What `sf merge` starts in the background.
-    await mergeRun(first);
+    // What `sf merge`, and a wake for the foreman, start in the background.
+    await mergeRun(first, values.foreman ? "foreman" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (command === "attempt" && first) {
