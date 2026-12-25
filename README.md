@@ -6,6 +6,7 @@ You write down what you want. AI workers make the change in a separate copy of t
 
 Words used here:
 
+- **Repository**: a project's folder of code, tracked by git.
 - **Factory**: a repository's team of AI workers and their steps, written in its `.factory/` folder.
 - **Work order**: what you ask for. It has a goal, which says how to know the work is done.
 - **Worker**: an AI session that does one job.
@@ -21,10 +22,13 @@ Words used here:
 
 ## What you need
 
-- A Mac, git, and nvm with Node 24.20.0. The checks need this exact version, installed by nvm.
+- A Mac, git, and nvm (a tool that installs versions of Node).
+- Node 24.20.0, installed by nvm in step 1 below. The checks need this exact version.
 - `claude` (Claude Code), signed in.
 - `pi`, signed in, with access to the model named in `.factory/workers/foreman/worker.md`. `pi` runs the foreman.
-- `hc` (runs the workers' terminals), `wt` (makes the separate copies of the code), and herdr-app (the app where you watch the work).
+- `hc`, which runs the workers' terminals.
+- `wt`, which makes the separate copies of the code.
+- herdr-app, the app where you watch the work.
 
 ## Set up (once)
 
@@ -40,7 +44,7 @@ Open a terminal in your copy of the repository.
    npm ci
    ```
    You should see how many packages it added, and no errors.
-3. Create the file `~/.config/software-factories/config.yaml` with the text below. If the file exists, add these lines to it. Change the path to where your copy is.
+3. Create the file `~/.config/software-factories/config.yaml` with the text below. If the file exists, add the two indented lines under its `factories:` and `accounts:` headings. Add a heading if it is missing. Change the path to where your copy is.
    ```yaml
    factories:
      - path: ~/path/to/software-factories
@@ -79,9 +83,9 @@ Send the first one from the terminal. This also sets up the `sf` command that he
    ```sh
    node packages/sf/src/main.ts order --title "Say hello" --goal-file ~/first-goal.txt --slug first-order --direct
    ```
-   You should see one line of JSON. It holds the order id, `sf/first-order`. `--direct` means this is a small change, so no plan is made.
-4. Open **Factory roster** from the herdr-app command palette. The **roster** is the list of work orders and their progress. If it reports an error, wait a minute. If the error stays, go to "If something goes wrong".
-5. When **Merge** appears, press it. This changes only your local `main`. Nothing is pushed.
+   You should see one line of JSON (text that programs can read). It holds the order id, `sf/first-order`. `--direct` means this is a small change, so no plan is made.
+4. Open **Factory roster** from the herdr-app command palette (its searchable list of actions). The **roster** is the list of work orders and their progress. If it reports an error, wait a minute. If the error stays, go to "If something goes wrong".
+5. When **Merge** appears, press it. This changes only the `main` on your computer. Nothing is sent to GitHub.
 
 ## Every day after that
 
@@ -98,7 +102,7 @@ Send the first one from the terminal. This also sets up the `sf` command that he
 ## If something goes wrong
 
 - An order marked `blocked` has stopped and shows why. Fix the cause, press **Reply**, and say what to do.
-- To see why a check failed, click the failed check (✗). You should see the end of its log.
+- To see why a check failed, click the failed check (✗). You should see the end of its log (the record of what it printed).
 
 If the roster cannot open yet, use the terminal:
 
@@ -108,7 +112,7 @@ If the roster cannot open yet, use the terminal:
    ```
    You should see your orders as JSON. A blocked order has a `reason`.
 2. If that does not explain it, read the file `~/.local/state/software-factories/orders/first-order/wake.log`. It records what the foreman did.
-3. Fix the cause.
+3. Fix the cause. See "Common causes" below.
 4. Write what to do next in a new text file.
 5. Send it. Put the name of your file in place of `<file>`.
    ```sh
