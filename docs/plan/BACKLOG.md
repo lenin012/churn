@@ -24,7 +24,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A merge that dies while it waits in line is not started again**, for example at a reboot. Its decision is settled and no event is left. The owner gives the command.
 - **A failed merge finds every worker busy.** The foreman's attempt is refused and it blocks the order. A queue for a free worker (slice 3) removes this.
 - **An implementer cannot delete a file**, so it cannot resolve a conflict between a change and a deletion by deleting.
-- **A line of exactly `=======` that a resolution adds to a conflicted file counts as a leftover marker.** A Markdown heading underlined that way fails the attempt.
 - **The roster marks an order "Merging" until it is `merged` or `blocked`.** After a `merge_failed` event the order is `open`, so the mark stays until the roster is opened again. The mods of the `factory-carbon` layout are not in this repository.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
 - **A merge can be asked for twice.** An order stays `mergeable` while its merge runs, and a reopened roster forgets that it asked, so it shows Merge again. The second run waits for the first and then does nothing.
