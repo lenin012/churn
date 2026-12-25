@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import curator, { type CuratorContext } from "../src/curator.ts";
+import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { glob, reader } from "../src/reader.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "sf-curator-"));
@@ -127,4 +129,106 @@ test("a pattern that cannot be applied throws and is named", () => {
     assert.throws(() => reader(repo, [`Read(${pattern})`]), (error: Error) => error.message.includes(pattern));
   }
   assert.throws(() => reader(repo, ["Read(.env"]), /Read\(\.env/);
+});
+
+// The curator's tools, on the extension itself, with no pi and no model.
+const app = join(temp, "app");
+write("app/.gitignore", "ignored.txt\n");
+write("app/src/a.ts", "export const answer = 42;\n// ERR_KNOWN\n");
+write("app/denied.key", "token = hunter2\n");
+write("app/ignored.txt", "token ERR_HIDDEN\n");
+execFileSync("git", ["-C", app, "init", "-q"]);
+
+let runs = 0;
+
+/** The tools of one run, and what it wrote. */
+function run() {
+  const context: CuratorContext = {
+    repo: app, result: join(temp, `result-${++runs}.json`), deny: ["Read(*.key)"],
+    mustAsk: [], publicNames: ["ERR_[A-Z]+"], answers: "",
+  };
+  process.env.SF_CURATOR = JSON.stringify(context);
+  const tools: Record<string, (args: object) => Promise<string>> = {};
+  curator({
+    registerTool: ({ name, execute }) => (tools[name] = async (args) => (await execute("c", args)).content[0]!.text),
+  });
+  const written = () => (existsSync(context.result) ? JSON.parse(readFileSync(context.result, "utf8")) : undefined);
+  return { call: (name: string, args: object = {}) => tools[name]!(args), written };
+}
+
+const order: OrderDraft = {
+  title: "Change the answer",
+  kind: "fix",
+  need: "The answer is wrong.",
+  evidence: [{ claim: "The answer is 42.", file: "src/a.ts", quote: "export const answer = 42;" }],
+  outcome: [{ id: "o1", text: "The answer is 43." }],
+  acceptance: [{ outcome: "o1", check: "inspect", where: "src/a.ts", shows: "43" }],
+  scope: { change: ["src/a.ts"], add: ["new.ts"], leave: [] },
+  decisions: { follows: [], needs_adr: null },
+  assumptions: [],
+  decided: [],
+};
+
+const slice = (id: string): FeatureDraft["slices"][number] => ({
+  id, title: id, kind: "feat", change: "Change it.", outcome: "It is changed.",
+  proof: { check: "inspect", where: `${id}.ts`, shows: "the change" }, touches: [], adds: [`${id}.ts`], after: [],
+});
+const { title, need, evidence, decisions, assumptions, decided } = order;
+const feature: FeatureDraft = {
+  title, need, evidence, decisions, assumptions, decided, slices: [slice("s1"), slice("s2")],
+};
+const question = { field: "outcome.o1", question: "Which?", options: ["43", "44"], default: "43", blocks: true };
+
+test("the reading tools give nothing of an ignored or a denied file", async () => {
+  const { call } = run();
+  for (const path of ["denied.key", "ignored.txt"]) await assert.rejects(call("read", { path }), /denied|ignored/);
+  assert.equal(await call("grep", { pattern: "token|hunter2|HIDDEN" }), "no matches");
+  assert.equal(await call("find", { pattern: "*" }), ".gitignore\nsrc/a.ts");
+  assert.equal(await call("ls"), ".gitignore\nsrc/");
+});
+
+test("the reading tools narrow their output and say what they cut", async () => {
+  write("app/many/hits.txt", `${"h".repeat(400)}\n`.repeat(2001));
+  const { call } = run();
+  assert.equal(await call("read", { path: "src/a.ts", offset: 2 }), "// ERR_KNOWN\n(shown: lines 2-2 of 2)");
+  assert.match(await call("read", { path: "many/hits.txt" }), /\(shown: lines 1-124 of 2001\)$/);
+  const found = await call("grep", { pattern: "^H", path: "many", glob: "*.txt", ignoreCase: true });
+  assert.ok(found.startsWith(`many/hits.txt:1: ${"h".repeat(300)}\n`));
+  assert.ok(found.endsWith("\n(1901 more matches left out)"));
+  assert.equal(await call("ls", { path: "many" }), "hits.txt");
+  rmSync(join(app, "many"), { recursive: true });
+});
+
+test("a refused draft writes no result", async () => {
+  const { call, written } = run();
+  const quoted = [{ claim: "c", file: "denied.key", quote: "token = hunter2" }];
+  await assert.rejects(call("propose_order", { ...order, evidence: quoted }), /refused:\n- denied\.key is denied/);
+  await assert.rejects(call("propose_order", { ...order, title: "Add ERR_HIDDEN" }), /"ERR_HIDDEN" is a new public/);
+  await assert.rejects(call("propose_feature", { ...feature, slices: [slice("s1"), slice("s1")] }), /used twice/);
+  await assert.rejects(call("ask_owner", { questions: [{ ...question, default: "45" }] }), /The default "45"/);
+  assert.equal(written(), undefined);
+});
+
+test("a hidden path is refused the same way whether or not it exists", async () => {
+  const { call } = run();
+  symlinkSync(outside, join(app, "link"));
+  for (const path of ["denied.key", "no.key", "ignored.txt", "link", "link/secret.txt", "link/no.txt"]) {
+    const reason = /refused:\n- \S+ (is denied|is ignored|is a link|cannot be checked)/;
+    await assert.rejects(call("propose_order", { ...order, scope: { change: [], add: [path], leave: [] } }), reason);
+    await assert.rejects(call("propose_feature", { ...feature, slices: [{ ...slice("s1"), touches: [path] }] }), reason);
+  }
+});
+
+test("a good order, feature and questions are written, one per run", async () => {
+  const good: [string, object, object][] = [
+    ["propose_order", order, { kind: "order", order }],
+    ["propose_feature", feature, { kind: "feature", feature }],
+    ["ask_owner", { questions: [question] }, { kind: "questions", questions: [question] }],
+  ];
+  for (const [name, args, result] of good) {
+    const { call, written } = run();
+    await call(name, args);
+    await assert.rejects(call(name, args), /already has its result/);
+    assert.deepEqual(written(), result);
+  }
 });

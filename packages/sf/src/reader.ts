@@ -64,7 +64,8 @@ export function reader(repo: string, deny: string[]) {
   return {
     files,
 
-    resolve(path: string): string {
+    /** `listed` saves a second listing for a caller that already has `files()`. */
+    resolve(path: string, listed?: string[]): string {
       const refuse = (reason: string): never => {
         throw new Error(`${path} ${reason}`);
       };
@@ -89,9 +90,30 @@ export function reader(repo: string, deny: string[]) {
       if (realRule) refuse(`is denied by the rule ${realRule}`);
 
       const name = relative(root, real);
-      const held = files().some((file) => (folder ? !name || file.startsWith(`${name}/`) : file === name));
+      const held = (listed ?? files()).some((file) => (folder ? !name || file.startsWith(`${name}/`) : file === name));
       if (!held) refuse(folder ? "holds no file that you may read" : "is ignored by git");
       return name;
+    },
+
+    /** Why a path, which need not exist, may not be named. The answer is the same whether or not it does. */
+    hidden(path: string): string | undefined {
+      const written = resolve(root, path);
+      // A path outside is left to the caller, which refuses it without looking at it.
+      if (written === root || !within(root, written)) return;
+      const rule = denying(written) ?? denying(`${written}/`);
+      if (rule) return `${path} is denied by the rule ${rule}`;
+      try {
+        // It also fails for a path beyond a link, whose target is then not looked at.
+        execFileSync("git", ["-C", root, "check-ignore", "-q", "--", relative(root, written)], { stdio: "ignore" });
+        return `${path} is ignored by git`;
+      } catch (error) {
+        if ((error as { status?: number }).status !== 1) return `${path} cannot be checked`;
+      }
+      try {
+        if (lstatSync(written).isSymbolicLink()) return `${path} is a link`;
+      } catch {
+        // A new file.
+      }
     },
 
     contents: (file: string): string => readFileSync(join(root, file), "utf8"),
