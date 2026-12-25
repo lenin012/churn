@@ -4,6 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { CuratorRules, Role } from "@sf/contracts";
+import { runCurator } from "../src/curator-pi.ts";
 import curator, { type CuratorContext } from "../src/curator.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { glob, reader } from "../src/reader.ts";
@@ -231,4 +234,129 @@ test("a good order, feature and questions are written, one per run", async () =>
     await assert.rejects(call(name, args), /already has its result/);
     assert.deepEqual(written(), result);
   }
+});
+
+// The launcher, with a stand-in for pi that loads the extension it is given and runs the scripted calls.
+const standIn = join(temp, "pi.mjs");
+writeFileSync(standIn, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const script = JSON.parse(readFileSync(new URL("script.json", import.meta.url), "utf8"));
+const args = process.argv.slice(2);
+const tools = {};
+const results = [];
+const extension = await import(args[args.indexOf("-e") + 1]);
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+for (const [name, params] of script.calls ?? []) {
+  try {
+    results.push((await tools[name].execute("c", params)).content[0].text);
+  } catch (error) {
+    results.push(error.message);
+  }
+}
+const seen = { args, results, cwd: process.cwd(), env: process.env };
+writeFileSync(new URL("seen.json", import.meta.url), JSON.stringify(seen));
+if (script.sleep) await new Promise((done) => setTimeout(done, script.sleep));
+const message = { role: "assistant", content: [], stopReason: "toolUse", ...script.message };
+console.log(JSON.stringify({ type: "message_end", message }));
+`, { mode: 0o700 });
+
+const role: Role = {
+  name: "curator", kind: "curator", instructions: "Curate.",
+  harness: { type: "pi", model: "some/model", effort: "high" },
+  guidance: [{ path: "A.md", text: "First." }, { path: "B.md", text: "Second." }],
+  secrets: [], permissions: { access: "read", unlisted: "deny", allow: [], deny: ["Read(*.key)"] },
+  limits: {} as Role["limits"], mcpServers: {}, skills: [], setupCommands: [], hooks: [],
+};
+const rules: CuratorRules = { mustAsk: ["public_name", "breaking"], publicNames: ["ERR_[A-Z]+"] };
+const state = join(temp, "state");
+const request = { state, id: "r1", repo: app, request: "@fix the answer", answers: [] as string[] };
+
+/** One launch against the stand-in, and what the stand-in saw. */
+async function launch(script: object, more: Partial<typeof request> = {}, as = role, asked = rules, limitMs?: number) {
+  write("script.json", JSON.stringify(script));
+  rmSync(join(temp, "seen.json"), { force: true });
+  const { HOME } = process.env;
+  process.env.HOME = join(temp, "home");
+  const outcome = await runCurator(as, asked, { ...request, ...more }, { command: standIn, limitMs })
+    .then((result) => ({ result, error: "" }), (error: Error) => ({ result: undefined, error: error.message }))
+    .finally(() => (process.env.HOME = HOME));
+  const file = join(temp, "seen.json");
+  return { ...outcome, seen: existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined };
+}
+
+const valuesOf = (args: string[], flag: string) => args.flatMap((arg, i) => (args[i - 1] === flag ? [arg] : []));
+
+test("pi gets what the role declares, and nothing of the caller's", async () => {
+  process.env.SF_UNRELATED = "secret";
+  const { seen } = await launch({ calls: [["read", { path: "../outside/secret.txt" }]] });
+  delete process.env.SF_UNRELATED;
+  const appended = valuesOf(seen.args, "--append-system-prompt");
+  assert.deepEqual(appended.slice(0, 2), ["# A.md\n\nFirst.", "# B.md\n\nSecond."]);
+  assert.match(appended[2]!, /owner decides[^]*- public_name: A name that[^]*- breaking: Whether[^]*`assumptions`\.$/);
+  assert.deepEqual(seen.args, [
+    "--mode", "json", "-p",
+    "--no-extensions", "-e", fileURLToPath(new URL("../src/curator.ts", import.meta.url)),
+    "--no-builtin-tools", "--tools", "read,grep,find,ls,propose_order,propose_feature,ask_owner",
+    "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
+    "--offline",
+    "--system-prompt", "Curate.",
+    ...appended.flatMap((text) => ["--append-system-prompt", text]),
+    "--model", "some/model", "--thinking", "high",
+    "--agent-dir", join(state, "pi-agent"),
+    "--session-dir", join(state, "requests/r1"), "--session-id", "r1",
+    "Request from the owner:\n\n@fix the answer",
+  ]);
+  assert.equal(seen.cwd, realpathSync(app));
+  assert.equal(seen.env.HOME, join(temp, "home"));
+  assert.equal(seen.env.SF_UNRELATED, undefined);
+  assert.match(seen.results[0], /outside the repository/);
+
+  const bare = { ...role, guidance: [], harness: { type: "pi", model: "some/model" } };
+  const { args } = (await launch({}, {}, bare, { mustAsk: [], publicNames: [] })).seen;
+  assert.deepEqual(valuesOf(args, "--append-system-prompt"), [""]);
+  assert.ok(!args.includes("--thinking"));
+});
+
+test("accepted drafts and questions are returned, and a refused draft is an error", async () => {
+  const good: [string, object, object][] = [
+    ["propose_order", order, { kind: "order", order }],
+    ["propose_feature", feature, { kind: "feature", feature }],
+    ["ask_owner", { questions: [question] }, { kind: "questions", questions: [question] }],
+  ];
+  for (const [name, args, result] of good) {
+    assert.deepEqual((await launch({ calls: [[name, args]] })).result, result);
+  }
+  const bad = { ...order, title: "Add ERR_NEW" };
+  const refusal = await launch({ calls: [["propose_order", bad]], message: { stopReason: "stop" } });
+  assert.match(refusal.seen.results[0], /"ERR_NEW" is a new public name/);
+  assert.equal(refusal.result, undefined);
+  assert.equal(refusal.error, "the curator ended without a draft or a question");
+});
+
+test("an answer continues the session and reaches the draft check", async () => {
+  const first = await launch({});
+  const draft = { ...order, title: "Add ERR_NEW", decided: [{ field: "title", text: "ERR_NEW" }] };
+  const answers = ["Use ERR_NEW.", "-yes"];
+  const second = await launch({ calls: [["propose_order", draft]] }, { answers });
+  assert.deepEqual(second.result, { kind: "order", order: draft });
+  for (const flag of ["--session-dir", "--session-id"]) {
+    assert.deepEqual(valuesOf(second.seen.args, flag), valuesOf(first.seen.args, flag));
+  }
+  assert.equal(second.seen.args.at(-1), "The owner answered:\n\n-yes");
+});
+
+test("a run that fails says why", async () => {
+  const model = await launch({ message: { stopReason: "error", errorMessage: "overloaded" } });
+  assert.equal(model.error, "overloaded");
+  const cut = await launch({ message: { stopReason: "length" } });
+  assert.equal(cut.error, "the model stopped with reason length");
+  const slow = await launch({ sleep: 30_000 }, {}, role, rules, 1000);
+  assert.match(slow.error, /^pi was ended by SIGKILL/);
+  const other = await launch({}, {}, { ...role, harness: { type: "claude", model: "m" } });
+  assert.match(other.error, /harness must be pi, not claude/);
+  const unruly = await launch({}, {}, { ...role, permissions: { ...role.permissions, deny: ["Read(!a)"] } });
+  assert.match(unruly.error, /cannot apply the pattern/);
+  const plain = await launch({}, { repo: outside });
+  assert.match(plain.error, /git/);
+  assert.deepEqual([other.seen, unruly.seen, plain.seen], [undefined, undefined, undefined]);
 });
