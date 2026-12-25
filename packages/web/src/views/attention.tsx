@@ -1,13 +1,14 @@
-import type { Command, WorkItem } from "@sf/contracts";
+import { PROMPT_KEYS, type Command, type WorkItem } from "@sf/contracts";
 import { useState } from "preact/hooks";
 
 export type Act = (command: Command) => Promise<boolean>;
 
 const promptKeys = ["enter", "esc", "up", "down", "1", "2", "3"];
 
-/** Changes with the question, so that a note typed for one gate is never sent with the next. */
+/** Changes with the question, so that what was typed for one is never sent with the next. */
 export function cardKey(item: WorkItem): string {
-  return item.attention?.kind === "gate" ? `${item.id} ${item.attention.key}` : item.id;
+  const attention = item.attention;
+  return attention && attention.kind !== "blocked" ? `${item.id} ${attention.key}` : item.id;
 }
 
 /** What one item needs from the owner, with the controls that answer it. */
@@ -16,6 +17,7 @@ export function AttentionCard(props: { item: WorkItem; act: Act }) {
   const attention = item.attention;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [unknown, setUnknown] = useState<string[]>([]);
   if (!attention) return null;
 
   const send = async (command: Command) => {
@@ -57,7 +59,8 @@ export function AttentionCard(props: { item: WorkItem; act: Act }) {
   }
 
   if (attention.kind === "prompt") {
-    const press = (keys: string[]) => send({ type: "prompt.answer", item: item.id, run: attention.run, keys });
+    const press = (keys: string[]) =>
+      send({ type: "prompt.answer", item: item.id, run: attention.run, key: attention.key, keys });
     return (
       <section class="attention">
         <h3>
@@ -75,11 +78,18 @@ export function AttentionCard(props: { item: WorkItem; act: Act }) {
           onSubmit={(event) => {
             event.preventDefault();
             const keys = text.split(/\s+/).filter(Boolean);
-            if (keys.length) void press(keys);
+            const refused = keys.filter((key) => !PROMPT_KEYS.includes(key));
+            setUnknown(refused);
+            if (keys.length && !refused.length) void press(keys);
           }}
         >
           {field("Other keys, separated by spaces, then Enter")}
         </form>
+        {unknown.length > 0 && (
+          <p class="warning">
+            Cannot send {unknown.join(", ")}. The keys are {PROMPT_KEYS.join(", ")}.
+          </p>
+        )}
       </section>
     );
   }

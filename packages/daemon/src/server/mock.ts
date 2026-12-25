@@ -21,8 +21,8 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
   };
 
   const factories: FactoryView[] = [
-    { id: "software-factories", name: "Software factories", path: "/code/software-factories", applied: "a1b2c3", foreman: true },
-    { id: "policy-desk", name: "Policy desk", path: "/code/policy-desk", foreman: false },
+    { id: "softfac", name: "Software factories", path: "/code/software-factories", applied: "a1b2c3", foreman: true },
+    { id: "policy", name: "Policy desk", path: "/code/policy-desk", foreman: false },
   ];
 
   function item(n: number, factory: string, title: string, rest: Partial<WorkItem>): WorkItem {
@@ -76,7 +76,7 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
   }
 
   const items: WorkItem[] = [
-    item(1, "software-factories", "Add a retry button", {
+    item(1, "softfac", "Add a retry button", {
       status: "waiting",
       stage: "review",
       head: "03bed05",
@@ -93,20 +93,20 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
         protectedPaths: [".factory/factory.yaml"],
       },
     }),
-    item(2, "software-factories", "Show check logs in the timeline", {
+    item(2, "softfac", "Show check logs in the timeline", {
       runs: [run(2, false)],
-      attention: { kind: "prompt", run: "sf-2/implement/1", promptKind: "permission", screen: "Bash command\n  npm install left-pad\n\n1. Yes\n2. No" },
+      attention: { kind: "prompt", run: "sf-2/implement/1", key: "sf-2/implement/1/prompt-1", promptKind: "permission", screen: "Bash command\n  npm install left-pad\n\n1. Yes\n2. No" },
     }),
-    item(3, "software-factories", "Write the crash tests", { runs: [run(3, false)] }),
-    item(4, "policy-desk", "Fix the date filter", {
+    item(3, "softfac", "Write the crash tests", { runs: [run(3, false)] }),
+    item(4, "policy", "Fix the date filter", {
       status: "blocked",
       runs: [run(4, true)],
       checks: [await check(4, "test", "failed", "tests 3\nfail 1\nAssertionError: expected 2 to equal 3\n")],
       attention: { kind: "blocked", reason: "The check 'test' failed 3 times." },
     }),
-    item(5, "policy-desk", "Upgrade the linter", { status: "paused", runs: [run(5, true)] }),
-    item(6, "policy-desk", "Remove the dead flag", { status: "queued", stage: undefined, tries: {} }),
-    item(7, "software-factories", "Add the workspace scaffold", { status: "done", stage: "merge", mergedAs: "60c3885", updatedAt: ago(60 * 24) }),
+    item(5, "policy", "Upgrade the linter", { status: "paused", runs: [run(5, true)] }),
+    item(6, "policy", "Remove the dead flag", { status: "queued", stage: undefined, tries: {} }),
+    item(7, "softfac", "Add the workspace scaffold", { status: "done", stage: "merge", mergedAs: "60c3885", updatedAt: ago(60 * 24) }),
   ];
 
   let nextEntry = 1;
@@ -119,12 +119,12 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
     emit({ type: "entry", factory, entry });
   }
 
-  say("software-factories", "owner", "/work Add a retry button");
-  say("software-factories", "daemon", "Created sf-1.", "sf-1");
-  say("software-factories", "worker", "Added the retry button. The checks pass.", "sf-1");
-  say("software-factories", "daemon", "sf-1 is waiting at the gate 'approve'.", "sf-1");
-  say("software-factories", "foreman", "Two items need you: sf-1 and sf-2.");
-  say("policy-desk", "daemon", "sf-4 is blocked: the check 'test' failed 3 times.", "sf-4");
+  say("softfac", "owner", "/work Add a retry button");
+  say("softfac", "daemon", "Created sf-1.", "sf-1");
+  say("softfac", "worker", "Added the retry button. The checks pass.", "sf-1");
+  say("softfac", "daemon", "sf-1 is waiting at the gate 'approve'.", "sf-1");
+  say("softfac", "foreman", "Two items need you: sf-1 and sf-2.");
+  say("policy", "daemon", "sf-4 is blocked: the check 'test' failed 3 times.", "sf-4");
 
   function record(id: string, event: JournalEvent) {
     events.get(id)!.push(event);
@@ -157,6 +157,8 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
     }
     if (command.type === "room.say") {
       say(command.factory, "owner", command.text, command.item);
+      const title = command.item ? undefined : /^\/work\s+(.+)/.exec(command.text)?.[1];
+      if (title) return apply({ type: "work.create", factory: command.factory, title, body: "" });
       if (!command.item) say(command.factory, "foreman", `The mock only repeats: ${command.text}`);
       return { ok: true };
     }
@@ -166,7 +168,10 @@ async function mockData(): Promise<Pick<ServerOptions, "engine" | "journal" | "v
       if (target.attention?.kind !== "gate" || target.attention.key !== command.key) return { ok: false, error: "stale", message: "That gate is not open." };
       update(target, command.answer === "approve" ? "done" : "running", `${target.id}: ${command.answer}.`);
     } else if (command.type === "prompt.answer") {
-      if (target.attention?.kind !== "prompt") return { ok: false, error: "stale", message: "The worker is not asking anything." };
+      const asked = target.attention;
+      if (asked?.kind !== "prompt" || asked.run !== command.run || asked.key !== command.key) {
+        return { ok: false, error: "stale", message: "The worker is not asking that." };
+      }
       update(target, "running", `Typed ${command.keys.join(" ")}.`);
     } else if (command.control.type === "steer") {
       say(target.factory, "owner", command.control.text, target.id);

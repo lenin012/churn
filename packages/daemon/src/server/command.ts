@@ -1,4 +1,4 @@
-import type { CommandRequest } from "@sf/contracts";
+import { PROMPT_KEYS, type CommandRequest } from "@sf/contracts";
 
 type Fields = Record<string, unknown>;
 
@@ -32,7 +32,12 @@ function isCommand(command: unknown): boolean {
     case "gate.answer":
       return strings(command, "item", "key", "answer") && optionalString(command.note);
     case "prompt.answer":
-      return strings(command, "item", "run") && Array.isArray(command.keys) && command.keys.every((key) => typeof key === "string");
+      return (
+        strings(command, "item", "run") &&
+        optionalString(command.key) &&
+        Array.isArray(command.keys) &&
+        command.keys.every((key) => PROMPT_KEYS.includes(key))
+      );
     case "room.say":
       return strings(command, "factory", "text") && optionalString(command.item);
     case "definition.apply":

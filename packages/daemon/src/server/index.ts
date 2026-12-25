@@ -4,18 +4,9 @@ import { createServer, STATUS_CODES, type IncomingMessage, type ServerResponse }
 import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
-import type { Direction, Engine, FactoryView, ItemResponse, Journal, Live, StateResponse, WorkItem } from "@sf/contracts";
+import type { Engine, ItemResponse, Journal, Live, StateResponse, Views, WorkItem } from "@sf/contracts";
 import { WebSocketServer, type WebSocket } from "ws";
 import { parseCommandRequest } from "./command.ts";
-
-/** What the server shows that neither the engine nor the journal knows. */
-export interface Views {
-  factories(): Promise<FactoryView[]>;
-  direction(item: WorkItem): Promise<Direction | undefined>;
-  diff(item: WorkItem): Promise<string>;
-  /** "factory" and "direction" messages. The engine sends the others. */
-  subscribe(listener: (message: Live) => void): () => void;
-}
 
 export interface ServerOptions {
   engine: Pick<Engine, "execute" | "items" | "item" | "entries" | "subscribe">;

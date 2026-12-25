@@ -1,4 +1,4 @@
-import type { Command } from "@sf/contracts";
+import { PROMPT_KEYS, type Command } from "@sf/contracts";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
@@ -73,7 +73,7 @@ test("the room shows everything that needs the owner, answered in one click", as
   await settle();
   assert.deepEqual(sent, [
     { type: "gate.answer", item: "sf-1", key: "review/1/merge", answer: "merge" },
-    { type: "prompt.answer", item: "sf-2", run: "sf-2/implement/1", keys: ["enter"] },
+    { type: "prompt.answer", item: "sf-2", run: "sf-2/implement/1", key: "p1", keys: ["enter"] },
     { type: "item.control", item: "sf-3", control: { type: "retry" } },
   ]);
   assert.deepEqual(chosen, [{ factory: "sf", item: "sf-2" }]);
@@ -92,8 +92,45 @@ test("a gate note and typed keys are sent with the answer", async () => {
   await settle();
   assert.deepEqual(sent, [
     { type: "gate.answer", item: "sf-1", key: "review/1/merge", answer: "revise", note: "keep the table output" },
-    { type: "prompt.answer", item: "sf-2", run: "sf-2/implement/1", keys: ["down", "enter"] },
+    { type: "prompt.answer", item: "sf-2", run: "sf-2/implement/1", key: "p1", keys: ["down", "enter"] },
   ]);
+});
+
+test("only keys in PROMPT_KEYS are offered or sent", async () => {
+  const { root, sent } = screen({ factory: "sf" });
+  const prompt = root.all().find((node) => node.localName === "section" && node.text.includes("sf-2/implement/1"))!;
+  const offered = prompt.all().filter((node) => node.localName === "button").map((node) => node.text);
+  assert.ok(offered.length > 0);
+  assert.deepEqual(offered.filter((key) => !PROMPT_KEYS.includes(key)), []);
+  const keys = root.all().find((node) => node.attributes["aria-label"]?.startsWith("Other keys"))!;
+  keys.fire("input", { currentTarget: { value: "down ctrl-c" } });
+  await settle();
+  find(root, "form").fire("submit");
+  await settle();
+  assert.deepEqual(sent, []);
+  assert.ok(root.text.includes("Cannot send ctrl-c."));
+});
+
+test("keys typed for one prompt are not sent with the next", async () => {
+  const sent: Command[] = [];
+  const root = container();
+  const show = (key: string) => {
+    const prompting = view.items["sf-2"]!;
+    const next = apply(view, { type: "item", item: { ...prompting, attention: { ...prompting.attention!, key } as never } });
+    render(
+      <Layout view={next} selected={{ factory: "sf" }} notice={undefined} select={() => {}} act={async (c) => (sent.push(c), true)} />,
+      root,
+    );
+  };
+  show("p1");
+  const keys = () => root.all().find((node) => node.attributes["aria-label"]?.startsWith("Other keys"))!;
+  keys().fire("input", { currentTarget: { value: "enter" } });
+  await settle();
+  show("p2");
+  await settle();
+  find(root, "form").fire("submit");
+  await settle();
+  assert.deepEqual(sent, []);
 });
 
 test("a note typed for one gate is not sent with the next", async () => {

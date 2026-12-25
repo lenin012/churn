@@ -187,11 +187,21 @@ test("POST /api/commands does not pass a malformed command to the engine", async
     JSON.stringify({ id: "x", command: { type: "work.create", factory: "f" } }),
     JSON.stringify({ id: "x", command: { type: "item.control", item: "sf-1", control: { type: "explode" } } }),
     JSON.stringify({ id: "x", command: { type: "prompt.answer", item: "sf-1", run: "r", keys: [1] } }),
+    JSON.stringify({ id: "x", command: { type: "prompt.answer", item: "sf-1", run: "r", key: 1, keys: ["enter"] } }),
+    JSON.stringify({ id: "x", command: { type: "prompt.answer", item: "sf-1", run: "r", keys: ["ctrl-c"] } }),
     JSON.stringify({ id: "x", command: { type: "nope" } }),
   ];
   for (const body of bad) assert.equal(JSON.parse((await post(body)).body).error, "invalid", body);
   assert.equal((await post(" ".repeat(1024 * 1024 + 1))).status, 413);
   assert.equal(executed.length, count);
+});
+
+test("prompt.answer reaches the engine with or without a key", async () => {
+  for (const key of ["p1", undefined]) {
+    const command: Command = { type: "prompt.answer", item: "sf-1", run: "r", key, keys: ["down", "enter"] };
+    await post(JSON.stringify({ id: "p", command }));
+    assert.deepEqual(executed.at(-1)!.command, JSON.parse(JSON.stringify(command)));
+  }
 });
 
 test("the login code sets the cookie once, and the cookie is accepted", async () => {

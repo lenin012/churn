@@ -25,7 +25,7 @@ export const gated = item("sf-1", {
 
 export const prompting = item("sf-2", {
   updatedAt: "2026-12-25T10:05:00.000Z",
-  attention: { kind: "prompt", run: "sf-2/implement/1", promptKind: "permission", screen: `Allow Bash?\n${hostile}` },
+  attention: { kind: "prompt", run: "sf-2/implement/1", key: "p1", promptKind: "permission", screen: `Allow Bash?\n${hostile}` },
 });
 
 export const blocked = item("sf-3", {
