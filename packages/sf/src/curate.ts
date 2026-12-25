@@ -94,13 +94,14 @@ export async function curateRun(requestId: string): Promise<void> {
     const { repo, text, state } = requestById(db, requestId);
     if (state !== "running") return log(`request ${requestId} is ${state}`);
     log(`curate ${requestId}`);
+    let result;
     try {
       const { definition, role } = await curatorOf(repo);
       const entries = requestEntries(db, requestId);
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
       const run = { state: paths.root, id: requestId, repo, prompt: promptFor(text, entries), answers };
       // Only tests set SF_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
-      const result = await runCurator(role, definition.curator, run, { command: process.env.SF_PI });
+      result = await runCurator(role, definition.curator, run, { command: process.env.SF_PI });
       finishRequest(db, requestId, result);
       log(`the curator ended with ${result.kind}`);
     } catch (error) {
@@ -108,6 +109,13 @@ export async function curateRun(requestId: string): Promise<void> {
       failRequest(db, requestId, reason);
       log(reason);
       process.exitCode = 1;
+      return;
+    }
+    // A draft that rests on no guess does not wait for the owner. It is outside the `try`, whose `failRequest` would
+    // fail the run of an answer that came in meanwhile.
+    if (result.kind === "order" && !result.order.assumptions.length) {
+      const orders = await handInDraft(paths, db, requestId);
+      log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
     }
   } finally {
     db.close();

@@ -199,16 +199,18 @@ const draft: OrderDraft = {
   acceptance: [{ outcome: "o1", check: "inspect", where: "src/a.ts", shows: "43" }],
   scope: { change: ["src/a.ts"], add: ["new.ts"], leave: [] },
   decisions: { follows: [], needs_adr: null },
-  assumptions: [],
+  // With a guess, so that it waits for the owner.
+  assumptions: [{ field: "scope.add", kind: "internal", text: "A new file holds it." }],
   decided: [],
 };
+const clean: OrderDraft = { ...draft, assumptions: [] };
 const slice = (id: string): FeatureDraft["slices"][number] => ({
   id, title: id, kind: "feat", change: "Change it.", outcome: "It is changed.",
   proof: { check: "inspect", where: `${id}.ts`, shows: "the change" }, touches: [], adds: [`${id}.ts`], after: [],
 });
-const { title, need, evidence, decisions, assumptions, decided } = draft;
+const { title, need, evidence, decisions, decided } = draft;
 const sliced: FeatureDraft = {
-  title, need, evidence, decisions, assumptions, decided, slices: [slice("s1"), slice("s2")],
+  title, need, evidence, decisions, assumptions: [], decided, slices: [slice("s1"), slice("s2")],
 };
 
 test("a request with questions ends asked, and the list shows them", async () => {
@@ -450,11 +452,47 @@ test("a feature with no guesses waits, and is then handed in once", async () => 
   for (const order of [first!, third!]) await blocked(order.slug);
 });
 
+/** A run shows `drafted` for a moment before it hands in, so this waits for more than the end of the run. */
+const handedIn = (id: string) => until(() => listed(id).state === "handed_in", `request ${id} to be handed in`);
+const newestOrder = () => rows("SELECT order_id, slug, goal FROM orders ORDER BY rowid DESC LIMIT 1")[0];
+
+test("a draft with no guesses is handed in by the run, once", async () => {
+  const before = orderCount();
+  const id = submit(proposing(clean));
+  await handedIn(id);
+
+  assert.equal(orderCount(), before + 1);
+  const { order_id, slug, goal } = newestOrder();
+  for (const text of [clean.title, clean.need, clean.evidence[0]!.quote]) assert.ok(goal.includes(text), text);
+  const [input] = rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1", order_id);
+  assert.equal(JSON.parse(input.payload).direct, false);
+  assert.deepEqual(rows("SELECT 1 FROM order_dependencies WHERE order_id = ?", order_id), []);
+  await blocked(slug);
+  assert.ok(woken(slug));
+
+  assert.deepEqual(handIn(id), []);
+  assert.equal(orderCount(), before + 1);
+  const late = answer(id, "44", asking);
+  assert.equal(late.status, 1);
+  assert.equal(late.stderr.trim(), `request ${id} is handed_in`);
+});
+
+test("an answer that leaves no guess gets the draft handed in by its run", async () => {
+  const id = submit(proposing(draft));
+  await ended(id);
+  const before = orderCount();
+  const result = answer(id, "Yes, a new file holds it.", proposing(clean));
+  assert.equal(result.status, 0, result.stderr);
+  await handedIn(id);
+
+  assert.equal(orderCount(), before + 1);
+  const { slug, goal } = newestOrder();
+  assert.ok(goal.includes("Yes, a new file holds it."), goal);
+  await blocked(slug);
+});
+
 test("a single draft with an assumption waits, and a hand-in makes one order of it", async () => {
-  const guessed: OrderDraft = {
-    ...draft, assumptions: [{ field: "scope.add", kind: "internal", text: "A new file holds it." }],
-  };
-  const id = submit(proposing(guessed));
+  const id = submit(proposing(draft));
   const before = orderCount();
   assert.equal((await ended(id)).state, "drafted");
   assert.equal(orderCount(), before);
