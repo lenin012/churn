@@ -21,3 +21,12 @@ test("the report is the last OUTCOME line and the rest of the message", () => {
     assert.deepEqual(readReport(message), { summary: message }, message);
   }
 });
+
+test("the outcome line may be set in bold or code", () => {
+  for (const line of ["**OUTCOME: done**", "`OUTCOME: done`", "  ** OUTCOME: done **  "]) {
+    assert.deepEqual(readReport(`I did it.\n\n${line}\n`), { outcome: "done", summary: "I did it." }, line);
+  }
+  for (const message of ["OUTCOME: done, mostly", "**OUTCOME: done, mostly**", "**OUTCOME: done", "`OUTCOME: done**", "OUTCOME: done\n**OUTCOME: done, mostly**"]) {
+    assert.deepEqual(readReport(message), { summary: message }, message);
+  }
+});

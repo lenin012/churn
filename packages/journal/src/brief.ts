@@ -25,8 +25,9 @@ export async function writeBrief(runDir: string, { attemptId, brief }: { attempt
 /** The outcome is the last `OUTCOME:` line of the agent's last message; the summary is the rest. */
 export function readReport(message: string): { outcome?: string; summary: string } {
   const lines = message.split("\n");
-  const at = lines.findLastIndex((line) => line.trim().startsWith("OUTCOME:"));
-  const outcome = lines[at]?.trim().slice("OUTCOME:".length).trim();
+  // A model may set the line in bold or code.
+  const at = lines.findLastIndex((line) => /^[*`]*\s*OUTCOME:/.test(line.trim()));
+  const outcome = lines[at]?.trim().match(/^(\*+|`+)?\s*OUTCOME:\s*(\w+)\s*\1$/)?.[2];
   if (!outcome || !Object.hasOwn(outcomes, outcome)) return { summary: message.trim() };
   return { outcome, summary: lines.toSpliced(at, 1).join("\n").trim() };
 }
