@@ -182,8 +182,13 @@ async function assertNoMarkers(worktree: string, files: string[]) {
   const result = await run("git", ["-C", worktree, "diff", "--cached", "--check", "HEAD^", "--", ...files]);
   // 2 also stands for whitespace errors, so the text tells them apart.
   if (result.code !== 0 && result.code !== 2) throw result.failure();
-  const marked = result.stdout.split("\n").flatMap((line) => /^(.+):\d+: leftover conflict marker$/.exec(line)?.[1] ?? []);
-  if (marked.length) throw new Error(`conflict markers are left in ${[...new Set(marked)].join(", ")}`);
+  // Git also reports a lone `=======`, which may underline a heading, and it does not print the line.
+  const marked = new Set<string>();
+  for (const [, file, number] of result.stdout.matchAll(/^(.+):(\d+): leftover conflict marker$/gm)) {
+    const lines = (await git(worktree, "cat-file", "blob", `:0:${file}`)).split("\n");
+    if (/^(<{7}|>{7})/.test(lines[Number(number) - 1]!)) marked.add(file!);
+  }
+  if (marked.size) throw new Error(`conflict markers are left in ${[...marked].join(", ")}`);
 }
 
 /** Turns the commit that `leaveConflict` made, and the worker's resolution, into one commit. */

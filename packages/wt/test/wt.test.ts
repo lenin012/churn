@@ -181,6 +181,21 @@ test("commit refuses a marker that is left, and names the file", async () => {
   assert.equal(git(path, "rev-parse", "HEAD"), head);
 });
 
+test("commit takes a lone divider line, which is no marker", async () => {
+  const { path } = await makeLeftConflict();
+  put(path, "a.txt", "Both\n=======\n");
+  assert.equal((await wt.commit(path, "m")).committed, true);
+  assert.equal(git(path, "show", "HEAD:a.txt"), "Both\n=======");
+});
+
+test("commit refuses an opening marker that follows a lone divider line", async () => {
+  const { path } = await makeLeftConflict();
+  const head = git(path, "rev-parse", "HEAD");
+  put(path, "a.txt", "Both\n=======\n<<<<<<< ours\n");
+  await assert.rejects(wt.commit(path, "m"), /^Error: conflict markers are left in a\.txt$/);
+  assert.equal(git(path, "rev-parse", "HEAD"), head);
+});
+
 test("commit turns a resolved conflict into one commit that lists what it replaces", async () => {
   const { path } = await makeLeftConflict();
   // A whitespace error is not a marker.
