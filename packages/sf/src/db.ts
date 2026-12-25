@@ -481,37 +481,75 @@ function insertInput(db: Db, orderId: string, payload: { text: string; direct?: 
   return eventId;
 }
 
+interface NewOrder {
+  factory: string;
+  repo: string;
+  slug: string;
+  title: string;
+  goal: string;
+  direct: boolean;
+  definitionHash: string;
+  /** Ids of the work orders that must merge before this one starts. */
+  dependsOn?: string[];
+}
+
 /**
  * Inserts an open work order and its first event. A taken slug gets a number. It is unique across repositories,
- * because an order's state directory is named by the slug alone.
+ * because an order's state directory is named by the slug alone. Call inside a transaction.
  */
-export function createOrder(
+function insertOrder(db: Db, order: NewOrder) {
+  const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
+  let slug = order.slug;
+  for (let n = 2; taken.get(slug); n++) slug = `${order.slug}-${n}`;
+  const orderId = `${order.factory}/${slug}`;
+  const at = now();
+  db.prepare(
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+  ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at);
+  const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
+  for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
+  return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
+}
+
+export function createOrder(db: Db, order: NewOrder) {
+  return transaction(db, () => insertOrder(db, order));
+}
+
+/** A work order to make from a draft. `after` holds the ids, within the draft, of those it waits for. */
+export interface DraftOrder {
+  id: string;
+  title: string;
+  slug: string;
+  goal: string;
+  after: string[];
+}
+
+/**
+ * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
+ * `ordersOf` must list an order after those it waits for.
+ */
+export function handIn(
   db: Db,
-  order: {
-    factory: string;
-    repo: string;
-    slug: string;
-    title: string;
-    goal: string;
-    direct: boolean;
-    definitionHash: string;
-    /** Ids of the work orders that must merge before this one starts. */
-    dependsOn?: string[];
-  },
-) {
+  requestId: string,
+  factory: { id: string; hash: string },
+  ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
+): { orderId: string; slug: string; waits: boolean }[] {
   return transaction(db, () => {
-    const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
-    let slug = order.slug;
-    for (let n = 2; taken.get(slug); n++) slug = `${order.slug}-${n}`;
-    const orderId = `${order.factory}/${slug}`;
-    const at = now();
-    db.prepare(
-      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
-    ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at);
-    const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
-    for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
-    return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
+    const { repo, state } = requestById(db, requestId);
+    if (state === "handed_in") return [];
+    if (state !== "drafted") throw new Error(`request ${requestId} is ${state}`);
+    const made = new Map<string, string>();
+    const orders = ordersOf(requestEntries(db, requestId)).map(({ id, after, ...order }) => {
+      const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
+      const { orderId, slug } = insertOrder(db, {
+        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn,
+      });
+      made.set(id, orderId);
+      return { orderId, slug, waits: dependsOn.length > 0 };
+    });
+    db.prepare("UPDATE requests SET state = 'handed_in', updated_at = ? WHERE request_id = ?").run(now(), requestId);
+    return orders;
   });
 }
 

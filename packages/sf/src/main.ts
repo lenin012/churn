@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
-import { curateAnswer, curateList,curateNew, curateRun } from "./curate.ts";
+import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { openDb } from "./db.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, say } from "./order.ts";
@@ -22,6 +22,7 @@ const usage = `usage:
   sf factories --json
   sf curate new --text-file <file> [--repo <path>]
   sf curate answer <request id> --text-file <file>
+  sf curate hand-in <request id>
   sf curate list --json
   sf attempt <run directory>
   sf reconcile
@@ -86,6 +87,8 @@ async function main() {
     await curateNew({ textFile: values["text-file"], repo: values.repo });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
     curateAnswer(second, values["text-file"]);
+  } else if (command === "curate" && first === "hand-in" && second) {
+    await curateHandIn(second);
   } else if (command === "curate" && first === "list" && values.json) {
     curateList();
   } else if (command === "curate-run" && first) {

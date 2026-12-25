@@ -4,10 +4,12 @@ import { basename, join } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, createRequest, type Db, failRequest, finishRequest, lock, openDb, requestById, requestEntries,
-  type RequestRow, requestRows, setRunner,
+  addAnswer, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, openDb, requestById,
+  requestEntries, type RequestRow, requestRows, setRunner,
 } from "./db.ts";
-import { curateDetached } from "./detach.ts";
+import { curateDetached, wakeDetached } from "./detach.ts";
+import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
+import { slugOf } from "./order.ts";
 import { alive } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
@@ -111,6 +113,61 @@ export async function curateRun(requestId: string): Promise<void> {
     db.close();
     unlock?.();
   }
+}
+
+const section = (heading: string, value: unknown) => `## ${heading}\n\n${JSON.stringify(value, null, 2)}`;
+
+/** What the owner settled: the draft's `decided`, then the questions and answers as they were stored. */
+function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entries"]): string[] {
+  const parts = [
+    ...(decided.length ? [JSON.stringify(decided, null, 2)] : []),
+    ...entries.flatMap((entry) => {
+      if (entry.kind === "answer") return [entry.text as string];
+      if (entry.kind !== "questions") return [];
+      // The numbers are those that answers use.
+      return [(entry.questions as Questions["questions"]).map(({ question }, i) => `${i + 1}. ${question}`).join("\n")];
+    }),
+  ];
+  return parts.length ? [["## The owner's decisions", "Follow them; do not reopen them.", ...parts].join("\n\n")] : [];
+}
+
+/** The work orders of the newest draft: one per slice of a feature, or one for a single order. */
+function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  if (entry.kind === "order") {
+    const draft = entry.order as OrderDraft;
+    const goal = [section("Work order", draft), ...decisionsOf(draft.decided, entries)].join("\n\n");
+    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [] }];
+  }
+  const feature = entry.feature as FeatureDraft;
+  return feature.slices.map((slice) => {
+    const opening = `This is one slice of the feature "${feature.title}". Build only this slice. The others are ` +
+      "separate work orders, and those that this one waits for have merged.";
+    const goal = [
+      opening,
+      section("Slice", slice),
+      section("The feature's need", feature.need),
+      ...decisionsOf(feature.decided, entries),
+    ].join("\n\n");
+    return { id: slice.id, title: slice.title, slug: slugOf(slice.title), goal, after: slice.after };
+  });
+}
+
+/** Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. */
+async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
+  const { definition, hash } = await loadFactory(requestById(db, requestId).repo);
+  const orders = handIn(db, requestId, { id: definition.id, hash }, ordersOf);
+  // A merge wakes the others.
+  for (const order of orders) if (!order.waits) wakeDetached(paths, order);
+  return orders;
+}
+
+export async function curateHandIn(requestId: string): Promise<void> {
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const orders = await handInDraft(paths, db, requestId);
+  db.close();
+  console.log(JSON.stringify({ request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) }));
 }
 
 export function curateList(): void {

@@ -11,7 +11,8 @@ import {
   addAnswer, createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner,
 } from "../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { cli, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const factory = foremanFactory();
@@ -31,6 +32,8 @@ harness:
 You are the curator of the test factory.
 `,
 });
+// The foreman of a handed in order. With no script it takes no action, so the order ends blocked and no worker starts.
+await fakeModel(SF_STATE_DIR!, HOME!);
 
 const db = openDb(join(root, "requests.sqlite"));
 const create = (text: string) => createRequest(db, { repo, text });
@@ -377,6 +380,115 @@ test("an answer to an unknown request is refused", () => {
   const result = answer("nope", "43", asking);
   assert.equal(result.status, 1);
   assert.equal(result.stderr.trim(), "no request nope");
+});
+
+/** Rows of the database that the commands use. */
+function rows(sql: string, ...values: string[]): any[] {
+  const state = openDb(join(SF_STATE_DIR!, "sf.sqlite"));
+  try {
+    return state.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    state.close();
+  }
+}
+const orderCount = () => rows("SELECT 1 FROM orders").length;
+
+function handIn(id: string): { order: string; slug: string }[] {
+  const result = sf(["curate", "hand-in", id]);
+  assert.equal(result.status, 0, result.stderr);
+  const { request, orders } = JSON.parse(result.stdout);
+  assert.equal(request, id);
+  return orders;
+}
+
+/** Until the foreman is done with a woken order, so that its wake does not write into a deleted directory. */
+const blocked = (slug: string) =>
+  until(
+    () =>
+      rows("SELECT state FROM orders WHERE slug = ?", slug)[0].state === "blocked" &&
+      spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`]).status !== 0,
+    `${slug} to be blocked`,
+  );
+const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
+
+test("a feature with no guesses waits, and is then handed in once", async () => {
+  const part = (id: string, title: string, after: string[]) => ({ ...slice(id), title, change: `Change of ${id}.`, after });
+  const feature: FeatureDraft = {
+    ...sliced,
+    decided: [{ field: "outcome", text: "Keep it small." }],
+    slices: [part("s1", "First part", []), part("s2", "Second part", ["s1", "s1"]), part("s3", "Third part", [])],
+  };
+  const id = submit(asking);
+  await ended(id);
+  const before = orderCount();
+  const request = await answered(id, "1. outcome.o1: 43", { calls: [["propose_feature", feature]] });
+  assert.equal(request.state, "drafted");
+  assert.equal(orderCount(), before);
+  const runs = prompts(id).length;
+
+  const orders = handIn(id);
+
+  assert.equal(listed(id).state, "handed_in");
+  assert.equal(orders.length, 3);
+  assert.equal(orderCount(), before + 3);
+  orders.forEach(({ order, slug }, index) => {
+    const { goal } = rows("SELECT goal FROM orders WHERE order_id = ?", order)[0];
+    for (const text of [`Change of s${index + 1}.`, need, "Keep it small.", "1. Which?", "1. outcome.o1: 43"]) {
+      assert.ok(goal.includes(text), `the goal of ${slug} lacks ${text}`);
+    }
+    for (const other of [1, 2, 3].filter((n) => n !== index + 1)) assert.ok(!goal.includes(`Change of s${other}.`));
+    const [input] = rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1", order);
+    assert.equal(JSON.parse(input.payload).direct, false);
+  });
+  const [first, second, third] = orders;
+  assert.deepEqual(
+    rows("SELECT order_id, depends_on FROM order_dependencies WHERE order_id IN (?, ?, ?)", ...orders.map((o) => o.order)),
+    [{ order_id: second!.order, depends_on: first!.order }],
+  );
+  assert.deepEqual([first!, second!, third!].map((order) => woken(order.slug)), [true, false, true]);
+  assert.equal(prompts(id).length, runs);
+  for (const order of [first!, third!]) await blocked(order.slug);
+});
+
+test("a single draft with an assumption waits, and a hand-in makes one order of it", async () => {
+  const guessed: OrderDraft = {
+    ...draft, assumptions: [{ field: "scope.add", kind: "internal", text: "A new file holds it." }],
+  };
+  const id = submit(proposing(guessed));
+  const before = orderCount();
+  assert.equal((await ended(id)).state, "drafted");
+  assert.equal(orderCount(), before);
+
+  const orders = handIn(id);
+
+  assert.equal(orders.length, 1);
+  assert.equal(orderCount(), before + 1);
+  const { goal } = rows("SELECT goal FROM orders WHERE order_id = ?", orders[0]!.order)[0];
+  for (const text of [draft.evidence[0]!.quote, "A new file holds it."]) assert.ok(goal.includes(text), text);
+  await blocked(orders[0]!.slug);
+});
+
+test("a second hand-in creates nothing", async () => {
+  const id = submit(proposing(draft));
+  await ended(id);
+  const [made] = handIn(id);
+  const count = orderCount();
+  assert.deepEqual(handIn(id), []);
+  assert.equal(orderCount(), count);
+  await blocked(made!.slug);
+});
+
+test("a request with no draft, or an unknown one, is not handed in", async () => {
+  const id = submit(asking);
+  await ended(id);
+  const count = orderCount();
+  for (const [request, message] of [[id, `request ${id} is asked`], ["nope", "no request nope"]] as const) {
+    const result = sf(["curate", "hand-in", request]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), message);
+  }
+  assert.equal(orderCount(), count);
+  assert.equal(listed(id).state, "asked");
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

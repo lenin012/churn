@@ -8,7 +8,7 @@ import { loadFactory, mainCheckout } from "./start.ts";
 
 const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
 
-const slugOf = (title: string) =>
+export const slugOf =(title: string) =>
   title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "order";
 
 export async function order(options: {
