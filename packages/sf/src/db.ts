@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { CuratorResult } from "./curator.ts";
 
 export const migrations = [
   `CREATE TABLE orders (
@@ -121,6 +122,23 @@ export const migrations = [
      note TEXT,
      event_id TEXT NOT NULL,
      queued_at TEXT NOT NULL
+   );`,
+  // handed_in and answer are listed before anything writes them, because SQLite cannot change a CHECK.
+  `CREATE TABLE requests (
+     request_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     text TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('running', 'asked', 'drafted', 'failed', 'handed_in')),
+     reason TEXT,
+     runner_pid INTEGER NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   CREATE TABLE request_entries (
+     request_id TEXT NOT NULL REFERENCES requests,
+     kind TEXT NOT NULL CHECK (kind IN ('questions', 'answer', 'order', 'feature')),
+     body TEXT NOT NULL,
+     at TEXT NOT NULL
    );`,
 ];
 
@@ -880,4 +898,73 @@ export function orderHistory(db: Db, orderId: string) {
         .map((proof) => ({ name: proof.name as string, passed: Boolean(proof.passed) })),
     };
   });
+}
+
+export interface Request {
+  requestId: string;
+  repo: string;
+  text: string;
+  state: "running" | "asked" | "drafted" | "failed" | "handed_in";
+}
+
+export interface RequestRow extends Request {
+  reason: string | null;
+  runnerPid: number;
+  createdAt: string;
+  updatedAt: string;
+  entries: { kind: "questions" | "answer" | "order" | "feature"; at: string; [field: string]: unknown }[];
+}
+
+/** Inserts a running request and returns its id. */
+export function createRequest(db: Db, request: { repo: string; text: string }): string {
+  const requestId = randomUUID();
+  const at = now();
+  db.prepare(
+    `INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
+     VALUES (?, ?, ?, 'running', ?, ?, ?)`,
+  ).run(requestId, request.repo, request.text, process.pid, at, at);
+  return requestId;
+}
+
+export function requestById(db: Db, requestId: string): Request {
+  const row = db.prepare("SELECT request_id AS requestId, repo, text, state FROM requests WHERE request_id = ?").get(requestId);
+  if (!row) throw new Error(`no request ${requestId}`);
+  return { ...row } as unknown as Request;
+}
+
+/** Stores what a run ended with. A request that is no longer running is left as it is. */
+export function finishRequest(db: Db, requestId: string, result: CuratorResult) {
+  const { kind, ...body } = result;
+  transaction(db, () => {
+    const at = now();
+    const { changes } = db
+      .prepare("UPDATE requests SET state = ?, updated_at = ? WHERE request_id = ? AND state = 'running'")
+      .run(kind === "questions" ? "asked" : "drafted", at, requestId);
+    if (!changes) return;
+    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, ?, ?, ?)").run(
+      requestId, kind, JSON.stringify(body), at);
+  });
+}
+
+export function failRequest(db: Db, requestId: string, reason: string) {
+  db.prepare("UPDATE requests SET state = 'failed', reason = ?, updated_at = ? WHERE request_id = ? AND state = 'running'")
+    .run(reason, now(), requestId);
+}
+
+/** Every request with its entries, newest first. */
+export function requestRows(db: Db): RequestRow[] {
+  const requests = db.prepare(
+    `SELECT request_id AS requestId, repo, text, state, reason, runner_pid AS runnerPid, created_at AS createdAt,
+     updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
+  );
+  const entries = db.prepare("SELECT kind, body, at FROM request_entries WHERE request_id = ? ORDER BY rowid");
+  // One transaction, so that a state and its entries agree.
+  return transaction(db, () =>
+    requests.all().map((request) => ({
+      ...(request as unknown as Omit<RequestRow, "entries">),
+      entries: entries
+        .all(request.requestId!)
+        .map(({ kind, body, at }) => ({ kind, ...JSON.parse(body as string), at })),
+    })),
+  );
 }
