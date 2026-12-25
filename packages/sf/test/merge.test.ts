@@ -253,7 +253,7 @@ test("with policy auto an order goes from sf order to merged with no other comma
     assert.equal(order("auto").state, "merged", mergeLog("auto"));
     assert.equal(order("auto").merged_commit, head("main"));
     assert.ok(toolNames(model.bodies[0]!).includes("merge"));
-    assert.equal(mergeLog("auto").match(/merge t\/auto$/gm)!.length, 1);
+    assert.equal(mergeLog("auto").match(/merge t\/auto, asked by the foreman$/gm)!.length, 1);
     assert.ok(!existsSync(worktree("auto")));
   } finally {
     writeFileSync(factory, manual);
@@ -328,6 +328,10 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
     await merge("guard");
     assert.equal(order("guard").state, "merged", mergeLog("guard"));
     assert.equal(order("guard").merged_commit, head("main"));
+    assert.deepEqual(mergeLog("guard").match(/merge t\/guard, asked by the (owner|foreman)$/gm), [
+      "merge t/guard, asked by the foreman",
+      "merge t/guard, asked by the owner",
+    ]);
   } finally {
     writeFileSync(factory, manual);
   }

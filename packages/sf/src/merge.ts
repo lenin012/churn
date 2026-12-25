@@ -116,7 +116,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
     const order = orderById(db, orderId);
-    log(`merge ${orderId}`);
+    log(`merge ${orderId}, asked by the ${by}`);
     if (order.state !== "merged") {
       // The order may have changed since `sf merge` or the foreman asked. That is no failure of the merge.
       const refusal = mergeRefusal(db, orderId, by);
