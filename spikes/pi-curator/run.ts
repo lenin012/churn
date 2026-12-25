@@ -1,0 +1,153 @@
+// One run of the curator: pi in print mode on a repository, and what it cost.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { stringify } from "yaml";
+import type { CuratorSettings } from "./curator.ts";
+
+const LIMIT_MS = 5 * 60_000;
+
+const here = (file: string) => fileURLToPath(new URL(file, import.meta.url));
+
+const { values } = parseArgs({
+  options: {
+    repo: { type: "string" },
+    request: { type: "string" },
+    out: { type: "string" },
+    model: { type: "string", default: "anthropic/claude-haiku-5-5" },
+    thinking: { type: "string", default: "off" },
+    map: { type: "string", default: "on" },
+    cap: { type: "string" },
+    budget: { type: "string" },
+    answers: { type: "string" },
+  },
+});
+const { model, thinking, map, answers } = values;
+if (!values.repo || !values.request || !values.out) throw new Error("--repo, --request and --out are required");
+if (map !== "on" && map !== "off") throw new Error("--map is on or off");
+const count = (name: "cap" | "budget") => {
+  if (values[name] === undefined) return undefined;
+  const number = Number(values[name]);
+  if (!Number.isInteger(number) || number < 0) throw new Error(`--${name} is a whole number`);
+  return number;
+};
+const cap = count("cap");
+const budget = count("budget");
+const repo = resolve(values.repo);
+const out = resolve(values.out);
+
+mkdirSync(out, { recursive: true, mode: 0o700 });
+const n = readdirSync(out).filter((name) => /^run-\d+\.jsonl$/.test(name)).length + 1;
+// The session id is fixed, so a second request in the same directory would continue the first.
+if (answers ? n === 1 : n > 1) throw new Error(answers ? "--answers needs an --out that has a run" : "--out has a run already");
+
+// pi's own directory: links to the owner's sign-in, which is never read here, and to the programs
+// behind grep and find, which pi cannot download when offline. Nothing else of theirs.
+const agentDir = join(out, "pi-agent");
+mkdirSync(join(agentDir, "bin"), { recursive: true, mode: 0o700 });
+for (const file of ["auth.json", "bin/rg", "bin/fd"]) {
+  if (!existsSync(join(agentDir, file))) symlinkSync(join(homedir(), ".pi/agent", file), join(agentDir, file));
+}
+writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off", compaction: { enabled: false } }));
+
+const maps = map === "on" ? ["AGENTS.md", "docs/adr/README.md"].map((file) => join(repo, file)).filter(existsSync) : [];
+const prompt = answers
+  ? `The owner answered:\n\n${readFileSync(answers, "utf8")}`
+  : `Request from the owner:\n\n${readFileSync(values.request, "utf8")}`;
+const args = [
+  "--mode", "json", "-p",
+  "--no-extensions", "-e", here("./curator.ts"),
+  "--tools", "read,grep,find,ls,propose_order,ask_owner",
+  "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
+  "--offline",
+  "--system-prompt", here("./prompt.md"),
+  // Given even when empty, so that pi does not look for a file to append.
+  ...(maps.length ? maps : [""]).flatMap((text) => ["--append-system-prompt", text]),
+  "--model", model,
+  "--thinking", thinking,
+  "--agent-dir", agentDir,
+  "--session-dir", join(out, "session"),
+  "--session-id", "curator",
+  prompt,
+];
+const settings: CuratorSettings = { repo, out, cap, budget };
+const env = {
+  ...Object.fromEntries(["HOME", "USER", "TMPDIR", "LANG"].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
+  // pi needs the Node that runs this.
+  PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
+  SF_CURATOR: JSON.stringify(settings),
+};
+
+const output = join(out, `run-${n}.jsonl`);
+const file = openSync(output, "w", 0o600);
+const started = Date.now();
+const child = spawn("pi", args, { cwd: repo, env, stdio: ["ignore", file, "pipe"], timeout: LIMIT_MS, killSignal: "SIGKILL" });
+closeSync(file);
+let stderr = "";
+child.stderr!.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+const [code, signal] = await once(child, "close");
+const seconds = (Date.now() - started) / 1000;
+
+const records = readFileSync(output, "utf8")
+  .split("\n")
+  .filter((line) => line.startsWith("{"))
+  .flatMap((line) => {
+    // A killed pi can leave half a line.
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+const messages = records
+  .filter((record) => record.type === "message_end" && record.message.role === "assistant")
+  .map((record) => record.message);
+const toolCalls: Record<string, number> = {};
+for (const record of records) {
+  if (record.type === "tool_execution_start") toolCalls[record.toolName] = (toolCalls[record.toolName] ?? 0) + 1;
+}
+const ends = records.filter((record) => record.type === "tool_execution_end");
+const succeeded = (tool: string) => ends.some((record) => record.toolName === tool && !record.isError);
+const result = succeeded("propose_order") ? "order" : succeeded("ask_owner") ? "questions" : "none";
+
+const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
+const last = messages.at(-1);
+const complaints = stderr.split("\n").filter((line) => line.trim() && !line.startsWith("Warning:"));
+let error: string | undefined;
+if (signal) error = `pi was ended by ${signal}; a run has ${LIMIT_MS / 60_000} minutes`;
+// In JSON mode pi exits 0 on a model error, so the exit code alone says little.
+else if (last?.errorMessage) error = oneLine(last.errorMessage);
+else if (code !== 0 || !last) error = oneLine(complaints.join("\n")) || `pi exited ${code} with no answer`;
+// A run that a tool ended stops with toolUse.
+else if (result === "none" && last.stopReason !== "stop") error = `the model stopped with reason ${last.stopReason}`;
+
+for (const name of ["order", "questions"]) {
+  const json = join(out, `${name}.json`);
+  if (existsSync(json)) writeFileSync(join(out, `${name}.yaml`), stringify(JSON.parse(readFileSync(json, "utf8"))));
+}
+
+const sum = (pick: (usage: any) => number) => messages.reduce((total, message) => total + pick(message.usage), 0);
+const summary = JSON.stringify({
+  model,
+  thinking,
+  map,
+  cap: cap ?? null,
+  budget: budget ?? null,
+  seconds,
+  turns: messages.length,
+  toolCalls,
+  rejections: ends.filter((record) => record.toolName === "propose_order" && record.isError).length,
+  input: sum((usage) => usage.input),
+  output: sum((usage) => usage.output),
+  cacheRead: sum((usage) => usage.cacheRead),
+  cacheWrite: sum((usage) => usage.cacheWrite),
+  cost: sum((usage) => usage.cost.total),
+  result,
+  error,
+});
+writeFileSync(join(out, `summary-${n}.json`), `${summary}\n`);
+console.log(summary);
