@@ -24,7 +24,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
 | worker | A live agent session in an hc terminal, started from a role. |
 | foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
-| event | An owner's input or the end of an attempt. Each has an id, and each starts one run of the foreman. |
+| event | An owner's input, the end of an attempt, or a failed merge that a worker can fix. Each has an id, and each starts one run of the foreman. |
 | work order | What the owner asks for: the goal and how to know it is done. |
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
@@ -36,6 +36,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
 | hook source | A folder under `.factory/` that holds hook commands for one harness, named in `hooks`. |
+| protected path | A path matching a pattern of `x-sf.protectedPaths`. Only the owner's merge lands a change to one. |
+| conflict commit | The one unsigned commit, `sf: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
 
 ## Index
 
@@ -70,3 +72,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0027](0027-intake-wakes-and-the-foremans-three-tools.md) | The owner hands in work with one command, and the foreman has three tools | accepted |
 | [0028](0028-a-merge-lands-the-proved-commit.md) | A merge lands the proved commit by fast-forward, and the factory declares who gives the command | accepted |
 | [0029](0029-workers-get-project-memory-through-hooks.md) | Workers get project memory from ai-memory, wired through the spec's hooks, and it only advises | accepted |
+| [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md) | Merges wait in line for each repository, and a merge a worker can fix goes back to the foreman | accepted |
