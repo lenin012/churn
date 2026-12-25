@@ -3,7 +3,7 @@ description: Decides what runs next on a work order.
 workerRole: foreman
 harness:
   type: pi
-  model: anthropic/claude-opus-5-6
+  model: anthropic/claude-sonnet-5-6
 # pi has no Claude Code hooks and no MCP, so the foreman takes neither.
 hooks: []
 mcpServers: {}
