@@ -1,0 +1,146 @@
+// The rebase at an attempt's start, and the conflict a worker resolves, through `sf start` with stub workers.
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { finished, git, hc, json, makeRepo, repo, SF_STATE_DIR, started, worker } from "./env.ts";
+
+makeRepo({
+  ".factory/factory.yaml": `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-sf:
+  id: t
+  account: personal
+  merge:
+    target: main
+  checks:
+    fine: { run: "true" }
+blueprint:
+  worker: foreman
+  start:
+    to: work
+  stages:
+    work:
+      worker: implementer
+      prompt: Do the work.
+      x-sf: { checks: [fine] }
+      to: end
+`,
+  ".factory/workers/foreman/worker.md": worker("foreman"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/unchecked/worker.md": worker("custom"),
+});
+
+const options = { timeout: 120_000 };
+const worktree = (slug: string) => `${repo}.sf-${slug}`;
+const head = (ref: string) => git(repo, "rev-parse", ref);
+const done = (subject: string) => `say Did it.\\nCOMMIT: ${subject}\\nOUTCOME: done`;
+
+function commitOnMain(file: string, text: string) {
+  writeFileSync(join(repo, file), `${text}\n`);
+  git(repo, "add", file);
+  git(repo, "commit", "-q", "-m", `main: ${file}`);
+}
+
+/** Runs one stub worker to its end. */
+async function attempt(slug: string, script: string, role = "implementer") {
+  const { terminal, runDir } = started(role, slug, script);
+  await finished(terminal);
+  await hc.rm(terminal);
+  return {
+    record: json(runDir, "attempt.json"),
+    result: json(runDir, "attempt-result.json"),
+    brief: readFileSync(join(runDir, "brief.md"), "utf8"),
+  };
+}
+
+function ending(id: string) {
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  try {
+    return JSON.parse(db.prepare("SELECT payload FROM events WHERE event_id = ?").get(`ended:${id}`)!.payload as string);
+  } finally {
+    db.close();
+  }
+}
+
+/** A work order with one commit on `file`, after which main changes the same file. */
+async function conflicting(slug: string, file: string) {
+  await attempt(slug, `write ${file} branch\n${done(`add ${file}`)}`);
+  commitOnMain(file, "main");
+}
+
+test("a second attempt starts on the target that moved, and its base is the rebased head", options, async () => {
+  await attempt("moved", `write moved-a yes\n${done("add moved-a")}`);
+  const before = head("sf/moved");
+  commitOnMain("elsewhere", "x");
+  const { record, brief } = await attempt("moved", "say Nothing to do.\\nOUTCOME: failed");
+
+  assert.notEqual(record.base, before);
+  assert.equal(record.base, head("sf/moved"));
+  assert.equal(head("sf/moved^"), head("main"));
+  assert.doesNotMatch(brief, /Resolve the conflict/);
+});
+
+test("a role without checks is not rebased", options, async () => {
+  await attempt("unchecked", `write unchecked-a yes\n${done("add unchecked-a")}`, "unchecked");
+  const before = head("sf/unchecked");
+  commitOnMain("unrelated", "x");
+  const { record } = await attempt("unchecked", "say Looked.\\nOUTCOME: failed", "unchecked");
+
+  assert.equal(record.base, before);
+  assert.equal(head("sf/unchecked"), before);
+});
+
+test("a conflict reaches the brief, and the worker's resolution is the one commit over the target", options, async () => {
+  await conflicting("resolved", "clash");
+  const { record, result, brief } = await attempt("resolved", `write clash both\n${done("feat: keep both")}`);
+
+  assert.match(brief, /## Resolve the conflict first[\s\S]*\n- clash\n[\s\S]*- CONFLICT \(add\/add\): Merge conflict in clash/);
+  assert.notEqual(record.base, head("main"));
+  // Only the resolution is counted: two markers, the divider, both sides, and the new line.
+  assert.equal(result.changedLines, 6);
+  assert.equal(ending("resolved/implementer/2").error, undefined);
+  assert.equal(git(repo, "rev-list", "--count", "main..sf/resolved"), "1");
+  assert.equal(git(repo, "log", "-1", "--format=%s", "sf/resolved"), "feat: keep both");
+  assert.equal(git(repo, "show", "sf/resolved:clash"), "both");
+});
+
+test("a worker that leaves the markers fails, and the event names the file", options, async () => {
+  await conflicting("marked", "kept");
+  const { record } = await attempt("marked", done("feat: nothing"));
+
+  assert.equal(ending("marked/implementer/2").error, "conflict markers are left in kept");
+  assert.equal(head("sf/marked"), record.base);
+});
+
+test("after no report on a conflict the next brief has the section again, and the edits stay", options, async () => {
+  await conflicting("silent", "quiet");
+  const first = await attempt("silent", "write half yes");
+  assert.equal(first.result.result, "no_report");
+  commitOnMain("later", "x");
+  const second = await attempt("silent", "say Stopped.\\nOUTCOME: failed");
+
+  assert.match(second.brief, /## Resolve the conflict first[\s\S]*\n- quiet\n/);
+  assert.equal(second.record.base, first.record.base);
+  assert.ok(existsSync(join(worktree("silent"), "half")));
+});
+
+test("a dirty worktree with a moved target still starts, and is not rebased", options, async () => {
+  await attempt("dirty", "write loose yes\nsay Not yet.\\nOUTCOME: needs_input");
+  const before = head("sf/dirty");
+  commitOnMain("onward", "x");
+  const { record } = await attempt("dirty", "say Stopped.\\nOUTCOME: failed");
+
+  assert.equal(record.base, before);
+  assert.ok(existsSync(join(worktree("dirty"), "loose")));
+});

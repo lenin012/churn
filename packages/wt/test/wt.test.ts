@@ -144,6 +144,93 @@ test("rebase leaves alone a rebase it did not start", async () => {
   assert.ok(rebaseOpen(path));
 });
 
+async function makeLeftConflict() {
+  const made = await makeConflict();
+  commitFile(made.path, "c", "c\n");
+  const conflict = await wt.leaveConflict(made.path, "main");
+  return { ...made, conflict };
+}
+
+const UNRESOLVED = "sf: unresolved";
+const subject = (path: string) => git(path, "log", "-1", "--format=%s");
+const overMain = (path: string) => git(path, "rev-list", "--count", "main..HEAD");
+
+test("leaveConflict puts the branch on the target as one unsigned commit that holds the markers", async () => {
+  const { repo, path } = await makeConflict();
+  commitFile(path, "c", "c\n");
+  breakSigning(repo);
+  git(repo, "config", "merge.conflictStyle", "diff3");
+  const conflict = await wt.leaveConflict(path, "main");
+
+  assert.deepEqual(conflict.files, ["a.txt"]);
+  assert.deepEqual(conflict.subjects, ["a.txt", "c"]);
+  assert.deepEqual(conflict.notes, ["CONFLICT (content): Merge conflict in a.txt"]);
+  assert.deepEqual(await wt.unresolved(path), conflict);
+  assert.equal(git(path, "status", "--porcelain"), "");
+  assert.equal(git(path, "branch", "--show-current"), "work");
+  assert.equal(overMain(path), "1");
+  assert.equal(git(path, "rev-parse", "HEAD^"), git(repo, "rev-parse", "main"));
+  assert.match(readFileSync(join(path, "a.txt"), "utf8"), /^<<<<<<< .*\nmain\n=======\nbranch\n>>>>>>> .*\n$/);
+});
+
+test("commit refuses a marker that is left, and names the file", async () => {
+  const { path } = await makeLeftConflict();
+  const head = git(path, "rev-parse", "HEAD");
+  put(path, "other", "trailing space \n");
+  await assert.rejects(wt.commit(path, "m"), /^Error: conflict markers are left in a\.txt$/);
+  assert.equal(git(path, "rev-parse", "HEAD"), head);
+});
+
+test("commit turns a resolved conflict into one commit that lists what it replaces", async () => {
+  const { path } = await makeLeftConflict();
+  // A whitespace error is not a marker.
+  put(path, "a.txt", "both \n");
+  const made = await wt.commit(path, "feat: both\n\nbody");
+  assert.deepEqual(made, { head: git(path, "rev-parse", "HEAD"), committed: true });
+  assert.equal(git(path, "log", "-1", "--format=%B"), "feat: both\n\nbody\n\n- a.txt\n- c");
+  assert.equal(overMain(path), "1");
+  assert.equal(git(path, "status", "--porcelain"), "");
+  assert.equal(await wt.unresolved(path), undefined);
+});
+
+test("a resolution equal to the target returns the branch to the target", async () => {
+  const { repo, path } = await makeLeftConflict();
+  put(path, "a.txt", "main\n");
+  rmSync(join(path, "c"));
+  assert.deepEqual(await wt.commit(path, "m"), { head: git(repo, "rev-parse", "main"), committed: false });
+  assert.equal(git(path, "status", "--porcelain"), "");
+});
+
+test("a signing failure in the commit of a resolution keeps the conflict commit and the edits", async () => {
+  const { repo, path } = await makeLeftConflict();
+  const head = git(path, "rev-parse", "HEAD");
+  put(path, "a.txt", "both\n");
+  breakSigning(repo);
+  await assert.rejects(wt.commit(path, "m"), signingError);
+  assert.equal(git(path, "rev-parse", "HEAD"), head);
+  assert.equal(subject(path), UNRESOLVED);
+  assert.equal(git(path, "show", ":a.txt"), "both");
+
+  git(repo, "config", "commit.gpgsign", "false");
+  assert.equal((await wt.commit(path, "m")).committed, true);
+});
+
+test("a rebase past its time limit throws and leaves no rebase open", async () => {
+  const { repo, path } = await makeBranch();
+  commitFile(path, "c", "c\n");
+  commitFile(repo, "b", "b\n");
+  const head = git(path, "rev-parse", "HEAD");
+  const program = join(mkdtempSync(join(TMP, "sign-")), "gpg");
+  writeFileSync(program, "#!/bin/sh\nsleep 3183\n", { mode: 0o755 });
+  git(repo, "config", "commit.gpgsign", "true");
+  git(repo, "config", "gpg.program", program);
+
+  await assert.rejects(wt.rebase(path, "main", 2_000), /the rebase passed its time limit/);
+  assert.ok(!rebaseOpen(path));
+  assert.equal(git(path, "rev-parse", "HEAD"), head);
+  assert.equal(git(path, "status", "--porcelain"), "");
+});
+
 test("a signing failure in commit or rebase is a WtError that says so", async () => {
   const { repo, path } = await makeBranch();
   breakSigning(repo);

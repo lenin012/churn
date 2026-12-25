@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
-import type { FactoryDefinition, HcDriver, Limits, UserConfig } from "@sf/contracts";
+import type { FactoryDefinition, HcDriver, Limits, Unresolved, UserConfig } from "@sf/contracts";
 import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
@@ -126,6 +126,18 @@ export interface ClaimedAttempt {
   startedAt: string;
 }
 
+const conflictSection = ({ files, notes }: Unresolved, target: string) => `
+
+## Resolve the conflict first
+
+The branch \`${target}\` changed the same things as this work order. These files hold conflict markers:
+
+${files.map((file) => `- ${file}`).join("\n")}
+${notes.length ? `\nGit says:\n\n${notes.map((note) => `- ${note}`).join("\n")}\n` : ""}
+In each marked block, the part above \`=======\` is \`${target}\` and the part below is this work order's change. Both must
+keep working. Remove every marker. Run no git command that changes anything: the wrapper commits when you report.
+`;
+
 /**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
  * `not_started` and is thrown.
@@ -145,11 +157,21 @@ export async function launchAttempt(
     const branch = `sf/${order}`;
     const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
     assertAccount(worktree.path);
-    setBaseCommit(db, id, worktree.head);
+
+    // The attempt starts on the current target, unless that would take work out from under it.
+    const { target } = definition.merge;
+    let conflict = await wtDriver.unresolved(worktree.path);
+    if (checks.length && !conflict && !worktree.dirty) {
+      const rebased = await wtDriver.rebase(worktree.path, target);
+      if (rebased.status === "conflict") conflict = await wtDriver.leaveConflict(worktree.path, target);
+    }
+    const base = (await wtDriver.resolve(worktree.path, "HEAD"))!;
+    setBaseCommit(db, id, base);
 
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief });
+    const section = conflict?.files.length ? conflictSection(conflict, target) : "";
+    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section });
 
     const launch = await adapter.prepare({
       runId: id,
@@ -168,7 +190,7 @@ export async function launchAttempt(
       repo,
       worktree: worktree.path,
       branch,
-      base: worktree.head,
+      base,
       definition: hash,
       limits: role.limits,
       checks,

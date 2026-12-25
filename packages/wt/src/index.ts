@@ -1,13 +1,20 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { WtError, type Worktree, type WtDriver } from "@sf/contracts";
+import { WtError, type Unresolved, type Worktree, type WtDriver } from "@sf/contracts";
 
 const COMMIT_LIMIT_MS = 120_000;
 const KILL_GRACE_MS = 1_000;
+const UNRESOLVED = "sf: unresolved";
 
 type Run = { code: number; stdout: string; stderr: string; failure: () => WtError };
 
-function run(file: "wt" | "git", args: string[], env: Record<string, string> = {}, limitMs?: number): Promise<Run> {
+function run(
+  file: "wt" | "git",
+  args: string[],
+  env: Record<string, string> = {},
+  limitMs?: number,
+  what = "the commit", // names a limited command in the error of its limit
+): Promise<Run> {
   return new Promise((resolve, reject) => {
     // A limited command gets its own process group, so that all it started can be stopped with it.
     const detached = limitMs !== undefined;
@@ -47,7 +54,7 @@ function run(file: "wt" | "git", args: string[], env: Record<string, string> = {
         child.stdout.destroy();
         child.stderr.destroy();
         reject(new Error(
-          `the commit passed its time limit of ${limitMs! / 1000} seconds and was stopped; a signing prompt may have been waiting`,
+          `${what} passed its time limit of ${limitMs! / 1000} seconds and was stopped; a signing prompt may have been waiting`,
         ));
       }, KILL_GRACE_MS);
     };
@@ -144,7 +151,60 @@ async function isAncestor(repo: string, ancestor: string, descendant: string): P
   return result.code === 0;
 }
 
+async function unresolved(worktree: string): Promise<Unresolved | undefined> {
+  const [subject, body] = (await git(worktree, "log", "-1", "--format=%s%x00%b")).split("\0");
+  return subject === UNRESOLVED ? JSON.parse(body!) : undefined;
+}
+
+const leaveConflict: WtDriver["leaveConflict"] = async (worktree, target) => {
+  const subjects = (await git(worktree, "log", "--reverse", "--format=%s", `${target}..HEAD`)).split("\n").filter(Boolean);
+  // The worker's brief says which side of a marker is which, so no other marker style may come from the config.
+  const merged = await run("git", [
+    "-C", worktree, "-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", "--name-only", "-z", target, "HEAD",
+  ]);
+  if (merged.code > 1) throw merged.failure();
+  // The tree, the conflicted files, an empty field, then git's messages among their paths and types.
+  const [tree, ...fields] = merged.stdout.split("\0");
+  const end = fields.indexOf("");
+  const conflict = {
+    files: fields.slice(0, end),
+    notes: fields.slice(end + 1).filter((field) => /^CONFLICT .*: /.test(field)).map((note) => note.trim()),
+    subjects,
+  };
+  const made = await git(
+    worktree, "commit-tree", tree!, "-p", `${target}^{commit}`, "-m", UNRESOLVED, "-m", JSON.stringify(conflict),
+  );
+  await git(worktree, "reset", "--hard", made.trim());
+  return conflict;
+};
+
+async function assertNoMarkers(worktree: string, files: string[]) {
+  const result = await run("git", ["-C", worktree, "diff", "--cached", "--check", "HEAD^", "--", ...files]);
+  // 2 also stands for whitespace errors, so the text tells them apart.
+  if (result.code !== 0 && result.code !== 2) throw result.failure();
+  const marked = result.stdout.split("\n").flatMap((line) => /^(.+):\d+: leftover conflict marker$/.exec(line)?.[1] ?? []);
+  if (marked.length) throw new Error(`conflict markers are left in ${[...new Set(marked)].join(", ")}`);
+}
+
+/** Turns the commit that `leaveConflict` made, and the worker's resolution, into one commit. */
+async function finishConflict(worktree: string, { files, subjects }: Unresolved, message: string, limitMs: number) {
+  await git(worktree, "add", "-A");
+  // Without a path after it, `--` would mean every file.
+  if (files.length) await assertNoMarkers(worktree, files);
+  const same = await run("git", ["-C", worktree, "diff", "--cached", "--quiet", "HEAD^"]);
+  if (same.code > 1) throw same.failure();
+  if (same.code === 0) {
+    await git(worktree, "reset", "--hard", "HEAD^");
+    return { head: await head(worktree), committed: false };
+  }
+  const replaced = subjects.map((subject) => `- ${subject}`).join("\n");
+  await output("git", ["-C", worktree, "commit", "--amend", "-m", message, "-m", replaced], {}, limitMs);
+  return { head: await head(worktree), committed: true };
+}
+
 async function commit(worktree: string, message: string, limitMs = COMMIT_LIMIT_MS) {
+  const conflict = await unresolved(worktree);
+  if (conflict) return finishConflict(worktree, conflict, message, limitMs);
   const committed = (await git(worktree, "status", "--porcelain", "--untracked-files=normal")) !== "";
   if (committed) {
     const { args, env } = withMessage(message);
@@ -160,10 +220,16 @@ async function isRebasing(worktree: string): Promise<boolean> {
   return paths.trim().split("\n").some((path) => existsSync(path));
 }
 
-const rebase: WtDriver["rebase"] = async (worktree, target) => {
+const rebase: WtDriver["rebase"] = async (worktree, target, limitMs = COMMIT_LIMIT_MS) => {
   const wasRebasing = await isRebasing(worktree);
   const before = await head(worktree);
-  const result = await run("wt", wtArgs(worktree, ["step", "rebase", target]));
+  let result: Run;
+  try {
+    result = await run("wt", wtArgs(worktree, ["step", "rebase", target]), {}, limitMs, "the rebase");
+  } catch (error) {
+    if (!wasRebasing && (await isRebasing(worktree))) await git(worktree, "rebase", "--abort");
+    throw error;
+  }
   if (result.code === 0) {
     const after = await head(worktree);
     return { status: after === before ? "unchanged" : "rebased", head: after };
@@ -204,6 +270,8 @@ export const wtDriver: WtDriver = {
   find,
   commit,
   rebase,
+  leaveConflict,
+  unresolved,
   fastForward,
   remove,
   resolve,
