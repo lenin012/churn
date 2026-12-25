@@ -1,5 +1,5 @@
 import type { Account, Role } from "./definition.ts";
-import type { LaunchMessage, RunId, RunResult } from "./work.ts";
+import type { LaunchMessage, RunId } from "./work.ts";
 
 export interface LaunchRequest {
   runId: RunId;
@@ -33,10 +33,4 @@ export interface AgentAdapter {
   direction(transcriptPath: string): Promise<Direction | undefined>;
   /** Whether the owner has trusted the main checkout; undefined when unknown or not needed. */
   isTrusted(repo: string, account: Account): Promise<boolean | undefined>;
-}
-
-/** `result.json` in the run directory, written by `sf report` with a rename. */
-export interface ReportFile extends RunResult {
-  runId: RunId;
-  reportedAt: string;
 }

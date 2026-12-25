@@ -174,7 +174,7 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
   assert.equal(record.definition, loaded.hash);
   assert.deepEqual(record.limits, { minutes: 60 });
   assert.equal(record.base, git(repo, "rev-parse", "main"));
-  assert.match(readFileSync(join(runDir, "brief.md"), "utf8"), /report first\/implementer\/1 <outcome>/);
+  assert.match(readFileSync(join(runDir, "brief.md"), "utf8"), /`OUTCOME: done`/);
 
   await until(agentRunning(runDir), "the agent");
   const again = start("implementer", "first", "sleep 60");
@@ -188,18 +188,54 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
   await until(() => processes(runDir).length === 0, "the agent to end");
 });
 
-test("a report ends the attempt as reported, and the next attempt gets the next number", async () => {
-  const { terminal, runDir } = started("implementer", "report", "report done All good.\nsleep 60");
-  const done = await finished(terminal);
-  assert.equal(done.exit_code, 0, await hc.read(terminal, 50));
-  assert.equal(done.labels["sf.result"], "reported");
-  const result = json(runDir, "attempt-result.json");
-  assert.deepEqual([result.result, result.outcome, result.changedLines], ["reported", "done", 0]);
-  assert.equal(json(runDir, "result.json").text, "All good.");
-  assert.deepEqual(processes(runDir), []);
+for (const outcome of ["done", "failed", "needs_input"]) {
+  test(`an agent that stops working after saying OUTCOME: ${outcome} is ended as reported`, async () => {
+    const script = `status working\nsay All good.\\nOUTCOME: ${outcome}\nstatus done\nsleep 60`;
+    const { terminal, runDir } = started("implementer", `stop-${outcome.replace("_", "-")}`, script);
+    const done = await finished(terminal);
+    assert.equal(done.exit_code, 0, await hc.read(terminal, 50));
+    assert.equal(done.labels["sf.result"], "reported");
+    const result = json(runDir, "attempt-result.json");
+    assert.deepEqual(
+      [result.result, result.outcome, result.summary, result.denied, result.signal, result.changedLines],
+      ["reported", outcome, "All good.", [], "SIGTERM", 0],
+    );
+    assert.deepEqual(processes(runDir), []);
+  });
+}
 
-  const next = started("implementer", "report", "report done Again.");
-  assert.equal(next.runDir, join(dirname(runDir), "implementer-2"));
+test("an agent that stops with no OUTCOME line is ended at once as no_report", async () => {
+  const { terminal, runDir } = started("implementer", "unsaid", "status working\nsay I stopped.\nstatus idle\nsleep 60");
+  assert.equal((await finished(terminal)).labels["sf.result"], "no_report");
+  const result = json(runDir, "attempt-result.json");
+  assert.deepEqual([result.result, result.outcome, result.summary], ["no_report", undefined, "I stopped."]);
+});
+
+test("a permission prompt, or work taken up again, does not end the attempt", async () => {
+  const script = [
+    "status working",
+    "status blocked",
+    "sleep 6",
+    "status done",
+    "sleep 1",
+    "status working",
+    "sleep 6",
+    "say Finished.\\nOUTCOME: done",
+    "status done",
+    "sleep 60",
+  ].join("\n");
+  const { terminal, runDir } = started("implementer", "resumed", script);
+  assert.equal((await finished(terminal)).labels["sf.result"], "reported");
+  assert.equal(json(runDir, "attempt-result.json").summary, "Finished.");
+});
+
+test("a refused tool call is listed, and the next attempt gets the next number", async () => {
+  const first = started("implementer", "refused", "deny git push\nsay Could not push.\\nOUTCOME: failed");
+  assert.equal((await finished(first.terminal)).labels["sf.result"], "reported");
+  assert.deepEqual(json(first.runDir, "attempt-result.json").denied, [{ tool: "Bash", input: "git push" }]);
+
+  const next = started("implementer", "refused", "say Again.\\nOUTCOME: done");
+  assert.equal(next.runDir, join(dirname(first.runDir), "implementer-2"));
   assert.equal((await finished(next.terminal)).labels["sf.result"], "reported");
 });
 
@@ -230,11 +266,11 @@ test("an agent past its minutes is ended", async () => {
 
 test("committed, changed, and untracked lines count toward diffLines", async () => {
   // README.md: two lines replaced by one is 3; the untracked file is 1 more; ignored files are not counted.
-  const over = started("small", "big", "write README.md changed\nwrite new.txt a\nwrite ignored a\nreport done Big.");
+  const over = started("small", "big", "write README.md changed\nwrite new.txt a\nwrite ignored a\nsay Big.\\nOUTCOME: done");
   assert.equal((await finished(over.terminal)).labels["sf.result"], "over_diff");
   assert.equal(json(over.runDir, "attempt-result.json").changedLines, 4);
 
-  const within = started("small", "little", "write README.md changed\nreport done Little.");
+  const within = started("small", "little", "write README.md changed\nsay Little.\\nOUTCOME: done");
   assert.equal((await finished(within.terminal)).labels["sf.result"], "reported");
   assert.equal(json(within.runDir, "attempt-result.json").changedLines, 3);
 });
@@ -320,13 +356,13 @@ test("an unknown role, a forbidden account, and an untrusted checkout start noth
   assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/no")));
 });
 
-test("a worker may not start or attempt", async () => {
+test("a worker may run no sf command", async () => {
   const before = (await terminals()).length;
-  const brief = join(root, "report.md");
-  for (const args of [["start", "implementer", "--brief", brief, "--order", "worker"], ["attempt", join(root, "nowhere")]]) {
+  const brief = join(root, "worker.md");
+  for (const args of [["start", "implementer", "--brief", brief, "--order", "worker"], ["attempt", join(root, "nowhere")], ["report", "a/b/1", "done"]]) {
     const result = sf(args, { SF_WORKER: "1" });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /a worker may only run sf report/);
+    assert.match(result.stderr, /a worker may not run sf/);
   }
   assert.equal((await terminals()).length, before);
 });

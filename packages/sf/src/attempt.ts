@@ -1,26 +1,36 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, lstatSync, readFileSync, watch } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchEnvironment } from "@sf/agents";
+import { launchEnvironment, readDirection } from "@sf/agents";
 import { loadUserConfig } from "@sf/definition";
+import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
-import { readResult, writeFileAtomic } from "@sf/journal";
+import { readReport, writeFileAtomic } from "@sf/journal";
 import type { AttemptRecord } from "./start.ts";
 
-const REPORTED_GRACE_MS = 5_000;
+// For the agent to finish writing its transcript, or to show that it is not done after all.
+const STOPPED_GRACE_MS = 5_000;
 const KILL_GRACE_MS = 5_000;
 
 type AgentEnd = { exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean };
 
-/** Runs the agent on this terminal until it exits, reports, or runs out of time. */
-async function runAgent(record: AttemptRecord, runDir: string): Promise<AgentEnd> {
+/** Follows the status that the agent on this terminal reports to hc. */
+async function watchStatus(hc: HcDriver, attempt: string, signal: AbortSignal, changed: (terminal: HcTerminal) => void) {
+  for await (const event of hc.events({ "sf.attempt": attempt }, signal)) {
+    const terminals = event.type === "snapshot" ? event.terminals : event.type === "changed" ? [event.terminal] : [];
+    const own = terminals.find((terminal) => terminal.address === process.env.HC_TERMINAL_ID);
+    if (own) changed(own);
+  }
+}
+
+/** Runs the agent on this terminal until it exits, stops working, or runs out of time. */
+async function runAgent(record: AttemptRecord, hc: HcDriver): Promise<AgentEnd> {
   const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
   const env = launchEnvironment(config, record, { ...process.env, ...record.env });
-  const result = join(runDir, "result.json");
 
   let timedOut = false;
-  let reported: NodeJS.Timeout | undefined;
+  let stopped: NodeJS.Timeout | undefined;
   let kill: NodeJS.Timeout | undefined;
   let signalGroup = (_signal: NodeJS.Signals) => {};
   const end = () => {
@@ -29,16 +39,24 @@ async function runAgent(record: AttemptRecord, runDir: string): Promise<AgentEnd
   };
   const deadline = setTimeout(
     () => {
-      timedOut = !existsSync(result);
+      // An agent that has already stopped was not cut off.
+      timedOut = !stopped;
       end();
     },
     Math.min(record.limits.minutes * 60_000, 2 ** 31 - 1),
   );
-  const watcher = watch(runDir, () => {
-    if (reported || timedOut || !existsSync(result)) return;
-    clearTimeout(deadline);
-    reported = setTimeout(end, REPORTED_GRACE_MS);
-  });
+  const watching = new AbortController();
+  if (process.env.HC_TERMINAL_ID) {
+    watchStatus(hc, record.id, watching.signal, ({ status, turn }) => {
+      if (status?.state === "working" || status?.state === "blocked") {
+        clearTimeout(stopped);
+        stopped = undefined;
+      } else if (status && turn > 0) {
+        // hc counts a turn each time the status leaves "working", so this agent has worked.
+        stopped ??= setTimeout(end, STOPPED_GRACE_MS);
+      }
+    }).catch((error: Error) => console.error(error.message));
+  }
 
   try {
     // Its own process group, so that the agent and what it starts can be ended together.
@@ -64,9 +82,9 @@ async function runAgent(record: AttemptRecord, runDir: string): Promise<AgentEnd
     return { exitCode, signal, timedOut };
   } finally {
     clearTimeout(deadline);
-    clearTimeout(reported);
+    clearTimeout(stopped);
     clearTimeout(kill);
-    watcher.close();
+    watching.abort();
   }
 }
 
@@ -96,20 +114,23 @@ function changedLines(worktree: string, base: string): number {
 export async function attempt(runDir: string): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
+  const hc = createHcDriver();
   // An agent that could not start is one that ended without a report.
-  const ended = await runAgent(record, runDir).catch((error: Error): AgentEnd => {
+  const ended = await runAgent(record, hc).catch((error: Error): AgentEnd => {
     console.error(error.message);
     return { exitCode: null, signal: null, timedOut: false };
   });
 
-  const report = await readResult(runDir, record.id);
+  const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
+  const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage);
   const changed = changedLines(record.worktree, record.base);
-  let result = ended.timedOut ? "over_minutes" : report ? "reported" : "no_report";
+  let result = ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
 
   const summary = {
     result,
-    ...(report && { outcome: report.outcome }),
+    ...report,
+    denied: direction?.denied ?? [],
     changedLines: changed,
     exitCode: ended.exitCode,
     signal: ended.signal,
@@ -117,10 +138,7 @@ export async function attempt(runDir: string): Promise<void> {
     endedAt: new Date().toISOString(),
   };
   await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
-  if (process.env.HC_TERMINAL_ID) {
-    const hc = createHcDriver();
-    await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result });
-    await hc.close();
-  }
+  if (process.env.HC_TERMINAL_ID) await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result });
+  await hc.close();
   process.exitCode = result === "reported" ? 0 : 1;
 }

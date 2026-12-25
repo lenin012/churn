@@ -24,6 +24,7 @@ export interface AttemptRecord {
   secrets: string[];
   argv: string[];
   env: Record<string, string>;
+  transcriptPath?: string;
   startedAt: string;
 }
 
@@ -101,7 +102,7 @@ export async function start(options: StartOptions): Promise<void> {
   const paths = statePaths(process.env);
   const hc = createHcDriver();
   try {
-    const [running] = await hc.list({ "sf.state": paths.root, "sf.order": order, "sf.role": role.name });
+    const [running] = await hc.list({ "sf.state": paths.root, "sf.repo": repo, "sf.order": order, "sf.role": role.name });
     if (running) {
       console.log(JSON.stringify({ terminal: running.address, runDir: paths.attempt(running.labels["sf.attempt"]!) }));
       return;
@@ -115,7 +116,7 @@ export async function start(options: StartOptions): Promise<void> {
     const id = `${order}/${role.name}/${nextAttempt(paths.attempts(order), role.name)}`;
     const runDir = paths.attempt(id);
     mkdirSync(runDir, { mode: 0o700 });
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief, sf: paths.sf });
+    const briefPath = await writeBrief(runDir, { attemptId: id, brief });
 
     const launch = await adapter.prepare({
       runId: id,
@@ -142,6 +143,7 @@ export async function start(options: StartOptions): Promise<void> {
       secrets: role.secrets,
       argv: launch.argv,
       env: launch.env,
+      transcriptPath: launch.transcriptPath,
       startedAt,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);

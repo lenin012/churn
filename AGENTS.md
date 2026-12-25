@@ -14,9 +14,9 @@ TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Node runs the `.
 | `packages/definition` | Read, validate, hash, compare `.factory/` and user config | |
 | `packages/hc` | Driver over `hc connect` | |
 | `packages/wt` | Driver over the `wt` CLI | |
-| `packages/agents` | Agent adapters, `sf report`, `sf launch` | `definition` |
+| `packages/agents` | Agent adapters, `sf launch` | `definition` |
 | `packages/journal` | State directory, journals, briefs | |
-| `packages/sf` | The `sf` command: `start`, `attempt`, `report` | `definition`, `hc`, `wt`, `agents`, `journal` |
+| `packages/sf` | The `sf` command: `start`, `attempt` | `definition`, `hc`, `wt`, `agents`, `journal` |
 | `spikes` | Evidence for decisions; nothing imports it | |
 
 A package imports another only as the table allows. Anything else needs an ADR.

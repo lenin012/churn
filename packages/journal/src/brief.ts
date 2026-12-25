@@ -4,23 +4,29 @@ import { writeFileAtomic } from "./files.ts";
 
 const outcomes: Record<"done" | ReservedOutcome, string> = {
   done: "The work is finished.",
-  needs_input: "You cannot continue without an answer from the owner. Put the question in your summary.",
-  failed: "You cannot do the work. Say why in your summary.",
+  needs_input: "You cannot continue without an answer from the owner. Put the question in your final message.",
+  failed: "You cannot do the work. Say why in your final message.",
 };
 
-/** Writes brief.md and outcomes.json into the run directory and returns the path of the brief. */
-export async function writeBrief(runDir: string, { attemptId, brief, sf }: { attemptId: string; brief: string; sf: string }): Promise<string> {
+/** Writes brief.md into the run directory and returns its path. */
+export async function writeBrief(runDir: string, { attemptId, brief }: { attemptId: string; brief: string }): Promise<string> {
   const sections = [
     `# Attempt ${attemptId}`,
     brief.trim(),
     `## Outcomes\n\n${Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n")}`,
-    `## Report\n\nWhen you finish, run this command once with one of the outcomes above:\n\n` +
-      "```sh\n" +
-      `${sf} report ${attemptId} <outcome> --summary '<what you did, in Markdown>'\n` +
-      "```",
+    "## Report\n\nFinish with a final message that says what you did. Put the outcome alone on its last line, as " +
+      `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.`,
   ];
   const path = join(runDir, "brief.md");
-  await writeFileAtomic(join(runDir, "outcomes.json"), JSON.stringify(Object.keys(outcomes)));
   await writeFileAtomic(path, `${sections.join("\n\n")}\n`);
   return path;
+}
+
+/** The outcome is the last `OUTCOME:` line of the agent's last message; the summary is the rest. */
+export function readReport(message: string): { outcome?: string; summary: string } {
+  const lines = message.split("\n");
+  const at = lines.findLastIndex((line) => line.trim().startsWith("OUTCOME:"));
+  const outcome = lines[at]?.trim().slice("OUTCOME:".length).trim();
+  if (!outcome || !Object.hasOwn(outcomes, outcome)) return { summary: message.trim() };
+  return { outcome, summary: lines.toSpliced(at, 1).join("\n").trim() };
 }

@@ -20,7 +20,7 @@ const alwaysDenied = [
 
 const messages: Record<LaunchMessage, (brief: string) => string> = {
   start: (brief) => `Read the brief at ${brief} and do what it says.`,
-  report: (brief) => `You have not reported yet. Read ${brief} again, finish your work, and run the report command at its end.`,
+  report: (brief) => `You have not reported yet. Read ${brief} again, finish your work, and end your final message as it says.`,
   continue: (brief) => `You were stopped. Read the brief at ${brief} again, because it may have changed, and continue.`,
 };
 
@@ -31,7 +31,7 @@ const permissionMode = ({ access, unlisted }: Role["permissions"]) =>
 const rulePath = (path: string) => `/${path}`;
 
 function permissions(request: LaunchRequest, runDir: string, brief: string, configDir: string) {
-  const { role, runId, sfPath } = request;
+  const { role, sfPath } = request;
   const state = rulePath(dirname(dirname(sfPath)));
   const config = rulePath(configDir);
   const write = role.permissions.access === "write";
@@ -41,11 +41,11 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
       `Read(${rulePath(runDir)}/plugin/**)`,
-      `Bash(${sfPath} report ${runId} *)`,
     ],
     deny: [
       ...role.permissions.deny,
       ...alwaysDenied,
+      `Bash(${sfPath} *)`,
       ...(write ? [] : ["Edit", "Write", "NotebookEdit"]),
       // Not all of the state directory: the brief and the skills are read from it.
       `Read(${state}/token)`,
@@ -140,8 +140,7 @@ export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): A
           "--",
           messages[session.exists ? request.message : "start"](brief),
         ],
-        // `sf report` must find the same state directory, whatever environment hc has.
-        env: { SF_STATE_DIR: dirname(dirname(request.sfPath)) },
+        env: {},
         ...(session.path && { transcriptPath: session.path }),
       };
     },

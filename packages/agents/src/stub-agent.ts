@@ -1,11 +1,12 @@
 // Carries out one script from the brief: the lines after `stub <role>/<n>:`, `stub <role>:`,
 // or `stub:`, whichever is the most specific for the attempt.
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-const [briefPath, sfPath] = process.argv.slice(2);
+const [briefPath, sfPath, transcriptPath] = process.argv.slice(2);
 const brief = readFileSync(briefPath!, "utf8");
 const attemptId = /^# Attempt (\S+)/m.exec(brief)![1]!;
 const [, role, n] = attemptId.split("/");
@@ -14,15 +15,29 @@ const scripts = new Map(
 );
 const script = scripts.get(`${role}/${n}`) ?? scripts.get(role!) ?? scripts.get("") ?? "";
 
+/** One transcript line, shaped as Claude Code writes it. */
+const record = (type: "assistant" | "user", content: object[], more: object = {}) => {
+  const entry = { type, timestamp: new Date().toISOString(), message: { id: randomUUID(), content }, ...more };
+  appendFileSync(transcriptPath!, `${JSON.stringify(entry)}\n`);
+};
+
 for (const line of script.split("\n").filter((l) => l.trim())) {
   const [, command, first, rest = ""] = /^\s*(\S+) (\S+)(?: (.*))?$/.exec(line) ?? [];
+  const words = rest ? `${first} ${rest}` : first!;
   if (command === "write") {
     mkdirSync(dirname(first!), { recursive: true });
     writeFileSync(first!, `${rest}\n`);
   } else if (command === "sleep") {
     await setTimeout(Number(first) * 1000);
-  } else if (command === "report") {
-    execFileSync(sfPath!, ["report", attemptId, first!, "--summary", rest], { stdio: "inherit" });
+  } else if (command === "say") {
+    // A `\n` in the script is a line break in the message.
+    record("assistant", [{ type: "text", text: words.replaceAll("\\n", "\n") }]);
+  } else if (command === "deny") {
+    const id = randomUUID();
+    record("assistant", [{ type: "tool_use", id, name: "Bash", input: { command: words } }]);
+    record("user", [{ type: "tool_result", tool_use_id: id, is_error: true }], { toolDenialKind: "permission-rule" });
+  } else if (command === "status") {
+    process.stdout.write(`\x1b]7501;state=${first}\x1b\\`);
   } else if (command === "sf") {
     // A refusal is an expected result, so only a failure to start counts.
     const { error } = spawnSync(sfPath!, [first!, ...rest.split(" ").filter(Boolean)], { stdio: ["ignore", "inherit", "inherit"] });

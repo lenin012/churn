@@ -1,24 +1,22 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { writeReport } from "@sf/agents";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { start } from "./start.ts";
 
 const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>]
-  sf attempt <run directory>
-  sf report <attempt id> <outcome> [--summary <text>]`;
+  sf attempt <run directory>`;
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { brief: { type: "string" }, order: { type: "string" }, repo: { type: "string" }, summary: { type: "string" } },
+    options: { brief: { type: "string" }, order: { type: "string" }, repo: { type: "string" } },
   });
-  const [command, first, second] = positionals;
-  // ADR 0022: a worker may only report.
-  if (process.env.SF_WORKER && command !== "report") throw new Error("a worker may only run sf report");
+  const [command, first] = positionals;
+  // A worker reports in its last message, so it has no reason to run sf at all.
+  if (process.env.SF_WORKER) throw new Error("a worker may not run sf");
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -28,8 +26,6 @@ async function main() {
     await start({ role: first, brief: values.brief, order: values.order, repo: values.repo });
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
-  } else if (command === "report" && first && second) {
-    await writeReport(statePaths(process.env).attempt(first), first, { outcome: second, text: values.summary ?? "" });
   } else {
     throw new Error(usage);
   }

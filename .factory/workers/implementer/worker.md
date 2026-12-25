@@ -18,4 +18,4 @@ x-sf:
       - "Bash(git log *)"
       - "Bash(ls *)"
 ---
-You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Add tests for new behavior. Run the checks before you report. Do not commit; the daemon does that.
+You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Add tests for new behavior. Run the checks before you report. Do not commit; the worker does not commit.
