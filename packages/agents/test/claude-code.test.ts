@@ -105,6 +105,36 @@ test("denies .env files by name and leaves .env.example readable", async () => {
   assert.ok(!denied(".env.example"));
 });
 
+test("lets a worker run sf check and no other sf command", async () => {
+  for (const name of ["implementer", "reviewer"]) {
+    const { request, adapter } = sandbox(roles[name]!);
+    await adapter.prepare(request);
+    const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
+    // As Claude Code matches: a deny rule beats an allow rule, and a trailing " *" also matches the bare command.
+    const matches = (rules: string[], command: string) =>
+      rules.some((rule) => {
+        const pattern = /^Bash\((.*)\)$/.exec(rule)?.[1];
+        if (pattern === undefined) return false;
+        const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/ \*$/, "( .*)?").replaceAll("*", ".*");
+        return new RegExp(`^${source}$`).test(command);
+      });
+    const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
+
+    for (const command of ["sf check", "sf check test"]) assert.ok(permitted(command), `${name}: ${command}`);
+    for (const command of ["sf", "sf merge x", "sf start implementer", "sf checkout", `${request.sfPath} merge x`]) {
+      assert.ok(!permitted(command), `${name}: ${command}`);
+    }
+  }
+});
+
+test("gives the shell the role's whole time limit", async () => {
+  const { request, adapter } = sandbox({ ...full, limits: { ...full.limits, minutes: 25 } });
+  await adapter.prepare(request);
+  const { env } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8"));
+  assert.equal(env.BASH_DEFAULT_TIMEOUT_MS, "1500000");
+  assert.equal(env.BASH_MAX_TIMEOUT_MS, "1500000");
+});
+
 test("maps unlisted to a permission mode", async () => {
   for (const [access, unlisted, mode] of [
     ["write", "deny", "dontAsk"],

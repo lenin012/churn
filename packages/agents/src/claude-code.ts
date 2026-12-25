@@ -11,7 +11,6 @@ const alwaysDenied = [
   "Bash(git merge *)",
   "Bash(wt *)",
   "Bash(hc *)",
-  "Bash(sf *)",
   // By name, because `.env.*` would refuse `.env.example` and a deny rule has no exceptions.
   ...[".env", ".env.local", ".env.*.local", ".env.development", ".env.production", ".env.staging", ".env.test"].map(
     (name) => `Read(//**/${name})`,
@@ -46,6 +45,9 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
   return {
     allow: [
       ...role.permissions.allow,
+      // ADR 0033: the only `sf` command a worker may run. The CLI refuses the others.
+      "Bash(sf check)",
+      "Bash(sf check *)",
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
       `Read(${rulePath(runDir)}/plugin/**)`,
@@ -90,11 +92,17 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
   };
   const json = (name: string, value: unknown) => write(name, `${JSON.stringify(value, null, 2)}\n`);
 
+  // A check may outlast Claude Code's shell timeouts. The wrapper ends the attempt at this limit anyway.
+  const shellTimeout = String(role.limits.minutes * 60_000);
   const settings = json("settings.json", {
     permissions: permissions(request, runDir, brief, configDir),
     autoMemoryEnabled: false,
     disableBundledSkills: true,
-    env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" },
+    env: {
+      CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
+      BASH_DEFAULT_TIMEOUT_MS: shellTimeout,
+      BASH_MAX_TIMEOUT_MS: shellTimeout,
+    },
     ...(role.hooks.length && { hooks: hooks(role.hooks) }),
   });
   const mcp = json("mcp.json", {
