@@ -120,7 +120,11 @@ function changedLines(worktree: string, base: string): number {
 /** Commits the work and records a proof of each check against that commit. */
 async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: string): Promise<boolean[]> {
   const slug = record.id.split("/")[0];
-  const message = `${subject ?? orderTitle(db, record.id)}\n\nWork order ${slug}, attempt ${record.id}.`;
+  const trailer = `Work order ${slug}, attempt ${record.id}.`;
+  // Asked before the commit, which removes that state. A resolution stands for the whole work order, so it takes its title.
+  const message = (await wtDriver.unresolved(record.worktree))
+    ? `${orderTitle(db, record.id)}\n\n${trailer}${subject === undefined ? "" : `\nConflict resolved: ${subject}`}`
+    : `${subject ?? orderTitle(db, record.id)}\n\n${trailer}`;
   // Tests set this, so that they need not wait the 2 minutes.
   const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);

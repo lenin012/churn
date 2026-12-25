@@ -106,14 +106,17 @@ test("a conflict reaches the brief, and the worker's resolution is the one commi
   const { record, result, brief } = await attempt("resolved", `write clash both\n${done("feat: keep both")}`);
 
   assert.match(brief, /## Resolve the conflict first[\s\S]*\n- clash\n[\s\S]*- CONFLICT \(add\/add\): Merge conflict in clash/);
-  assert.match(brief, /the wrapper commits when you report\.\n\nYou cannot delete a file\. [\s\S]*do not empty it or leave it half done: report\n`needs_input` and name the file\.\n/);
+  assert.match(brief, /the wrapper commits when you report\.\nThe commit takes the work order's title, so your `COMMIT:` line must say only how you resolved the conflict\.\n\nYou cannot delete a file\. [\s\S]*do not empty it or leave it half done: report\n`needs_input` and name the file\.\n/);
   assert.match(brief, /and name the file\.\n\nThis work order's commits so far:\n\n- add clash\n/);
   assert.notEqual(record.base, head("main"));
   // Only the resolution is counted: two markers, the divider, both sides, and the new line.
   assert.equal(result.changedLines, 6);
   assert.equal(ending("resolved/implementer/2").error, undefined);
   assert.equal(git(repo, "rev-list", "--count", "main..sf/resolved"), "1");
-  assert.equal(git(repo, "log", "-1", "--format=%s", "sf/resolved"), "feat: keep both");
+  assert.equal(
+    git(repo, "log", "-1", "--format=%B", "sf/resolved"),
+    "Work on resolved\n\nWork order resolved, attempt resolved/implementer/2.\nConflict resolved: feat: keep both\n\n- add clash",
+  );
   assert.equal(git(repo, "show", "sf/resolved:clash"), "both");
 });
 
