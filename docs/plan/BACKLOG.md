@@ -39,6 +39,10 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - `packages/journal` is now three small functions. Fold it into `packages/sf`.
 - The layout the owner uses, `factory-carbon`, is installed in herdr-app and is not in this repository. Its files, and the `factory-opus` design, sit uncommitted in the worktrees of `design/layout-carbon` and `design/layout-opus`.
 
+## To evaluate
+
+- **Porting from Node to Bun, for speed.** Measure before deciding: how long one `sf` command takes to start (the wrapper, a wake and the roster each start a process), and how long `npm test` takes, on Node 24 and on Bun. The costs to weigh are the move from `node:sqlite` and `node:test` to Bun's own, and a second runtime beside the Node that pi and the workers' checks use.
+
 ## Not verified yet
 
 These paths have run only in tests, or not at all. They are not a test plan: the owner does not try them one by one. Real work reaches each of them in time, and it is handled then.
