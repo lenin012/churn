@@ -79,3 +79,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md) | Merges wait in line for each repository, and a merge a worker can fix goes back to the foreman | accepted |
 | [0031](0031-a-work-order-waits-for-a-free-worker.md) | A work order waits for a free worker | accepted |
 | [0032](0032-the-curator-turns-a-request-into-work-orders.md) | The curator turns a request into work orders | accepted |
+| [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `sf check`, and a pass on the same files is the proof | accepted |
