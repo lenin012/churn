@@ -238,6 +238,25 @@ test("a merge moves the updated time of the orders that waited for it", () => {
   assert.equal(late.updated_at, early.updated_at);
 });
 
+test("sf roster names what each order still waits for", () => {
+  const open = create("roster-open");
+  const stuck = create("roster-stuck");
+  create("roster-waiter", [open, stuck]);
+  withDb((db) => blockOrder(db, stuck, "stuck"));
+  const waitsOf = (slug: string) =>
+    JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug).waitsFor;
+  const blocked = { order: stuck, slug: "roster-stuck", title: "roster-stuck", state: "blocked" };
+
+  assert.deepEqual(waitsOf("roster-waiter"), [
+    { order: open, slug: "roster-open", title: "roster-open", state: "open" },
+    blocked,
+  ]);
+  assert.deepEqual(waitsOf("roster-open"), []);
+
+  withDb((db) => setMerged(db, open, "c"));
+  assert.deepEqual(waitsOf("roster-waiter"), [blocked]);
+});
+
 test("an unknown dependency leaves no order behind", () => {
   assert.throws(() => create("orphan", ["t/none"]), /FOREIGN KEY/);
   assert.equal(order("orphan"), undefined);

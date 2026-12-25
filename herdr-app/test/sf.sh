@@ -64,6 +64,9 @@ cat <<EOF
 {"repos":[
 {"repo":"/tmp/demo/software-factories","name":"software-factories","running":2,"orders":[
  {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","tasks":[]},
+ {"order":"sf/waiting","slug":"waiting","title":"Waits for two others","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/waiting","updatedAt":"$start","tasks":[],
+  "waitsFor":[{"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open"},
+   {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked"}]},
  {"order":"sf/checking","slug":"checking","title":"Checks under way","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/checking","updatedAt":"$start",
   "tasks":[{"n":1,"role":"implementer","state":"running",
     "attempts":[{"attempt":"checking/implementer/1","terminal":"t8","result":"reported","outcome":"done","summary":"Added the limit.","changedLines":9,"minutes":30,"startedAt":"$start","endedAt":"$start","headCommit":"b31d0aa"}],

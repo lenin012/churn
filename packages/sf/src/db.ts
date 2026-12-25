@@ -439,6 +439,7 @@ export function rosterRows(db: Db) {
       ...order,
       mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
       queued: Boolean(queued.get(order.order_id!)),
+      waitsFor: waitsFor(db, order.order_id as string),
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;

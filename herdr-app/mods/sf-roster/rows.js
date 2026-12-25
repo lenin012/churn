@@ -16,7 +16,11 @@ const RESULT_COLOR = {
 
 const two = (n) => String(n).padStart(2, "0");
 
-export const undecided = (order) => order.state === "open" && !order.tasks.length;
+export const undecided = (order) => order.state === "open" && !order.tasks.length && !order.waitsFor?.length;
+
+// An open dependency needs no note. A blocked or cancelled one does not merge without the owner.
+const waitLine = (waitsFor) =>
+  `Waits for ${waitsFor.map((w) => `${w.title || w.slug}${w.state === "open" ? "" : ` (${w.state})`}`).join(", ")}`;
 
 function ended(iso) {
   if (!iso) return "";
@@ -111,7 +115,8 @@ export function orderRow(view, order, repo, t) {
   const color = t[ORDER_COLOR[order.state]] ?? t.muted;
   const key = `${repo} ${order.order}`;
   const refused = view.refused.get(key);
-  // The roster gives no creation time. Nothing changes an order before the foreman answers it.
+  // The roster gives no creation time. Before the foreman answers an order, only the merge of one that it waits for
+  // changes its updatedAt, so this counts from that merge.
   const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(order.updatedAt)) / 1000));
   return v_flex()
     .gap(4)
@@ -133,6 +138,7 @@ export function orderRow(view, order, repo, t) {
     )
     .when(order.state === "blocked" && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
     .when(!!refused, (el) => el.child(div().px(8).text_color(t.blocked).child(refused)))
-    .when(undecided(order), (el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${seconds} s`)))
+    .when(open && !!order.waitsFor?.length, (el) => el.child(div().px(8).text_color(t.muted).child(waitLine(order.waitsFor))))
+    .when(undecided(order),(el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${seconds} s`)))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
 }
