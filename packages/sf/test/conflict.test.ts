@@ -107,6 +107,7 @@ test("a conflict reaches the brief, and the worker's resolution is the one commi
 
   assert.match(brief, /## Resolve the conflict first[\s\S]*\n- clash\n[\s\S]*- CONFLICT \(add\/add\): Merge conflict in clash/);
   assert.match(brief, /the wrapper commits when you report\.\n\nYou cannot delete a file\. [\s\S]*do not empty it or leave it half done: report\n`needs_input` and name the file\.\n/);
+  assert.match(brief, /and name the file\.\n\nThis work order's commits so far:\n\n- add clash\n/);
   assert.notEqual(record.base, head("main"));
   // Only the resolution is counted: two markers, the divider, both sides, and the new line.
   assert.equal(result.changedLines, 6);

@@ -126,7 +126,7 @@ export interface ClaimedAttempt {
   startedAt: string;
 }
 
-const conflictSection = ({ files, notes }: Unresolved, target: string) => `
+const conflictSection = ({ files, notes, subjects }: Unresolved, target: string) => `
 
 ## Resolve the conflict first
 
@@ -139,7 +139,7 @@ keep working. Remove every marker. Run no git command that changes anything: the
 
 You cannot delete a file. If the right resolution is to delete one, do not empty it or leave it half done: report
 \`needs_input\` and name the file.
-`;
+${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subject) => `- ${subject}`).join("\n")}\n` : ""}`;
 
 /**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
