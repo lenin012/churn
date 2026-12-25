@@ -30,7 +30,7 @@ function executable(program: string, path = ""): string {
 }
 
 /**
- * `sf launch` (ADR 0020): replaces this process with `argv` on the account's login.
+ * `sf launch` (ADR 0022): replaces this process with `argv` on the account's login.
  * Throws, and starts nothing, when the account may not run here or a secret is missing.
  */
 export function launch(config: UserConfig, options: { account: string; secrets: string[] }, argv: string[]): never {
@@ -42,6 +42,7 @@ export function launch(config: UserConfig, options: { account: string; secrets: 
   Object.assign(env, account.env);
   for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name);
   for (const name of options.secrets) env[name] = secretValue(config, name);
+  env.SF_WORKER = "1";
 
   const file = executable(argv[0]!, env.PATH);
   process.execve!(file, argv, env as NodeJS.ProcessEnv);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Role } from "@sf/contracts";
@@ -52,6 +52,17 @@ test("renders guidance, MCP servers, and skills", async () => {
   });
   assert.equal(read("plugin/skills/release/scripts/run.sh"), "true\n");
   assert.equal(argv[argv.indexOf("--plugin-dir") + 1], join(request.runDir, "plugin"));
+});
+
+test("denies .env files by name and leaves .env.example readable", async () => {
+  const { request, adapter } = sandbox(full);
+  await adapter.prepare(request);
+  const { deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
+  const patterns: string[] = deny.flatMap((rule: string) => /^Read\(\/(\/\*\*\/.*)\)$/.exec(rule)?.[1] ?? []);
+  const denied = (name: string) => patterns.some((pattern) => matchesGlob(`/repo/${name}`, pattern));
+
+  for (const name of [".env", ".env.local", ".env.test.local", ".env.production"]) assert.ok(denied(name), name);
+  assert.ok(!denied(".env.example"));
 });
 
 test("maps unlisted to a permission mode", async () => {

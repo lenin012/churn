@@ -11,8 +11,11 @@ const alwaysDenied = [
   "Bash(git merge *)",
   "Bash(wt *)",
   "Bash(hc *)",
-  "Read(//**/.env)",
-  "Read(//**/.env.*)",
+  "Bash(sf *)",
+  // By name, because `.env.*` would refuse `.env.example` and a deny rule has no exceptions.
+  ...[".env", ".env.local", ".env.*.local", ".env.development", ".env.production", ".env.staging", ".env.test"].map(
+    (name) => `Read(//**/${name})`,
+  ),
 ];
 
 const messages: Record<LaunchMessage, (brief: string) => string> = {

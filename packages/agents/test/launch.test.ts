@@ -45,9 +45,9 @@ test("replaces itself with the agent on the account's variables only", () => {
   const { env, argv, pid } = started();
   assert.equal(pid, result.pid);
   assert.deepEqual(argv, ["--model", "a b"]);
-  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY)/.test(name)));
+  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY|SF_WORKER)/.test(name)));
   // The token's source variable is read before it is removed.
-  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes" });
+  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", SF_WORKER: "1" });
 });
 
 test("starts nothing when it may not", () => {
