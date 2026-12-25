@@ -1,2 +1,4 @@
 #!/usr/bin/env node
-export {};
+import { run } from "./index.ts";
+
+await run(process.argv.slice(2), process.env);
