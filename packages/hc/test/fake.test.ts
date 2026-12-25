@@ -6,17 +6,17 @@ import test, { type TestContext } from "node:test";
 import { HcError, type HcEvent } from "@sf/contracts";
 import { createHcDriver } from "../src/index.ts";
 
-function fake(t: TestContext, script: unknown[][] = []) {
+function fake(t: TestContext, script: unknown[][] = [], env?: NodeJS.ProcessEnv) {
   const dir = mkdtempSync(join(tmpdir(), "sf-hc-"));
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
-  const hc = createHcDriver({ command: [process.execPath, join(import.meta.dirname, "fake-hc.mjs"), dir] });
+  const hc = createHcDriver({ command: [process.execPath, join(import.meta.dirname, "fake-hc.mjs"), dir], env });
   t.after(async () => {
     await hc.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const calls = () =>
-    readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  return { hc, calls };
+  const log = (file: string) => () =>
+    readFileSync(join(dir, file), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  return { hc, calls: log("calls.jsonl"), starts: log("starts.jsonl") };
 }
 
 const kind = (expected: string) => (error: unknown) => error instanceof HcError && error.kind === expected;
@@ -116,6 +116,14 @@ test("events are merged, and every gap ends in a new snapshot", async (t) => {
     { type: "snapshot", terminals: [] },
     { type: "snapshot", terminals: [] },
   ]);
+});
+
+test("a given env is the whole environment of calls and events", async (t) => {
+  const env = { HC_SESSION: "chosen" };
+  const { hc, starts } = fake(t, [[snapshot(1)]], env);
+  await hc.list({});
+  for await (const _ of hc.events({}, new AbortController().signal)) break;
+  assert.deepEqual(starts(), [env, env]);
 });
 
 for (const end of ["abort", "close"] as const) {

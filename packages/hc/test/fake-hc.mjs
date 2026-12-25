@@ -1,9 +1,12 @@
 // Stands in for `hc connect`. argv[2] is a directory: script.json holds what each
-// successive subscription sends ("exit" ends the process), and calls are logged to calls.jsonl.
+// successive subscription sends ("exit" ends the process), calls are logged to calls.jsonl,
+// and each start's HC_SESSION and PATH to starts.jsonl.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const dir = process.argv[2];
+const { HC_SESSION, PATH } = process.env;
+appendFileSync(`${dir}/starts.jsonl`, JSON.stringify({ HC_SESSION, PATH }) + "\n");
 const print = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const fail = (id, kind) => print({ id, error: { code: -32000, message: kind, data: { kind } } });
 

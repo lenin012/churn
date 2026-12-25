@@ -14,10 +14,16 @@ type Message = {
   error?: { message: string; data?: { kind?: string } };
 };
 
-export function createHcDriver(options: { command?: string[] } = {}): HcDriver {
+export function createHcDriver(
+  options: {
+    command?: string[];
+    // The whole environment of `hc connect`: for only another session, pass { ...process.env, HC_SESSION: "x" }.
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): HcDriver {
   const command = options.command ?? ["hc", "connect"];
   const closing = new AbortController();
-  const calls = openCalls(command, closing.signal);
+  const calls = openCalls(command, options.env, closing.signal);
   const onTerminal = <T>(method: string, terminal: string, params: object = {}) =>
     calls<T>(method, { terminal, ...params });
 
@@ -66,13 +72,14 @@ export function createHcDriver(options: { command?: string[] } = {}): HcDriver {
     rm: async (terminal) => {
       await onTerminal("terminal.rm", terminal);
     },
-    events: (labels, signal) => subscribe(command, labels, AbortSignal.any([signal, closing.signal])),
+    events: (labels, signal) =>
+      subscribe(command, options.env, labels, AbortSignal.any([signal, closing.signal])),
     close: async () => closing.abort(),
   };
 }
 
-function connect([file, ...args]: string[]) {
-  const child = spawn(file, args, { stdio: ["pipe", "pipe", "inherit"] });
+function connect([file, ...args]: string[], env: NodeJS.ProcessEnv | undefined) {
+  const child = spawn(file, args, { env, stdio: ["pipe", "pipe", "inherit"] });
   // A failed spawn or a dead child also ends stdout, which is where callers learn of it.
   child.on("error", () => {});
   child.stdin.on("error", () => {});
@@ -83,14 +90,14 @@ function connect([file, ...args]: string[]) {
 }
 
 /** A call is never retried: hc may have acted on it before the connection ended. */
-function openCalls(command: string[], closed: AbortSignal) {
+function openCalls(command: string[], env: NodeJS.ProcessEnv | undefined, closed: AbortSignal) {
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   let connection: ReturnType<typeof connect> | undefined;
   let restartDelay: Promise<void> | undefined;
   let lastId = 0;
 
   function start() {
-    const opened = connect(command);
+    const opened = connect(command, env);
     opened.lines.on("line", (line) => {
       const reply: Message = JSON.parse(line);
       const call = pending.get(reply.id!);
@@ -124,11 +131,12 @@ function openCalls(command: string[], closed: AbortSignal) {
 // A subscribed connection answers no further requests, so each subscription gets its own.
 async function* subscribe(
   command: string[],
+  env: NodeJS.ProcessEnv | undefined,
   labels: Record<string, string>,
   signal: AbortSignal,
 ): AsyncGenerator<HcEvent> {
   while (!signal.aborted) {
-    const { child, lines, write } = connect(command);
+    const { child, lines, write } = connect(command, env);
     const stop = () => child.kill();
     signal.addEventListener("abort", stop);
     const terminals = new Map<string, HcTerminal>();

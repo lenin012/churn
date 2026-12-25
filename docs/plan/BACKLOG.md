@@ -29,7 +29,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Cleanup
 
-- `createHcDriver` spawns `hc connect` with the process environment, so a caller cannot choose the hc session per driver. Accept an optional `env`. Until then, a roster read under another `HC_SESSION` than the wrappers' marks live attempts `lost`.
 - `packages/journal` is now three small functions. Fold it into `packages/sf`.
 - The layout the owner uses, `factory-carbon`, is installed in herdr-app and is not in this repository. Its files, and the `factory-opus` design, sit uncommitted in the worktrees of `design/layout-carbon` and `design/layout-opus`.
 
