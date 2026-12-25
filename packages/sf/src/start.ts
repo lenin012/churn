@@ -136,6 +136,9 @@ ${files.map((file) => `- ${file}`).join("\n")}
 ${notes.length ? `\nGit says:\n\n${notes.map((note) => `- ${note}`).join("\n")}\n` : ""}
 In each marked block, the part above \`=======\` is \`${target}\` and the part below is this work order's change. Both must
 keep working. Remove every marker. Run no git command that changes anything: the wrapper commits when you report.
+
+You cannot delete a file. If the right resolution is to delete one, do not empty it or leave it half done: report
+\`needs_input\` and name the file.
 `;
 
 /**
