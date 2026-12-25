@@ -269,7 +269,7 @@ const role: Role = {
 };
 const rules: CuratorRules = { mustAsk: ["public_name", "breaking"], publicNames: ["ERR_[A-Z]+"] };
 const state = join(temp, "state");
-const request = { state, id: "r1", repo: app, request: "@fix the answer", answers: [] as string[] };
+const request = { state, id: "r1", repo: app, prompt: "Request from the owner:\n\n@fix the answer", answers: [] as string[] };
 
 /** One launch against the stand-in, and what the stand-in saw. */
 async function launch(script: object, more: Partial<typeof request> = {}, as = role, asked = rules, limitMs?: number) {
@@ -337,7 +337,8 @@ test("an answer continues the session and reaches the draft check", async () => 
   const first = await launch({});
   const draft = { ...order, title: "Add ERR_NEW", decided: [{ field: "title", text: "ERR_NEW" }] };
   const answers = ["Use ERR_NEW.", "-yes"];
-  const second = await launch({ calls: [["propose_order", draft]] }, { answers });
+  const prompt = "The owner answered:\n\n-yes";
+  const second = await launch({ calls: [["propose_order", draft]] }, { prompt, answers });
   assert.deepEqual(second.result, { kind: "order", order: draft });
   for (const flag of ["--session-dir", "--session-id"]) {
     assert.deepEqual(valuesOf(second.seen.args, flag), valuesOf(first.seen.args, flag));

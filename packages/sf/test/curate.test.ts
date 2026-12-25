@@ -3,10 +3,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CuratorResult } from "../src/curator.ts";
-import { createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner } from "../src/db.ts";
+import {
+  addAnswer, createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner,
+} from "../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { cli, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -91,6 +94,43 @@ test("the newest request comes first", () => {
 
 test("an unknown request is refused", () => {
   assert.throws(() => requestById(db, "nope"), { message: "no request nope" });
+});
+
+test("an answer makes an asked, a drafted or a failed request run again, with this process as its runner", () => {
+  const ends = [
+    (id: string) => finishRequest(db, id, asked),
+    (id: string) => finishRequest(db, id, order),
+    (id: string) => failRequest(db, id, "overloaded"),
+  ];
+  for (const end of ends) {
+    const id = create("answer me");
+    setRunner(db, id, process.pid + 1);
+    end(id);
+    const before = row(id).entries;
+    addAnswer(db, id, "the first one");
+    const { state, reason, runnerPid, entries } = row(id);
+    assert.deepEqual({ state, reason, runnerPid }, { state: "running", reason: null, runnerPid: process.pid });
+    assert.deepEqual(entries, [...before, { kind: "answer", text: "the first one", at: entries.at(-1)!.at }]);
+  }
+});
+
+test("an answer to a running, a handed in or an unknown request is refused and changes nothing", () => {
+  const running = create("still running");
+  const handedIn = create("handed in");
+  finishRequest(db, handedIn, order);
+  const raw = new DatabaseSync(join(root, "requests.sqlite"));
+  raw.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(handedIn);
+  raw.close();
+
+  const before = requestRows(db);
+  for (const [id, message] of [
+    [running, `request ${running} is running`],
+    [handedIn, `request ${handedIn} is handed_in`],
+    ["nope", "no request nope"],
+  ] as const) {
+    assert.throws(() => addAnswer(db, id, "too late"), { message });
+  }
+  assert.deepEqual(requestRows(db), before);
 });
 
 // The commands, with a stand-in for pi that does what the request text says.

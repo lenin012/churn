@@ -932,6 +932,19 @@ export function requestById(db: Db, requestId: string): Request {
   return { ...row } as unknown as Request;
 }
 
+/** Stores the owner's answer, and makes the request running again with this process as its runner. */
+export function addAnswer(db: Db, requestId: string, text: string) {
+  transaction(db, () => {
+    const { state } = requestById(db, requestId);
+    if (state !== "asked" && state !== "drafted" && state !== "failed") throw new Error(`request ${requestId} is ${state}`);
+    const at = now();
+    db.prepare("UPDATE requests SET state = 'running', reason = NULL, runner_pid = ?, updated_at = ? WHERE request_id = ?")
+      .run(process.pid, at, requestId);
+    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'answer', ?, ?)").run(
+      requestId, JSON.stringify({ text }), at);
+  });
+}
+
 /** Stores what a run ended with. A request that is no longer running is left as it is. */
 export function finishRequest(db: Db, requestId: string, result: CuratorResult) {
   const { kind, ...body } = result;
@@ -958,20 +971,27 @@ export function failRequest(db: Db, requestId: string, reason: string, runnerPid
   ).run(reason, now(), requestId, runnerPid ?? null);
 }
 
+/** A request's entries, in the order they were stored. */
+export function requestEntries(db: Db, requestId: string): RequestRow["entries"] {
+  return db
+    .prepare("SELECT kind, body, at FROM request_entries WHERE request_id = ? ORDER BY rowid")
+    .all(requestId)
+    .map(({ kind, body, at }) => (
+      { kind: kind as RequestRow["entries"][number]["kind"], ...JSON.parse(body as string), at: at as string }
+    ));
+}
+
 /** Every request with its entries, newest first. */
 export function requestRows(db: Db): RequestRow[] {
   const requests = db.prepare(
     `SELECT request_id AS requestId, repo, text, state, reason, runner_pid AS runnerPid, created_at AS createdAt,
      updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
-  const entries = db.prepare("SELECT kind, body, at FROM request_entries WHERE request_id = ? ORDER BY rowid");
   // One transaction, so that a state and its entries agree.
   return transaction(db, () =>
     requests.all().map((request) => ({
       ...(request as unknown as Omit<RequestRow, "entries">),
-      entries: entries
-        .all(request.requestId!)
-        .map(({ kind, body, at }) => ({ kind, ...JSON.parse(body as string), at })),
+      entries: requestEntries(db, request.requestId as string),
     })),
   );
 }

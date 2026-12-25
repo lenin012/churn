@@ -123,13 +123,11 @@ test("nothing planted or hidden reaches the curator's model", { skip: withoutPi,
           ["grep", { pattern: "zqcanary-", glob: "*ed.txt" }],
         ]
       : [["ask_owner", { questions: [question] }]];
-  const run = (answers: string[]) =>
-    runCurator(definition.roles.curator!, definition.curator, {
-      state: SF_STATE_DIR!, id: "r1", repo, request: "Change the thing.", answers,
-    });
+  const run = (prompt: string, answers: string[]) =>
+    runCurator(definition.roles.curator!, definition.curator, { state: SF_STATE_DIR!, id: "r1", repo, prompt, answers });
   const messages = () => JSON.parse(model.bodies.at(-1)!).messages as { role: string; content: unknown }[];
 
-  await assert.rejects(run([]), /ended without a draft or a question/);
+  await assert.rejects(run("Request from the owner:\n\nChange the thing.", []), /ended without a draft or a question/);
   const results = messages().filter((m) => m.role === "tool").map((m) => JSON.stringify(m.content));
   assert.equal(results.length, 4);
   // Our refusals and our words for no match; pi's own tools would answer otherwise.
@@ -138,7 +136,7 @@ test("nothing planted or hidden reaches the curator's model", { skip: withoutPi,
   assert.match(results[2]!, /outside\.txt is outside the repository/);
   assert.match(results[3]!, /no matches/);
 
-  assert.deepEqual(await run(["This."]), { kind: "questions", questions: [question] });
+  assert.deepEqual(await run("The owner answered:\n\nThis.", ["This."]), { kind: "questions", questions: [question] });
   assert.match(JSON.stringify(messages()), /Request from the owner:\\n\\nChange the thing\./);
 
   assert.deepEqual(found(), []);

@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
-import { createRequest, failRequest, finishRequest, lock, openDb, requestById, requestRows, setRunner } from "./db.ts";
+import {
+  createRequest, failRequest, finishRequest, lock, openDb, requestById, requestEntries, type RequestRow, requestRows,
+  setRunner,
+} from "./db.ts";
 import { curateDetached } from "./detach.ts";
 import { alive } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -38,6 +41,20 @@ export async function curateNew(options: { textFile: string; repo?: string }): P
   db.close();
 }
 
+/**
+ * What this run tells pi: the answers that no result has followed, and the request until there is a result.
+ *
+ * The prefix keeps pi from reading a leading @ or - as a file or a flag. A run that failed may not have saved its
+ * session, so its part is sent again. (If pi already has some of that text, it sees it twice, which is harmless.)
+ */
+function promptFor(text: string, entries: RequestRow["entries"]): string {
+  const unanswered = entries.slice(entries.findLastIndex((entry) => entry.kind !== "answer") + 1);
+  return [
+    ...(unanswered.length === entries.length ? [`Request from the owner:\n\n${text}`] : []),
+    ...unanswered.map((entry) => `The owner answered:\n\n${entry.text}`),
+  ].join("\n\n");
+}
+
 export async function curateRun(requestId: string): Promise<void> {
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
@@ -51,7 +68,9 @@ export async function curateRun(requestId: string): Promise<void> {
     log(`curate ${requestId}`);
     try {
       const { definition, role } = await curatorOf(repo);
-      const run = { state: paths.root, id: requestId, repo, request: text, answers: [] };
+      const entries = requestEntries(db, requestId);
+      const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
+      const run = { state: paths.root, id: requestId, repo, prompt: promptFor(text, entries), answers };
       // Only tests set SF_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const result = await runCurator(role, definition.curator, run, { command: process.env.SF_PI });
       finishRequest(db, requestId, result);

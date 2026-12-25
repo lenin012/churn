@@ -25,7 +25,7 @@ If the work order depends on one of these, call ask_owner about it, with your re
 export async function runCurator(
   role: Role,
   rules: CuratorRules,
-  run: { state: string; id: string; repo: string; request: string; answers: string[] },
+  run: { state: string; id: string; repo: string; prompt: string; answers: string[] },
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
@@ -47,7 +47,6 @@ export async function runCurator(
     ...role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`),
     ...(rules.mustAsk.length ? [mustAskText(rules.mustAsk)] : []),
   ];
-  const answer = run.answers.at(-1);
   const args = [
     ...isolation(extension, TOOLS),
     "--system-prompt", role.instructions,
@@ -58,8 +57,7 @@ export async function runCurator(
     "--agent-dir", agentDir(run.state),
     "--session-dir", sessionDir,
     "--session-id", run.id,
-    // The prefix keeps pi from reading a leading @ or - as a file or a flag.
-    answer === undefined ? `Request from the owner:\n\n${run.request}` : `The owner answered:\n\n${answer}`,
+    run.prompt,
   ];
 
   const { XDG_CONFIG_HOME } = process.env;
