@@ -1,0 +1,9 @@
+{
+  "agentMode": "",
+  "enableTerminalSandbox": true,
+  "allowNonWorkspaceAccess": false,
+  "toolPermission": "request-review",
+  "disableSlashCommands": true,
+  "useG1Credits": false,
+  "permissions": { "deny": ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "mcp(*)"] }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "move": { "type": "string", "enum": ["next_task", "retry", "split", "replan", "block"] },
+    "reason": { "type": "string" }
+  },
+  "required": ["move", "reason"],
+  "additionalProperties": false
+}
