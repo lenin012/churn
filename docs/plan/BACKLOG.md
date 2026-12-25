@@ -41,7 +41,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## To evaluate
 
-- **Porting from Node to Bun, for speed.** Measure before deciding: how long one `sf` command takes to start (the wrapper, a wake and the roster each start a process), and how long `npm test` takes, on Node 24 and on Bun. The costs to weigh are the move from `node:sqlite` and `node:test` to Bun's own, and a second runtime beside the Node that pi and the workers' checks use.
+- **Porting from Node to Bun, for speed.** Measure before deciding: how long one `sf` command takes to start (the wrapper, a wake and the roster each start a process), and how long `npm test` takes, on Node 24 and on Bun. SQLite is no cost: Bun's compatibility page lists `node:sqlite` as fully implemented, with `DatabaseSync`, so the database code runs as it is. The costs to weigh are `node:test`, which Bun implements in part under `bun test` and without snapshot testing, which `packages/agents` uses; and a second runtime beside the Node that pi and the workers' checks use.
 
 ## Not verified yet
 
