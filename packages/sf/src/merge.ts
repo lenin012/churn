@@ -10,6 +10,7 @@ import {
   openDb, type Order, orderById, recordMergeFailure, recordProof, requiredChecks, setMerged,
 } from "./db.ts";
 import { mergeDetached, wakeDetached } from "./detach.ts";
+import { writeMemory } from "./memory.ts";
 import { loadFactory } from "./start.ts";
 
 /** How often a target that moved under us is rebased onto again. */
@@ -141,6 +142,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
     if (branchKept) log(`kept the branch ${order.branch}: it has commits that did not land`);
+    // Last, so that a slow memory server delays no clean-up, and a merge that is run again still writes the page.
+    writeMemory(db, paths, order, log);
   } catch (error) {
     const reason = `merge: ${(error as Error).message.trim().replace(/\s*\n\s*/g, " ")}`;
     // This leaves a merged order alone, so a failed removal is only logged.

@@ -1,8 +1,9 @@
 // The page that the factory writes to ai-memory about a merged work order (ADR 0029).
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StatePaths } from "@sf/journal";
-import { type Db, type MergeFailure, mergeRecord, orderHistory } from "./db.ts";
+import { type Db, type MergeFailure, mergeRecord, type Order, orderHistory } from "./db.ts";
 
 const KEPT_LINES = 30;
 
@@ -21,6 +22,31 @@ function refusedCalls(runDir: string): { tool: string; input: string }[] {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return [];
+  }
+}
+
+/** Writes the page of a merged order to ai-memory, if its repository opted in. The memory only advises, so this never throws. */
+export function writeMemory(db: Db, paths: StatePaths, order: Order, log: (text: string) => void): void {
+  try {
+    if (!existsSync(join(order.repo, ".ai-memory.toml"))) return;
+    // No --workspace or --project: ai-memory takes them from the marker in the working directory.
+    const args = [
+      "write-page", "--path", `orders/${order.slug}.md`, "--title", order.title,
+      "--kind", "fact", "--tier", "episodic", "-t", "work-order", "--body", "-",
+    ];
+    const { status, stderr, error } = spawnSync("ai-memory", args, {
+      cwd: order.repo,
+      input: page(db, paths, order.orderId),
+      encoding: "utf8",
+      timeout: 15_000,
+      killSignal: "SIGKILL",
+    });
+    // The status first: a command that exits without reading the page can also give an EPIPE error.
+    if (status) throw new Error(`ai-memory exited with ${status}: ${stderr.trim()}`);
+    if (error) throw error;
+    if (status !== 0) throw new Error("ai-memory was killed");
+  } catch (error) {
+    log(`memory page not written: ${(error as Error).message.replace(/\s*[\r\n]\s*/g, " ")}`);
   }
 }
 
