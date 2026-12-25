@@ -42,6 +42,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 ## To evaluate
 
 - **Porting from Node to Bun, for speed.** Measure before deciding: how long one `sf` command takes to start (the wrapper, a wake and the roster each start a process), and how long `npm test` takes, on Node 24 and on Bun. SQLite is no cost: Bun's compatibility page lists `node:sqlite` as fully implemented, with `DatabaseSync`, so the database code runs as it is. The costs to weigh are `node:test`, which Bun implements in part under `bun test` and without snapshot testing, which `packages/agents` uses; and a second runtime beside the Node that pi and the workers' checks use.
+- **pstack, and baking it into the factory.** [pstack](https://github.com/cursor/plugins/blob/main/pstack/README.md) is a plugin of skills for Cursor and Claude Code: one entry skill, `poteto-mode`, that picks from 22 playbooks (bug fix, feature, refactoring, perf, investigation and others), with skills such as `tdd`, `blast-radius`, `architect` and `interrogate`, where several models try to break a diff. To find out: which playbooks improve a worker's result on real work orders, and at what cost in time and tokens; whether a work order's `kind` can choose the playbook for its implementer; whether `interrogate` can be the reviewer of slice 3; and how a worker's isolated launch (ADR 0019) loads a plugin, since pstack's setup writes its model choices to `~/.claude/rules/`, and the owner's global config must stay untouched.
 
 ## Not verified yet
 
