@@ -110,10 +110,77 @@ export interface OrderDraft {
   decided: { field: string; text: string }[];
 }
 
+export const questions = object({
+  questions: {
+    type: "array",
+    items: object({
+      field: text("The field of the work order that the answer fills."),
+      question: text("The question to the owner."),
+      options: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 2,
+        maxItems: 4,
+        description: "Possible answers, your recommendation first.",
+      },
+      default: text("The option you assume if the owner does not answer."),
+      blocks: { type: "boolean", description: "True if a wrong guess would change what gets built." },
+    }),
+    minItems: 1,
+    maxItems: 4,
+    description: "What only the owner can tell.",
+  },
+});
+
+export interface Questions {
+  questions: { field: string; question: string; options: string[]; default: string; blocks: boolean }[];
+}
+
+export interface Rules {
+  /** Kinds the owner decides. */
+  mustAsk: string[];
+  /** Regular expressions; a match is a public name. */
+  publicNames: string[];
+  /** The text of the owner's answers so far, or "". */
+  answers: string;
+  /** Whether the name occurs anywhere in the repository. */
+  exists(name: string): boolean;
+}
+
 const MAX_FILES = 10;
 
 const leaves = (path: string) => isAbsolute(path) || path.split("/").includes("..");
 const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
+
+/** One sentence per guess or new public name that was the owner's to decide. */
+function unasked(
+  { assumptions, decided }: Pick<OrderDraft, "assumptions" | "decided">,
+  texts: string[],
+  rules: Rules,
+): string[] {
+  const problems: string[] = [];
+  for (const { field, kind } of assumptions) {
+    if (!rules.mustAsk.includes(kind)) continue;
+    problems.push(
+      `The assumption on ${field} is a ${kind} decision, which the owner makes in this repository; ask the owner about it.`,
+    );
+  }
+
+  const names = new Set(
+    rules.publicNames.flatMap((expression) =>
+      texts.flatMap((value) => Array.from(value.matchAll(new RegExp(expression, "g")), (match) => match[0])),
+    ),
+  );
+  for (const name of names) {
+    if (rules.answers.includes(name) || rules.exists(name)) continue;
+    problems.push(
+      `"${name}" is a new public name that neither the repository nor the owner's answers contain; ask the owner, with your proposed name as the first option.`,
+    );
+  }
+
+  if (decided.length && !rules.answers) problems.push("decided must be empty until the owner has answered a question.");
+  return problems;
+}
 
 /** Checks what a work order draft and a feature share, and returns what their other checks need. */
 function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decisions">, repo: string) {
@@ -155,8 +222,8 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
   return { problems, inside, exists, isFile };
 }
 
-/** One sentence per problem of the draft against the files under `repo`. */
-export function groundOrder(order: OrderDraft, repo: string): string[] {
+/** One sentence per problem of the draft against the files under `repo`, and against `rules`. */
+export function groundOrder(order: OrderDraft, repo: string, rules: Rules): string[] {
   const { problems, inside, exists, isFile } = grounding(order, repo);
   for (const path of order.scope.change) {
     if (inside("scope.change", path)) isFile("scope.change", path);
@@ -179,5 +246,11 @@ export function groundOrder(order: OrderDraft, repo: string): string[] {
   if (files > MAX_FILES) {
     problems.push(`This work order names ${files} files, over the limit of ${MAX_FILES}; propose a feature that splits it.`);
   }
+  const texts = [
+    order.title,
+    ...order.outcome.map((outcome) => outcome.text),
+    ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
+  ];
+  problems.push(...unasked(order, texts, rules));
   return problems;
 }

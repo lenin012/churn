@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { groundOrder, type OrderDraft } from "../src/draft.ts";
+import { groundOrder, type OrderDraft, type Rules } from "../src/draft.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "sf-draft-"));
 after(() => rmSync(repo, { recursive: true }));
@@ -25,7 +25,8 @@ const good: OrderDraft = {
   decided: [],
 };
 
-const problems = (order: OrderDraft) => groundOrder(order, repo);
+const none: Rules = { mustAsk: [], publicNames: [], answers: "", exists: () => false };
+const problems = (order: OrderDraft, rules = none) => groundOrder(order, repo, rules);
 const many = (count: number) => Array.from({ length: count }, (_, i) => `new-${i}.ts`);
 
 test("a grounded draft has no problem", () => {
@@ -103,3 +104,66 @@ for (const [name, spoil, expected] of cases) {
     assert.deepEqual(problems(order), [expected]);
   });
 }
+
+const rules: Rules = { ...none, mustAsk: ["public_name"], publicNames: ["ERR_[A-Z_]+"] };
+const naming = () => {
+  const order = structuredClone(good);
+  order.outcome[0]!.text = "The call fails with ERR_ANSWER.";
+  order.acceptance[0]!.shows = "ERR_ANSWER";
+  return order;
+};
+const unknown = (name: string) =>
+  `"${name}" is a new public name that neither the repository nor the owner's answers contain; ask the owner, with your proposed name as the first option.`;
+
+test("an assumption of a kind the owner decides", () => {
+  const order = structuredClone(good);
+  order.assumptions = [{ field: "outcome.o1", text: "The flag is --answer.", kind: "public_name" }];
+  assert.deepEqual(problems(order, rules), [
+    "The assumption on outcome.o1 is a public_name decision, which the owner makes in this repository; ask the owner about it.",
+  ]);
+});
+
+test("an assumption of a kind the owner does not decide is accepted", () => {
+  const order = structuredClone(good);
+  order.assumptions = [{ field: "scope.add", text: "The test goes in a.test.ts.", kind: "placement" }];
+  assert.deepEqual(problems(order, rules), []);
+});
+
+test("a new public name is refused once", () => {
+  assert.deepEqual(problems(naming(), rules), [unknown("ERR_ANSWER")]);
+});
+
+const places: [string, (order: OrderDraft) => void][] = [
+  ["the title", (o) => (o.title = "Add ERR_NEW")],
+  ["an outcome", (o) => (o.outcome[0]!.text = "ERR_NEW")],
+  ["where an acceptance is checked", (o) => (o.acceptance[0]!.where = "ERR_NEW")],
+  ["what an acceptance shows", (o) => (o.acceptance[0]!.shows = "ERR_NEW")],
+];
+
+for (const [place, spoil] of places) {
+  test(`a new public name in ${place}`, () => {
+    const order = structuredClone(good);
+    spoil(order);
+    assert.deepEqual(problems(order, rules), [unknown("ERR_NEW")]);
+  });
+}
+
+test("a public name in the owner's answers is accepted", () => {
+  assert.deepEqual(problems(naming(), { ...rules, answers: "Use ERR_ANSWER." }), []);
+});
+
+test("a public name that the repository has is accepted", () => {
+  assert.deepEqual(problems(naming(), { ...rules, exists: (name) => name === "ERR_ANSWER" }), []);
+});
+
+test("a decided entry before any answer", () => {
+  const order = structuredClone(good);
+  order.decided = [{ field: "outcome.o1", text: "43" }];
+  assert.deepEqual(problems(order, rules), ["decided must be empty until the owner has answered a question."]);
+});
+
+test("a decided entry is accepted once the owner has answered", () => {
+  const order = structuredClone(good);
+  order.decided = [{ field: "outcome.o1", text: "43" }];
+  assert.deepEqual(problems(order, { ...rules, answers: "43" }), []);
+});
