@@ -1,0 +1,56 @@
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { loadUserConfig } from "@sf/definition";
+import { statePaths } from "@sf/journal";
+import { addInput, createOrder, openDb, orderById } from "./db.ts";
+import { wakeDetached } from "./detach.ts";
+import { loadFactory, mainCheckout } from "./start.ts";
+
+const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
+
+const slugOf = (title: string) =>
+  title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "order";
+
+export async function order(options: {
+  title: string;
+  goalFile: string;
+  repo?: string;
+  slug?: string;
+  direct: boolean;
+}): Promise<void> {
+  if (options.slug !== undefined && !isSlug.test(options.slug)) throw new Error("--slug must be a slug: a-z, 0-9, - and _");
+  const repo = mainCheckout(options.repo ?? process.cwd());
+  const { definition, hash } = await loadFactory(repo);
+  const goal = readFileSync(options.goalFile, "utf8");
+
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const made = createOrder(db, {
+    factory: definition.id,
+    repo,
+    slug: options.slug ?? slugOf(options.title),
+    title: options.title,
+    goal,
+    direct: options.direct,
+    definitionHash: hash,
+  });
+  db.close();
+  console.log(JSON.stringify({ order: made.orderId, slug: made.slug, event: made.eventId }));
+  wakeDetached(paths, made);
+}
+
+export function say(orderId: string, textFile: string): void {
+  const text = readFileSync(textFile, "utf8");
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const event = addInput(db, orderId, text);
+  const { slug } = orderById(db, orderId);
+  db.close();
+  console.log(JSON.stringify({ order: orderId, slug, event }));
+  wakeDetached(paths, { orderId, slug });
+}
+
+export async function factories(): Promise<void> {
+  const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
+  console.log(JSON.stringify({ factories: config.factories.map(({ path }) => ({ repo: path, name: basename(path) })) }));
+}

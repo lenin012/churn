@@ -9,7 +9,8 @@ import { createHcDriver } from "@sf/hc";
 import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
-import { type Db, finishAttempt, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
+import { type Db, finishAttempt, foremanOrder, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
+import { wakeDetached } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
@@ -162,7 +163,8 @@ export async function attempt(runDir: string): Promise<void> {
   };
   await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
 
-  const db = openDb(statePaths(process.env).db);
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
   recordResult(db, record.id, summary);
   let checked: boolean[] | undefined;
   let failure: string | undefined;
@@ -176,10 +178,12 @@ export async function attempt(runDir: string): Promise<void> {
     }
   }
   finishAttempt(db, record.id, checked?.every(Boolean) ?? false, failure);
+  const order = foremanOrder(db, record.id);
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";
   if (process.env.HC_TERMINAL_ID) await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result, "sf.proofs": proofs });
   await hc.close();
   process.exitCode = result === "reported" && !failure ? 0 : 1;
+  if (order) wakeDetached(paths, order);
 }

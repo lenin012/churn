@@ -1,0 +1,257 @@
+// The whole loop: the real pi against a fake model, with stub workers in real hc terminals.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { cli, configure, HOME, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf, terminals, until } from "./env.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo(foremanFactory());
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
+const options = { skip: withoutPi, timeout: 120_000 };
+
+/** A brief whose stub worker does this and reports done. */
+const brief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const add = (role: string, text: string): Call => ["add_task", { role, brief: text }];
+const startTask = (task: number): Call => ["start_attempt", { task }];
+
+function rows(sql: string, ...values: string[]): any[] {
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  try {
+    return db.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+const order = (slug: string) => rows("SELECT state, reason FROM orders WHERE slug = ?", slug)[0];
+const tasks = (slug: string) => rows("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n", `t/${slug}`).map((t) => `${t.role} ${t.state}`);
+const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
+const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
+const wakes = (slug: string) =>
+  spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+const wakeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"), "utf8");
+
+function file(name: string, text: string) {
+  const path = join(root, name);
+  writeFileSync(path, text);
+  return path;
+}
+
+function handIn(slug: string, { direct = true } = {}) {
+  const goal = file(`${slug}.goal`, `The goal of ${slug}.\n`);
+  const result = sf(["order", "--title", slug, "--goal-file", goal, ...(direct ? ["--direct"] : [])]);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+/** Until nothing of the order moves any more. */
+const settled = (slug: string) =>
+  until(() => {
+    if (wakes(slug).length > 0) return false;
+    if (order(slug).state === "blocked") return true;
+    return unsettled(slug) === 0 && !tasks(slug).some((task) => task.endsWith("running"));
+  }, `${slug} to settle`);
+
+async function wake(slug: string) {
+  const child = spawn(process.execPath, [cli, "wake", `t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  const [code] = await once(child, "close");
+  assert.equal(code, 0, output);
+  return output;
+}
+
+test("a direct order runs until every task has passed, with no command but sf order", options, async () => {
+  model.scripts.straight = (prompt) =>
+    prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes")), startTask(1)] : [];
+  const made = handIn("straight");
+  assert.deepEqual([made.order, made.slug, made.event.slice(0, 6)], ["t/straight", "straight", "input:"]);
+  await settled("straight");
+
+  assert.deepEqual(order("straight"), { state: "open", reason: null }, wakeLog("straight"));
+  assert.deepEqual(tasks("straight"), ["implementer passed"]);
+  const [first, second] = model.prompts.straight!;
+  assert.match(first!, /Direct: yes/);
+  assert.match(first!, /Roles that may have a task: (planner, implementer|implementer, planner)/);
+  assert.match(second!, /attempt straight\/implementer\/1 of task 1 \(implementer\) ended\. Result: reported\. Outcome: done\. Checks: fixed passed\./);
+  assert.match(second!, /Proofs of the newest commit \w{7}: fixed passed/);
+  assert.deepEqual(rows("SELECT tool, model, is_error FROM decisions WHERE event_id = ?", made.event), [
+    { tool: "add_task", model: "fake/fake", is_error: 0 },
+    { tool: "start_attempt", model: "fake/fake", is_error: 0 },
+  ]);
+  for (const line of wakeLog("straight").trim().split("\n")) assert.match(line, /^\d{4}-\d\d-\d\dT[\d:.]+Z /);
+});
+
+test("a planned order runs the planner, then each implementer task in order", options, async () => {
+  model.scripts.planned = (prompt) => {
+    if (prompt.includes("a new work order")) return [add("planner", brief()), startTask(1)];
+    if (prompt.includes("of task 1 (planner)")) {
+      return [add("implementer", brief("write fixed yes")), add("implementer", brief("write more yes")), startTask(2)];
+    }
+    return prompt.includes("of task 2 (implementer)") ? [startTask(3)] : [];
+  };
+  handIn("planned", { direct: false });
+  await settled("planned");
+
+  assert.deepEqual(tasks("planned"), ["planner passed", "implementer passed", "implementer passed"], wakeLog("planned"));
+  assert.deepEqual(attempts("planned").map((a) => a.attempt_id), [
+    "planned/planner/1", "planned/implementer/1", "planned/implementer/2",
+  ]);
+  assert.equal(order("planned").state, "open");
+  assert.match(model.prompts.planned![0]!, /Direct: no/);
+});
+
+test("a failed check leads to a second attempt that is told why", options, async () => {
+  const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nOUTCOME: done";
+  model.scripts.twice = (prompt) => {
+    if (prompt.includes("a new work order")) return [add("implementer", script), startTask(1)];
+    return prompt.includes("Task 1 is now failed") ? [["start_attempt", { task: 1, note: "Try the other way." }]] : [];
+  };
+  handIn("twice");
+  await settled("twice");
+
+  assert.deepEqual(tasks("twice"), ["implementer passed"], wakeLog("twice"));
+  const [first, second] = attempts("twice");
+  assert.doesNotMatch(readFileSync(join(first.run_dir, "brief.md"), "utf8"), /MISSING-FIXED-FILE/);
+  const told = readFileSync(join(second.run_dir, "brief.md"), "utf8");
+  assert.match(told, /## Note\n\nTry the other way\./);
+  assert.match(told, /failed the check `fixed`[\s\S]*MISSING-FIXED-FILE/);
+  assert.equal(json(second.run_dir, "attempt.json").limits.minutes, 60);
+});
+
+test("an order whose attempts run out is blocked", options, async () => {
+  model.scripts.spent = (prompt) => {
+    if (prompt.includes("a new work order")) return [add("implementer", brief()), startTask(1)];
+    // The model tries once more than it may, is refused, and blocks.
+    return prompt.includes("attempts left: 0") ? [startTask(1), ["block", { reason: "no attempts left" }]] : [startTask(1)];
+  };
+  handIn("spent");
+  await settled("spent");
+
+  assert.deepEqual(order("spent"), { state: "blocked", reason: "no attempts left" }, wakeLog("spent"));
+  assert.equal(attempts("spent").length, 2);
+  assert.ok(rows("SELECT result FROM decisions").some((d) => d.result === "refused: task 1 has no attempts left"));
+});
+
+test("a model error blocks the order, and sf say asks the same event again", options, async () => {
+  let fail = true;
+  model.scripts.broken = (prompt) => {
+    if (fail) return "fail";
+    return prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes")), startTask(1)] : [];
+  };
+  handIn("broken");
+  await settled("broken");
+  assert.equal(order("broken").state, "blocked");
+  assert.match(order("broken").reason, /^foreman failed: .*fake model error/);
+  assert.equal(unsettled("broken"), 1);
+
+  fail = false;
+  const said = sf(["say", "t/broken", "--text-file", file("again", "Try again.")]);
+  assert.equal(said.status, 0, said.stderr);
+  await settled("broken");
+  assert.deepEqual(tasks("broken"), ["implementer passed"], wakeLog("broken"));
+  assert.deepEqual(order("broken"), { state: "open", reason: null });
+  assert.match(model.prompts.broken![1]!, /a new work order/);
+  assert.match(model.prompts.broken![2]!, /the owner says:\nTry again\./);
+});
+
+test("a model that calls no tool leaves the order blocked", options, async () => {
+  handIn("idle");
+  await settled("idle");
+  assert.deepEqual(order("idle"), { state: "blocked", reason: "foreman took no action: That is all." });
+});
+
+test("two start_attempt calls in one run start one worker", options, async () => {
+  model.scripts.double = (prompt) =>
+    prompt.includes("a new work order")
+      ? [add("implementer", brief("write fixed yes")), add("implementer", brief()), startTask(1), startTask(2)]
+      : [];
+  handIn("double");
+  await until(() => wakes("double").length === 0 && unsettled("double") === 0 && order("double").state === "blocked", "double");
+
+  assert.deepEqual(attempts("double").map((a) => a.attempt_id), ["double/implementer/1"]);
+  assert.ok(rows("SELECT result FROM decisions").some((d) => d.result === "refused: this event has already started an attempt"));
+});
+
+test("two wakes at once ask the model once and start one worker", options, async () => {
+  model.scripts.race = async (prompt) => {
+    await sleep(1_000);
+    return prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)] : [];
+  };
+  handIn("race");
+  await wake("race");
+  await settled("race");
+
+  assert.deepEqual(tasks("race"), ["implementer passed"], wakeLog("race"));
+  assert.equal(attempts("race").length, 1);
+  assert.equal(model.prompts.race!.length, 2);
+});
+
+test("a wake killed between the tool's row and the terminal is finished by the next one", options, async () => {
+  model.scripts.killed = (prompt) =>
+    prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes")), startTask(1)] : [];
+  // A terminal that holds the name of the worker's, so that the wake waits after the model has answered.
+  const blocker = await hc.run({ name: "killed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "60"] }, env: {} });
+  handIn("killed");
+  await until(() => existsSync(join(SF_STATE_DIR!, "orders/killed/wake.log")) && wakeLog("killed").includes("the foreman says"), "the answer");
+  for (const pid of wakes("killed")) process.kill(pid, "SIGKILL");
+  await until(() => wakes("killed").length === 0, "the wake to die");
+
+  // Reconcile must not take the attempt for lost.
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(attempts("killed").map((a) => [a.result, a.terminal]), [["running", null]]);
+  assert.equal(unsettled("killed"), 1);
+
+  await hc.kill(blocker.address);
+  await wake("killed");
+  await settled("killed");
+  assert.deepEqual(tasks("killed"), ["implementer passed"], wakeLog("killed"));
+  assert.equal(attempts("killed").length, 1);
+  assert.equal((await terminals()).filter((t) => t.labels["sf.order"] === "killed").length, 1);
+  assert.equal(model.prompts.killed!.length, 2);
+});
+
+test("a worker that cannot be started blocks the order", options, async () => {
+  model.scripts.nostart = () => [add("implementer", brief()), startTask(1)];
+  // The branch name is taken by a directory in the way, so wt cannot make the worktree.
+  writeFileSync(`${repo}.sf-nostart`, "in the way");
+  handIn("nostart");
+  await settled("nostart");
+
+  assert.equal(order("nostart").state, "blocked", wakeLog("nostart"));
+  assert.deepEqual(attempts("nostart").map((a) => a.result), ["not_started"]);
+  assert.equal(order("nostart").reason, attempts("nostart")[0].summary);
+  assert.deepEqual(tasks("nostart"), ["implementer waiting"]);
+});
+
+test("slugs are made unique, and sf say is refused on a finished order", options, async () => {
+  const first = handIn("same");
+  await settled("same");
+  const second = handIn("same");
+  assert.deepEqual([first.slug, second.slug], ["same", "same-2"]);
+  await settled("same-2");
+
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  db.exec("UPDATE orders SET state = 'cancelled' WHERE slug = 'same'");
+  db.close();
+  const said = sf(["say", "t/same", "--text-file", file("late", "More.")]);
+  assert.equal(said.status, 1);
+  assert.match(said.stderr, /work order t\/same is cancelled/);
+});
+
+test("sf start refuses the foreman, and sf factories lists the user config", () => {
+  const started = sf(["start", "foreman", "--brief", file("f.md", "x"), "--order", "f"]);
+  assert.equal(started.status, 1);
+  assert.match(started.stderr, /"foreman" is the foreman/);
+
+  configure(`factories:\n  - path: ${repo}\n`);
+  const listed = sf(["factories", "--json"]);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), { factories: [{ repo, name: "repo" }] });
+  configure();
+});

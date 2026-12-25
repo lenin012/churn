@@ -1,0 +1,124 @@
+// The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
+import { mkdirSync } from "node:fs";
+import { lastRunDir, statePaths } from "@sf/journal";
+import { addTask, blockOrder, claimTask, openDb, recordDecision } from "./db.ts";
+
+/** What the tools of one run act on. */
+export interface ForemanContext {
+  state: string;
+  order: string; // the order id
+  slug: string;
+  event: string;
+  wakePid: number;
+  /** The roles that may have a task. */
+  roles: Record<string, { minutes: number; checks: string[] }>;
+  attempts: number;
+  workers: number;
+}
+
+// The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
+interface Pi {
+  registerTool(tool: {
+    name: string;
+    label: string;
+    description: string;
+    parameters: object; // JSON Schema
+    execute(callId: string, params: any): Promise<{ content: { type: "text"; text: string }[]; details: object }>;
+  }): void;
+  on(event: "tool_execution_start", handler: (event: { toolCallId: string; args: unknown }) => void): void;
+  on(
+    event: "tool_execution_end",
+    handler: (
+      event: { toolCallId: string; toolName: string; result: { content: { text?: string }[] }; isError: boolean },
+      ctx: { model?: { provider: string; id: string } },
+    ) => void,
+  ): void;
+}
+
+const text = { type: "string", minLength: 1 };
+const schema = (properties: object, required: string[]) => ({ type: "object", properties, required });
+
+export default function foreman(pi: Pi) {
+  if (!process.env.SF_FOREMAN) throw new Error("SF_FOREMAN is not set");
+  const context: ForemanContext = JSON.parse(process.env.SF_FOREMAN);
+  const paths = statePaths({ SF_STATE_DIR: context.state });
+  const db = openDb(paths.db);
+
+  const tool = (name: string, description: string, parameters: object, run: (params: any) => string) =>
+    pi.registerTool({
+      name,
+      label: name,
+      description,
+      parameters,
+      async execute(_callId, params) {
+        // A killed wake can leave its pi behind, while the next wake already acts on the order.
+        try {
+          process.kill(context.wakePid, 0);
+        } catch {
+          throw new Error("the wake of this run has ended");
+        }
+        return { content: [{ type: "text", text: run(params) }], details: {} };
+      },
+    });
+
+  tool(
+    "add_task",
+    "Add a waiting task to the work order. Answers with the task's number.",
+    schema(
+      {
+        role: { ...text, description: `one of: ${Object.keys(context.roles).join(", ")}` },
+        brief: { ...text, description: "all that the worker is told" },
+      },
+      ["role", "brief"],
+    ),
+    ({ role, brief }) => {
+      if (!Object.hasOwn(context.roles, role)) {
+        return `refused: "${role}" is not a role that may have a task; the roles are: ${Object.keys(context.roles).join(", ")}`;
+      }
+      const n = addTask(db, context.order, { role, brief, checks: context.roles[role]!.checks });
+      return `added task ${n} for the ${role}`;
+    },
+  );
+
+  tool(
+    "start_attempt",
+    "Start one worker on a waiting or failed task.",
+    schema({ task: { type: "integer", description: "the task's number" }, note: { type: "string" } }, ["task"]),
+    ({ task, note }) => {
+      mkdirSync(paths.attempts(context.slug), { recursive: true, mode: 0o700 });
+      const claim = claimTask(db, {
+        orderId: context.order,
+        n: task,
+        note: note || undefined,
+        eventId: context.event,
+        starterPid: context.wakePid,
+        attempts: context.attempts,
+        workers: context.workers,
+        minutes: Object.fromEntries(Object.entries(context.roles).map(([name, role]) => [name, role.minutes])),
+        lastRunDir: (role) => lastRunDir(paths.attempts(context.slug), role),
+        runDir: paths.attempt,
+      });
+      if ("refused" in claim) return `refused: ${claim.refused}`;
+      return `attempt ${claim.attemptId} starts when you stop`;
+    },
+  );
+
+  tool("block", "Stop the work order and tell the owner why.", schema({ reason: text }, ["reason"]), ({ reason }) => {
+    blockOrder(db, context.order, reason);
+    return "the work order is blocked";
+  });
+
+  const args = new Map<string, unknown>();
+  pi.on("tool_execution_start", (event) => void args.set(event.toolCallId, event.args));
+  // This also fires for blocked and invalid calls, so it records every call.
+  pi.on("tool_execution_end", (event, ctx) => {
+    recordDecision(db, {
+      eventId: context.event,
+      model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+      tool: event.toolName,
+      args: JSON.stringify(args.get(event.toolCallId) ?? null),
+      result: event.result.content.map((part) => part.text ?? "").join(""),
+      isError: event.isError,
+    });
+  });
+}

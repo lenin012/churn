@@ -1,16 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
-import type { Limits } from "@sf/contracts";
+import type { FactoryDefinition, HcDriver, Limits, UserConfig } from "@sf/contracts";
 import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
-import { statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
+import { lastRunDir, type StatePaths, statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
-import { attemptByEvent, claimAttempt, openDb, setBaseCommit, setNotStarted, setTerminal } from "./db.ts";
+import { attemptByEvent, claimAttempt, type Db, openDb, setBaseCommit, setNotStarted, setTerminal } from "./db.ts";
 import { reconcile } from "./reconcile.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
@@ -41,7 +41,7 @@ export interface StartOptions {
 }
 
 /** git lists the main checkout first, from anywhere in the repository. */
-const mainCheckout = (dir: string) =>
+export const mainCheckout = (dir: string) =>
   execFileSync("git", ["-C", dir, "worktree", "list", "--porcelain"], { encoding: "utf8" }).split("\n")[0]!.slice("worktree ".length);
 
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
@@ -56,17 +56,11 @@ function writeShim(path: string) {
   ].join("\n");
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   // Made executable before it takes its place, because a worker may be about to run it.
-  writeFileSync(`${path}.new`, script);
-  chmodSync(`${path}.new`, 0o700);
-  renameSync(`${path}.new`, path);
-}
-
-/** The highest attempt number of the role that has a run directory, or 0. */
-function lastRunDir(attempts: string, role: string): number {
-  const taken = readdirSync(attempts).flatMap((name) =>
-    name.slice(0, name.lastIndexOf("-")) === role ? [Number(name.slice(role.length + 1))] : [],
-  );
-  return Math.max(0, ...taken);
+  // Named by process, because two may write the shim at once.
+  const temporary = `${path}.${process.pid}.new`;
+  writeFileSync(temporary, script);
+  chmodSync(temporary, 0o700);
+  renameSync(temporary, path);
 }
 
 /** hc takes at most 32 characters. The slug gives way, so that the roles of one order keep different names. */
@@ -78,31 +72,148 @@ export function terminalName(order: string, role: string): string {
   return (slug ? `${slug}-${kept}` : kept).slice(0, 32);
 }
 
-export async function start(options: StartOptions): Promise<void> {
-  const { order } = options;
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
-  const repo = mainCheckout(options.repo ?? process.cwd());
+export interface Factory {
+  definition: FactoryDefinition;
+  hash: string;
+  config: UserConfig;
+  assertAccount: (dir: string) => void;
+}
 
+/** The definition of the repository and the user config, after checking that the account may run there. */
+export async function loadFactory(repo: string): Promise<Factory> {
   const loaded = await loadDefinition(directorySource(repo));
   if (!loaded.ok) {
     throw new Error(loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n"));
   }
   const { definition, hash } = loaded;
-  const role = Object.hasOwn(definition.roles, options.role) ? definition.roles[options.role]! : undefined;
-  if (!role) throw new Error(`unknown role "${options.role}"; the roles are: ${Object.keys(definition.roles).join(", ")}`);
-
   const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
   const assertAccount = (dir: string) => {
     const problem = checkAccount(config, definition.account, dir);
     if (problem) throw new Error(problem.message);
   };
   assertAccount(repo);
+  return { definition, hash, config, assertAccount };
+}
+
+/** The adapter of the role, after checking that its agent may work in the repository. */
+async function trustedAdapter({ definition, config }: Factory, roleName: string, repo: string) {
+  const role = Object.hasOwn(definition.roles, roleName) ? definition.roles[roleName]! : undefined;
+  if (!role) throw new Error(`unknown role "${roleName}"; the roles are: ${Object.keys(definition.roles).join(", ")}`);
+  if (roleName === definition.foreman) {
+    throw new Error(`"${roleName}" is the foreman: it is not started as a worker. Hand it work with \`sf order\` or \`sf say\`.`);
+  }
   const account = config.accounts[definition.account]!;
   const adapter = [createClaudeCodeAdapter(), stubAdapter].find((a) => a.harness === role.harness.type)!;
   if ((await adapter.isTrusted(repo, account)) === false) {
     const env = Object.entries(account.env).map(([name, value]) => `${name}=${quoted(value)} `).join("");
     throw new Error(`${repo} is not trusted. Run \`cd ${quoted(repo)} && ${env}claude\`, accept the trust dialog, and start again.`);
   }
+  return { role, account, adapter };
+}
+
+export interface ClaimedAttempt {
+  id: string;
+  order: string; // the slug
+  role: string;
+  repo: string;
+  title: string;
+  brief: string;
+  checks: string[];
+  runDir: string;
+  startedAt: string;
+}
+
+/**
+ * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
+ * `not_started` and is thrown.
+ */
+export async function launchAttempt(
+  { db, hc, paths, factory }: { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory },
+  attempt: ClaimedAttempt,
+): Promise<string> {
+  const { definition, hash, assertAccount } = factory;
+  const { id, order, repo, runDir, title, startedAt } = attempt;
+  try {
+    const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
+    const checks = attempt.checks.map((name): Check => {
+      if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
+      return { name, ...definition.checks[name]! };
+    });
+    const branch = `sf/${order}`;
+    const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
+    assertAccount(worktree.path);
+    setBaseCommit(db, id, worktree.head);
+
+    // It exists already when a wake was killed here.
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief });
+
+    const launch = await adapter.prepare({
+      runId: id,
+      role,
+      worktree: worktree.path,
+      runDir,
+      briefPath,
+      sessionId: randomUUID(),
+      message: "start",
+      sfPath: paths.sf,
+      account,
+    });
+    const record: AttemptRecord = {
+      id,
+      role: role.name,
+      repo,
+      worktree: worktree.path,
+      branch,
+      base: worktree.head,
+      definition: hash,
+      limits: role.limits,
+      checks,
+      account: definition.account,
+      secrets: role.secrets,
+      argv: launch.argv,
+      env: launch.env,
+      transcriptPath: launch.transcriptPath,
+      startedAt,
+    };
+    await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
+    writeShim(paths.sf);
+
+    const terminal = await hc.run({
+      // hc refuses a second live terminal of this name, which also stops two starts at once.
+      name: terminalName(order, role.name),
+      cwd: worktree.path,
+      command: { argv: [paths.sf, "attempt", runDir] },
+      env: {},
+      labels: {
+        "sf.state": paths.root,
+        "sf.factory": definition.id,
+        "sf.repo": repo,
+        "sf.order": order,
+        "sf.role": role.name,
+        "sf.attempt": id,
+        "sf.branch": branch,
+        "sf.title": title.slice(0, 80),
+        "sf.started": startedAt,
+        "sf.minutes": String(role.limits.minutes),
+        "sf.result": "running",
+      },
+    });
+    setTerminal(db, id, terminal.address);
+    return terminal.address;
+  } catch (error) {
+    setNotStarted(db, id, (error as Error).message);
+    throw error;
+  }
+}
+
+export async function start(options: StartOptions): Promise<void> {
+  const { order } = options;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
+  const repo = mainCheckout(options.repo ?? process.cwd());
+  const factory = await loadFactory(repo);
+  const { definition, hash } = factory;
+  const { role } = await trustedAdapter(factory, options.role, repo);
   const brief = readFileSync(options.brief, "utf8");
 
   const paths = statePaths(process.env);
@@ -134,78 +245,9 @@ export async function start(options: StartOptions): Promise<void> {
       runDir: paths.attempt,
     });
     if ("existing" in claim) return print(claim.existing.terminal, claim.existing.runDir);
-    const { attemptId: id, runDir, startedAt } = claim;
-
-    try {
-      const checks = claim.checks.map((name): Check => {
-        if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
-        return { name, ...definition.checks[name]! };
-      });
-      const branch = `sf/${order}`;
-      const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
-      assertAccount(worktree.path);
-      setBaseCommit(db, id, worktree.head);
-
-      mkdirSync(runDir, { mode: 0o700 });
-      const briefPath = await writeBrief(runDir, { attemptId: id, brief });
-
-      const launch = await adapter.prepare({
-        runId: id,
-        role,
-        worktree: worktree.path,
-        runDir,
-        briefPath,
-        sessionId: randomUUID(),
-        message: "start",
-        sfPath: paths.sf,
-        account,
-      });
-      const record: AttemptRecord = {
-        id,
-        role: role.name,
-        repo,
-        worktree: worktree.path,
-        branch,
-        base: worktree.head,
-        definition: hash,
-        limits: role.limits,
-        checks,
-        account: definition.account,
-        secrets: role.secrets,
-        argv: launch.argv,
-        env: launch.env,
-        transcriptPath: launch.transcriptPath,
-        startedAt,
-      };
-      await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-      writeShim(paths.sf);
-
-      const terminal = await hc.run({
-        // hc refuses a second live terminal of this name, which also stops two starts at once.
-        name: terminalName(order, role.name),
-        cwd: worktree.path,
-        command: { argv: [paths.sf, "attempt", runDir] },
-        env: {},
-        labels: {
-          "sf.state": paths.root,
-          "sf.factory": definition.id,
-          "sf.repo": repo,
-          "sf.order": order,
-          "sf.role": role.name,
-          "sf.attempt": id,
-          "sf.branch": branch,
-          "sf.title": title.slice(0, 80),
-          "sf.started": startedAt,
-          "sf.minutes": String(role.limits.minutes),
-          "sf.result": "running",
-        },
-      });
-      setTerminal(db, id, terminal.address);
-      print(terminal.address, runDir);
-    } catch (error) {
-      setNotStarted(db, id, (error as Error).message);
-      throw error;
-    }
+    const { attemptId: id, runDir, startedAt, checks } = claim;
+    const attempt = { id, order, role: role.name, repo, title, brief, checks, runDir, startedAt };
+    print(await launchAttempt({ db, hc, paths, factory }, attempt), runDir);
   } finally {
     await hc.close();
     db.close();

@@ -1,0 +1,60 @@
+// A scripted OpenAI-compatible model on this machine, which the real pi talks to. It costs nothing.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+export const withoutPi = spawnSync("pi", ["--version"]).error ? "pi is not installed" : false;
+
+export type Call = [tool: string, args: object];
+/** The tool calls of one reply, or "fail" for a model error. */
+export type Reply = Call[] | "fail";
+
+export async function fakeModel(stateDir: string, home: string) {
+  // The foreman's auth.json is a link to the owner's, and pi fails on a link that leads nowhere.
+  mkdirSync(join(home, ".pi/agent"), { recursive: true });
+  writeFileSync(join(home, ".pi/agent/auth.json"), "{}");
+  const bodies: string[] = [];
+  const prompts: Record<string, string[]> = {}; // by slug
+  const scripts: Record<string, (prompt: string) => Reply | Promise<Reply>> = {};
+  let calls = 0;
+
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req.setEncoding("utf8")) body += chunk;
+    bodies.push(body);
+    const { messages } = JSON.parse(body);
+    let reply: Reply = [];
+    // After its tool results, the model says it is done.
+    if (messages.at(-1).role !== "tool") {
+      const { content } = messages.findLast((m: { role: string }) => m.role === "user");
+      const prompt: string = typeof content === "string" ? content : content.map((c: { text: string }) => c.text).join("");
+      const slug = /^Work order \w+\/([\w-]+):/.exec(prompt)?.[1] ?? "";
+      (prompts[slug] ??= []).push(prompt);
+      reply = (await scripts[slug]?.(prompt)) ?? [];
+    }
+    if (reply === "fail") return void res.writeHead(400).end('{"error":{"message":"fake model error"}}');
+
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const chunk = (delta: object, finish: string | null) =>
+      res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    const toolCalls = reply.map(([name, args], index) => ({
+      index,
+      id: `call_${++calls}`,
+      type: "function",
+      function: { name, arguments: JSON.stringify(args) },
+    }));
+    chunk(toolCalls.length ? { tool_calls: toolCalls } : { content: "That is all." }, null);
+    chunk({}, toolCalls.length ? "tool_calls" : "stop");
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  server.unref();
+
+  const { port } = server.address() as AddressInfo;
+  const provider = { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "none", models: [{ id: "fake" }] };
+  mkdirSync(join(stateDir, "pi-agent"), { recursive: true });
+  writeFileSync(join(stateDir, "pi-agent/models.json"), JSON.stringify({ providers: { fake: provider } }));
+  return { bodies, prompts, scripts };
+}

@@ -6,6 +6,8 @@ import { pointer } from "./schemas.ts";
 export type Report = (file: string, path: string, message: string) => void;
 
 const adapters = ["claude-code", "stub"];
+// `pi --thinking`.
+const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Applies one level's `model` or `harness` over the inherited harness. */
 function inherit(base: any, layer: any): any {
@@ -17,10 +19,14 @@ function inherit(base: any, layer: any): any {
 }
 
 /** The contract's harness, after checking that this version can run it. */
-export function toHarness(raw: any, report: (key: string, message: string) => void): Role["harness"] {
+export function toHarness(raw: any, report: (key: string, message: string) => void, foreman = false): Role["harness"] {
   if (!raw?.model) report("model", "no model is named, here or in workerDefaults");
   else if (raw.model.startsWith("router:")) report("model", "shared model routers are not supported");
-  if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
+  if (raw?.type === "pi") {
+    if (!foreman) report("type", 'harness type "pi" is only for the foreman');
+    else if (raw.reasoningLevel && !thinkingLevels.includes(raw.reasoningLevel))
+      report("reasoningLevel", `pi's thinking levels are: ${thinkingLevels.join(", ")}`);
+  } else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
   if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-sf.account");
   return {
     type: raw?.type ?? "claude-code",
@@ -76,8 +82,10 @@ export function buildRoles(
   const roles = documents
     .filter((d) => d.kind === "worker")
     .map(({ name, file, data, body }): [string, Role] => {
-      const harness = toHarness(inherit(inherit(undefined, defaults), data), (key, message) =>
-        report(file, data.model != null ? "/model" : pointer("harness", key), message),
+      const harness = toHarness(
+        inherit(inherit(undefined, defaults), data),
+        (key, message) => report(file, data.model != null ? "/model" : pointer("harness", key), message),
+        data.workerRole === "foreman",
       );
       const xsf = { ...defaults["x-sf"], ...data["x-sf"] };
       const permissions: Permissions = {

@@ -328,7 +328,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 1 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 2 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 

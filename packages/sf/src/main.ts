@@ -5,12 +5,18 @@ import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { openDb } from "./db.ts";
+import { factories, order, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
+import { wake } from "./wake.ts";
 
 const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
+  sf order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
+  sf say <order id> --text-file <file>
+  sf wake <order id>
+  sf factories --json
   sf attempt <run directory>
   sf reconcile
   sf roster --json`;
@@ -38,6 +44,11 @@ async function main() {
       repo: { type: "string" },
       event: { type: "string" },
       json: { type: "boolean" },
+      title: { type: "string" },
+      "goal-file": { type: "string" },
+      "text-file": { type: "string" },
+      slug: { type: "string" },
+      direct: { type: "boolean" },
     },
   });
   const [command, first] = positionals;
@@ -50,6 +61,15 @@ async function main() {
 
   if (command === "start" && first && values.brief && values.order) {
     await start({ role: first, brief: values.brief, order: values.order, repo: values.repo, event: values.event });
+  } else if (command === "order" && values.title && values["goal-file"]) {
+    const { title, repo, slug, direct = false } = values;
+    await order({ title, goalFile: values["goal-file"], repo, slug, direct });
+  } else if (command === "say" && first && values["text-file"]) {
+    say(first, values["text-file"]);
+  } else if (command === "wake" && first) {
+    await wake(first);
+  } else if (command === "factories" && values.json) {
+    await factories();
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
   } else if (command === "reconcile") {

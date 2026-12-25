@@ -1,0 +1,62 @@
+import { type Event, orderHistory } from "./db.ts";
+
+const OLD_SUMMARY_LINES = 3;
+
+/** What the foreman is told about an event. The tables are the truth, not the model's memory. */
+export function eventPrompt(
+  history: ReturnType<typeof orderHistory>,
+  event: Event,
+  { roles, attempts }: { roles: string[]; attempts: number },
+): string {
+  const { order, tasks, commit, proofs } = history;
+  const indented = (text: string) => text.trim().replace(/^/gm, "    ");
+  const summary = (attemptId: string, text: string) => {
+    const lines = text.trim().split("\n");
+    if (attemptId === history.newestAttempt || lines.length <= OLD_SUMMARY_LINES) return text;
+    return [...lines.slice(0, OLD_SUMMARY_LINES), "[cut]"].join("\n");
+  };
+  const shownTasks = tasks.map((task) =>
+    [
+      `Task ${task.n}: ${task.role}, ${task.state}, attempts left: ${Math.max(0, attempts - task.used)}`,
+      "  Brief:",
+      indented(task.brief),
+      ...task.attempts.flatMap((a) => [
+        `  Attempt ${a.attemptId}: ${a.result}${a.outcome ? `, outcome ${a.outcome}` : ""}`,
+        ...(a.summary ? [indented(summary(a.attemptId, a.summary))] : []),
+      ]),
+    ].join("\n"),
+  );
+  const checks = (list: { name: string; passed: boolean }[]) =>
+    list.map((p) => `${p.name} ${p.passed ? "passed" : "failed"}`).join(", ") || "none";
+
+  return [
+    `Work order ${order.orderId}: ${order.title}`,
+    `State: ${order.state}${order.reason ? ` (${order.reason})` : ""}`,
+    `Direct: ${history.direct ? "yes" : "no"}`,
+    `Goal:\n${indented(order.goal)}`,
+    `Roles that may have a task: ${roles.join(", ")}`,
+    shownTasks.length ? shownTasks.join("\n") : "Tasks: none yet",
+    `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
+    `Event: ${describe(history, event, checks)}`,
+  ].join("\n\n");
+}
+
+function describe(
+  history: ReturnType<typeof orderHistory>,
+  { eventId, kind, payload }: Event,
+  checks: (list: { name: string; passed: boolean }[]) => string,
+): string {
+  if (kind === "input") {
+    return eventId === history.firstInput
+      ? "a new work order. Its goal is above."
+      : `the owner says:\n${payload.text.trim()}`;
+  }
+  const attemptId = eventId.slice("ended:".length);
+  const task = history.tasks.find((t) => t.attempts.some((a) => a.attemptId === attemptId))!;
+  return [
+    `attempt ${attemptId} of task ${task.n} (${task.role}) ended.`,
+    `Result: ${payload.result}. Outcome: ${payload.outcome ?? "none"}. Checks: ${checks(payload.proofs)}.`,
+    ...(payload.error ? [`Error: ${payload.error}`] : []),
+    `Task ${task.n} is now ${task.state}.`,
+  ].join(" ");
+}

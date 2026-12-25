@@ -1,4 +1,5 @@
 // Every statement that reads or writes `<state>/sf.sqlite` is here.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -73,6 +74,17 @@ const migrations = [
      created_at TEXT NOT NULL,
      settled_at TEXT
    );`,
+  `CREATE TABLE decisions (
+     event_id TEXT NOT NULL REFERENCES events,
+     model TEXT,
+     tool TEXT NOT NULL,
+     args TEXT NOT NULL,
+     result TEXT NOT NULL,
+     is_error INTEGER NOT NULL,
+     at TEXT NOT NULL,
+     voided INTEGER NOT NULL DEFAULT 0
+   );
+   ALTER TABLE attempts ADD COLUMN note TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -176,21 +188,49 @@ export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { term
       ).run(task.task_id, orderId, n, claim.role, claim.goal, task.checks, at, at);
     }
 
-    const prefix = `${claim.slug}/${claim.role}/`;
-    const taken = db
-      .prepare("SELECT attempt_id FROM attempts WHERE substr(attempt_id, 1, length(?1)) = ?1")
-      .all(prefix)
-      .map((row) => Number((row.attempt_id as string).slice(prefix.length)));
-    const attemptId = `${prefix}${Math.max(claim.lastRunDir, ...taken) + 1}`;
-    const runDir = claim.runDir(attemptId);
-
-    db.prepare(
-      `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, starter_pid, run_dir, result, minutes, started_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
-    ).run(attemptId, orderId, task.task_id, claim.eventId ?? null, process.pid, runDir, claim.minutes, at);
-    setTaskState(db, task.task_id, "running");
+    const { attemptId, runDir } = insertAttempt(db, {
+      ...claim,
+      orderId,
+      taskId: task.task_id,
+      starterPid: process.pid,
+      at,
+    });
     return { attemptId, runDir, checks: JSON.parse(task.checks), startedAt: at };
   });
+}
+
+/** Inserts the next attempt of the slug and role, and marks its task running. Call inside a transaction. */
+function insertAttempt(
+  db: Db,
+  attempt: {
+    orderId: string;
+    taskId: string;
+    slug: string;
+    role: string;
+    eventId?: string;
+    note?: string;
+    minutes: number;
+    lastRunDir: number;
+    runDir: (attemptId: string) => string;
+    starterPid: number;
+    at: string;
+  },
+) {
+  const prefix = `${attempt.slug}/${attempt.role}/`;
+  const taken = db
+    .prepare("SELECT attempt_id FROM attempts WHERE substr(attempt_id, 1, length(?1)) = ?1")
+    .all(prefix)
+    .map((row) => Number((row.attempt_id as string).slice(prefix.length)));
+  const attemptId = `${prefix}${Math.max(attempt.lastRunDir, ...taken) + 1}`;
+  const runDir = attempt.runDir(attemptId);
+
+  db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, note, starter_pid, run_dir, result, minutes, started_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+  ).run(attemptId, attempt.orderId, attempt.taskId, attempt.eventId ?? null, attempt.note ?? null, attempt.starterPid,
+    runDir, attempt.minutes, attempt.at);
+  setTaskState(db, attempt.taskId, "running");
+  return { attemptId, runDir };
 }
 
 function setTaskState(db: Db, taskId: string, state: "waiting" | "running" | "passed" | "failed") {
@@ -283,10 +323,17 @@ export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?
 const unfinished = `result != 'not_started'
   AND NOT EXISTS (SELECT 1 FROM events WHERE event_id = 'ended:' || attempts.attempt_id)`;
 
-/** Attempts whose wrapper has not written their end. */
+/**
+ * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
+ * is left out: the next wake of its order starts it.
+ */
 export function unfinishedAttempts(db: Db): { attemptId: string; terminal: string | null; starterPid: number }[] {
   return db
-    .prepare(`SELECT attempt_id, terminal, starter_pid FROM attempts WHERE ${unfinished}`)
+    .prepare(
+      `SELECT attempt_id, terminal, starter_pid FROM attempts WHERE ${unfinished}
+       AND NOT (terminal IS NULL AND EXISTS
+         (SELECT 1 FROM events WHERE events.event_id = attempts.event_id AND settled_at IS NULL))`,
+    )
     .all()
     .map((row) => ({
       attemptId: row.attempt_id as string,
@@ -334,4 +381,300 @@ export function rosterRows(db: Db) {
       }),
     })),
   );
+}
+
+export interface Order {
+  orderId: string;
+  repo: string;
+  slug: string;
+  title: string;
+  goal: string;
+  state: "open" | "blocked" | "merged" | "cancelled";
+  reason: string | null;
+}
+
+export function orderById(db: Db, orderId: string): Order {
+  const row = db
+    .prepare("SELECT order_id AS orderId, repo, slug, title, goal, state, reason FROM orders WHERE order_id = ?")
+    .get(orderId);
+  if (!row) throw new Error(`no work order ${orderId}`);
+  return { ...row } as unknown as Order;
+}
+
+function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean }): string {
+  const eventId = `input:${randomUUID()}`;
+  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
+    eventId, orderId, JSON.stringify(payload), now());
+  return eventId;
+}
+
+/**
+ * Inserts an open work order and its first event. A taken slug gets a number. It is unique across repositories,
+ * because an order's state directory is named by the slug alone.
+ */
+export function createOrder(
+  db: Db,
+  order: { factory: string; repo: string; slug: string; title: string; goal: string; direct: boolean; definitionHash: string },
+) {
+  return transaction(db, () => {
+    const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
+    let slug = order.slug;
+    for (let n = 2; taken.get(slug); n++) slug = `${order.slug}-${n}`;
+    const orderId = `${order.factory}/${slug}`;
+    const at = now();
+    db.prepare(
+      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+    ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at);
+    return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
+  });
+}
+
+/** What the owner adds to a work order. It reopens a blocked one. */
+export function addInput(db: Db, orderId: string, text: string): string {
+  return transaction(db, () => {
+    const { state } = orderById(db, orderId);
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    return insertInput(db, orderId, { text });
+  });
+}
+
+/** The work order of an attempt, if the owner has ever handed it to the foreman. */
+export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug: string } | undefined {
+  const row = db
+    .prepare(
+      `SELECT order_id AS orderId, slug FROM orders JOIN attempts USING (order_id) WHERE attempt_id = ?
+       AND EXISTS (SELECT 1 FROM events WHERE events.order_id = orders.order_id AND kind = 'input')`,
+    )
+    .get(attemptId);
+  return row && { orderId: row.orderId as string, slug: row.slug as string };
+}
+
+/** Holds the lock of a work order until the returned function is called, or the process ends. */
+export function lockOrder(path: string): () => void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = new DatabaseSync(path, { timeout: 120_000 });
+  lock.exec("BEGIN IMMEDIATE");
+  return () => lock.close();
+}
+
+export interface Event {
+  eventId: string;
+  kind: "input" | "attempt_ended";
+  payload: any;
+}
+
+export function nextEvent(db: Db, orderId: string): Event | undefined {
+  const row = db
+    .prepare("SELECT event_id, kind, payload FROM events WHERE order_id = ? AND settled_at IS NULL ORDER BY rowid LIMIT 1")
+    .get(orderId);
+  return row && { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) };
+}
+
+export function settleEvent(db: Db, eventId: string) {
+  db.prepare("UPDATE events SET settled_at = ? WHERE event_id = ?").run(now(), eventId);
+}
+
+/**
+ * Whether a tool has already acted on this event. A call that failed acted on nothing: such is every call of a pi
+ * that outlived its wake.
+ */
+export function wasDecided(db: Db, eventId: string): boolean {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM decisions WHERE event_id = ?1 AND NOT voided AND NOT is_error
+         UNION ALL SELECT 1 FROM attempts WHERE event_id = ?1`,
+      )
+      .get(eventId),
+  );
+}
+
+export function recordDecision(
+  db: Db,
+  decision: { eventId: string; model: string | null; tool: string; args: string; result: string; isError: boolean },
+) {
+  db.prepare("INSERT INTO decisions (event_id, model, tool, args, result, is_error, at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    decision.eventId, decision.model, decision.tool, decision.args, decision.result, Number(decision.isError), now());
+}
+
+export function blockOrder(db: Db, orderId: string, reason: string) {
+  db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ?").run(reason, now(), orderId);
+}
+
+/** A failed run: what it claimed is given back, so that the event can be asked again. */
+export function failRun(db: Db, orderId: string, eventId: string, reason: string) {
+  transaction(db, () => {
+    const claimed = db.prepare("SELECT attempt_id, task_id FROM attempts WHERE event_id = ? AND result = 'running'").get(eventId);
+    if (claimed) {
+      db.prepare("UPDATE attempts SET result = 'not_started', event_id = NULL, summary = ?, ended_at = ? WHERE attempt_id = ?")
+        .run(reason, now(), claimed.attempt_id!);
+      setTaskState(db, claimed.task_id as string, "waiting");
+    }
+    db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
+    blockOrder(db, orderId, reason);
+  });
+}
+
+/** An open order with nothing running, no event waiting, and work left would stand still for ever. */
+export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
+  return transaction(db, () => {
+    const idle = db
+      .prepare(
+        `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
+         AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
+         AND (NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
+           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed'))`,
+      )
+      .get(orderId);
+    if (idle) blockOrder(db, orderId, reason);
+    return Boolean(idle);
+  });
+}
+
+/** Adds a waiting task and returns its number. */
+export function addTask(db: Db, orderId: string, task: { role: string; brief: string; checks: string[] }): number {
+  return transaction(db, () => {
+    const n = Number(db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM tasks WHERE order_id = ?").get(orderId)!.n);
+    const at = now();
+    db.prepare(
+      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+    ).run(`${orderId}#${n}`, orderId, n, task.role, task.brief, JSON.stringify(task.checks), at, at);
+    return n;
+  });
+}
+
+/** Claims an attempt of a task for an event, or says why not. */
+export function claimTask(
+  db: Db,
+  claim: {
+    orderId: string;
+    n: number;
+    note?: string;
+    eventId: string;
+    starterPid: number;
+    attempts: number;
+    workers: number;
+    /** By role. */
+    minutes: Record<string, number>;
+    lastRunDir: (role: string) => number;
+    runDir: (attemptId: string) => string;
+  },
+): { attemptId: string } | { refused: string } {
+  return transaction(db, () => {
+    const order = orderById(db, claim.orderId);
+    const refused = (reason: string) => ({ refused: reason });
+    if (order.state !== "open") return refused(`the work order is ${order.state}`);
+    if (db.prepare("SELECT 1 FROM attempts WHERE event_id = ?").get(claim.eventId))
+      return refused("this event has already started an attempt");
+    const running = db.prepare("SELECT n FROM tasks WHERE order_id = ? AND state = 'running'").get(claim.orderId);
+    if (running) return refused(`task ${running.n} is running, and only one task of a work order runs at a time`);
+    const task = db
+      .prepare("SELECT task_id, role, state FROM tasks WHERE order_id = ? AND n = ?")
+      .get(claim.orderId, claim.n);
+    if (!task) return refused(`there is no task ${claim.n}`);
+    if (task.state !== "waiting" && task.state !== "failed") return refused(`task ${claim.n} is ${task.state}`);
+    const role = task.role as string;
+    if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
+    const used = db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result != 'not_started'").get(task.task_id!)!;
+    if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
+    const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
+    if (Number(busy.n) >= claim.workers) return refused(`${busy.n} workers are running, which is the limit`);
+
+    const { attemptId } = insertAttempt(db, {
+      orderId: claim.orderId,
+      taskId: task.task_id as string,
+      slug: order.slug,
+      role,
+      eventId: claim.eventId,
+      note: claim.note,
+      minutes: claim.minutes[role]!,
+      lastRunDir: claim.lastRunDir(role),
+      runDir: claim.runDir,
+      starterPid: claim.starterPid,
+      at: now(),
+    });
+    return { attemptId };
+  });
+}
+
+/** The attempt that this event claimed, if no wrapper has been heard from. */
+export function unstartedAttempt(db: Db, eventId: string) {
+  const row = db
+    .prepare(
+      `SELECT attempt_id, role, brief, checks, note, run_dir, started_at, attempts.task_id
+       FROM attempts JOIN tasks USING (task_id)
+       WHERE event_id = ? AND terminal IS NULL AND result = 'running'`,
+    )
+    .get(eventId);
+  if (!row) return undefined;
+  const previous = db
+    .prepare(
+      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND result != 'not_started'
+       ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(row.task_id!, row.attempt_id!);
+  const failedChecks = db
+    .prepare("SELECT name, log_path FROM proofs WHERE attempt_id = ? AND NOT passed ORDER BY rowid")
+    .all(previous?.attempt_id ?? "")
+    .map((proof) => ({ name: proof.name as string, logPath: proof.log_path as string }));
+  return {
+    attemptId: row.attempt_id as string,
+    role: row.role as string,
+    brief: row.brief as string,
+    checks: JSON.parse(row.checks as string) as string[],
+    note: row.note as string | null,
+    runDir: row.run_dir as string,
+    startedAt: row.started_at as string,
+    failedChecks,
+  };
+}
+
+export function setStarter(db: Db, attemptId: string) {
+  db.prepare("UPDATE attempts SET starter_pid = ? WHERE attempt_id = ?").run(process.pid, attemptId);
+}
+
+/** What the foreman is told about a work order. */
+export function orderHistory(db: Db, orderId: string) {
+  return transaction(db, () => {
+    const first = db
+      .prepare("SELECT event_id, payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
+      .get(orderId);
+    const attempts = db
+      .prepare("SELECT attempt_id, task_id, result, outcome, summary, head_commit FROM attempts WHERE order_id = ? ORDER BY rowid")
+      .all(orderId);
+    const commit = attempts.findLast((attempt) => attempt.head_commit)?.head_commit as string | undefined;
+    return {
+      order: orderById(db, orderId),
+      firstInput: first?.event_id as string | undefined,
+      direct: Boolean(first && JSON.parse(first.payload as string).direct),
+      tasks: db
+        .prepare("SELECT task_id, n, role, state, brief FROM tasks WHERE order_id = ? ORDER BY n")
+        .all(orderId)
+        .map((task) => ({
+          n: task.n as number,
+          role: task.role as string,
+          state: task.state as string,
+          brief: task.brief as string,
+          used: attempts.filter((a) => a.task_id === task.task_id && a.result !== "not_started").length,
+          attempts: attempts
+            .filter((a) => a.task_id === task.task_id)
+            .map((a) => ({
+              attemptId: a.attempt_id as string,
+              result: a.result as string,
+              outcome: a.outcome as string | null,
+              summary: a.summary as string | null,
+            })),
+        })),
+      newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
+      commit,
+      proofs: db
+        .prepare("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY rowid")
+        .all(orderId, commit ?? "")
+        .map((proof) => ({ name: proof.name as string, passed: Boolean(proof.passed) })),
+    };
+  });
 }

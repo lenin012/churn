@@ -158,6 +158,7 @@ const cases: Case[] = [
   ["a windows runner", edit(runner, "os: macos", "os: windows"), "runners/mac.yaml", "/platform/os"],
   ["another architecture", edit(runner, "arch: aarch64", `arch: ${process.arch === "arm64" ? "x86_64" : "aarch64"}`), "runners/mac.yaml", "/platform/arch"],
   ["computerUse", edit(runner, "description:", "capabilities: { computerUse: true }\ndescription:"), "runners/mac.yaml", "/capabilities/computerUse"],
+  ["pi on a role that is not the foreman", edit(planner, "  model: opus\n", "  type: pi\n  model: a/b\n"), "workers/planner/worker.md", "/harness/type"],
   ["another harness", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
   ["a model router", edit(planner, "  model: opus\n", "  model: router:a/b\n"), "workers/planner/worker.md", "/harness/model"],
   ["harness auth from a secret", edit(planner, "  model: opus\n", "  model: opus\n  auth: { source: secret, secretName: k }\n"), "workers/planner/worker.md", "/harness/auth"],
