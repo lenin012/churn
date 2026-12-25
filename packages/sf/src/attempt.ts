@@ -9,7 +9,9 @@ import { createHcDriver } from "@sf/hc";
 import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
-import { type Db, finishAttempt, foremanOrder, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
+import {
+  type Db, findPass, finishAttempt, foremanOrder, openDb, orderTitle, recordPass, recordProof, recordResult, setHeadCommit,
+} from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
 
@@ -104,14 +106,22 @@ function lineCount(path: string): number {
   return bytes.toString().replace(/\n$/, "").split("\n").length;
 }
 
+const git = (worktree: string, ...args: string[]) =>
+  execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
+
+const treeOf = (worktree: string, commit: string) => git(worktree, "rev-parse", `${commit}^{tree}`).trim();
+
+/** Whether the worktree holds exactly the files of `tree`, apart from those git ignores. */
+const holds = (worktree: string, tree: string) =>
+  !git(worktree, "status", "--porcelain", "--untracked-files=normal") && treeOf(worktree, "HEAD") === tree;
+
 function changedLines(worktree: string, base: string): number {
-  const git = (...args: string[]) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
   let lines = 0;
-  for (const row of git("diff", "--numstat", "--no-ext-diff", "--no-textconv", base, "--").split("\n")) {
+  for (const row of git(worktree, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, "--").split("\n")) {
     const [added, removed] = row.split("\t");
     lines += (Number(added) || 0) + (Number(removed) || 0);
   }
-  for (const file of git("ls-files", "--others", "--exclude-standard", "-z").split("\0")) {
+  for (const file of git(worktree, "ls-files","--others", "--exclude-standard", "-z").split("\0")) {
     if (file) lines += lineCount(join(worktree, file));
   }
   return lines;
@@ -130,11 +140,23 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);
   setHeadCommit(db, record.id, head);
 
+  const tree = treeOf(record.worktree, head);
   const passed: boolean[] = [];
   for (const check of record.checks) {
+    const earlier = findPass(db, record.id, check.name, tree, check.run);
+    if (earlier) {
+      console.log(`${check.name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
+      recordProof(db, record.id, { name: check.name, commit: head, ...earlier });
+      passed.push(true);
+      continue;
+    }
     const logPath = join(runDir, "checks", `${check.name}.log`);
-    const proof = await runCheck(check, record.worktree, logPath);
-    recordProof(db, record.id, { name: check.name, commit: head, logPath, ...proof });
+    // An earlier check of this loop may have changed the files.
+    const heldBefore = holds(record.worktree, tree);
+    const run = await runCheck(check, record.worktree, logPath);
+    const proof = { name: check.name, commit: head, logPath, ranAt: new Date().toISOString(), ...run };
+    recordProof(db, record.id, proof);
+    if (proof.passed && heldBefore && holds(record.worktree, tree)) recordPass(db, record.id, tree, proof);
     passed.push(proof.passed);
   }
   return passed;

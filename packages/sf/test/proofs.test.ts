@@ -43,17 +43,23 @@ x-sf:
     unit: { run: "test ! -e broken && echo unit ok" }
     lint: { run: "echo lint worker=\${SF_WORKER-unset} key=\${AGENT_KEY-unset} >&2" }
     hang: { run: "echo hanging; sleep 3171 & sleep 3172", timeoutMinutes: 0.02 }
+    counted: { run: "echo counted $(git branch --show-current) >> ${root}/ran && echo counted ok" }
+    failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; exit 1" }
+    rewrite: { run: "echo rewrite $(git branch --show-current) >> ${root}/ran; echo changed > a.txt" }
 blueprint:
   worker: foreman
   start:
     to: work
   stages:
-${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}`,
+${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}${stage("count", "counter", "counted")}${stage("retry", "retrier", "counted, failing")}${stage("edit", "editor", "rewrite, counted")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
   ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/sleeper/worker.md": worker("custom"),
   ".factory/workers/quick/worker.md": worker("custom", "x-sf:\n  limits: { minutes: 0.03 }\n"),
   ".factory/workers/small/worker.md": worker("custom", "x-sf:\n  limits: { diffLines: 1 }\n"),
+  ".factory/workers/counter/worker.md": worker("custom"),
+  ".factory/workers/retrier/worker.md": worker("custom"),
+  ".factory/workers/editor/worker.md": worker("custom"),
 });
 // The agent gets a key that the checks must not get.
 writeFileSync(
@@ -165,6 +171,56 @@ test("the roster shows each work order, newest first, with the newest commit's p
   assert.ok(Date.parse(ranAt));
   assert.deepEqual(tasks.map((t: any) => t.proofs.map((p: any) => p.commit)), [[first, first], [second, second]]);
   assert.deepEqual(rosterOrder("bad").tasks[0].proofs.map((p: any) => [p.name, p.passed]), [["unit", false], ["lint", true]]);
+});
+
+/** How often a check that counts itself ran for an order. */
+const runs = (check: string, order: string) =>
+  readFileSync(join(root, "ran"), "utf8").split("\n").filter((line) => line === `${check} sf/${order}`).length;
+
+test("a check that passed on the same files does not run again", async () => {
+  const first = await run("counter", "same", "write a.txt a\nsay Added a.\\nOUTCOME: done");
+  const [before] = proofs("same");
+  const second = await run("counter", "same", "say Nothing to add.\\nOUTCOME: done");
+
+  assert.equal(runs("counted", "same"), 1);
+  assert.equal(second.done.labels["sf.proofs"], "passed");
+  assert.deepEqual(taskStates("same"), ["passed", "passed"]);
+  assert.match(await hc.read(second.terminal, 50), /counted already passed/);
+  assert.deepEqual(proofs("same"), [{ ...before, task_id: "t/same#2", attempt_id: "same/counter/2" }]);
+  assert.equal(before.log_path, join(first.runDir, "checks/counted.log"));
+  assert.equal(readFileSync(before.log_path, "utf8"), "counted ok\n");
+});
+
+test("files that changed and changed back take the first pass again", async () => {
+  const first = await run("counter", "back", "write a.txt a\nsay Done.\\nOUTCOME: done");
+  await run("counter", "back", "write a.txt b\nsay Done.\\nOUTCOME: done");
+  await run("counter", "back", "write a.txt a\nsay Done.\\nOUTCOME: done");
+
+  assert.equal(runs("counted", "back"), 2);
+  const found = proofs("back");
+  assert.equal(new Set(found.map((p) => p.commit_sha)).size, 3);
+  assert.deepEqual([found[2].attempt_id, found[2].log_path], ["back/counter/3", join(first.runDir, "checks/counted.log")]);
+});
+
+test("a failing check runs again on the same files", async () => {
+  await run("retrier", "again", "write a.txt a\nsay Done.\\nOUTCOME: done");
+  const second = await run("retrier", "again", "say Done.\\nOUTCOME: done");
+
+  assert.deepEqual([runs("failing", "again"), runs("counted", "again")], [2, 1]);
+  assert.equal(second.done.labels["sf.proofs"], "failed");
+  const failing = proofs("again").find((p) => p.name === "failing");
+  assert.deepEqual([failing.passed, failing.log_path], [0, join(second.runDir, "checks/failing.log")]);
+});
+
+test("a check that changes files leaves no pass to reuse", async () => {
+  await run("editor", "edited", "write a.txt a\nsay Done.\\nOUTCOME: done");
+  const head = git(repo, "rev-parse", "sf/edited");
+  await run("editor", "edited", "write a.txt a\nsay Done.\\nOUTCOME: done");
+
+  assert.equal(git(repo, "rev-parse", "sf/edited"), head);
+  assert.deepEqual([runs("rewrite", "edited"), runs("counted", "edited")], [2, 2]);
+  assert.deepEqual(proofs("edited").map((p) => [p.name, p.passed]), [["rewrite", 1], ["counted", 1]]);
+  assert.deepEqual(rows("SELECT * FROM check_passes WHERE order_id = 't/edited'"), []);
 });
 
 test("a check past its limit is stopped with everything it started", async () => {
@@ -379,7 +435,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 7 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 8 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 

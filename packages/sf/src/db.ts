@@ -145,6 +145,18 @@ export const migrations = [
      depends_on TEXT NOT NULL REFERENCES orders,
      PRIMARY KEY (order_id, depends_on)
    );`,
+  // It has no commit, because a run may be recorded before the commit exists.
+  `CREATE TABLE check_passes (
+     order_id TEXT NOT NULL REFERENCES orders,
+     name TEXT NOT NULL,
+     tree_sha TEXT NOT NULL,
+     command TEXT NOT NULL,
+     exit_code INTEGER NOT NULL,
+     log_path TEXT NOT NULL,
+     output_sha256 TEXT NOT NULL,
+     ran_at TEXT NOT NULL,
+     PRIMARY KEY (order_id, name, tree_sha, command)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -350,6 +362,8 @@ export interface Proof {
   timedOut: boolean;
   logPath: string;
   outputSha256: string;
+  /** When the check ran, if not now. */
+  ranAt?: string;
 }
 
 export function recordProof(db: Db, attemptId: string, proof: Proof) {
@@ -362,7 +376,35 @@ export function recordProof(db: Db, attemptId: string, proof: Proof) {
        exit_code = excluded.exit_code, passed = excluded.passed, timed_out = excluded.timed_out,
        log_path = excluded.log_path, output_sha256 = excluded.output_sha256, ran_at = excluded.ran_at`,
   ).run(proof.name, proof.commit, proof.command, proof.exitCode, Number(proof.passed), Number(proof.timedOut),
-    proof.logPath, proof.outputSha256, now(), attemptId);
+    proof.logPath, proof.outputSha256, proof.ranAt ?? now(), attemptId);
+}
+
+/** Keeps a pass for the files of `tree`. The first one of a command stays, and so does its log. */
+export function recordPass(db: Db, attemptId: string, tree: string, pass: Proof & { ranAt: string }) {
+  db.prepare(
+    `INSERT INTO check_passes (order_id, name, tree_sha, command, exit_code, log_path, output_sha256, ran_at)
+     SELECT order_id, ?, ?, ?, ?, ?, ?, ? FROM attempts WHERE attempt_id = ?
+     ON CONFLICT DO NOTHING`,
+  ).run(pass.name, tree, pass.command, pass.exitCode, pass.logPath, pass.outputSha256, pass.ranAt, attemptId);
+}
+
+/** The pass that the attempt's work order has for this command on the files of `tree`. */
+export function findPass(db: Db, attemptId: string, name: string, tree: string, command: string) {
+  const row = db
+    .prepare(
+      `SELECT exit_code, log_path, output_sha256, ran_at FROM check_passes JOIN attempts USING (order_id)
+       WHERE attempt_id = ? AND name = ? AND tree_sha = ? AND command = ?`,
+    )
+    .get(attemptId, name, tree, command);
+  return row && {
+    command,
+    exitCode: row.exit_code as number,
+    passed: true,
+    timedOut: false,
+    logPath: row.log_path as string,
+    outputSha256: row.output_sha256 as string,
+    ranAt: row.ran_at as string,
+  };
 }
 
 /** Sets the task's state and inserts the `attempt_ended` event. Call inside a transaction. */
