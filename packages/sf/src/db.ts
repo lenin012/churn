@@ -623,6 +623,26 @@ export function setMerged(db: Db, orderId: string, commit: string) {
     .run(commit, now(), orderId);
 }
 
+/** What the memory page of a merged work order needs beyond `orderHistory`. */
+export function mergeRecord(db: Db, orderId: string) {
+  return transaction(db, () => {
+    const order = db.prepare("SELECT merged_commit, updated_at FROM orders WHERE order_id = ?").get(orderId)!;
+    return {
+      commit: order.merged_commit as string,
+      // Not the time of the page, so that a second run of the same merge gives the same page.
+      mergedAt: order.updated_at as string,
+      events: db
+        .prepare("SELECT event_id, kind, payload FROM events WHERE order_id = ? ORDER BY rowid")
+        .all(orderId)
+        .map((row): Event => ({
+          eventId: row.event_id as string,
+          kind: row.kind as Event["kind"],
+          payload: JSON.parse(row.payload as string),
+        })),
+    };
+  });
+}
+
 /** A failed run: what it claimed is given back, so that the event can be asked again. */
 export function failRun(db: Db, orderId: string, eventId: string, reason: string) {
   transaction(db, () => {
