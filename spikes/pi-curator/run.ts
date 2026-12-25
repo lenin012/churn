@@ -24,11 +24,13 @@ const { values } = parseArgs({
     cap: { type: "string" },
     budget: { type: "string" },
     answers: { type: "string" },
+    search: { type: "string", default: "grep" },
   },
 });
-const { model, thinking, map, answers } = values;
+const { model, thinking, map, answers, search } = values;
 if (!values.repo || !values.request || !values.out) throw new Error("--repo, --request and --out are required");
 if (map !== "on" && map !== "off") throw new Error("--map is on or off");
+if (search !== "grep" && search !== "compact") throw new Error("--search is grep or compact");
 const count = (name: "cap" | "budget") => {
   if (values[name] === undefined) return undefined;
   const number = Number(values[name]);
@@ -61,7 +63,7 @@ const prompt = answers
 const args = [
   "--mode", "json", "-p",
   "--no-extensions", "-e", here("./curator.ts"),
-  "--tools", "read,grep,find,ls,propose_order,ask_owner",
+  "--tools", `read,${search === "compact" ? "search" : "grep"},find,ls,propose_order,ask_owner`,
   "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
   "--offline",
   "--system-prompt", here("./prompt.md"),
@@ -74,7 +76,13 @@ const args = [
   "--session-id", "curator",
   prompt,
 ];
-const settings: CuratorSettings = { repo, out, cap, budget };
+const settings: CuratorSettings = {
+  repo,
+  out,
+  cap,
+  budget,
+  ...(search === "compact" && { search, rg: join(agentDir, "bin/rg") }),
+};
 const env = {
   ...Object.fromEntries(["HOME", "USER", "TMPDIR", "LANG"].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
   // pi needs the Node that runs this.
@@ -111,6 +119,12 @@ for (const record of records) {
   if (record.type === "tool_execution_start") toolCalls[record.toolName] = (toolCalls[record.toolName] ?? 0) + 1;
 }
 const ends = records.filter((record) => record.type === "tool_execution_end");
+const toolChars: Record<string, number> = {};
+for (const record of ends) {
+  for (const part of record.result.content) {
+    if (part.type === "text") toolChars[record.toolName] = (toolChars[record.toolName] ?? 0) + part.text.length;
+  }
+}
 const succeeded = (tool: string) => ends.some((record) => record.toolName === tool && !record.isError);
 const result = succeeded("propose_order") ? "order" : succeeded("ask_owner") ? "questions" : "none";
 
@@ -135,11 +149,13 @@ const summary = JSON.stringify({
   model,
   thinking,
   map,
+  search,
   cap: cap ?? null,
   budget: budget ?? null,
   seconds,
   turns: messages.length,
   toolCalls,
+  toolChars,
   rejections: ends.filter((record) => record.toolName === "propose_order" && record.isError).length,
   input: sum((usage) => usage.input),
   output: sum((usage) => usage.output),
