@@ -1,10 +1,12 @@
-// ADR 0026: nothing that pi could discover reaches the foreman's model. Run this when pi is updated.
+// ADR 0026: nothing that pi could discover reaches the foreman's or the curator's model. Run this when pi is updated.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { runCurator } from "../src/curator-pi.ts";
+import { loadFactory } from "../src/start.ts";
 import { cli, HOME, makeRepo, repo, SF_STATE_DIR } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -53,7 +55,24 @@ function plantIn(dir: string, place: string, { agentDir = false } = {}) {
 
 const files = foremanFactory("  x-sf:\n    guidance: [AGENTS.md]\n");
 files["AGENTS.md"] = word("guidance");
+files[".factory/workers/curator/worker.md"] = `---
+description: The curator of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+x-sf:
+  guidance: []
+  permissions:
+    deny: [Read(denied.txt)]
+---
+You are the curator of the test factory.
+`;
+files[".gitignore"] = "ignored.txt\n";
+files["ignored.txt"] = word("ignored");
+files["denied.txt"] = word("denied");
 makeRepo(files);
+const outside = join(HOME!, "outside.txt");
+plant(outside, word("outside"));
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const cwd = join(SF_STATE_DIR!, "pi-cwd");
 plantIn(cwd, "cwd");
@@ -87,5 +106,44 @@ test("nothing planted where pi looks reaches the foreman's model", { skip: witho
     "--model", "fake/fake", "hello"], cwd);
   for (const planted of ["zqcanary-cwd-agents.md", "zqcanary-agentdir-extension", "zqcanary-cwd-skill"]) {
     assert.ok(found().includes(planted), `the control did not load ${planted}; it loaded ${found().join(", ")}`);
+  }
+});
+
+test("nothing planted or hidden reaches the curator's model", { skip: withoutPi, timeout: 60_000 }, async () => {
+  model.bodies.length = 0;
+  const { definition } = await loadFactory(repo);
+  const question = { field: "title", question: "Which?", options: ["This", "That"], default: "This", blocks: true };
+  model.scripts[""] = (prompt) =>
+    prompt.startsWith("Request from the owner:")
+      ? [
+          ["read", { path: "ignored.txt" }],
+          ["read", { path: "denied.txt" }],
+          ["read", { path: outside }],
+          // Matches ignored.txt and denied.txt, and nothing else.
+          ["grep", { pattern: "zqcanary-", glob: "*ed.txt" }],
+        ]
+      : [["ask_owner", { questions: [question] }]];
+  const run = (answers: string[]) =>
+    runCurator(definition.roles.curator!, definition.curator, {
+      state: SF_STATE_DIR!, id: "r1", repo, request: "Change the thing.", answers,
+    });
+  const messages = () => JSON.parse(model.bodies.at(-1)!).messages as { role: string; content: unknown }[];
+
+  await assert.rejects(run([]), /ended without a draft or a question/);
+  const results = messages().filter((m) => m.role === "tool").map((m) => JSON.stringify(m.content));
+  assert.equal(results.length, 4);
+  // Our refusals and our words for no match; pi's own tools would answer otherwise.
+  assert.match(results[0]!, /ignored\.txt is ignored by git/);
+  assert.match(results[1]!, /denied\.txt is denied by the rule Read\(denied\.txt\)/);
+  assert.match(results[2]!, /outside\.txt is outside the repository/);
+  assert.match(results[3]!, /no matches/);
+
+  assert.deepEqual(await run(["This."]), { kind: "questions", questions: [question] });
+  assert.match(JSON.stringify(messages()), /Request from the owner:\\n\\nChange the thing\./);
+
+  assert.deepEqual(found(), []);
+  for (const body of model.bodies) {
+    const names = JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
+    assert.deepEqual(names.sort(), ["ask_owner", "find", "grep", "ls", "propose_feature", "propose_order", "read"]);
   }
 });
