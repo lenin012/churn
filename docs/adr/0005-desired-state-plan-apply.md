@@ -1,6 +1,6 @@
 # 0005: Desired state is in the repository; plan and apply converge on stable ids
 
-- Status: accepted
+- Status: superseded by [0024](0024-terminals-are-found-by-labels.md)
 - Date: 2026-12-25
 
 ## Context

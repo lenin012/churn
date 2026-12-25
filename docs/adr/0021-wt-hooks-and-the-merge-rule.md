@@ -1,6 +1,6 @@
 # 0021: wt owns worktrees; its hooks run once, at creation; only a checked commit merges
 
-- Status: accepted
+- Status: superseded by [0023](0023-an-approval-covers-one-change.md)
 - Date: 2026-12-25
 - Supersedes: [0009](0009-wt-and-the-merge-rule.md)
 

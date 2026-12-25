@@ -44,7 +44,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0002](0002-build-on-hc-wt-pi-durable.md) | Build on hc, wt, and pi-durable, not on OpenRig or Warp | accepted |
 | [0003](0003-typescript-node-npm-workspaces.md) | TypeScript on Node 24 with npm workspaces | accepted |
 | [0004](0004-open-factory-spec.md) | `.factory/` follows the Open Factory Spec; local settings live in `x-sf` | accepted |
-| [0005](0005-desired-state-plan-apply.md) | Desired state is in the repository; plan and apply converge on stable ids | accepted |
+| [0005](0005-desired-state-plan-apply.md) | Desired state is in the repository; plan and apply converge on stable ids | superseded by 0024 |
 | [0006](0006-pi-durable-is-the-ledger.md) | pi-durable holds all orchestration state; there are no tables of our own | accepted |
 | [0007](0007-checks-gates-transitions.md) | Checks and gates decide first; judgment only chooses among what is left | accepted |
 | [0008](0008-hc-starts-every-process.md) | hc starts every worker and check, without `--keep` | superseded by 0018 |
@@ -60,5 +60,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0018](0018-one-launch-per-message.md) | Every message that starts a turn starts a terminal; hc types only into a working agent | accepted |
 | [0019](0019-roles-render-to-isolated-launches.md) | A role renders to a launch that loads nothing else, and denies what is not listed | accepted |
 | [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | superseded by 0022 |
-| [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | accepted |
+| [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | superseded by 0023 |
 | [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | `sf launch` sets the factory's login, passes its secrets, and marks the process as a worker | accepted |
+| [0023](0023-an-approval-covers-one-change.md) | An approval covers one change, and only the default branch is a merge target | accepted |
+| [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |

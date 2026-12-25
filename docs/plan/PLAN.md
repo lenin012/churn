@@ -6,6 +6,16 @@ The decisions behind this plan are in [`docs/adr/`](../adr/README.md), with the 
 
 v0.1 is done when the owner can run this script on this repository and see what it says.
 
+**Before the first command.** `.factory/` must be committed on `main` (WP-12). `sf` is not on `PATH`, and the default `node` is 20, so the shell needs Node 24 and an alias. The daemon serves the page from `packages/web/dist`, which must be built first.
+
+```sh
+cd ~/Desktop/SocialSystemsLab/software-factories
+export PATH=/Users/bpallam2/.nvm/versions/node/v24.20.0/bin:$PATH
+alias sf="node $PWD/packages/cli/src/main.ts"
+npm ci
+npm run build -w @sf/web
+```
+
 **Set up once**
 
 ```sh
@@ -22,10 +32,10 @@ sf ui                      # opens the web app
 
 **Give work, in the room**
 
-1. Type `/work Add a --json flag to sf ls`. The item `sf-1` appears with status `running`, stage `plan`.
-2. Open `sf-1`. The timeline shows the worktree, the setup command, and the planner's run. The direction panel shows the planner's latest steps. `hc attach sf-1-plan` shows the live session while the planner runs.
-3. The plan appears in the thread. The implementer starts in `software-factories.sf-sf-1-add-a-json-flag...`.
-4. While the implementer works, type "Keep the table output unchanged" in the thread. The implementer receives it.
+1. Type `/work Add a --factory option to sf ls`. The item `sf-1` appears with status `running`, stage `plan`.
+2. Open `sf-1`. The timeline shows the worktree, the setup command, and the planner's run. The direction panel shows the planner's latest steps. `sf attach sf-1` shows the live session while the planner runs. Its terminal is named `sf-1-r1-l1-plan`.
+3. The plan appears in the thread. The implementer starts in `software-factories.sf-sf-1-add-a-factory-option-to-sf-ls`.
+4. While the implementer works, type "Keep the output unchanged when no factory is named" in the thread. The implementer receives it.
 
 **Kill the daemon while the implementer works**
 
@@ -37,7 +47,7 @@ sf ui                      # opens the web app
 7. The reviewer reads the diff and reports `approve`. The item is `waiting`, and the room shows "sf-1 needs you" with the diff and the buttons `merge` and `revise`.
 8. Press `merge`. The item becomes `done`. `git log main` shows one new commit with the trailer `Work-Item: sf-1`. The worktree, the branch, and the item's terminals are gone.
 
-No model credential is configured for the daemon at any point. Every step can also be done from the CLI: `sf work`, `sf say`, `sf answer`.
+No model credential is configured for the daemon at any point. Every step can also be done from the CLI: `sf work`, `sf say`, `sf answer`, `sf attach`.
 
 ## 2. Repository layout
 
@@ -108,7 +118,10 @@ Defaults are in parentheses. ADR 0004 lists the features that are errors.
 7. `x-sf.id` matches `^[a-z][a-z0-9]{0,7}$` and is unique among registered factories.
 8. `x-sf.account` exists in user config and may run in the checkout's directory (ADR 0022). This rule needs user config; `loadDefinition` does not check it, `checkAccount` does.
 
-Warnings: a root `CLAUDE.md` or `AGENTS.md` that no role lists as guidance; a guidance file with an `@` import, which is not followed; any hook in `.config/wt.toml` other than `pre-start` and `post-start`, because it will not run (ADR 0021).
+9. `merge.target` is the repository's default branch (ADR 0023). A definition with another target cannot be applied.
+10. No check is named `setup-<n>`. The engine uses these names for setup commands.
+
+Warnings: a root `CLAUDE.md` or `AGENTS.md` that no role lists as guidance; a guidance file with an `@` import, which is not followed; any hook in `.config/wt.toml` other than `pre-start` and `post-start`, because it will not run (ADR 0023).
 
 **User config**
 
@@ -1002,7 +1015,7 @@ Phases of the task `sf.work-item`. Each does one effect, then commits the next c
 | `gate` | if the outcome is in `openOn`, sets `attention` | `awaitGate`, else `route` |
 | `awaitGate` | waits for `sf.gate`; if the note is not empty it becomes feedback. Any answer resets `tries` | `route` |
 | `route` | follows the edge for the outcome; the run's text becomes feedback when the target stage has run before | `enter`, or `cleanup` at `end` |
-| `integrate` | holds the factory's merge lock. Applies the merge rule of ADR 0021. `target_moved`: rebase again. Conflict: feedback to the implementing stage. `failed`: `hold` blocked | `startChecks`, `route` with `done`, or `enter` |
+| `integrate` | holds the factory's merge lock. Applies the merge rule of ADR 0023. A branch that holds more than the recorded change: `hold` blocked. `target_moved`: rebase again. Conflict: feedback to the implementing stage. `failed`: `hold` blocked | `startChecks`, `route` with `done`, or `enter` |
 | `cleanup` | `Effects.cleanup`; sets `done` or `cancelled` | terminal |
 | `hold` | waits for `sf.control` | `resumeAt`, or `cleanup` |
 
@@ -1047,14 +1060,16 @@ The supervisor turns hc events into signals. It keeps no state that recovery can
 |---|---|---|
 | status `done` | `turn` above 0, `result.json` for the run exists | `sf.run` `reported` |
 | status `done` | `turn` above 0, no result after 5 seconds | `sf.run` `no_report` |
-| status `idle` | `turn` above 0, and `done` was not seen for this launch | `noteWorker` `interrupted` with the screen |
+| status `idle` | `turn` above 0, `result.json` for the run exists | `sf.run` `reported` |
+| status `idle` | `turn` above 0, no result, and `done` was not seen since the worker last started `working` | `noteWorker` `interrupted` with the screen |
 | status `idle` or none | `turn` 0, 30 seconds after launch | `noteWorker` `not_started` with the screen |
 | status `blocked` | | `noteWorker` with hc's `kind` (or `unknown`) and the screen |
 | status `working` | | `noteWorker` cleared |
 | status `error` | | `noteWorker` with kind `error` |
 | worker `finished` | result exists | `sf.run` `reported` |
 | worker `finished` | no result, and not ended by `stopWorker` | `sf.run` `lost` |
-| check `finished` | exit code | log saved first, then `sf.check` |
+| check `finished` | hc's `reason` is `holder_lost`, `stopped_by_restart`, `server_stop`, or `host_shutdown` | terminal removed; the next comparison runs the check again |
+| check `finished` | any other reason | log saved first, then `sf.check` by exit code |
 | check past its limit | | kill, then `sf.check` `timed_out` |
 
 hc sends `status` and `turn` as two events, and the first still carries the old `turn`. The supervisor therefore evaluates the table on every event and every snapshot, not only on status changes.
@@ -1063,9 +1078,9 @@ hc sends `status` and `turn` as two events, and the first still carries the old 
 
 `noteWorker` without a prompt must be called whenever a launch starts `working`, because the engine learns from it that the launch had a turn.
 
-Each launch is a new terminal, so `turn` starts at 0 and needs no stored baseline. The supervisor looks only at the terminal with the latest `sf.launch` of the run. `turn` alone never means finished, because it also rises on `blocked`.
+Each launch is a new terminal, so `turn` starts at 0 and needs no stored baseline. Every lookup and the event subscription filter on `sf.state` (ADR 0024). The supervisor looks only at the terminal with the latest `sf.launch` of the run. `turn` alone never means finished, because it also rises on `blocked`.
 
-A finished session stays `done`, also after attach and detach (R9). `idle` after a turn therefore means that a person interrupted it, also after a daemon restart.
+A finished session stays `done`, also after attach and detach (R9). `idle` after a turn therefore means that a person interrupted it, also after a daemon restart. If the worker had already reported, the run is over and nobody is asked.
 
 A run that is `lost` twice in a row without a turn between goes to `hold`.
 
@@ -1111,23 +1126,34 @@ The full command, as rendered in spike S3 (`spikes/claude-launch/render.ts`), wi
 
 Each is one Sonnet worker's task. `P` stands for the Node path prefix `PATH=/Users/bpallam2/.nvm/versions/node/v24.20.0/bin:$PATH`. Every check command must exit 0 in the package's worktree, and the orchestrator runs it again itself. No package edits the root `package.json`, the lockfile, or `packages/contracts` except WP-00.
 
-| Id | Goal | Owns | Needs | Wave |
-|---|---|---|---|---|
-| WP-00 | Workspace scaffold and contracts | root files, `packages/contracts`, a stub `package.json` in every package | none | 0 |
-| WP-01 | Load, validate, compare definitions | `packages/definition` | 00 | 1 |
-| WP-02 | hc driver | `packages/hc` | 00, S2 | 1 |
-| WP-03 | wt driver | `packages/wt` | 00, S4 | 1 |
-| WP-04 | Engine: task and documents | `packages/engine` | 00, S1 | 2 |
-| WP-05 | Agent adapters, `sf report`, `sf launch` | `packages/agents` | 00, 01, S3 | 2 |
-| WP-06 | Journal, paths, briefs | `packages/journal` | 00 | 2 |
-| WP-07 | Effects, supervisor, recovery | `packages/daemon/src/runtime`, `packages/daemon/test/runtime` | 01 to 06 | 3 |
-| WP-08 | HTTP and WebSocket server | `packages/daemon/src/server`, `packages/daemon/test/server` | 00 | 3 |
-| WP-09 | Web app | `packages/web` | 00 | 3 |
-| WP-10 | CLI, startup, launchd | `packages/cli`, `packages/daemon/src/main.ts` | 07, 08 | 4 |
-| WP-11 | End-to-end and crash tests | `e2e` | 10 | 5 |
-| WP-12 | This repository's factory, and the demo | `.factory`, `docs/plan/DEMO.md` | 09, 10 | 5 |
-| WP-13 | Foreman agent | `packages/engine/src/foreman`, `packages/engine/test/foreman` | 04, 10 | 6 |
-| WP-14 | Benchmarks | `packages/daemon/src/bench`, `packages/daemon/test/bench`, `.factory/benchmarks` | 11, 12 | 6 |
+| Id | Goal | Owns | Needs | Wave | State |
+|---|---|---|---|---|---|
+| WP-00 | Workspace scaffold and contracts | root files, `packages/contracts`, a stub `package.json` in every package | none | 0 | merged, `60c3885` |
+| WP-01 | Load, validate, compare definitions | `packages/definition` | 00 | 1 | merged, `a10a0ea` |
+| WP-02 | hc driver | `packages/hc` | 00, S2 | 1 | merged, `48ba2ec` |
+| WP-03 | wt driver | `packages/wt` | 00, S4 | 1 | merged, `4edbbc2` |
+| WP-04 | Engine: task and documents | `packages/engine` | 00, S1 | 2 | merged, `9a6414a` |
+| WP-05 | Agent adapters, `sf report`, `sf launch` | `packages/agents` | 00, 01, S3 | 2 | merged, `87101aa` |
+| WP-06 | Journal, paths, briefs | `packages/journal` | 00 | 2 | merged, `058c543` |
+| WP-07 | Effects, supervisor, recovery | `packages/daemon/src/runtime`, `packages/daemon/test/runtime` | 01 to 06 | 3 | merged, `40fb6d0` |
+| WP-08 | HTTP and WebSocket server | `packages/daemon/src/server`, `packages/daemon/test/server` | 00 | 3 | merged, `19ea613` |
+| WP-09 | Web app | `packages/web` | 00 | 3 | merged, `9307b8f` |
+| WP-10 | CLI, startup, launchd | `packages/cli`, `packages/daemon/src/main.ts` | 07, 08 | 4 | merged, `57bd3e4` |
+| WP-11 | End-to-end and crash tests | `e2e` | 10 | 5 | open |
+| WP-12 | This repository's factory, and the demo | `.factory`, `docs/plan/DEMO.md` | 09, 10 | 5 | factory in progress, demo open |
+| WP-13 | Foreman agent | `packages/engine/src/foreman`, `packages/engine/test/foreman` | 04, 10 | 6 | open |
+| WP-14 | Benchmarks | `packages/daemon/src/bench`, `packages/daemon/test/bench`, `.factory/benchmarks` | 11, 12 | 6 | open |
+
+Fixes to merged packages:
+
+| Id | Goal | State |
+|---|---|---|
+| FU-01 | Prompt keys and `Views` from the contracts, in the server and the page | merged, `f34d432` |
+| FU-02 | The worker mark, denied `sf` commands, stub scripts per stage | merged, `7170b16` |
+| FU-03 | Exports `factoryId` and `setupChecks`, without the runtime's copies | merged, `b0fd289` |
+| FX-01 | The findings of the runtime review R1, except the two known limits in section 7 | in progress |
+
+WP-11 starts after FX-01 is merged. The text in sections 3 and 4 that comes from ADRs 0023 and 0024 is true of the code once FX-01 is merged.
 
 No wave has more than three workers, which is the owner's usual limit. Within a wave all packages run in parallel. WP-07 may start before WP-08 and WP-09 finish. v0.1's demo is complete after wave 5; wave 6 adds the foreman and benchmarks and can be cut without changing anything else.
 
@@ -1159,7 +1185,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-03: wt driver
 
 - **Goal.** Implement `WtDriver`.
-- **Do.** Start from `spikes/wt-driver` and its report. Pass the commit message through an environment variable read by `commit.generation.command`, as the spike does. Apply the hook rule of ADR 0021.
+- **Do.** Start from `spikes/wt-driver` and its report. Pass the commit message through an environment variable read by `commit.generation.command`, as the spike does. Apply the hook rule of ADR 0023.
 - **Check.** `P npm run typecheck -w @sf/wt && P npm test -w @sf/wt`
 - **Accept.** In throwaway repositories: `ensure` twice gives the same path; a deleted worktree directory is recovered; `commit` with nothing to commit returns the same head; a conflict returns the files and leaves no rebase open; a moved target gives `target_moved` and leaves the target alone; a merge of two commits lands one commit with the given message; `remove` twice succeeds; a signing failure is a `WtError` whose message says so; a `.config/wt.toml` written on the branch never runs.
 - **Out of scope.** Remotes, pull requests, choosing the worktree directory.
@@ -1182,7 +1208,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Accept.** Rendered files and arguments for the four example roles match snapshots. No secret value appears in any rendered file, argument, or `env`. `--resume` is used exactly when the transcript exists. A damaged transcript gives `undefined`. With a fake program in place of `claude`, `launch` shows that inherited `ANTHROPIC_*` and `CLAUDE*` variables are gone, that the account's are set, and that a wrong tree or unknown account starts nothing. The report shows, from at most six manual Haiku sessions, that R4 to R6 and R9 are settled.
 - **Out of scope.** Codex and other agents. Automated tests must not start a model session.
 - **Spike.** R4, R5, R6, and R9, settled.
-- **Follow-up.** Set `SF_WORKER=1` in `launch`; deny `Bash(sf *)`; replace the `.env.*` rule with the names above; stub scripts per stage and attempt.
+- **Follow-up,** done in FU-02. Set `SF_WORKER=1` in `launch`; deny `Bash(sf *)`; replace the `.env.*` rule with the names above; stub scripts per stage and attempt.
 
 ### WP-06: journal and files
 
@@ -1208,7 +1234,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Check.** `P npm run typecheck -w @sf/daemon && P npm test -w @sf/daemon -- test/server`
 - **Accept.** Each route has a test. A missing token, a foreign `Origin`, and a foreign `Host` are each refused, on HTTP and WebSocket. The login code works once. A slow client is disconnected rather than buffered without limit.
 - **Out of scope.** TLS and remote access.
-- **Follow-up.** Import `Views` from `@sf/contracts` instead of defining it. Accept an optional string `key` in `prompt.answer`.
+- **Follow-up,** done in FU-01. Import `Views` from `@sf/contracts` instead of defining it. Accept an optional string `key` in `prompt.answer`.
 
 ### WP-09: web app
 
@@ -1218,7 +1244,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Accept.** State handling is a pure function from `Live` messages to view state, with tests. Terminal and agent text is rendered as text, never as HTML. Every action works by keyboard. The worker checks each screen against the mock server and lists in the report what was looked at.
 - **Out of scope.** Editing definitions, themes, phone layout.
 - **Note.** WP-08's mock is built at the same time. Until it is merged, use recorded `Live` messages in the test folder.
-- **Follow-up.** Send `attention.key` with `prompt.answer`.
+- **Follow-up,** done in FU-01. Send `attention.key` with `prompt.answer`.
 
 ### WP-10: CLI and startup
 
@@ -1322,3 +1348,9 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - A desktop wrapper, notifications outside the browser, and phone layout.
 - A remote control plane (ADR 0015).
 - Clean-up of old item directories.
+- Merging into a branch other than the repository's default (ADR 0023).
+
+### Known limits
+
+- **Keys can arrive after their prompt has gone.** hc presses keys after about 3 seconds of quiet, and `terminal.keys` has no condition like the `if` of `terminal.send`. If the owner answers a prompt in the attached terminal and in the page at nearly the same time, the page's keys can reach the next prompt. Closing this needs an `if` on `terminal.keys` in hc.
+- **A lost connection during a start can start a program twice.** After `disconnected`, the daemon looks for the terminal once. If hc is still starting it, the daemon runs it again. While the first program runs, hc refuses the second because the name is taken, and the item blocks; `/resume` adopts the first. Only a program that has already ended by then runs twice.
