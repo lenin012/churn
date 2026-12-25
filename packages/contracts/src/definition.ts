@@ -11,12 +11,21 @@ export interface FactoryDefinition {
   merge: { policy: "manual" | "auto"; target: string };
   limits: { workers: number; attempts: number };
   protectedPaths: string[]; // gitignore-style patterns; a change to one is marked at the gate
+  curator: CuratorRules;
   checks: Record<string, CheckSpec>;
   roles: Record<string, Role>;
   foreman: string; // key in roles
   start: string; // first stage
   stages: Record<string, Stage>;
   suites: Record<string, BenchSuite>;
+}
+
+/** A kind of decision that a draft may rest on. */
+export type DecisionKind = "public_name" | "breaking" | "behavior" | "placement" | "internal";
+
+export interface CuratorRules {
+  mustAsk: DecisionKind[]; // the curator may not guess these
+  publicNames: string[]; // regular expressions; a match in a draft is a public name
 }
 
 export interface CheckSpec {

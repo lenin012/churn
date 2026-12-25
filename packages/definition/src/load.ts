@@ -58,6 +58,14 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     const message = `v0.1 supports only the default branch as the merge target; it is "${defaultBranch}", not "${target}"`;
     report("factory.yaml", "/x-sf/merge/target", message);
   }
+  const publicNames: string[] = xsf.curator?.publicNames ?? [];
+  publicNames.forEach((expression, index) => {
+    try {
+      new RegExp(expression);
+    } catch (error) {
+      report("factory.yaml", `/x-sf/curator/publicNames/${index}`, (error as Error).message);
+    }
+  });
 
   if (failed()) return { ok: false, problems };
   const definition: FactoryDefinition = {
@@ -68,6 +76,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     merge: { policy: xsf.merge?.policy ?? "manual", target },
     limits: { workers: xsf.limits?.workers ?? 3, attempts: xsf.limits?.attempts ?? 3 },
     protectedPaths: xsf.protectedPaths ?? [],
+    curator: { mustAsk: xsf.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
     checks: toChecks(xsf.checks),
     roles,
     foreman,

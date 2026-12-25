@@ -26,6 +26,18 @@
           }
         },
         "protectedPaths": { "$ref": "#/$defs/texts" },
+        "curator": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mustAsk": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["public_name", "breaking", "behavior", "placement", "internal"] }
+            },
+            "publicNames": { "$ref": "#/$defs/texts" }
+          }
+        },
         "checks": { "$ref": "#/$defs/checks" }
       }
     },

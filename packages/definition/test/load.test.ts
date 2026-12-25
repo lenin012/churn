@@ -138,6 +138,8 @@ const cases: Case[] = [
   ["a task with no commit", edit(task, `startingRepoRefs:\n  - github.com:SocialSystemsLabs/software-factories@${"0".repeat(40)}\n`, ""), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", "/startingRepoRefs"],
   ["an automation for a missing worker", add(".factory/automations/a/automation.md", `${automation}worker: nobody\n---\nDo it.\n`), "automations/a/automation.md", "/worker"],
   // Schemas and file form.
+  ["an unknown decision kind", inFactory("  id: sf\n", "  id: sf\n  curator: { mustAsk: [public_name, naming] }\n"), "factory.yaml", "/x-sf/curator/mustAsk/1"],
+  ["an invalid public name expression", inFactory("  id: sf\n", "  id: sf\n  curator: { publicNames: ['ok', '('] }\n"), "factory.yaml", "/x-sf/curator/publicNames/1"],
   ["an unknown x-sf key", inFactory("  id: sf\n", "  id: sf\n  colour: red\n"), "factory.yaml", "/x-sf/colour"],
   ["x-sf where nothing reads it", inFactory("  start:\n    to: plan\n", "  start:\n    to: plan\n    x-sf: { a: 1 }\n"), "factory.yaml", "/blueprint/start/x-sf"],
   ["an account on a worker", edit(planner, "x-sf:\n", "x-sf:\n  account: work\n"), "workers/planner/worker.md", "/x-sf/account"],
@@ -280,6 +282,19 @@ test("a check named like a setup command is rejected", async () => {
   const result = await load(replace(example, factory, "  checks:\n", "  checks:\n    setup-1: { run: \"true\", required: false }\n"));
   assert.equal(result.ok, false);
   assert.match(result.problems.map((p) => p.message).join(), /"setup-1" is kept for setup commands/);
+});
+
+test("the curator's rules load, and each has its own default", async () => {
+  const rules = async (curator: string) =>
+    (await definitionOf(replace(example, factory, "  id: sf\n", `  id: sf\n  curator: ${curator}\n`))).curator;
+  const mustAsk = ["public_name", "breaking"];
+  assert.deepEqual((await definitionOf(example)).curator, { mustAsk, publicNames: [] });
+  assert.deepEqual(await rules("{ mustAsk: [behavior, placement, internal], publicNames: ['ERR_[A-Z_]+'] }"), {
+    mustAsk: ["behavior", "placement", "internal"],
+    publicNames: ["ERR_[A-Z_]+"],
+  });
+  assert.deepEqual(await rules("{ publicNames: ['ERR_[A-Z_]+'] }"), { mustAsk, publicNames: ["ERR_[A-Z_]+"] });
+  assert.deepEqual(await rules("{ mustAsk: [] }"), { mustAsk: [], publicNames: [] });
 });
 
 const implementer = ".factory/workers/implementer/worker.md";
