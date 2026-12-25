@@ -1,13 +1,14 @@
 // One run of the curator: pi in print mode on a repository, and what it cost.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 import type { CuratorSettings } from "./curator.ts";
+import { KINDS } from "./schema.ts";
 
 const LIMIT_MS = 5 * 60_000;
 
@@ -25,6 +26,7 @@ const { values } = parseArgs({
     budget: { type: "string" },
     answers: { type: "string" },
     search: { type: "string", default: "grep" },
+    rules: { type: "string" },
   },
 });
 const { model, thinking, map, answers, search } = values;
@@ -42,6 +44,25 @@ const budget = count("budget");
 const repo = resolve(values.repo);
 const out = resolve(values.out);
 
+const rulesFile = values.rules === undefined ? null : resolve(values.rules);
+const readRules = (path: string) => {
+  const { mustAsk, publicNames } = parse(readFileSync(path, "utf8")) ?? {};
+  const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
+  if (!strings(mustAsk) || !strings(publicNames)) throw new Error("--rules has the lists mustAsk and publicNames");
+  const unknown = mustAsk.find((kind: string) => !Object.hasOwn(KINDS, kind));
+  if (unknown !== undefined) throw new Error(`--rules: "${unknown}" is not a kind of ${Object.keys(KINDS).join(", ")}`);
+  for (const expression of publicNames) new RegExp(expression);
+  return { mustAsk: mustAsk as (keyof typeof KINDS)[], publicNames: publicNames as string[] };
+};
+const rules = rulesFile ? readRules(rulesFile) : undefined;
+const mustAsk = rules?.mustAsk.length
+  ? `In this repository the owner decides the following. Do not guess them.
+
+${rules.mustAsk.map((kind) => `- ${kind}: ${KINDS[kind]}`).join("\n")}
+
+If the work order depends on one of these, call ask_owner about it, with your recommendation as the first option and \`blocks\` set to true. When the owner has answered, write each answer you rely on in \`decided\`, and do not repeat it in \`assumptions\`.`
+  : undefined;
+
 mkdirSync(out, { recursive: true, mode: 0o700 });
 const n = readdirSync(out).filter((name) => /^run-\d+\.jsonl$/.test(name)).length + 1;
 // The session id is fixed, so a second request in the same directory would continue the first.
@@ -57,6 +78,12 @@ for (const file of ["auth.json", "bin/rg", "bin/fd"]) {
 writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off", compaction: { enabled: false } }));
 
 const maps = map === "on" ? ["AGENTS.md", "docs/adr/README.md"].map((file) => join(repo, file)).filter(existsSync) : [];
+// Each round's answers are kept, because a public name may come from an earlier round.
+if (answers) copyFileSync(answers, join(out, `answers-${n}.txt`));
+const answered = readdirSync(out)
+  .filter((name) => /^answers-\d+\.txt$/.test(name))
+  .map((name) => readFileSync(join(out, name), "utf8"))
+  .join("\n");
 const prompt = answers
   ? `The owner answered:\n\n${readFileSync(answers, "utf8")}`
   : `Request from the owner:\n\n${readFileSync(values.request, "utf8")}`;
@@ -69,6 +96,7 @@ const args = [
   "--system-prompt", here("./prompt.md"),
   // Given even when empty, so that pi does not look for a file to append.
   ...(maps.length ? maps : [""]).flatMap((text) => ["--append-system-prompt", text]),
+  ...(mustAsk ? ["--append-system-prompt", mustAsk] : []),
   "--model", model,
   "--thinking", thinking,
   "--agent-dir", agentDir,
@@ -81,7 +109,10 @@ const settings: CuratorSettings = {
   out,
   cap,
   budget,
-  ...(search === "compact" && { search, rg: join(agentDir, "bin/rg") }),
+  ...(search === "compact" && { search }),
+  rg: join(agentDir, "bin/rg"),
+  ...rules,
+  answers: answered,
 };
 const env = {
   ...Object.fromEntries(["HOME", "USER", "TMPDIR", "LANG"].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
@@ -152,6 +183,7 @@ const summary = JSON.stringify({
   search,
   cap: cap ?? null,
   budget: budget ?? null,
+  rules: rulesFile,
   seconds,
   turns: messages.length,
   toolCalls,

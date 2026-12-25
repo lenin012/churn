@@ -1,11 +1,11 @@
 // The pi extension of the curator. `run.ts` loads it, with what it needs in SF_CURATOR.
-import { execFile } from "node:child_process";
-import { appendFileSync, realpathSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ground, questions, workOrder } from "./schema.ts";
+import { ground, questions, workOrder, type Questions, type Rules } from "./schema.ts";
 
 export interface CuratorSettings {
   repo: string;
@@ -15,8 +15,13 @@ export interface CuratorSettings {
   /** Most reading calls of one run. */
   budget?: number;
   search?: "compact";
-  /** The ripgrep that `search` runs. */
-  rg?: string;
+  /** The ripgrep that `search` and the rules run. */
+  rg: string;
+  /** Set together with `publicNames`, when the run has rules. */
+  mustAsk?: string[];
+  publicNames?: string[];
+  /** The text of the owner's answers so far. */
+  answers?: string;
 }
 
 const READING = ["read", "grep", "find", "ls", "search"];
@@ -101,9 +106,32 @@ async function ripgrep(rg: string, repo: string, pattern: string, path = ".", gl
   });
 }
 
+function occurs(rg: string, repo: string, name: string): boolean {
+  const args = [
+    "--no-config",
+    "--quiet",
+    "--fixed-strings",
+    "--hidden",
+    "--glob=!node_modules",
+    "--glob=!.git",
+    `--regexp=${name}`,
+    "--",
+    ".",
+  ];
+  const { status, stderr, error } = spawnSync(rg, args, { cwd: repo, encoding: "utf8" });
+  if (status !== 0 && status !== 1) throw new Error(stderr || error?.message);
+  return status === 0;
+}
+
 export default function curator(pi: ExtensionAPI) {
   if (!process.env.SF_CURATOR) throw new Error("SF_CURATOR is not set");
-  const { repo, out, cap, budget, search, rg }: CuratorSettings = JSON.parse(process.env.SF_CURATOR);
+  const settings: CuratorSettings = JSON.parse(process.env.SF_CURATOR);
+  const { repo, out, cap, budget, search, rg, mustAsk, publicNames, answers = "" } = settings;
+
+  const rules = (): Rules | undefined => {
+    if (!mustAsk || !publicNames) return undefined;
+    return { mustAsk, publicNames, answers, exists: (name) => occurs(rg, repo, name) };
+  };
 
   const finish = (file: string, value: object) => {
     writeFileSync(join(out, file), `${JSON.stringify(value, null, 2)}\n`);
@@ -116,7 +144,7 @@ export default function curator(pi: ExtensionAPI) {
     description: "Hand in the work order. It is checked against the repository; fix what is refused and call again.",
     parameters: workOrder,
     async execute(_callId, order) {
-      const problems = ground(order, repo);
+      const problems = ground(order, repo, rules());
       if (problems.length) {
         appendFileSync(join(out, "rejections.jsonl"), `${JSON.stringify({ problems, order })}\n`);
         throw new Error(`The work order is refused:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
@@ -133,7 +161,9 @@ export default function curator(pi: ExtensionAPI) {
     async execute(_callId, asked) {
       const wrong = asked.questions.find((question) => !question.options.includes(question.default));
       if (wrong) throw new Error(`The default "${wrong.default}" is not one of the options of "${wrong.question}".`);
-      return finish("questions.json", asked);
+      const file = join(out, "questions.json");
+      const rounds: Questions[] = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).rounds : [];
+      return finish("questions.json", { rounds: [...rounds, asked] });
     },
   });
 
@@ -150,7 +180,7 @@ export default function curator(pi: ExtensionAPI) {
         glob: Type.Optional(Type.String({ description: "A file glob that limits the search, such as *.ts." })),
       }),
       async execute(_callId, { pattern, path, glob }, signal) {
-        const matches = await ripgrep(rg!, repo, pattern, path, glob, signal);
+        const matches = await ripgrep(rg, repo, pattern, path, glob, signal);
         return { content: [{ type: "text" as const, text: shape(matches, LIMITS) }], details: {} };
       },
     });

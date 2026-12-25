@@ -6,6 +6,15 @@ import { Type, type Static } from "typebox";
 const text = (description: string) => Type.String({ minLength: 1, description });
 const paths = (description: string) => Type.Array(Type.String({ minLength: 1 }), { description });
 
+export const KINDS = {
+  public_name:
+    "A name that users or other code will see or type: an error code, an option, an export, a command, a flag, a field.",
+  breaking: "Whether, or how far, to change or remove behavior that existing users may rely on.",
+  behavior: "What the software does in a case the request leaves open.",
+  placement: "Where code or tests go.",
+  internal: "How it is built inside; no user can tell.",
+};
+
 export const workOrder = Type.Object({
   title: Type.String({ minLength: 1, maxLength: 70, description: "A plain sentence that names the change." }),
   kind: Type.Enum(["feat", "fix", "refactor", "docs", "test", "chore"], { description: "The kind of change." }),
@@ -49,8 +58,18 @@ export const workOrder = Type.Object({
     Type.Object({
       field: text('The field the guess is about, such as "outcome.o1" or "scope.leave".'),
       text: text("The guess."),
+      kind: Type.Enum(Object.keys(KINDS) as (keyof typeof KINDS)[], {
+        description: Object.entries(KINDS).map(([kind, meaning]) => `${kind}: ${meaning}`).join(" "),
+      }),
     }),
     { description: "Guesses made instead of asking." },
+  ),
+  decided: Type.Array(
+    Type.Object({
+      field: text("The field of the work order that the answer fills."),
+      text: text("The owner's answer."),
+    }),
+    { description: "The owner's answers that this order relies on. Empty until the owner has answered." },
   ),
   route: Type.Enum(["direct", "plan", "split"], {
     description: "direct if one session can do it, plan if it needs steps, split if it is too big for one order.",
@@ -86,8 +105,51 @@ export type Questions = Static<typeof questions>;
 const leaves = (path: string) => isAbsolute(path) || path.split("/").includes("..");
 const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
 
-/** One sentence per problem of the order against the files under `repo`. */
-export function ground(order: WorkOrder, repo: string): string[] {
+export interface Rules {
+  /** Kinds the owner decides. */
+  mustAsk: string[];
+  /** Regular expressions; a match is a public name. */
+  publicNames: string[];
+  /** The text of the owner's answers so far, or "". */
+  answers: string;
+  /** Whether the name occurs anywhere in the repository. */
+  exists(name: string): boolean;
+}
+
+function unasked(order: WorkOrder, rules: Rules): string[] {
+  const problems: string[] = [];
+  for (const { field, kind } of order.assumptions) {
+    if (!rules.mustAsk.includes(kind)) continue;
+    problems.push(
+      `The assumption on ${field} is a ${kind} decision. In this repository the owner decides those: call ask_owner about it.`,
+    );
+  }
+
+  const texts = [
+    order.title,
+    ...order.outcome.map((outcome) => outcome.text),
+    ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
+  ];
+  const names = new Set(
+    rules.publicNames.flatMap((expression) =>
+      texts.flatMap((value) => Array.from(value.matchAll(new RegExp(expression, "g")), (match) => match[0])),
+    ),
+  );
+  for (const name of names) {
+    if (rules.answers.includes(name) || rules.exists(name)) continue;
+    problems.push(
+      `"${name}" is a new public name that the repository does not have. The owner decides public names: call ask_owner, with your proposed name as the first option.`,
+    );
+  }
+
+  if (order.decided.length && !rules.answers) {
+    problems.push("decided must be empty until the owner has answered a question.");
+  }
+  return problems;
+}
+
+/** One sentence per problem of the order against the files under `repo`, and against `rules`. */
+export function ground(order: WorkOrder, repo: string, rules?: Rules): string[] {
   const problems: string[] = [];
   const inside = (field: string, path: string) => {
     if (!leaves(path)) return true;
@@ -142,5 +204,6 @@ export function ground(order: WorkOrder, repo: string): string[] {
   const split = order.split?.length ?? 0;
   if (order.route === "split" && !split) problems.push("route is split, but split is empty.");
   if (order.route !== "split" && split) problems.push(`split is filled, but route is ${order.route}.`);
+  if (rules) problems.push(...unasked(order, rules));
   return problems;
 }

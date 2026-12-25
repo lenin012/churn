@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { ground, type WorkOrder } from "../schema.ts";
+import { ground, type Rules, type WorkOrder } from "../schema.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "curator-"));
 after(() => rmSync(repo, { recursive: true }));
@@ -22,6 +22,7 @@ const good: WorkOrder = {
   scope: { change: ["a.ts"], add: ["a.test.ts"], leave: ["docs/**"] },
   decisions: { follows: ["0030"], needs_adr: null },
   assumptions: [],
+  decided: [],
   route: "direct",
 };
 
@@ -66,3 +67,56 @@ for (const [name, spoil, expected] of cases) {
     assert.match(problems[0]!, expected);
   });
 }
+
+const rules: Rules = {
+  mustAsk: ["public_name"],
+  publicNames: ["ERR_[A-Z_]+"],
+  answers: "",
+  exists: () => false,
+};
+const naming = () => {
+  const order = structuredClone(good);
+  order.outcome[0]!.text = "The call fails with ERR_ANSWER.";
+  order.acceptance[0]!.shows = "ERR_ANSWER";
+  return order;
+};
+
+test("an order that guesses nothing of the owner's passes with rules", () => {
+  const order = structuredClone(good);
+  order.assumptions = [{ field: "scope.add", text: "The test goes in a.test.ts.", kind: "placement" }];
+  assert.deepEqual(ground(order, repo, rules), []);
+});
+
+test("an assumption of a kind the owner decides", () => {
+  const order = structuredClone(good);
+  order.assumptions = [{ field: "outcome.o1", text: "The flag is --answer.", kind: "public_name" }];
+  assert.deepEqual(ground(order, repo, rules), [
+    "The assumption on outcome.o1 is a public_name decision. In this repository the owner decides those: call ask_owner about it.",
+  ]);
+});
+
+test("a new public name is refused once", () => {
+  assert.deepEqual(ground(naming(), repo, rules), [
+    '"ERR_ANSWER" is a new public name that the repository does not have. The owner decides public names: call ask_owner, with your proposed name as the first option.',
+  ]);
+});
+
+test("a public name in the owner's answers is accepted", () => {
+  assert.deepEqual(ground(naming(), repo, { ...rules, answers: "Use ERR_ANSWER." }), []);
+});
+
+test("a public name that the repository has is accepted", () => {
+  assert.deepEqual(ground(naming(), repo, { ...rules, exists: (name) => name === "ERR_ANSWER" }), []);
+});
+
+test("a decided entry before any answer", () => {
+  const order = structuredClone(good);
+  order.decided = [{ field: "outcome.o1", text: "43" }];
+  assert.deepEqual(ground(order, repo, rules), ["decided must be empty until the owner has answered a question."]);
+});
+
+test("a decided entry of any field is accepted once the owner has answered", () => {
+  const order = structuredClone(good);
+  order.decided = [{ field: "outcome.o1", text: "43" }];
+  assert.deepEqual(ground(order, repo, { ...rules, answers: "43" }), []);
+});
