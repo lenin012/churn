@@ -65,3 +65,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |
 | [0025](0025-no-daemon-tables-events-herdr-app.md) | No daemon: plain tables, a dispatcher run by events, and herdr-app as the interface | accepted |
 | [0026](0026-the-foreman-is-pi-run-per-event.md) | The foreman is pi, run once per event, acting only through our tools | accepted |
+| [0027](0027-intake-wakes-and-the-foremans-three-tools.md) | The owner hands in work with one command, and the foreman has three tools | accepted |
