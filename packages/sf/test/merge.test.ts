@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { wtDriver } from "@sf/wt";
 import { protectedChanges } from "../src/merge.ts";
 import { finished, git, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
@@ -148,6 +149,17 @@ test("a worktree with uncommitted changes blocks the order", options, async () =
   await merge("dirty");
 
   assert.equal(order("dirty").reason, `merge: uncommitted changes in ${worktree("dirty")}`);
+  assert.equal(head("main"), main);
+});
+
+test("a branch whose head is an unresolved conflict is not merged", options, async () => {
+  await task("stuck", "stuck-a", "branch");
+  commitOnMain("stuck-a", "main\n");
+  await wtDriver.leaveConflict(worktree("stuck"), "main");
+  const main = head("main");
+  await merge("stuck");
+
+  assert.deepEqual([order("stuck").state, order("stuck").reason], ["blocked", "merge: the branch holds an unresolved conflict"], mergeLog("stuck"));
   assert.equal(head("main"), main);
 });
 
@@ -374,4 +386,42 @@ test("a conflict goes to the foreman with the files, and a foreman that does not
   assert.deepEqual(mergeFailures("torn"), [{ cause: "conflict", files: ["torn-a"] }]);
   assert.equal(order("torn").reason, "foreman took no action: That is all.", mergeLog("torn"));
   assert.match(model.prompts.torn!.at(-1)!, /the merge failed: the branch conflicts with the target in torn-a\. Nothing was merged/);
+});
+
+test("with policy auto a conflict goes back to a worker, and the order ends merged", withPi, async () => {
+  commitOnMain("shared", "base\n");
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
+  const work = (n: number, text: string, subject: string): Call[] => [
+    ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite shared ${text}\nsay Did it.\\nCOMMIT: ${subject}\\nOUTCOME: done` }],
+    ["start_attempt", { task: n }],
+  ];
+  let moved = "";
+  try {
+    model.scripts.knot = (prompt): Call[] => {
+      if (prompt.includes("a new work order")) return work(1, "branch", "change shared");
+      if (prompt.includes("Event: the merge failed")) return work(2, "both", "keep both changes");
+      // The first worker has ended: the target changes the same line before the merge.
+      if (!moved) {
+        commitOnMain("shared", "main\n");
+        moved = head("main");
+      }
+      return [["merge", {}]];
+    };
+    handIn("knot");
+    await until(() => mergeFailures("knot").length > 0, "the conflict");
+    await until(() => order("knot").state !== "open" && idle("knot"), "knot to merge");
+  } finally {
+    writeFileSync(factory, manual);
+  }
+
+  assert.equal(order("knot").state, "merged", mergeLog("knot"));
+  assert.deepEqual(mergeFailures("knot"), [{ cause: "conflict", files: ["shared"] }]);
+  const [{ run_dir }] = sql("SELECT run_dir FROM attempts WHERE attempt_id = 'knot/implementer/2'");
+  assert.match(readFileSync(join(run_dir, "brief.md"), "utf8"), /## Resolve the conflict first[\s\S]*\n- shared\n/);
+  assert.equal(order("knot").merged_commit, head("main"));
+  assert.equal(head("main^"), moved);
+  assert.match(git(repo, "log", "-1", "--format=%b", "main"), /^- change shared$/m);
+  assert.equal(git(repo, "show", "main:shared"), "both");
 });

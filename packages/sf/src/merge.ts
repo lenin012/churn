@@ -76,6 +76,7 @@ async function land(
   const worktree = await wtDriver.find(order.repo, order.branch);
   if (!worktree) throw new Error(`no worktree for ${order.branch}`);
   if (worktree.dirty) throw new Error(`uncommitted changes in ${worktree.path}`);
+  if (await wtDriver.unresolved(worktree.path)) throw new Error("the branch holds an unresolved conflict");
 
   for (let tries = 0; tries <= RETRIES; tries++) {
     const rebased = await wtDriver.rebase(worktree.path, target);
