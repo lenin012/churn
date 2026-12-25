@@ -1,19 +1,20 @@
 // `sf wake`: handles the events of one work order, then exits (ADR 0026).
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
-import { type StatePaths, statePaths } from "@sf/journal";
+import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  blockIfIdle, blockOrder, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal, nextEvent, openDb,
-  type Order, orderById, orderHistory, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt, wasDecided,
+  blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal,
+  nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
+  unstartedAttempt, wasDecided,
 } from "./db.ts";
-import { mergeDetached } from "./detach.ts";
+import { mergeDetached, wakeQueued } from "./detach.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
-import { launchAttempt, loadFactory, terminalName } from "./start.ts";
+import { type Factory, launchAttempt, loadFactory, terminalName } from "./start.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
@@ -92,7 +93,49 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     setNotStarted(db, id, reason);
     blockOrder(db, order.orderId, reason);
     log(`could not start ${id}: ${reason}`);
+    // The claimed place is free again, and no attempt end will say so.
+    wakeQueued(db, paths);
   }
+}
+
+/** Claims and starts the order's queued start, if a worker is free for it. */
+async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: string) {
+  const queued = queuedStart(db, orderId);
+  if (!queued) return;
+  const order = orderById(db, orderId);
+  // The next in the queue is woken, so that one order that cannot start does not hold up the rest.
+  const giveUp = (reason: string) => {
+    blockOrder(db, orderId, reason);
+    log(`could not start the queued task ${queued.n}: ${reason}`);
+    wakeQueued(db, paths);
+  };
+
+  let factory: Factory;
+  try {
+    factory = await loadFactory(order.repo);
+  } catch (error) {
+    return giveUp((error as Error).message);
+  }
+  const { foreman, limits, roles } = factory.definition;
+  mkdirSync(paths.attempts(order.slug), { recursive: true, mode: 0o700 });
+  const claim = claimTask(db, {
+    orderId,
+    n: queued.n,
+    note: queued.note,
+    eventId: queued.event.eventId,
+    starterPid: process.pid,
+    attempts: limits.attempts,
+    workers: limits.workers,
+    minutes: Object.fromEntries(
+      Object.values(roles).filter((role) => role.name !== foreman).map((role) => [role.name, role.limits.minutes]),
+    ),
+    lastRunDir: (role) => lastRunDir(paths.attempts(order.slug), role),
+    runDir: paths.attempt,
+    fromQueue: true,
+  });
+  if ("refused" in claim) return giveUp(claim.refused);
+  if ("queued" in claim) return log(`task ${queued.n} still waits for a free worker`);
+  await startClaimed(db, hc, paths, order, queued.event);
 }
 
 export async function wake(orderId: string): Promise<void> {
@@ -105,6 +148,7 @@ export async function wake(orderId: string): Promise<void> {
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     await reconcile(db, hc, paths);
+    await startQueued(db, hc, paths, orderId);
 
     let said = "";
     for (let event: Event | undefined; (event = nextEvent(db, orderId)); ) {
@@ -118,6 +162,8 @@ export async function wake(orderId: string): Promise<void> {
           const reason = `foreman failed: ${(error as Error).message.replace(/\s*\n\s*/g, " ")}`;
           failRun(db, orderId, event.eventId, reason);
           log(reason);
+          // A claimed place may be free again, with no attempt end to say so.
+          wakeQueued(db, paths);
           return;
         }
         log(`the foreman says: ${said}`);

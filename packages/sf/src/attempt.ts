@@ -10,7 +10,7 @@ import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import { type Db, finishAttempt, foremanOrder, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
-import { wakeDetached } from "./detach.ts";
+import { wakeDetached, wakeQueued } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
@@ -181,6 +181,8 @@ export async function attempt(runDir: string): Promise<void> {
   }
   finishAttempt(db, record.id, checked?.every(Boolean) ?? false, failure);
   const order = foremanOrder(db, record.id);
+  // A worker is free now, whosever order this attempt was.
+  wakeQueued(db, paths);
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";

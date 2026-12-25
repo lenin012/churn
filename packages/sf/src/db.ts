@@ -114,6 +114,14 @@ export const migrations = [
    DROP TABLE events;
    ALTER TABLE events_new RENAME TO events;
    ALTER TABLE decisions_new RENAME TO decisions;`,
+  // event_id has no foreign key, like attempts.event_id, so that a later rebuild of events stays simple.
+  `CREATE TABLE queued_starts (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     n INTEGER NOT NULL,
+     note TEXT,
+     event_id TEXT NOT NULL,
+     queued_at TEXT NOT NULL
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -377,12 +385,13 @@ export function unfinishedAttempts(db: Db): { attemptId: string; terminal: strin
     }));
 }
 
-/** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. */
-export function settleLost(db: Db, attemptId: string) {
-  transaction(db, () => {
-    if (!db.prepare(`SELECT 1 FROM attempts WHERE attempt_id = ? AND ${unfinished}`).get(attemptId)) return;
+/** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. Says whether it ended it. */
+export function settleLost(db: Db, attemptId: string): boolean {
+  return transaction(db, () => {
+    if (!db.prepare(`SELECT 1 FROM attempts WHERE attempt_id = ? AND ${unfinished}`).get(attemptId)) return false;
     db.prepare("UPDATE attempts SET result = 'lost', ended_at = ? WHERE attempt_id = ? AND result = 'running'").run(now(), attemptId);
     end(db, attemptId, false);
+    return true;
   });
 }
 
@@ -400,11 +409,13 @@ export function rosterRows(db: Db) {
   const proofs = db.prepare(
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
+  const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
       ...order,
       mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
+      queued: Boolean(queued.get(order.order_id!)),
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -526,7 +537,8 @@ export function wasDecided(db: Db, eventId: string): boolean {
     db
       .prepare(
         `SELECT 1 FROM decisions WHERE event_id = ?1 AND NOT voided AND NOT is_error
-         UNION ALL SELECT 1 FROM attempts WHERE event_id = ?1`,
+         UNION ALL SELECT 1 FROM attempts WHERE event_id = ?1
+         UNION ALL SELECT 1 FROM queued_starts WHERE event_id = ?1`,
       )
       .get(eventId),
   );
@@ -542,6 +554,8 @@ export function recordDecision(
 
 /** A merged order stays merged. */
 export function blockOrder(db: Db, orderId: string, reason: string) {
+  // First, so that a kill between the two statements cannot leave a blocked order with a queued start.
+  db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
   db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ? AND state != 'merged'")
     .run(reason, now(), orderId);
 }
@@ -665,6 +679,7 @@ export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
         `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
          AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
+         AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = ?1)
          AND (NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
            OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed')
            OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
@@ -688,7 +703,7 @@ export function addTask(db: Db, orderId: string, task: { role: string; brief: st
   });
 }
 
-/** Claims an attempt of a task for an event, or says why not. */
+/** Claims an attempt of a task for an event, queues the start while every worker is busy, or says why not. */
 export function claimTask(
   db: Db,
   claim: {
@@ -703,8 +718,10 @@ export function claimTask(
     minutes: Record<string, number>;
     lastRunDir: (role: string) => number;
     runDir: (attemptId: string) => string;
+    /** The claim is for the order's queued start, which therefore does not refuse it. */
+    fromQueue?: boolean;
   },
-): { attemptId: string } | { refused: string } {
+): { attemptId: string } | { refused: string } | { queued: true } {
   return transaction(db, () => {
     const order = orderById(db, claim.orderId);
     const refused = (reason: string) => ({ refused: reason });
@@ -722,8 +739,17 @@ export function claimTask(
     if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
     const used = db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result != 'not_started'").get(task.task_id!)!;
     if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
+    const queued = db.prepare("SELECT n FROM queued_starts WHERE order_id = ?").get(claim.orderId);
+    // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
+    if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
     const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
-    if (Number(busy.n) >= claim.workers) return refused(`${busy.n} workers are running, which is the limit`);
+    if (Number(busy.n) >= claim.workers) {
+      db.prepare(
+        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (order_id) DO NOTHING`,
+      ).run(claim.orderId, claim.n, claim.note ?? null, claim.eventId, now());
+      return { queued: true };
+    }
 
     const { attemptId } = insertAttempt(db, {
       orderId: claim.orderId,
@@ -738,8 +764,44 @@ export function claimTask(
       starterPid: claim.starterPid,
       at: now(),
     });
+    db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(claim.orderId);
     return { attemptId };
   });
+}
+
+const queuedTasks = `queued_starts JOIN orders USING (order_id) JOIN tasks USING (order_id, n)`;
+const startable = `orders.state = 'open' AND tasks.state IN ('waiting', 'failed')`;
+
+/** The order's queued start, with the event that asked. One that can no longer start is dropped. */
+export function queuedStart(db: Db, orderId: string): { n: number; note: string | undefined; event: Event } | undefined {
+  return transaction(db, () => {
+    const row = db
+      .prepare(
+        `SELECT n, note, event_id, events.kind, events.payload FROM ${queuedTasks} JOIN events USING (order_id, event_id)
+         WHERE order_id = ? AND ${startable}`,
+      )
+      .get(orderId);
+    if (!row) {
+      db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
+      return undefined;
+    }
+    return {
+      n: row.n as number,
+      note: (row.note as string | null) ?? undefined,
+      event: { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) },
+    };
+  });
+}
+
+/** The orders whose queued start can start, the one that has waited longest first. */
+export function longestQueued(db: Db, limit: number): { orderId: string; slug: string }[] {
+  return db
+    .prepare(
+      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable}
+       ORDER BY queued_at, queued_starts.rowid LIMIT ?`,
+    )
+    .all(limit)
+    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
 }
 
 /** The attempt that this event claimed, if no wrapper has been heard from. */

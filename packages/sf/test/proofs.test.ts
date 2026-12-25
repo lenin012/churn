@@ -148,7 +148,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
     order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
-    mergeable: true, mergedCommit: null,
+    mergeable: true, queued: false, mergedCommit: null,
   });
   assert.ok(Date.parse(updatedAt));
   assert.deepEqual(tasks.map((t: any) => [t.n, t.role, t.state]), [[1, "implementer", "passed"], [2, "implementer", "passed"]]);
@@ -379,7 +379,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 4 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 5 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
@@ -416,5 +416,31 @@ test("a file at schema version 3 keeps its events and decisions, and takes a fai
   assert.throws(() => insert.run("d", "other"), /CHECK constraint failed/);
   assert.throws(() => db.exec("INSERT INTO decisions VALUES ('none', NULL, 't', '{}', '', 0, 'at', 0)"), /FOREIGN KEY/);
   assert.deepEqual(all("PRAGMA foreign_key_check"), []);
+  db.close();
+});
+
+test("a file at schema version 4 keeps its rows", () => {
+  const path = join(root, "four.sqlite");
+  const old = new DatabaseSync(path);
+  for (const migration of migrations.slice(0, 4)) old.exec(migration);
+  old.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (4);
+    INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+      VALUES ('t/o', 't', '/repo', 'o', 'o', 'g', 'open', 'sf/o', 'h', 'at', 'at');
+    INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+      VALUES ('t/o#1', 't/o', 1, 'implementer', 'b', 'passed', '[]', 'at', 'at');
+    INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at)
+      VALUES ('o/implementer/1', 't/o', 't/o#1', 1, '/run', 'reported', 5, 'at');
+    INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('a', 't/o', 'input', '{}', 'at');
+    INSERT INTO decisions (event_id, tool, args, result, is_error, at) VALUES ('a', 'block', '{}', '', 0, 'at');`);
+  const rowsOf = (from: DatabaseSync) =>
+    ["orders", "tasks", "attempts", "events", "decisions"].map((table) =>
+      from.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row })),
+    );
+  const before = rowsOf(old);
+  old.close();
+
+  const db = openDb(path);
+  assert.deepEqual(rowsOf(db), before);
+  assert.deepEqual(db.prepare("SELECT * FROM queued_starts").all(), []);
   db.close();
 });

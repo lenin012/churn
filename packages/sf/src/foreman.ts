@@ -101,6 +101,7 @@ export default function foreman(pi: Pi) {
         runDir: paths.attempt,
       });
       if ("refused" in claim) return `refused: ${claim.refused}`;
+      if ("queued" in claim) return `task ${task} waits for a free worker and starts by itself when one ends. Stop now.`;
       return `attempt ${claim.attemptId} starts when you stop`;
     },
   );

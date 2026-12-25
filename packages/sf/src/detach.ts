@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@sf/journal";
-import type { Merger } from "./db.ts";
+import { type Db, longestQueued, type Merger } from "./db.ts";
 
 type DetachedOrder = { orderId: string; slug: string };
 
@@ -20,5 +20,9 @@ function detach(paths: StatePaths, order: DetachedOrder, command: string[], logN
 }
 
 export const wakeDetached = (paths: StatePaths, order: DetachedOrder) => detach(paths, order, ["wake"], "wake.log");
-export const mergeDetached = (paths: StatePaths, order: DetachedOrder, by: Merger) =>
+/** Wakes the orders that have waited longest for a worker, one for each that is now free. */
+export function wakeQueued(db: Db, paths: StatePaths, freed = 1) {
+  for (const order of longestQueued(db, freed)) wakeDetached(paths, order);
+}
+export const mergeDetached =(paths: StatePaths, order: DetachedOrder, by: Merger) =>
   detach(paths, order, by === "foreman" ? ["merge-run", "--foreman"] : ["merge-run"], "merge.log");

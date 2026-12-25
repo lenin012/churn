@@ -1,6 +1,7 @@
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
 import { type Db, settleLost, unfinishedAttempts } from "./db.ts";
+import { wakeQueued } from "./detach.ts";
 
 function alive(pid: number): boolean {
   try {
@@ -18,7 +19,9 @@ export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths): Promis
   const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
   if (gone.length === 0) return;
   const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
+  let freed = 0;
   for (const { attemptId } of gone) {
-    if (!live.has(attemptId)) settleLost(db, attemptId);
+    if (!live.has(attemptId) && settleLost(db, attemptId)) freed++;
   }
+  if (freed > 0) wakeQueued(db, paths, freed);
 }

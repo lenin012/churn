@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, createOrder, type MergeFailure, mergeRefusal, nextEvent, openDb, orderById, recordDecision, recordMergeFailure,
-  wasDecided,
+  addInput, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, nextEvent, openDb, orderById,
+  queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -62,7 +62,16 @@ test("start_attempt says why it refuses", async () => {
 
   assert.equal(await refusal("e1", 9), "refused: there is no task 9");
   assert.equal(await refusal("e1", 1, { roles: {} }), 'refused: the factory has no role "implementer" any more');
-  assert.equal(await refusal("e1", 1, { workers: 0 }), "refused: 0 workers are running, which is the limit");
+  assert.equal(
+    await refusal("e1", 1, { workers: 0 }),
+    "task 1 waits for a free worker and starts by itself when one ends. Stop now.",
+  );
+  const already = "refused: task 1 already waits for a free worker and starts by itself. Stop now.";
+  assert.equal(await refusal("e1", 1, { workers: 0 }), already);
+  assert.equal(await refusal("e1", 2, { workers: 0 }), already);
+  assert.equal(await refusal("e2", 1), already);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE order_id = ?").get(order)!.n, 0);
+  set("DELETE FROM queued_starts WHERE order_id = ?", order);
   assert.equal(await refusal("e1", 1), "attempt start/implementer/1 starts when you stop");
   assert.equal(await refusal("e1", 2), "refused: this event has already started an attempt");
   assert.equal(await refusal("e2", 2), "refused: task 1 is running, and only one task of a work order runs at a time");
@@ -92,6 +101,64 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
   assert.equal(await merge({}), "the merge starts when you stop");
   set("UPDATE orders SET state = 'blocked' WHERE order_id = ?", order);
   assert.equal(await merge({}), "refused: the work order is blocked");
+});
+
+const queuedRows = (order: string) =>
+  db.prepare("SELECT n, note, event_id FROM queued_starts WHERE order_id = ?").all(order).map((row) => ({ ...row }));
+
+test("every other refusal wins over queueing", async () => {
+  const order = orderFor("spent");
+  const { add_task, start_attempt } = tools(order, "e-spent", { workers: 0, attempts: 0 });
+  await add_task({ role: "implementer", brief: "b" });
+  assert.equal(await start_attempt({ task: 1 }), "refused: task 1 has no attempts left");
+  assert.deepEqual(queuedRows(order), []);
+});
+
+test("a queued order is not idle, its event is decided, and blocking it drops the start", async () => {
+  const order = orderFor("queued");
+  const { eventId } = nextEvent(db, order)!;
+  const { add_task, start_attempt } = tools(order, eventId, { workers: 0 });
+  await add_task({ role: "implementer", brief: "b" });
+  assert.equal(wasDecided(db, eventId), false);
+  await start_attempt({ task: 1, note: "n" });
+  assert.deepEqual(queuedRows(order), [{ n: 1, note: "n", event_id: eventId }]);
+  assert.equal(wasDecided(db, eventId), true);
+
+  settleEvent(db, eventId);
+  assert.equal(blockIfIdle(db, order, "idle"), false);
+  assert.equal(orderById(db, order).state, "open");
+
+  blockOrder(db, order, "why");
+  assert.deepEqual(queuedRows(order), []);
+});
+
+test("a queued start keeps its event, and one that can no longer start is dropped", async () => {
+  const cases = [
+    { slug: "q-running", sql: "UPDATE tasks SET state = 'running' WHERE order_id = ?", state: "open" },
+    { slug: "q-passed", sql: "UPDATE tasks SET state = 'passed' WHERE order_id = ?", state: "open" },
+    { slug: "q-cancelled", sql: "UPDATE orders SET state = 'cancelled' WHERE order_id = ?", state: "cancelled" },
+  ];
+  // Other tests leave rows behind.
+  set("DELETE FROM queued_starts");
+  for (const { slug } of cases) {
+    const order = orderFor(slug);
+    const event = nextEvent(db, order)!;
+    const { add_task, start_attempt } = tools(order, event.eventId, { workers: 0 });
+    await add_task({ role: "implementer", brief: "b" });
+    await start_attempt({ task: 1 });
+    assert.deepEqual(queuedStart(db, order), { n: 1, note: undefined, event });
+  }
+  const waiting = () => longestQueued(db, 9).map((order) => order.slug);
+  assert.deepEqual(waiting(), ["q-running", "q-passed", "q-cancelled"]);
+  assert.deepEqual(longestQueued(db, 1), [{ orderId: "t/q-running", slug: "q-running" }]);
+
+  for (const [i, { slug, sql, state }] of cases.entries()) {
+    set(sql, `t/${slug}`);
+    assert.deepEqual(waiting(), cases.slice(i + 1).map((c) => c.slug));
+    assert.equal(queuedStart(db, `t/${slug}`), undefined);
+    assert.deepEqual(queuedRows(`t/${slug}`), []);
+    assert.equal(orderById(db, `t/${slug}`).state, state);
+  }
 });
 
 const conflict: MergeFailure = { cause: "conflict", files: ["f"] };
