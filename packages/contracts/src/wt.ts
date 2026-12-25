@@ -12,8 +12,7 @@ export type RebaseResult =
 export type MergeResult =
   | { status: "merged"; targetHead: string }
   | { status: "target_moved" }
-  | { status: "failed"; message: string }; // a failed commit, for example signing, throws WtError instead
-
+  | { status: "failed"; message: string };
 export class WtError extends Error {
   readonly exitCode: number;
   readonly stderr: string;
@@ -32,8 +31,6 @@ export interface WtDriver {
   /** Commits everything not ignored. Returns the head, unchanged if there was nothing to commit. A commit that takes longer than `limitMs` (default 2 minutes) is stopped with everything it started, and the call throws. */
   commit(worktree: string, message: string, limitMs?: number): Promise<{ head: string; committed: boolean }>;
   rebase(worktree: string, target: string): Promise<RebaseResult>;
-  /** Squash and fast-forward, without rebase or hooks, keeping the worktree. Loose changes would be included: the caller checks that it is clean. */
-  merge(repo: string, branch: string, target: string, message: string): Promise<MergeResult>;
   /** Fast-forwards the target to the worktree's head: no commit, squash, rebase, or wt hook. */
   fastForward(worktree: string, target: string): Promise<MergeResult>;
   /** Throws for a dirty worktree. An unmerged branch is kept. `removed` is false when nothing was removed. */

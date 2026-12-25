@@ -178,21 +178,6 @@ const rebase: WtDriver["rebase"] = async (worktree, target) => {
   return { status: "conflict", files };
 };
 
-const merge: WtDriver["merge"] = async (repo, branch, target, message) => {
-  // wt squashes before it notices a moved target, so look first.
-  if (!(await isAncestor(repo, target, branch))) return { status: "target_moved" };
-  const { args, env } = withMessage(message);
-  const flags = ["--branch", branch, "--no-rebase", "--no-remove", "--no-hooks", "--stage", "all"];
-  const result = await run("wt", wtArgs(repo, ["merge", target, ...flags, ...args]), env);
-  if (result.code === 0 && JSON.parse(result.stdout).merged) {
-    return { status: "merged", targetHead: (await resolve(repo, `refs/heads/${target}`))! };
-  }
-  if (!(await isAncestor(repo, target, branch))) return { status: "target_moved" };
-  // 5: git could not commit, for example because signing failed.
-  if (result.code === 5) throw result.failure();
-  return { status: "failed", message: result.failure().message };
-};
-
 const fastForward: WtDriver["fastForward"] = async (worktree, target) => {
   const result = await run("wt", wtArgs(worktree, ["step", "push", target]));
   if (result.code === 0) return { status: "merged", targetHead: (await resolve(worktree, `refs/heads/${target}`))! };
@@ -219,7 +204,6 @@ export const wtDriver: WtDriver = {
   find,
   commit,
   rebase,
-  merge,
   fastForward,
   remove,
   resolve,

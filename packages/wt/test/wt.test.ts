@@ -144,12 +144,11 @@ test("rebase leaves alone a rebase it did not start", async () => {
   assert.ok(rebaseOpen(path));
 });
 
-test("a signing failure in commit, rebase, or merge is a WtError that says so", async () => {
+test("a signing failure in commit or rebase is a WtError that says so", async () => {
   const { repo, path } = await makeBranch();
   breakSigning(repo);
   put(path, "c", "c\n");
   await assert.rejects(wt.commit(path, "m"), signingError);
-  await assert.rejects(wt.merge(repo, "work", "main", "m"), signingError);
 
   git(repo, "config", "commit.gpgsign", "false");
   git(path, "commit", "-qm", "c");
@@ -179,42 +178,6 @@ test("a commit past its time limit is stopped with everything it started", async
   assert.equal((await wt.commit(path, "m")).committed, true);
 });
 
-test("merge lands two commits as one with the given message and keeps the worktree", async () => {
-  const { repo, path } = await makeBranch();
-  commitFile(path, "c", "c\n");
-  commitFile(path, "d", "d\n");
-  const tree = git(path, "rev-parse", "HEAD^{tree}");
-  const message = "feat: c and d\n\nbody";
-  const merged = await wt.merge(repo, "work", "main", message);
-  assert.deepEqual(merged, { status: "merged", targetHead: git(repo, "rev-parse", "main") });
-  assert.equal(git(repo, "rev-list", "--count", "main"), "2");
-  assert.equal(git(repo, "log", "-1", "--format=%B", "main"), message);
-  assert.equal(git(repo, "rev-parse", "main^{tree}"), tree);
-  assert.ok(existsSync(path));
-});
-
-test("a moved target gives target_moved and changes neither branch", async () => {
-  const { repo, path } = await makeBranch();
-  commitFile(path, "c", "c\n");
-  commitFile(path, "d", "d\n");
-  commitFile(repo, "b", "b\n");
-  const before = [git(repo, "rev-parse", "main"), git(repo, "rev-parse", "work")];
-  assert.deepEqual(await wt.merge(repo, "work", "main", "m"), { status: "target_moved" });
-  assert.deepEqual([git(repo, "rev-parse", "main"), git(repo, "rev-parse", "work")], before);
-});
-
-test("merge fails when the target worktree has conflicting uncommitted changes", async () => {
-  const { repo, path } = await makeBranch();
-  commitFile(path, "a.txt", "branch\n");
-  put(repo, "a.txt", "owner\n");
-  const before = git(repo, "rev-parse", "main");
-  const merged = await wt.merge(repo, "work", "main", "m");
-  assert.equal(merged.status, "failed");
-  assert.match(merged.status === "failed" ? merged.message : "", /uncommitted changes/);
-  assert.equal(git(repo, "rev-parse", "main"), before);
-  assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "owner\n");
-});
-
 test("fastForward lands the branch's own commits, and a moved or dirty target stays", async () => {
   const { repo, path } = await makeBranch();
   commitFile(path, "c", "c\n");
@@ -239,7 +202,7 @@ test("fastForward lands the branch's own commits, and a moved or dirty target st
 test("remove succeeds twice for a merged branch", async () => {
   const { repo, path } = await makeBranch();
   commitFile(path, "c", "c\n");
-  await wt.merge(repo, "work", "main", "m");
+  await wt.fastForward(path, "main");
   assert.deepEqual(await wt.remove(repo, "work"), { removed: true, branchKept: false });
   assert.ok(!existsSync(path));
   assert.equal(await wt.resolve(repo, "work"), undefined);
@@ -304,9 +267,8 @@ test("a .config/wt.toml written on the branch never runs", async () => {
   await wt.ensure(repo, "work", "main");
   rmSync(path, { recursive: true });
   await wt.ensure(repo, "work", "main");
-  put(path, "c", "c\n");
+  commitFile(path, "c", "c\n");
   assert.equal((await wt.fastForward(path, "main")).status, "merged");
-  assert.equal((await wt.merge(repo, "work", "main", "m")).status, "merged");
   assert.equal((await wt.remove(repo, "work")).removed, true);
   await sleep(1000); // post-* hooks run in the background
   assert.ok(!existsSync(marker));
