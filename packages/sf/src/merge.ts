@@ -9,7 +9,7 @@ import {
   blockOrder, type Db, foremanOrder, hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
   openDb, type Order, orderById, recordMergeFailure, recordProof, requiredChecks, setMerged,
 } from "./db.ts";
-import { mergeDetached, wakeDetached } from "./detach.ts";
+import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { writeMemory } from "./memory.ts";
 import { loadFactory } from "./start.ts";
 
@@ -139,6 +139,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       }
       setMerged(db, orderId, landed.commit);
       log(`merged ${landed.commit}`);
+      // A locked order is woken too: its wake may have read "still waiting" just before the merge.
+      wakeReleased(db, paths);
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
     if (branchKept) log(`kept the branch ${order.branch}: it has commits that did not land`);

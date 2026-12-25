@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@sf/journal";
-import { type Db, longestQueued, type Merger } from "./db.ts";
+import { type Db, locked, longestQueued, type Merger, releasedOrders } from "./db.ts";
 
 type DetachedOrder = { orderId: string; slug: string };
 
@@ -27,6 +27,13 @@ export const curateDetached = (paths: StatePaths, requestId: string) =>
 /** Wakes the orders that have waited longest for a worker, one for each that is now free. */
 export function wakeQueued(db: Db, paths: StatePaths, freed = 1) {
   for (const order of longestQueued(db, freed)) wakeDetached(paths, order);
+}
+/** Wakes the orders that no longer wait for a merge. With `skipLocked`, not one that a wake is at work on. */
+export function wakeReleased(db: Db, paths: StatePaths, { skipLocked = false } = {}) {
+  for (const order of releasedOrders(db)) {
+    if (skipLocked && locked(join(paths.order(order.slug), "wake.lock"))) continue;
+    wakeDetached(paths, order);
+  }
 }
 export const mergeDetached =(paths: StatePaths, order: DetachedOrder, by: Merger) =>
   detach(paths, paths.order(order.slug), ["merge-run", ...(by === "foreman" ? ["--foreman"] : []), order.orderId], "merge.log");

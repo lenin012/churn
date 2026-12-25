@@ -1,12 +1,12 @@
 // Work orders that wait for others: the real pi against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from "../src/db.ts";
-import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { cli, git, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -19,11 +19,13 @@ makeRepo(files);
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: 120_000 };
 
-const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
-const startsOne = (prompt: string): Call[] =>
-  prompt.includes("a new work order")
+// Each worker also writes a file of its own, so that every order has a commit to merge.
+const startsOne = (slug: string) => (prompt: string): Call[] => {
+  const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+  return prompt.includes("a new work order")
     ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
     : [];
+};
 
 const dbPath = join(SF_STATE_DIR!, "sf.sqlite");
 
@@ -45,7 +47,7 @@ const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake t/${slu
 
 /** An order whose foreman would start a worker, if it were asked. */
 function create(slug: string, dependsOn?: string[]) {
-  model.scripts[slug] = startsOne;
+  model.scripts[slug] = startsOne(slug);
   return withDb((db) =>
     createOrder(db, {
       factory: "t", repo, slug, title: slug, goal: `The goal of ${slug}.`, direct: true, definitionHash: "h", dependsOn,
@@ -128,6 +130,112 @@ test("an independent order starts while another order's worker is running", opti
   for (const slug of ["busy", "apart"]) {
     await until(() => !running(slug) && unsettled(slug) === 0 && !waking(slug), `${slug} to settle`);
   }
+});
+
+/** Until the order's only attempt has ended and the foreman is done with its events. */
+const settled = (slug: string) =>
+  until(
+    // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
+    () => attempts(slug).length === 1 && !running(slug) && unsettled(slug) === 0 && !waking(slug),
+    `${slug} to settle`,
+  );
+const merging = (slug: string) => spawnSync("pgrep", ["-f", `main.ts merge-run t/${slug}$`]).status === 0;
+const wakeLogged = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
+
+/** `sf merge`, until it has landed. Returns the commit. */
+async function merge(slug: string): Promise<string> {
+  const result = sf(["merge", `t/${slug}`]);
+  assert.equal(result.status, 0, result.stderr);
+  await until(() => !merging(slug), `the merge of ${slug}`);
+  assert.equal(order(slug).state, "merged", order(slug).reason);
+  return rows("SELECT merged_commit FROM orders WHERE slug = ?", slug)[0].merged_commit;
+}
+
+const assertContains = (slug: string, commit: string) =>
+  git(`${repo}.sf-${slug}`, "merge-base", "--is-ancestor", commit, "HEAD");
+
+test("an order starts by itself once the one it depends on has merged", options, async () => {
+  const base = create("base");
+  create("next", [base]);
+  await wake("base");
+  await settled("base");
+  assertWaits("next");
+  assert.equal(wakeLogged("next"), false);
+
+  const commit = await merge("base");
+  await settled("next");
+
+  assert.deepEqual(attempts("next"), [{ attempt_id: "next/implementer/1" }]);
+  assertContains("next", commit);
+});
+
+test("an order with two dependencies starts once, after the second merge", options, async () => {
+  const left = create("left");
+  const right = create("right");
+  create("both", [left, right]);
+  for (const slug of ["left", "right"]) {
+    await wake(slug);
+    await settled(slug);
+  }
+
+  const first = await merge("left");
+  assertWaits("both");
+  assert.equal(wakeLogged("both"), false);
+  const second = await merge("right");
+  await settled("both");
+
+  assert.deepEqual(attempts("both"), [{ attempt_id: "both/implementer/1" }]);
+  assertContains("both", first);
+  assertContains("both", second);
+});
+
+test("sf reconcile starts an order whose wake after the merge was lost", options, async () => {
+  const gone = create("gone");
+  create("stranded", [gone]);
+
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.equal(wakeLogged("stranded"), false);
+  assertWaits("stranded");
+
+  withDb((db) => setMerged(db, gone, "c"));
+  assert.equal(sf(["reconcile"]).status, 0);
+  await settled("stranded");
+  assert.deepEqual(attempts("stranded"), [{ attempt_id: "stranded/implementer/1" }]);
+});
+
+test("sf reconcile does not wake an order that a wake is at work on", options, async () => {
+  const done = create("done");
+  create("slow", [done]);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  model.scripts.slow = async (prompt) => {
+    await held;
+    return startsOne("slow")(prompt);
+  };
+  withDb((db) => setMerged(db, done, "c"));
+  try {
+    assert.equal(sf(["reconcile"]).status, 0);
+    await until(() => model.prompts.slow, "the foreman to be asked");
+    for (let n = 0; n < 3; n++) assert.equal(sf(["reconcile"]).status, 0);
+    const wakes = spawnSync("pgrep", ["-f", "main.ts wake t/slow$"], { encoding: "utf8" }).stdout.trim().split("\n");
+    assert.equal(wakes.length, 1);
+  } finally {
+    answer();
+  }
+  await settled("slow");
+  assert.equal(model.prompts.slow!.filter((prompt) => prompt.includes("a new work order")).length, 1);
+  assert.deepEqual(attempts("slow"), [{ attempt_id: "slow/implementer/1" }]);
+});
+
+test("a merge moves the updated time of the orders that waited for it", () => {
+  const dependency = create("early");
+  create("late", [dependency]);
+  withDb((db) => db.prepare("UPDATE orders SET updated_at = 'before' WHERE slug = 'late'").run());
+
+  withDb((db) => setMerged(db, dependency, "c"));
+
+  const [early, late] = ["early", "late"].map((slug) => rows("SELECT updated_at FROM orders WHERE slug = ?", slug)[0]);
+  assert.equal(late.updated_at, early.updated_at);
 });
 
 test("an unknown dependency leaves no order behind", () => {

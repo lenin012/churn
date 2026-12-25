@@ -526,6 +526,23 @@ export function waitsFor(db: Db, orderId: string): { order: string; slug: string
     .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"] });
 }
 
+/**
+ * The open orders whose dependencies have all merged and that no wake has handled yet. Without that last part, a
+ * reconcile would also wake the orders that are already under way.
+ */
+export function releasedOrders(db: Db): { orderId: string; slug: string }[] {
+  return db
+    .prepare(
+      `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
+       AND EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)
+       AND NOT EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
+         WHERE order_dependencies.order_id = orders.order_id AND dependency.state != 'merged')
+       AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NOT NULL)`,
+    )
+    .all()
+    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
+}
+
 /** What the owner adds to a work order. It reopens a blocked one. */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {
@@ -551,11 +568,27 @@ export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug
  * Holds the lock of a file until the returned function is called, or the process ends. It waits as long as it takes: a
  * merge holds its locks while its checks run.
  */
-export function lock(path: string): () => void {
+export function lock(path: string, timeout = 2 ** 31 - 1): () => void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const held = new DatabaseSync(path, { timeout: 2 ** 31 - 1 });
-  held.exec("BEGIN IMMEDIATE");
+  const held = new DatabaseSync(path, { timeout });
+  try {
+    held.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    held.close();
+    throw error;
+  }
   return () => held.close();
+}
+
+/** Whether another connection holds the lock of a file. It does not wait. */
+export function locked(path: string): boolean {
+  try {
+    lock(path, 0)();
+    return false;
+  } catch (error) {
+    if ((error as { errcode?: number }).errcode !== 5) throw error;
+    return true;
+  }
 }
 
 export interface Event {
@@ -680,8 +713,14 @@ export function newestAttempt(db: Db, orderId: string): string {
 }
 
 export function setMerged(db: Db, orderId: string, commit: string) {
-  db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
-    .run(commit, now(), orderId);
+  transaction(db, () => {
+    const at = now();
+    db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
+      .run(commit, at, orderId);
+    // The roster counts how long the foreman has been deciding from this, which must not include the wait.
+    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?)")
+      .run(at, orderId);
+  });
 }
 
 /** What the memory page of a merged work order needs beyond `orderHistory`. */
