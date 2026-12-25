@@ -1,0 +1,71 @@
+import { createHash } from "node:crypto";
+import type { DefinitionHash, FactoryDefinition, LoadResult, Problem } from "@sf/contracts";
+import { buildSuites, checkInactive, toChecks } from "./benchmarks.ts";
+import { buildBlueprint } from "./blueprint.ts";
+import { readDocuments } from "./documents.ts";
+import { guidanceWarnings, readGuidance } from "./guidance.ts";
+import { buildRoles, type Report } from "./roles.ts";
+import type { Source } from "./sources.ts";
+import { unsupportedProblems } from "./unsupported.ts";
+
+/** sha256 of the JSON with every object's keys sorted. */
+export function hashDefinition(definition: FactoryDefinition): DefinitionHash {
+  const canonical = JSON.stringify(definition, (_key, value) =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+/** Reads `.factory/` and the guidance files it names. */
+export async function loadDefinition(source: Source): Promise<LoadResult> {
+  const files: Record<string, string> = Object.fromEntries(
+    await Promise.all(
+      (await source.list(".factory")).map(async (path) => [path.slice(".factory/".length), (await source.read(path))!]),
+    ),
+  );
+  const { documents, problems } = readDocuments(files);
+  problems.push(...unsupportedProblems(documents));
+  const report: Report = (file, path, message) => problems.push({ level: "error", file, path, message });
+  const warn: Report = (file, path, message) => problems.push({ level: "warning", file, path, message });
+  const failed = () => problems.some((p: Problem) => p.level === "error");
+
+  if (!Object.hasOwn(files, "factory.yaml")) report("factory.yaml", "", "factory.yaml does not exist");
+  // The rules below read documents that the schemas have accepted.
+  if (failed()) return { ok: false, problems };
+
+  const factory = documents.find((d) => d.kind === "factory")!.data;
+  const xsf = factory["x-sf"];
+  const repository = { owner: factory.repositories[0].owner, name: factory.repositories[0].name };
+  if (factory.codeForges?.length > 1 && factory.repositories[0].codeForge === undefined)
+    report("factory.yaml", "/repositories/0", "codeForge is required when there is more than one code forge");
+
+  const guidance = await readGuidance(source, documents, report);
+  const roles = buildRoles(files, factory, documents, guidance, report);
+  await guidanceWarnings(source, Object.values(roles), warn);
+  const foremen = Object.values(roles).filter((r) => r.kind === "foreman");
+  if (foremen.length !== 1) report("factory.yaml", "", `there must be exactly one foreman, found ${foremen.length}`);
+  const foreman = foremen[0]?.name ?? "";
+  const { start, stages } = buildBlueprint(files, factory, roles, foreman, report);
+  const suites = buildSuites(documents, repository, roles, stages, report, warn);
+  checkInactive(documents, roles, stages, report);
+
+  if (failed()) return { ok: false, problems };
+  const definition: FactoryDefinition = {
+    id: xsf.id,
+    name: factory.name,
+    account: xsf.account,
+    repository,
+    merge: { policy: xsf.merge?.policy ?? "manual", target: xsf.merge?.target ?? "main" },
+    limits: { workers: xsf.limits?.workers ?? 3, attempts: xsf.limits?.attempts ?? 3 },
+    protectedPaths: xsf.protectedPaths ?? [],
+    checks: toChecks(xsf.checks),
+    roles,
+    foreman,
+    start,
+    stages,
+    suites,
+  };
+  return { ok: true, definition, hash: hashDefinition(definition), problems };
+}

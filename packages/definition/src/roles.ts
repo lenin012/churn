@@ -1,0 +1,116 @@
+import type { McpServer, Permissions, Role, SkillRef } from "@sf/contracts";
+import type { Document } from "./documents.ts";
+import { normalizeText, parseFile } from "./parse.ts";
+import { pointer } from "./schemas.ts";
+
+export type Report = (file: string, path: string, message: string) => void;
+
+const adapters = ["claude-code", "stub"];
+
+/** Applies one level's `model` or `harness` over the inherited harness. */
+function inherit(base: any, layer: any): any {
+  if (layer?.model != null) return { type: "claude-code", model: layer.model };
+  if (layer?.harness === undefined) return base;
+  const { type, model, ...rest } = layer.harness;
+  const kept = type != null && base !== undefined && type !== base.type ? undefined : base;
+  return { type: "claude-code", ...kept, ...rest, ...(type != null && { type }), ...(model != null && { model }) };
+}
+
+/** The contract's harness, after checking that this version can run it. */
+export function toHarness(raw: any, report: (key: string, message: string) => void): Role["harness"] {
+  if (!raw?.model) report("model", "no model is named, here or in workerDefaults");
+  else if (raw.model.startsWith("router:")) report("model", "shared model routers are not supported");
+  if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
+  if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-sf.account");
+  return {
+    type: raw?.type ?? "claude-code",
+    model: raw?.model ?? "",
+    ...(raw?.reasoningLevel && { effort: raw.reasoningLevel }),
+  };
+}
+
+function toMcpServers(raw: Record<string, any>): Record<string, McpServer> {
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, server]) => [
+      name,
+      Object.fromEntries(Object.entries(server).filter(([key]) => !key.startsWith("x-"))) as McpServer,
+    ]),
+  );
+}
+
+/** The skills directly under `prefix`, one per folder. */
+function skillsUnder(files: Record<string, string>, prefix: string, report: Report): SkillRef[] {
+  const folders = new Map<string, [string, string][]>();
+  for (const path of Object.keys(files).sort()) {
+    if (!path.startsWith(prefix)) continue;
+    const [name, ...inside] = path.slice(prefix.length).split("/");
+    if (inside.length === 0) continue;
+    if (!folders.has(name!)) folders.set(name!, []);
+    folders.get(name!)!.push([inside.join("/"), normalizeText(files[path]!)]);
+  }
+  return [...folders].map(([name, entries]) => {
+    const skill = Object.fromEntries(entries);
+    const file = `${prefix}${name}/SKILL.md`;
+    if (!Object.hasOwn(skill, "SKILL.md")) report(file, "", "a skill folder must hold SKILL.md");
+    else {
+      try {
+        parseFile(file, skill["SKILL.md"]!);
+      } catch (cause) {
+        report(file, "", (cause as Error).message);
+      }
+    }
+    return { name, files: skill };
+  });
+}
+
+export function buildRoles(
+  files: Record<string, string>,
+  factory: Record<string, any>,
+  documents: Document[],
+  guidance: Map<string, Role["guidance"][number]>,
+  report: Report,
+): Record<string, Role> {
+  const defaults = factory.workerDefaults ?? {};
+  const runners = new Map(documents.filter((d) => d.kind === "runner").map((d) => [d.name, d.data]));
+  const sharedSkills = skillsUnder(files, "skills/", report);
+  const roles = documents
+    .filter((d) => d.kind === "worker")
+    .map(({ name, file, data, body }): [string, Role] => {
+      const harness = toHarness(inherit(inherit(undefined, defaults), data), (key, message) =>
+        report(file, data.model != null ? "/model" : pointer("harness", key), message),
+      );
+      const xsf = { ...defaults["x-sf"], ...data["x-sf"] };
+      const permissions: Permissions = {
+        access: "read",
+        unlisted: "deny",
+        allow: [],
+        deny: [],
+        ...defaults["x-sf"]?.permissions,
+        ...data["x-sf"]?.permissions,
+      };
+      const runner: string | undefined = data.runner ?? defaults.runner ?? undefined;
+      if (runner !== undefined && !runners.has(runner)) {
+        if (data.runner != null) report(file, "/runner", `runners/${runner}.yaml does not exist`);
+        else report("factory.yaml", "/workerDefaults/runner", `runners/${runner}.yaml does not exist`);
+      }
+      if (data.spawnableBy !== undefined && factory.blueprint !== undefined)
+        report(file, "/spawnableBy", "spawnableBy is not allowed with a blueprint");
+
+      const own = skillsUnder(files, `workers/${name}/skills/`, report);
+      const role: Role = {
+        name,
+        kind: data.workerRole ?? "custom",
+        instructions: body,
+        harness,
+        // A name that could not be read has already been reported.
+        guidance: (xsf.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),
+        secrets: data.secrets ?? defaults.secrets ?? [],
+        permissions,
+        mcpServers: toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) }),
+        skills: [...own, ...sharedSkills.filter((s) => !own.some((o) => o.name === s.name))],
+        setupCommands: (runners.get(runner ?? "")?.setupCommands ?? []).filter((c: unknown) => c !== null),
+      };
+      return [name, role];
+    });
+  return Object.fromEntries(roles);
+}

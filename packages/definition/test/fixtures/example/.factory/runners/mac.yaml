@@ -1,0 +1,8 @@
+description: The owner's Mac.
+platform:
+  os: macos
+  arch: aarch64
+setupCommands:
+  - npm ci
+x-sf:
+  machine: local

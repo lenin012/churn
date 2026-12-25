@@ -1,0 +1,13 @@
+name: Core changes
+description: Small past changes to this repository.
+stage: implement
+configurations:
+  - name: sonnet
+    workers:
+      - worker: implementer
+        harness: { type: claude-code, model: sonnet }
+  - name: opus
+    workers:
+      - worker: implementer
+        harness: { type: claude-code, model: opus }
+tasks: [wt-remove-missing-branch]

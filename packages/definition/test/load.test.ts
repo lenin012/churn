@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { directorySource, loadDefinition } from "../src/index.ts";
+import { definitionOf, exampleFiles, exampleRepo, load, replace, type Files } from "./helpers.ts";
+
+const example = await exampleFiles();
+const factory = ".factory/factory.yaml";
+const planner = ".factory/workers/planner/worker.md";
+const runner = ".factory/runners/mac.yaml";
+const suite = ".factory/benchmarks/core/suite.yaml";
+const task = ".factory/benchmarks/core/tasks/wt-remove-missing-branch.yaml";
+
+const inFactory = (from: string, to: string) => (files: Files) => replace(files, factory, from, to);
+const add = (path: string, text: string) => (files: Files) => ({ ...files, [path]: text });
+const edit = (path: string, from: string, to: string) => (files: Files) => replace(files, path, from, to);
+
+test("the PLAN section 3 example loads with no problems", async () => {
+  const result = await loadDefinition(directorySource(exampleRepo));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const d = result.definition;
+  assert.match(result.hash, /^[0-9a-f]{64}$/);
+  assert.equal(d.id, "sf");
+  assert.equal(d.account, "personal");
+  assert.equal(d.foreman, "foreman");
+  assert.equal(d.start, "plan");
+  assert.deepEqual(d.roles.planner!.harness, { type: "claude-code", model: "opus", effort: "high" });
+  assert.deepEqual(d.roles.reviewer!.harness, { type: "claude-code", model: "opus" });
+  assert.deepEqual(d.roles.implementer!.setupCommands, ["npm ci"]);
+  assert.deepEqual(d.roles.foreman!.permissions, { access: "read", unlisted: "deny", allow: [], deny: [] });
+  assert.deepEqual(d.roles.implementer!.skills.map((s) => s.name), ["durable-tasks"]);
+  assert.match(d.stages.plan!.prompt, /^Write a plan/);
+  assert.deepEqual(d.stages.plan!.to, [{ to: "implement", outcomes: ["done"] }]);
+  assert.deepEqual(d.stages.review!.gate?.answers, ["merge", "revise"]);
+  assert.equal(d.stages.implement!.attempts, 3);
+  assert.equal(d.checks.test!.required, true);
+  assert.equal(d.suites.core!.tasks[0]!.baseCommit, "0".repeat(40));
+  assert.deepEqual(d.suites.core!.configurations[1]!.overrides.implementer, { type: "claude-code", model: "opus" });
+});
+
+test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
+  let files = replace(example, factory, "  runner: mac\n", `  runner: mac
+  secrets: [A]
+  x-sf:
+    guidance: [docs/a.md]
+    permissions:
+      access: write
+      allow: [Read]
+`);
+  files = replace(files, planner, "    access: read\n", "");
+  files = replace(files, planner, "harness:\n  model: opus\n  reasoningLevel: high\n", "secrets: []\nharness:\n  reasoningLevel: low\n");
+  files = replace(files, planner, "x-sf:\n", "x-sf:\n  guidance: [./docs/b.md]\n");
+  const d = await definitionOf({ ...files, "docs/a.md": "A\r\n", "docs/b.md": "B\n" });
+  const role = d.roles.planner!;
+  assert.deepEqual(role.harness, { type: "claude-code", model: "sonnet", effort: "low" });
+  assert.equal(role.permissions.access, "write");
+  assert.deepEqual(role.permissions.allow, ["Read", "Grep", "Glob", "Bash(git log *)", "Bash(git diff *)", "Bash(ls *)"]);
+  assert.deepEqual(role.secrets, []);
+  assert.deepEqual(role.guidance, [{ path: "docs/b.md", text: "B\n" }]);
+  assert.deepEqual(d.roles.foreman!.guidance, [{ path: "docs/a.md", text: "A\n" }]);
+  assert.deepEqual(d.roles.foreman!.secrets, ["A"]);
+});
+
+test("factory MCP servers reach every role, and a worker's skill wins over the shared one", async () => {
+  const skill = "---\nname: durable-tasks\n---\nMine.\n";
+  const d = await definitionOf({
+    ...replace(example, factory, "workerDefaults:\n", "mcpServers:\n  docs: { url: 'https://example.com/mcp' }\nworkerDefaults:\n"),
+    ".factory/workers/planner/skills/durable-tasks/SKILL.md": skill,
+  });
+  assert.deepEqual(d.roles.planner!.mcpServers, { docs: { url: "https://example.com/mcp" } });
+  assert.deepEqual(d.roles.planner!.skills, [{ name: "durable-tasks", files: { "SKILL.md": skill } }]);
+});
+
+type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
+
+const stage = "/blueprint/stages";
+const review = `${stage}/review`;
+const gate = `${review}/gates/merge_approval/x-sf`;
+const openOn = "            openOn: [approve]\n";
+const answers = "            answers: [merge, revise]\n";
+const mergeEdge = "            outcomes: [merge]\n";
+const automation = "---\ntriggers:\n  - provider: github\n    event: issue\n";
+
+const cases: Case[] = [
+  // Rule 1: what is named exists.
+  ["a missing check", inFactory("checks: [typecheck, test]", "checks: [typecheck, test, lint]"), "factory.yaml", `${stage}/implement/x-sf/checks/2`],
+  ["a missing worker", inFactory("worker: planner", "worker: nobody"), "factory.yaml", `${stage}/plan/worker`],
+  ["a missing runner", inFactory("runner: mac", "runner: linux"), "factory.yaml", "/workerDefaults/runner"],
+  ["a missing prompt file", inFactory("file: stages/plan.md", "file: stages/none.md"), "factory.yaml", `${stage}/plan/prompt/file`],
+  ["a missing guidance file", edit(planner, "x-sf:\n", "x-sf:\n  guidance: [NONE.md]\n"), "workers/planner/worker.md", "/x-sf/guidance/0"],
+  ["guidance outside the repository", edit(planner, "x-sf:\n", "x-sf:\n  guidance: [a/../../x.md]\n"), "workers/planner/worker.md", "/x-sf/guidance/0"],
+  ["absolute guidance", inFactory("  runner: mac\n", "  runner: mac\n  x-sf:\n    guidance: [/etc/hosts]\n"), "factory.yaml", "/workerDefaults/x-sf/guidance/0"],
+  // Rule 2: outcomes, gates and edges.
+  ["a word both opens the gate and answers it", inFactory(openOn, "            openOn: [approve, merge]\n"), "factory.yaml", `${gate}/openOn/1`],
+  ["an outcome leads to the gate and an edge", inFactory(openOn, "            openOn: [approve, changes_requested]\n"), "factory.yaml", `${gate}/openOn/1`],
+  ["an outcome leads to two edges", inFactory(mergeEdge, `${mergeEdge}        - stage: end\n          when: Never.\n          x-sf:\n            outcomes: [changes_requested]\n`), "factory.yaml", `${review}/to/2`],
+  ["an answer leads to two edges", inFactory(mergeEdge, "            outcomes: [merge, revise]\n"), "factory.yaml", `${review}/to/1`],
+  ["an answer leads nowhere", inFactory(answers, "            answers: [merge, revise, later]\n"), "factory.yaml", `${gate}/answers/2`],
+  ["a plain to leaves a gate answer nowhere", inFactory("      to: implement\n", "      to: implement\n      gates:\n        ok:\n          prompt: Ok?\n          outputs: yes\n          x-sf: { openOn: [ready], answers: ['yes'] }\n"), "factory.yaml", `${stage}/plan/gates/ok/x-sf/answers/0`],
+  ["a list edge without outcomes", inFactory("          x-sf:\n            outcomes: [merge]\n", ""), "factory.yaml", `${review}/to/1/x-sf/outcomes`],
+  ["a gate without openOn", inFactory(openOn, ""), "factory.yaml", `${gate}/openOn`],
+  // Rule 3: reserved words.
+  ["needs_input as an outcome", inFactory("[changes_requested, revise]", "[changes_requested, revise, needs_input]"), "factory.yaml", `${review}/to/0/x-sf/outcomes/2`],
+  ["failed as a gate outcome", inFactory(openOn, "            openOn: [approve, failed]\n"), "factory.yaml", `${gate}/openOn/1`],
+  // Rule 4: manual merge.
+  ["a plain to into merge", inFactory("      to: implement\n", "      to: merge\n"), "factory.yaml", `${stage}/plan/to`],
+  ["a worker outcome into merge", inFactory(mergeEdge, "            outcomes: [merge, lgtm]\n"), "factory.yaml", `${review}/to/1/stage`],
+  ["a start at merge", inFactory("    to: plan\n", "    to: merge\n"), "factory.yaml", "/blueprint/start/to"],
+  // Rule 5: required checks run.
+  ["a required check no stage runs", inFactory("checks: [typecheck, test]", "checks: [typecheck]"), "factory.yaml", "/x-sf/checks/test"],
+  // Rule 6: foreman and merge stages.
+  ["the foreman in a work stage", inFactory("worker: planner", "worker: foreman"), "factory.yaml", `${stage}/plan/worker`],
+  ["a merge stage with checks", inFactory("        action: merge\n", "        action: merge\n        checks: [test]\n"), "factory.yaml", `${stage}/merge/x-sf/checks`],
+  ["a merge stage with a gate", inFactory("      prompt: Merge the approved branch into main and remove its worktree.\n", "      prompt: Merge.\n      gates:\n        g:\n          prompt: Sure?\n          outputs: yes\n          x-sf: { openOn: [a], answers: [b] }\n"), "factory.yaml", `${stage}/merge/gates`],
+  // Rule 7 (uniqueness is in user-config.test.ts) and the account's presence.
+  ["a bad id", inFactory("id: sf\n", "id: Software-Factory\n"), "factory.yaml", "/x-sf/id"],
+  ["no account", inFactory("  account: personal\n", ""), "factory.yaml", "/x-sf/account"],
+  // The spec's own rules.
+  ["two foremen", edit(planner, "workerRole: spec", "workerRole: foreman"), "factory.yaml", ""],
+  ["a blueprint worker that is not the foreman", inFactory("  worker: foreman\n  start:", "  worker: planner\n  start:"), "factory.yaml", "/blueprint/worker"],
+  ["an edge to a missing stage", inFactory("      to: implement\n", "      to: nowhere\n"), "factory.yaml", `${stage}/plan/to`],
+  ["a start at a missing stage", inFactory("    to: plan\n", "    to: nowhere\n"), "factory.yaml", "/blueprint/start/to"],
+  ["no way to the end", inFactory("      to: implement\n", "      to: plan\n"), "factory.yaml", "/blueprint/start/to"],
+  ["spawnableBy with a blueprint", edit(planner, "workerRole: spec", "workerRole: spec\nspawnableBy: []"), "workers/planner/worker.md", "/spawnableBy"],
+  ["an unlisted benchmark task", edit(suite, "tasks: [wt-remove-missing-branch]", "tasks: []"), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", ""],
+  ["a listed task with no file", edit(suite, "tasks: [wt-remove-missing-branch]", "tasks: [wt-remove-missing-branch, gone]"), "benchmarks/core/suite.yaml", "/tasks/1"],
+  ["a benchmark of a missing worker", edit(suite, "name: sonnet\n    workers:\n      - worker: implementer", "name: sonnet\n    workers:\n      - worker: nobody"), "benchmarks/core/suite.yaml", "/configurations/0/workers/0/worker"],
+  ["a task with no commit", edit(task, `startingRepoRefs:\n  - github.com:SocialSystemsLabs/software-factories@${"0".repeat(40)}\n`, ""), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", "/startingRepoRefs"],
+  ["an automation for a missing worker", add(".factory/automations/a/automation.md", `${automation}worker: nobody\n---\nDo it.\n`), "automations/a/automation.md", "/worker"],
+  // Schemas and file form.
+  ["an unknown x-sf key", inFactory("  id: sf\n", "  id: sf\n  colour: red\n"), "factory.yaml", "/x-sf/colour"],
+  ["x-sf where nothing reads it", inFactory("  start:\n    to: plan\n", "  start:\n    to: plan\n    x-sf: { a: 1 }\n"), "factory.yaml", "/blueprint/start/x-sf"],
+  ["an account on a worker", edit(planner, "x-sf:\n", "x-sf:\n  account: work\n"), "workers/planner/worker.md", "/x-sf/account"],
+  ["an unknown spec key", inFactory("name: software-factories\ndescription", "colour: red\nname: software-factories\ndescription"), "factory.yaml", "/colour"],
+  ["a duplicate YAML key", inFactory("  id: sf\n", "  id: sf\n  id: other\n"), "factory.yaml", ""],
+  ["a duplicate frontmatter key", edit(planner, "workerRole: spec", "workerRole: spec\nworkerRole: spec"), "workers/planner/worker.md", ""],
+  ["a worker without frontmatter", add(".factory/workers/x/worker.md", "Just text.\n"), "workers/x/worker.md", ""],
+  ["no factory.yaml", (files) => Object.fromEntries(Object.entries(files).filter(([p]) => p !== factory)), "factory.yaml", ""],
+  // Unsupported features (ADR 0004).
+  ["hooks on the factory", inFactory("workerDefaults:\n", "hooks: []\nworkerDefaults:\n"), "factory.yaml", "/hooks"],
+  ["hooks in workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  hooks: []\n"), "factory.yaml", "/workerDefaults/hooks"],
+  ["hooks on a worker", edit(planner, "workerRole: spec", "workerRole: spec\nhooks: []"), "workers/planner/worker.md", "/hooks"],
+  ["networkPolicy on the factory", inFactory("workerDefaults:\n", "networkPolicy: {}\nworkerDefaults:\n"), "factory.yaml", "/networkPolicy"],
+  ["networkPolicy on a worker", edit(planner, "workerRole: spec", "workerRole: spec\nnetworkPolicy: {}"), "workers/planner/worker.md", "/networkPolicy"],
+  ["an import file", add(".factory/imports/team.yaml", "source: a/b\n"), "imports/team.yaml", ""],
+  ["an import override", add(".factory/workers/@team/x/worker.md", "---\n---\n"), "workers/@team/x/worker.md", ""],
+  ["factory extends", inFactory("workerDefaults:\n", "extends: team/base\nworkerDefaults:\n"), "factory.yaml", "/extends"],
+  ["worker extends", edit(planner, "workerRole: spec", "workerRole: spec\nextends: team/base"), "workers/planner/worker.md", "/extends"],
+  ["runner extends", edit(runner, "description:", "extends: team/base\ndescription:"), "runners/mac.yaml", "/extends"],
+  ["blueprint extends", inFactory("blueprint:\n  worker: foreman\n  start:\n    to: plan\n  stages:\n", "blueprint:\n  extends: team/flow\nx-rest:\n  stages:\n"), "factory.yaml", "/blueprint/extends"],
+  ["stage extends", inFactory("    plan:\n      worker: planner\n", "    other:\n      extends: team/flow\n      to: end\n    plan:\n      worker: planner\n"), "factory.yaml", `${stage}/other/extends`],
+  ["cloudProviders", inFactory("workerDefaults:\n", "cloudProviders: {}\nworkerDefaults:\n"), "factory.yaml", "/cloudProviders"],
+  ["requiredRepos", edit(planner, "workerRole: spec", "workerRole: spec\nrequiredRepos: []"), "workers/planner/worker.md", "/requiredRepos"],
+  ["a nested scope", inFactory("    plan:\n      worker: planner\n", "    group:\n      worker: planner\n      start: { to: inner }\n      stages:\n        inner: { worker: planner, prompt: x, to: end }\n      to: end\n    plan:\n      worker: planner\n"), "factory.yaml", `${stage}/group/stages`],
+  ["two repositories", inFactory("    name: software-factories\n", "    name: software-factories\n  - { owner: a, name: b }\n"), "factory.yaml", "/repositories"],
+  ["two gates", inFactory("      to:\n        - stage: implement", "        second: { prompt: p, outputs: o, x-sf: { openOn: [a], answers: [b] } }\n      to:\n        - stage: implement"), "factory.yaml", `${review}/gates`],
+  ["a linux runner", edit(runner, "os: macos\n  arch: aarch64\n", "os: linux\n  linux: { dockerImage: node }\n"), "runners/mac.yaml", "/platform/os"],
+  ["a windows runner", edit(runner, "os: macos", "os: windows"), "runners/mac.yaml", "/platform/os"],
+  ["another architecture", edit(runner, "arch: aarch64", `arch: ${process.arch === "arm64" ? "x86_64" : "aarch64"}`), "runners/mac.yaml", "/platform/arch"],
+  ["computerUse", edit(runner, "description:", "capabilities: { computerUse: true }\ndescription:"), "runners/mac.yaml", "/capabilities/computerUse"],
+  ["another harness", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
+  ["a model router", edit(planner, "  model: opus\n", "  model: router:a/b\n"), "workers/planner/worker.md", "/harness/model"],
+  ["harness auth from a secret", edit(planner, "  model: opus\n", "  model: opus\n  auth: { source: secret, secretName: k }\n"), "workers/planner/worker.md", "/harness/auth"],
+];
+
+for (const [name, change, file, path] of cases) {
+  test(`fails: ${name}`, async () => {
+    const result = await load(change(example));
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.problems.some((p) => p.level === "error" && p.file === file && p.path === path),
+      `no error at ${file} ${path}: ${JSON.stringify(result.problems, null, 2)}`,
+    );
+  });
+}
+
+test("inactive features warn and still load", async () => {
+  const result = await load({
+    ...replace(example, factory, "workerDefaults:\n", "integrations: [{ type: slack }]\nworkerDefaults:\n"),
+    ".factory/automations/a/automation.md": `${automation}---\nDo it.\n`,
+    ".factory/webhooks/w.yaml": "secretName: s\n",
+    ".factory/scorers/s/scorer.md":
+      "---\nname: s\nworkers: [planner]\nlabels: [{ value: good, score: 1 }, { value: bad, score: 0 }]\npassingScore: 1\n---\nRubric.\n",
+  });
+  assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+  assert.deepEqual(
+    result.problems.map((p) => [p.level, p.file, p.path]),
+    [
+      ["warning", "automations/a/automation.md", ""],
+      ["warning", "factory.yaml", "/integrations"],
+      ["warning", "scorers/s/scorer.md", ""],
+      ["warning", "webhooks/w.yaml", ""],
+    ],
+  );
+});
+
+test("warns about unlisted root guidance, an @ import, and a pre-merge hook", async () => {
+  const files = {
+    ...example,
+    "CLAUDE.md": "x",
+    "AGENTS.md": "See @docs/rules.md first.\n",
+    ".config/wt.toml": '# pre-merge = "no"\n[pre-merge]\ntest = "npm test"\n',
+  };
+  const unlisted = await load(files);
+  assert.ok(unlisted.ok);
+  assert.deepEqual(unlisted.problems.map((p) => p.file), ["../CLAUDE.md", "../AGENTS.md", "../.config/wt.toml"]);
+
+  const listed = await load(replace(files, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md, CLAUDE.md]\n"));
+  assert.deepEqual(listed.problems.map((p) => p.file), ["../AGENTS.md", "../.config/wt.toml"]);
+});
+
+test("an @ inside code or a commented hook does not warn", async () => {
+  const result = await load({
+    ...replace(example, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md]\n"),
+    "AGENTS.md": "Use `@sf/contracts`.\n```\n@a/b.md\n```\nMail a@b.com.\n",
+    ".config/wt.toml": '# pre-merge = "no"\n[post-start]\ndeps = "npm ci"\n',
+  });
+  assert.deepEqual(result.problems, []);
+});
+
+test("the hash ignores key order and comments, and follows guidance", async () => {
+  const files = { ...replace(example, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md]\n"), "AGENTS.md": "one" };
+  const hash = async (f: Files) => {
+    const result = await load(f);
+    assert.ok(result.ok);
+    return result.hash;
+  };
+  const before = await hash(files);
+  const reordered = replace(
+    replace(files, factory, "    workers: 3\n    attempts: 3\n", "    attempts: 3 # c\n    workers: 3\n"),
+    runner,
+    "description: The owner's Mac.\n",
+    "# a comment\ndescription: The owner's Mac.\n",
+  );
+  assert.equal(await hash(reordered), before);
+  assert.notEqual(await hash({ ...files, "AGENTS.md": "two" }), before);
+});

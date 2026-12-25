@@ -1,0 +1,84 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { isMap, isSeq, parseDocument } from "yaml";
+import type { FactoryId, Problem, UserConfig } from "@sf/contracts";
+import { directorySource } from "./sources.ts";
+import { parseFile, parseYaml } from "./parse.ts";
+import { schemaProblems } from "./schemas.ts";
+
+const expand = (path: string) => resolve(path.replace(/^~(?=$|\/)/, homedir()));
+
+async function readText(path: string): Promise<string> {
+  return readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+}
+
+function toUserConfig(text: string, path: string): UserConfig {
+  const raw = parseYaml(text);
+  const [problem] = schemaProblems("user-config.schema.json", raw, path);
+  if (problem !== undefined) throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
+  return {
+    port: raw.port ?? 7411,
+    maxWorkers: raw.maxWorkers ?? 3,
+    factories: (raw.factories ?? []).map((f: any) => ({ path: expand(f.path) })),
+    trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
+    accounts: Object.fromEntries(
+      Object.entries<any>(raw.accounts ?? {}).map(([name, a]) => [name, { env: a.env ?? {}, secretEnv: a.secretEnv ?? {} }]),
+    ),
+    secrets: raw.secrets ?? {},
+    ...(raw.foremanModel && { foremanModel: raw.foremanModel }),
+  };
+}
+
+/** `dir` holds `config.yaml`; a missing file gives the defaults. Paths come back absolute. */
+export async function loadUserConfig(dir: string): Promise<UserConfig> {
+  const path = join(dir, "config.yaml");
+  return toUserConfig(await readText(path), path);
+}
+
+async function factoryId(repo: string): Promise<FactoryId | undefined> {
+  const text = await directorySource(repo).read(".factory/factory.yaml");
+  return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-sf"]?.id;
+}
+
+/** A problem when another registered factory already uses the id of the factory at `repo`. */
+export async function factoryIdProblem(config: UserConfig, repo: string, id: FactoryId): Promise<Problem | undefined> {
+  for (const other of config.factories) {
+    if (other.path === expand(repo)) continue;
+    // A registered checkout that cannot be read now must not block registering another.
+    if ((await factoryId(other.path).catch(() => undefined)) === id) {
+      return { level: "error", file: "factory.yaml", path: "/x-sf/id", message: `"${id}" is already used by ${other.path}` };
+    }
+  }
+  return undefined;
+}
+
+/** Adds the checkout at `repo` to `config.yaml`, keeping its comments. Registering it again changes nothing. */
+export async function registerFactory(dir: string, repo: string): Promise<void> {
+  const path = join(dir, "config.yaml");
+  const text = await readText(path);
+  const config = toUserConfig(text, path);
+  const absolute = expand(repo);
+  if (config.factories.some((f) => f.path === absolute)) return;
+
+  const id = await factoryId(absolute);
+  if (id === undefined) throw new Error(`${absolute} has no .factory/factory.yaml with x-sf.id`);
+  const problem = await factoryIdProblem(config, absolute, id);
+  if (problem !== undefined) throw new Error(problem.message);
+
+  const document = parseDocument(text);
+  const entry = document.createNode({ path: absolute });
+  if (!isMap(document.contents)) document.contents = document.createNode({}) as never;
+  const factories = document.get("factories");
+  if (isSeq(factories)) {
+    factories.flow = false;
+    factories.add(entry);
+  } else document.set("factories", document.createNode([entry]));
+
+  await mkdir(dir, { recursive: true });
+  await writeFile(`${path}.tmp`, document.toString({ lineWidth: 0 }));
+  await rename(`${path}.tmp`, path);
+}
