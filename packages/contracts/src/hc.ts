@@ -1,0 +1,56 @@
+export type AgentState = "idle" | "working" | "done" | "blocked" | "error";
+
+/** The fields we use of hc's Terminal object. Names match hc's JSON. */
+export interface HcTerminal {
+  address: string;
+  name: string | null;
+  labels: Record<string, string>;
+  cwd: string;
+  state: "live" | "finished";
+  status: { state: AgentState; kind?: string | null; msg?: string } | null;
+  turn: number; // goes up each time the status leaves "working"
+  exit_code: number | null;
+  signal: number | null;
+  reason: string | null;
+  created_ms: number;
+  finished_ms: number | null;
+}
+
+export interface HcRunRequest {
+  name: string; // 1-32 of a-z 0-9 - _
+  cwd: string;
+  labels: Record<string, string>;
+  command: { argv: string[] } | { line: string };
+  env: Record<string, string>; // never secret values
+}
+
+export type HcEvent =
+  | { type: "snapshot"; terminals: HcTerminal[] } // on every (re)connect
+  | { type: "changed"; terminal: HcTerminal; change: string } // the driver merges hc's partial events into the full terminal
+  | { type: "removed"; address: string };
+
+export class HcError extends Error {
+  readonly kind: string; // hc's data.kind, e.g. "name_taken", "not_found", "blocked"
+  constructor(kind: string, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+/** `terminal` is always an address. A name can point at someone else's terminal. */
+export interface HcDriver {
+  /** Always no_parent, outlive_parent, no_notify, and never keep. */
+  run(request: HcRunRequest): Promise<HcTerminal>;
+  list(labels: Record<string, string>, options?: { all?: boolean }): Promise<HcTerminal[]>;
+  get(terminal: string): Promise<HcTerminal | undefined>;
+  read(terminal: string, lines: number): Promise<string>;
+  /** Rejects with kind "blocked" when the program waits for a person. */
+  send(terminal: string, text: string): Promise<{ turn: number }>;
+  keys(terminal: string, keys: string[]): Promise<void>;
+  interrupt(terminal: string): Promise<{ outcome: string }>;
+  kill(terminal: string): Promise<void>;
+  rm(terminal: string): Promise<void>;
+  /** Reconnects by itself; ends only when `signal` aborts. */
+  events(labels: Record<string, string>, signal: AbortSignal): AsyncIterable<HcEvent>;
+  close(): Promise<void>;
+}

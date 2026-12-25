@@ -1,0 +1,126 @@
+// The parsed form of `.factory/`, after defaults are applied. Only features v0.1 runs appear here.
+
+export type FactoryId = string; // x-sf.id: ^[a-z][a-z0-9]{0,7}$
+export type DefinitionHash = string; // sha256 hex of the canonical JSON of FactoryDefinition
+
+export interface FactoryDefinition {
+  id: FactoryId;
+  name: string;
+  repository: { owner: string; name: string };
+  merge: { policy: "manual" | "auto"; target: string };
+  limits: { workers: number; attempts: number };
+  protectedPaths: string[]; // gitignore-style patterns; a change to one is marked at the gate
+  checks: Record<string, CheckSpec>;
+  roles: Record<string, Role>;
+  foreman: string; // key in roles
+  start: string; // first stage
+  stages: Record<string, Stage>;
+  suites: Record<string, BenchSuite>;
+}
+
+export interface CheckSpec {
+  run: string; // shell line, run in the worktree
+  timeoutMinutes: number;
+  required: boolean;
+}
+
+export interface Role {
+  name: string; // directory name under workers/
+  kind: "foreman" | "triage" | "spec" | "implement" | "review" | "verify" | "custom";
+  instructions: string; // Markdown body of worker.md
+  harness: { type: string; model: string; effort?: string };
+  account?: string; // name in user config
+  secrets: string[];
+  permissions: Permissions;
+  mcpServers: Record<string, McpServer>;
+  skills: SkillRef[]; // worker-scoped skills first; a name appears once
+  setupCommands: string[]; // from the role's runner
+}
+
+export interface Permissions {
+  access: "read" | "write";
+  unlisted: "deny" | "auto" | "ask";
+  allow: string[];
+  deny: string[];
+}
+
+export type McpServer =
+  | { command: string; args?: string[]; env?: Record<string, string> }
+  | { url: string; headers?: Record<string, string> };
+
+/** `files` maps a path inside the skill to its text, so an applied definition is self-contained. */
+export interface SkillRef {
+  name: string;
+  files: Record<string, string>;
+}
+
+export interface Stage {
+  name: string;
+  action: "work" | "merge";
+  role: string;
+  prompt: string; // file prompts are already read in
+  inputs?: string;
+  outputs?: string;
+  checks: string[]; // keys in FactoryDefinition.checks, in run order
+  attempts: number;
+  gate?: Gate; // v0.1: at most one per stage
+  to: Edge[]; // a plain `to: x` is one edge with outcomes ["done"]
+}
+
+export interface Gate {
+  name: string;
+  openOn: string[]; // worker outcomes that open it
+  prompt: string;
+  answers: string[];
+}
+
+export interface Edge {
+  to: string; // stage name or "end"
+  outcomes: string[];
+  when?: string;
+}
+
+export interface BenchSuite {
+  slug: string;
+  name: string;
+  stage: string;
+  configurations: { name: string; overrides: Record<string, Role["harness"]> }[];
+  tasks: BenchTask[];
+}
+
+export interface BenchTask {
+  slug: string;
+  title: string;
+  prompt: string;
+  successCriteria: string;
+  baseCommit: string;
+  hiddenChecks: Record<string, CheckSpec>;
+}
+
+export interface Problem {
+  level: "error" | "warning";
+  file: string; // relative to .factory/
+  path: string; // JSON pointer inside the file, "" for the whole file
+  message: string;
+}
+
+export type LoadResult =
+  | { ok: true; definition: FactoryDefinition; hash: DefinitionHash; problems: Problem[] }
+  | { ok: false; problems: Problem[] };
+
+export interface Change {
+  kind: "add" | "change" | "remove";
+  path: string; // e.g. "roles.implementer.harness.model"
+  before?: unknown;
+  after?: unknown;
+}
+
+// ~/.config/software-factories/config.yaml
+export interface UserConfig {
+  factories: { path: string; trustWorktrees: boolean }[];
+  accounts: Record<string, { env: Record<string, string>; secretEnv: Record<string, string> }>;
+  secrets: Record<string, { env: string } | { command: string[] }>;
+  maxWorkers: number; // across all factories; default 3
+  foremanModel?: { provider: string; modelId: string; secret: string };
+  port: number; // default 7411
+}
