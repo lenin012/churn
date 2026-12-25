@@ -136,6 +136,4 @@ export interface UserConfig {
   trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account
   secrets: Record<string, { env: string } | { command: string[] }>;
   maxWorkers: number; // across all factories; default 3
-  foremanModel?: { provider: string; modelId: string; secret: string };
-  port: number; // default 7411
 }

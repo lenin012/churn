@@ -15,7 +15,6 @@ async function temporary(t: test.TestContext): Promise<string> {
 
 test("a missing config gives the defaults", async (t) => {
   assert.deepEqual(await loadUserConfig(await temporary(t)), {
-    port: 7411,
     maxWorkers: 3,
     factories: [],
     accounts: {},
@@ -37,13 +36,17 @@ test("an unknown key is refused", async (t) => {
   const dir = await temporary(t);
   await writeFile(join(dir, "config.yaml"), "factories: [{ path: /a, trustWorktrees: true }]\n");
   await assert.rejects(loadUserConfig(dir), /\/factories\/0\/trustWorktrees unknown key/);
+  for (const key of ["port", "foremanModel"]) {
+    await writeFile(join(dir, "config.yaml"), `${key}: 1\n`);
+    await assert.rejects(loadUserConfig(dir), new RegExp(`/${key} unknown key`));
+  }
 });
 
 test("registering keeps comments, and twice adds once", async (t) => {
   const root = await temporary(t);
   const repo = join(root, "repo");
   await cp(exampleRepo, repo, { recursive: true });
-  for (const before of ["", "# mine\nport: 7000 # the port\n", "factories: [] # none yet\n"]) {
+  for (const before of ["", "# mine\nmaxWorkers: 2 # the cap\n", "factories: [] # none yet\n"]) {
     const dir = join(await temporary(t), "config");
     await mkdir(dir);
     if (before !== "") await writeFile(join(dir, "config.yaml"), before);
@@ -81,7 +84,6 @@ test("checkAccount applies the longest matching tree", async (t) => {
   await symlink(at("work/repo"), at("free/link"));
   await symlink(at("personal"), at("alias"));
   const config: UserConfig = {
-    port: 7411,
     maxWorkers: 3,
     factories: [],
     accounts: { work: { env: {}, secretEnv: {} }, personal: { env: {}, secretEnv: {} } },

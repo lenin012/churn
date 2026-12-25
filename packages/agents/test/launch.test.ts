@@ -25,7 +25,6 @@ function setup() {
     trees: [{ path: work, accounts: ["work"] }],
     secrets: { token: { env: "ANTHROPIC_API_KEY" }, DEPLOY: { command: ["/bin/echo", "from-command"] }, gone: { env: "SF_UNSET" } },
     maxWorkers: 3,
-    port: 7411,
   };
   const inherited = { ANTHROPIC_API_KEY: "old-key", ANTHROPIC_BASE_URL: "x", CLAUDECODE: "1", CLAUDE_CODE_X: "y", KEPT: "yes" };
   const run = (account: string, { cwd = root, secrets = [] as string[], program = "claude" } = {}) =>

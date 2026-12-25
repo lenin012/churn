@@ -4,7 +4,6 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "maxWorkers": { "type": "integer", "minimum": 1 },
     "factories": {
       "type": "array",
@@ -51,16 +50,6 @@
           "env": { "type": "string", "minLength": 1 },
           "command": { "type": "array", "minItems": 1, "items": { "type": "string" } }
         }
-      }
-    },
-    "foremanModel": {
-      "type": "object",
-      "required": ["provider", "modelId", "secret"],
-      "additionalProperties": false,
-      "properties": {
-        "provider": { "type": "string" },
-        "modelId": { "type": "string" },
-        "secret": { "type": "string" }
       }
     }
   },

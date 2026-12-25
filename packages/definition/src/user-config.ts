@@ -21,7 +21,6 @@ function toUserConfig(text: string, path: string): UserConfig {
   const [problem] = schemaProblems("user-config.schema.json", raw, path);
   if (problem !== undefined) throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
   return {
-    port: raw.port ?? 7411,
     maxWorkers: raw.maxWorkers ?? 3,
     factories: (raw.factories ?? []).map((f: any) => ({ path: expand(f.path) })),
     trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
@@ -29,7 +28,6 @@ function toUserConfig(text: string, path: string): UserConfig {
       Object.entries<any>(raw.accounts ?? {}).map(([name, a]) => [name, { env: a.env ?? {}, secretEnv: a.secretEnv ?? {} }]),
     ),
     secrets: raw.secrets ?? {},
-    ...(raw.foremanModel && { foremanModel: raw.foremanModel }),
   };
 }
 
