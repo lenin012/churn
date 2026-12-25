@@ -8,7 +8,7 @@ import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
   blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal,
   nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
-  unstartedAttempt, wasDecided,
+  unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeQueued } from "./detach.ts";
 import { runPi } from "./pi.ts";
@@ -149,6 +149,9 @@ export async function wake(orderId: string): Promise<void> {
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     await reconcile(db, hc, paths);
+    // Its events stay unsettled, so that the wake after the last merge handles them.
+    const waits = waitsFor(db, orderId);
+    if (waits.length) return log(`${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`);
     await startQueued(db, hc, paths, orderId);
 
     let said = "";

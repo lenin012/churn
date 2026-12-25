@@ -140,6 +140,11 @@ export const migrations = [
      body TEXT NOT NULL,
      at TEXT NOT NULL
    );`,
+  `CREATE TABLE order_dependencies (
+     order_id TEXT NOT NULL REFERENCES orders,
+     depends_on TEXT NOT NULL REFERENCES orders,
+     PRIMARY KEY (order_id, depends_on)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -481,7 +486,17 @@ function insertInput(db: Db, orderId: string, payload: { text: string; direct?: 
  */
 export function createOrder(
   db: Db,
-  order: { factory: string; repo: string; slug: string; title: string; goal: string; direct: boolean; definitionHash: string },
+  order: {
+    factory: string;
+    repo: string;
+    slug: string;
+    title: string;
+    goal: string;
+    direct: boolean;
+    definitionHash: string;
+    /** Ids of the work orders that must merge before this one starts. */
+    dependsOn?: string[];
+  },
 ) {
   return transaction(db, () => {
     const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
@@ -493,8 +508,22 @@ export function createOrder(
       `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
     ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at);
+    const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
+    for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
     return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
   });
+}
+
+/** The work orders that this one still waits for: those it depends on that have not merged. */
+export function waitsFor(db: Db, orderId: string): { order: string; slug: string; title: string; state: Order["state"] }[] {
+  return db
+    .prepare(
+      `SELECT orders.order_id AS "order", slug, title, state FROM order_dependencies
+       JOIN orders ON orders.order_id = order_dependencies.depends_on
+       WHERE order_dependencies.order_id = ? AND state != 'merged' ORDER BY order_dependencies.rowid`,
+    )
+    .all(orderId)
+    .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"] });
 }
 
 /** What the owner adds to a work order. It reopens a blocked one. */
