@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "../src/index.ts";
 import { definitionOf, exampleFiles, exampleRepo, load, replace, type Files } from "./helpers.ts";
 
@@ -36,6 +37,26 @@ test("the PLAN section 3 example loads with no problems", async () => {
   assert.equal(d.checks.test!.required, true);
   assert.equal(d.suites.core!.tasks[0]!.baseCommit, "0".repeat(40));
   assert.deepEqual(d.suites.core!.configurations[1]!.overrides.implementer, { type: "claude-code", model: "opus" });
+});
+
+test("this repository's definition declares the curator", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const curator = result.definition.roles.curator!;
+  assert.equal(curator.kind, "curator");
+  assert.deepEqual(curator.harness, { type: "pi", model: "anthropic/claude-sonnet-5-6" });
+  assert.deepEqual(curator.hooks, []);
+  assert.deepEqual(curator.mcpServers, {});
+  assert.deepEqual(curator.guidance.map((g) => g.path), ["AGENTS.md", "docs/adr/README.md"]);
+  assert.deepEqual(curator.permissions.deny, [
+    "Read(.env*)",
+    "Read(**/*.pem)",
+    "Read(**/*.key)",
+    "Read(**/*secret*)",
+    "Read(**/*credential*)",
+  ]);
+  assert.ok(Object.values(result.definition.stages).every((s) => s.role !== "curator"));
 });
 
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
