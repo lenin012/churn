@@ -1,6 +1,6 @@
 # 0020: A factory names its account, and each directory tree limits which accounts may run
 
-- Status: accepted
+- Status: superseded by [0022](0022-launch-sets-the-login-and-marks-the-worker.md)
 - Date: 2026-12-25
 - Supersedes: [0011](0011-accounts-and-secrets.md)
 

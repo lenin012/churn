@@ -66,7 +66,7 @@ State directory, mode 0700, `~/.local/state/software-factories/` (override: `SF_
 daemon.lock.db                       held with an exclusive SQLite lock while the daemon runs
 daemon.lock                          the daemon's pid, for messages only
 daemon.log  token  sf.sqlite
-bin/sf                               the executable workers call
+bin/sf                               the executable that hc and workers call; written by the daemon
 definitions/<hash>.json              applied definitions, never changed
 items/<item>/                        see ADR 0012
 bench/<suite>/<time>/                results
@@ -95,6 +95,8 @@ Defaults are in parentheses. ADR 0004 lists the features that are errors.
 
 **Inheritance.** `x-sf` in `worker.md` overrides `workerDefaults` key by key; `guidance`, `permissions.allow`, and `permissions.deny` replace the inherited lists, as the spec's lists do. A sparse `harness` override inherits the missing fields.
 
+**Secrets.** The agent gets each of the role's `secrets` as a variable of the same name, and its local MCP servers inherit them. A remote MCP server names one as `${NAME}` in `headers` or `url`. The value never appears in a file.
+
 **Cross-file rules** `sf validate` must check, beyond the spec's own in SPEC.md §5:
 
 1. Every check, worker, runner, prompt file, and guidance file that is named exists. A guidance path is relative to the repository root and stays inside it.
@@ -104,7 +106,7 @@ Defaults are in parentheses. ADR 0004 lists the features that are errors.
 5. Every required check of the factory is run by at least one stage.
 6. Only a merge stage may use the foreman as its worker. A merge stage has no checks, gate, or prompt behavior; its prompt is for readers.
 7. `x-sf.id` matches `^[a-z][a-z0-9]{0,7}$` and is unique among registered factories.
-8. `x-sf.account` exists in user config and may run in the checkout's directory (ADR 0020). This rule needs user config; `loadDefinition` does not check it, `checkAccount` does.
+8. `x-sf.account` exists in user config and may run in the checkout's directory (ADR 0022). This rule needs user config; `loadDefinition` does not check it, `checkAccount` does.
 
 Warnings: a root `CLAUDE.md` or `AGENTS.md` that no role lists as guidance; a guidance file with an `@` import, which is not followed; any hook in `.config/wt.toml` other than `pre-start` and `post-start`, because it will not run (ADR 0021).
 
@@ -1063,7 +1065,7 @@ hc sends `status` and `turn` as two events, and the first still carries the old 
 
 Each launch is a new terminal, so `turn` starts at 0 and needs no stored baseline. The supervisor looks only at the terminal with the latest `sf.launch` of the run. `turn` alone never means finished, because it also rises on `blocked`.
 
-After a daemon restart, an `idle` worker with a result may have finished while nobody listened. It is shown as `interrupted`, and `/retry` or a look at the terminal settles it. R9 tells whether this happens in practice.
+A finished session stays `done`, also after attach and detach (R9). `idle` after a turn therefore means that a person interrupted it, also after a daemon restart.
 
 A run that is `lost` twice in a row without a turn between goes to `hold`.
 
@@ -1083,6 +1085,10 @@ The full command, as rendered in spike S3 (`spikes/claude-launch/render.ts`), wi
 
 - **Paths.** `<state>/bin/sf` is `statePaths(env).sf`, given to the adapter as `sfPath`. It is absolute, so an hc template cannot take its place. `sf launch` finds `claude` on `PATH` and replaces itself with the absolute path.
 - **Message.** The adapter writes the text for `start`, `report`, and `continue`. Each names the run and the brief file. The brief does not contain it.
+- **Secrets.** One `--secret <NAME>` for each of `role.secrets`. The daemon adds them, because it adds `sf launch`.
+- **`<state>/bin/sf`** is a shell script that sets `SF_STATE_DIR` and `SF_CONFIG_DIR` to the daemon's own directories, then runs the CLI with the Node binary's absolute path and all arguments. The daemon also passes `Launch.env` to hc.
+- **Always denied,** in every mode: `git commit`, `git push`, `git merge`, `wt`, `hc`, `sf` (as `Bash(sf *)`), and the daemon's files. The rule for `sf` does not match `<state>/bin/sf`, which must stay usable for the report. There, the CLI itself refuses all but `report`, because `sf launch` has set `SF_WORKER=1`.
+- **`.env` files.** Denied by name, anywhere: `.env`, `.env.local`, `.env.*.local`, `.env.development`, `.env.production`, `.env.staging`, `.env.test`. A pattern such as `.env.*` would also refuse `.env.example`, and a deny rule cannot have exceptions. A repository with other names adds them to its roles' `deny`.
 - **Reporting.** The brief prints `<state>/bin/sf report <run> --outcome <word> <<'EOF'`. The allow rule must match exactly this form.
 - **Mode.** `unlisted: deny` is `dontAsk`, `auto` is `auto`, `ask` is `acceptEdits` for `write` and `manual` for `read`.
 - **Settings file.** The allow and deny rules, `autoMemoryEnabled: false`, `disableBundledSkills: true`, and `env.CLAUDE_CODE_ENABLE_TODO_TOOLS: "1"`.
@@ -1136,7 +1142,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-01: definition
 
 - **Goal.** Turn `.factory/` into a `FactoryDefinition` or a list of `Problem`s.
-- **Do.** `loadDefinition(source): Promise<LoadResult>`, where `source` lists and reads files by path from the repository root, so it works on a commit or a directory; sources for both. It reads `.factory/` and the guidance files. `checkAccount(config, account, dir)` returns a `Problem` or nothing and applies the tree rule of ADR 0020. `diffDefinitions(before, after): Change[]`. `loadUserConfig(dir)` and `registerFactory(dir, path)`, which keeps comments in the file. Copy the spec's schemas with `LICENSE` and a `SOURCE` file naming commit `131a6e04ef01c287967a0470a55a9cf48b05b907`. Write `x-sf.schema.json`.
+- **Do.** `loadDefinition(source): Promise<LoadResult>`, where `source` lists and reads files by path from the repository root, so it works on a commit or a directory; sources for both. It reads `.factory/` and the guidance files. `checkAccount(config, account, dir)` returns a `Problem` or nothing and applies the tree rule of ADR 0022. `diffDefinitions(before, after): Change[]`. `loadUserConfig(dir)` and `registerFactory(dir, path)`, which keeps comments in the file. Copy the spec's schemas with `LICENSE` and a `SOURCE` file naming commit `131a6e04ef01c287967a0470a55a9cf48b05b907`. Write `x-sf.schema.json`.
 - **Check.** `P npm run typecheck -w @sf/definition && P npm test -w @sf/definition`
 - **Accept.** The section 3 example loads with no errors; keep it as a test fixture. One failing fixture per cross-file rule and per unsupported feature, each asserting file and path of the problem. Duplicate YAML keys are rejected. Symlinks are not followed. The hash does not change with key order or comments, and does change with a guidance file. `checkAccount` has tests for: a work-only tree, a personal-only tree, a nested tree, no tree, a symbolic link into a tree, a sibling whose name starts with the tree's name, an unknown account.
 - **Out of scope.** Imports and `extends`, applying, and printing.
@@ -1171,11 +1177,12 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-05: agent adapters
 
 - **Goal.** Launch Claude Code from a role with no manual setup, and take its result.
-- **Do.** The `claude-code` adapter from `spikes/claude-launch` and its report, following ADR 0019 and "Launching Claude Code" above. The `stub` adapter: a Node script that reads the brief, carries out the lines after `stub:` in the work item's body (`write <file> <text>`, `sleep <s>`, `report <outcome> <text>`, `exit <code>`), and ends. `writeReport(runDir, ...)` for `sf report`, which rejects an outcome not listed in the run's `outcomes.json` and writes what `readResult` of `@sf/journal` reads. `launch(config, options, argv)` for `sf launch`, with the four steps of ADR 0020; it uses `checkAccount` from `@sf/definition`. The direction parser. The parser is tested on `spikes/claude-launch/samples/session.jsonl`, copied as a fixture.
+- **Do.** The `claude-code` adapter from `spikes/claude-launch` and its report, following ADR 0019 and "Launching Claude Code" above. The `stub` adapter: a Node script that reads the brief, carries out the lines after `stub:` in the work item's body (`write <file> <text>`, `sleep <s>`, `report <outcome> <text>`, `exit <code>`), and ends. A script may be for one stage or one attempt; see WP-11. `writeReport(runDir, ...)` for `sf report`, which rejects an outcome not listed in the run's `outcomes.json` and writes what `readResult` of `@sf/journal` reads. `launch(config, options, argv)` for `sf launch`, with the five steps of ADR 0022; it uses `checkAccount` from `@sf/definition`. The direction parser. The parser is tested on `spikes/claude-launch/samples/session.jsonl`, copied as a fixture.
 - **Check.** `P npm run typecheck -w @sf/agents && P npm test -w @sf/agents`
 - **Accept.** Rendered files and arguments for the four example roles match snapshots. No secret value appears in any rendered file, argument, or `env`. `--resume` is used exactly when the transcript exists. A damaged transcript gives `undefined`. With a fake program in place of `claude`, `launch` shows that inherited `ANTHROPIC_*` and `CLAUDE*` variables are gone, that the account's are set, and that a wrong tree or unknown account starts nothing. The report shows, from at most six manual Haiku sessions, that R4 to R6 and R9 are settled.
 - **Out of scope.** Codex and other agents. Automated tests must not start a model session.
-- **Spike here.** R4, R5, R6, R9.
+- **Spike.** R4, R5, R6, and R9, settled.
+- **Follow-up.** Set `SF_WORKER=1` in `launch`; deny `Bash(sf *)`; replace the `.env.*` rule with the names above; stub scripts per stage and attempt.
 
 ### WP-06: journal and files
 
@@ -1188,10 +1195,10 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-07: daemon runtime
 
 - **Goal.** Connect the engine to hc, wt, agents, and files.
-- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison. Use `createHcDriver()`, `wtDriver`, and the exports of `@sf/journal`. `ensureWorktree` calls `remove`, rejects if the branch was kept, then calls `ensure`. `merge` checks that the worktree is clean first and compares the trees afterwards. After a `run` that fails with `disconnected`, list by label before starting again. Start agents by the absolute `statePaths(env).sf`. Write check logs to `items/<item>/checks/<n>-<check>.log` and return the absolute path. Role and check names are not safe for terminal names; replace other characters and cut to 32, and look up by label.
+- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison. Use `createHcDriver()`, `wtDriver`, and the exports of `@sf/journal`. `ensureWorktree` calls `remove`, rejects if the branch was kept, then calls `ensure`. `merge` checks that the worktree is clean first and compares the trees afterwards. After a `run` that fails with `disconnected`, list by label before starting again. Start agents by the absolute `statePaths(env).sf`, with `--account` from the definition and one `--secret` for each of `role.secrets`, and pass `Launch.env` to hc. Start checks with `SF_WORKER=1`. If `transcriptPath` is absent, which happens on the first launch in a worktree with a very long path, there is no direction for that launch. Write check logs to `items/<item>/checks/<n>-<check>.log` and return the absolute path. Role and check names are not safe for terminal names; replace other characters and cut to 32, and look up by label.
 - **Also do.** `createViews(...)`, which implements `Views` from `@sf/contracts`. `factories()` joins user config, the applied definition, and `Engine.factories()`; a changed view is sent as a `factory` message by the 60 second comparison. While a worker is `working`, its direction is read again at most every two seconds, and only if the transcript's size changed.
 - **Check.** `P npm run typecheck -w @sf/daemon && P npm test -w @sf/daemon -- test/runtime`
-- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account`. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. `done` followed by a separate `turn` event gives one `reported`. A failed creation hook is run again on the next try, and loose files or a kept branch reject. A dirty worktree is not merged. `sendKeys` answers a prompt; two calls with one key press once; a call with the key of an earlier prompt presses nothing. `stopChecks` returns only when the checks are finished. `Views` has a test per method, and `diff` gives "" for a merged item. A disallowed account gives a blocked item and no terminal.
+- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account` and names each of the role's secrets. No secret value reaches hc. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. `done` followed by a separate `turn` event gives one `reported`. A failed creation hook is run again on the next try, and loose files or a kept branch reject. A dirty worktree is not merged. `sendKeys` answers a prompt; two calls with one key press once; a call with the key of an earlier prompt presses nothing. `stopChecks` returns only when the checks are finished. `Views` has a test per method, and `diff` gives "" for a merged item. A disallowed account gives a blocked item and no terminal.
 - **Out of scope.** HTTP, startup order.
 
 ### WP-08: server
@@ -1216,9 +1223,9 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-10: CLI and startup
 
 - **Goal.** The `sf` command, and a daemon that starts, stops, and is kept alive.
-- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order, with `acquireLock` from `@sf/journal`. It passes `maxWorkers` from user config to `openEngine`, and connects `createEffects`, `createViews`, and `startServer`. `sf ui` gets a code from `POST /api/login-codes` and opens `http://127.0.0.1:<port>/login?code=<code>`. `sf validate` also calls `factoryIdProblem` and `checkAccount`. The daemon puts an executable at `statePaths(env).sf` before it starts any worker; it runs the installed CLI with the Node binary's absolute path. The CLI's entry stays `packages/cli/src/main.ts`, which `bin` names. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
+- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order, with `acquireLock` from `@sf/journal`. It passes `maxWorkers` from user config to `openEngine`, and connects `createEffects`, `createViews`, and `startServer`. `sf ui` gets a code from `POST /api/login-codes` and opens `http://127.0.0.1:<port>/login?code=<code>`. `sf validate` also calls `factoryIdProblem` and `checkAccount`. The daemon writes `statePaths(env).sf`, as described in "Launching Claude Code", at every start and before it starts any worker. The CLI's entry stays `packages/cli/src/main.ts`, which `bin` names. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
 - **Check.** `P npm run typecheck -w @sf/cli && P npm test -w @sf/cli`
-- **Accept.** The LaunchAgent text matches a snapshot and holds an explicit `PATH`. `validate`, `trust`, `report`, and `launch` work with no daemon. Other commands say how to start it. `trust` starts Claude Code through `sf launch`. `apply` refuses an untrusted checkout, an account that is not allowed there, and uncommitted `.factory/` changes. A second daemon refuses to start. A state directory whose path has a space is refused, because the report command would break. `bin/sf` works with an empty `PATH`. Installing on the owner's machine is a manual step that the owner runs.
+- **Accept.** The LaunchAgent text matches a snapshot and holds an explicit `PATH`. `validate`, `trust`, `report`, and `launch` work with no daemon. Other commands say how to start it. `trust` starts Claude Code through `sf launch`. `apply` refuses an untrusted checkout, an account that is not allowed there, and uncommitted `.factory/` changes. A second daemon refuses to start. A state directory whose path has a space is refused, because the report command would break. `bin/sf` works with an empty `PATH` and with no `SF_*` variable, from any directory, and uses the daemon's directories. With `SF_WORKER` set, every command except `report` is refused before it reads the token or calls the daemon; the test goes through the CLI's own command table, so a new command is covered. Tests remove `SF_WORKER` from the environment of the commands they start, because this repository's own workers and checks have it set. Installing on the owner's machine is a manual step that the owner runs.
 - **Out of scope.** Linux services, shell completion.
 - **Spike here.** R7.
 
@@ -1226,8 +1233,25 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 
 - **Goal.** Prove the whole system without a model.
 - **Do.** Real hc, wt, SQLite, and HTTP, with the stub agent, in a throwaway repository, state directory, and hc session. Drive it through the API.
+- **Stub scripts.** The fixture uses the stages of the section 3 example, with the stub as every role's harness. A work item's body holds one script per stage, and per attempt where they differ. The most specific one for the run is used:
+
+  ```text
+  stub plan:
+  report done The plan.
+  stub implement:
+  write a.txt good
+  report done Changed a.txt.
+  stub implement/1:
+  write a.txt bad
+  report done Changed a.txt.
+  stub review:
+  report approve Looks right.
+  ```
+
+  A script ends at the next `stub` line or the next heading of the brief. `stub:` alone fits every stage.
 - **Check.** `P npm run e2e`
-- **Accept.** Tests for: the golden path; a check that fails once and then passes; a reviewer who asks for changes; a merge conflict; a target that moves after approval, with checks run again; `needs_input`; cancel; an account that is not allowed in the repository's tree. The crash test sends SIGKILL to the daemon at ten points spread over the golden path; each time there is one merge commit, one terminal per launch number, and nothing left over. The suite finishes in under five minutes.
+- **Accept.** Tests for: the golden path; a check that fails once and then passes; a reviewer who asks for changes; a merge conflict; a target that moves after approval, with checks run again; `needs_input`; cancel; an account that is not allowed in the repository's tree; a stub that runs `<state>/bin/sf answer` and is refused, with the gate still open. Nothing is written to the owner's state or config directory. The crash test sends SIGKILL to the daemon at ten points spread over the golden path; each time there is one merge commit, one terminal per launch number, and nothing left over. The suite finishes in under five minutes.
+- **For that test,** the stub needs one more line form, `sf <arguments>`, which runs `<state>/bin/sf` and ignores its exit code.
 - **Out of scope.** Killing hc itself. Real agents.
 
 ### WP-12: this repository's factory
@@ -1235,7 +1259,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Goal.** The factory builds this repository.
 - **Do.** Write the section 3 example to `.factory/`, adjust it to the real scripts and remote, add `guidance` if the repository has an `AGENTS.md` by then, and write `DEMO.md` with the section 1 script and what was seen.
 - **Check.** `P npx sf validate`
-- **Accept.** The orchestrator runs the demo with the owner present, on one small real change, including the kill in step 5. The owner answers one permission prompt from the room, with the implementer set to `unlisted: ask` for that item. `DEMO.md` lists every place where the owner had to act beyond the script.
+- **Accept.** The orchestrator runs the demo with the owner present, on one small real change, including the kill in step 5. The owner answers one permission prompt from the room, with the implementer set to `unlisted: ask` for that item. The demo report also says whether a live `report` reminder worked, which WP-05 did not run. `DEMO.md` lists every place where the owner had to act beyond the script.
 - **Out of scope.** Fixing what the demo finds; each finding becomes a work item.
 
 ### WP-13: foreman
@@ -1268,20 +1292,17 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 
 **Folder trust.** A git worktree inherits the trust of its main checkout, so `sf trust` once per checkout is enough. S3 tested this in a throwaway repository; WP-12 confirms it in this one. If a worktree does prompt, the owner sees it in the room like any other prompt.
 
-**Remaining.** R2 is settled by WP-03: a conflict exits 2, prints no JSON, and leaves the rebase open.
+**Remaining.** R2 is settled by WP-03: a conflict exits 2, prints no JSON, and leaves the rebase open. R4, R5, R6, and R9 are settled by WP-05 with three Haiku sessions: one allow rule covers the report command, `process.execve` keeps the terminal and the default login, a killed session resumes with its limits, and a finished session stays `done`.
 
 | Id | Unverified fact | Cheapest test | In |
 |---|---|---|---|
 | R1 | the shape of hc's `status`, `turn`, `lost`, and `missed` events, which S2 did not see (`status` was seen once while planning: `data.status`, `data.status_ms`) | print OSC 7501 reports from a script, with the format taken from herdr-core's own docs; stop reading for a while. On any unknown event, resubscribe | WP-02 |
 | R3 | `migrate` runs for a parked task whose definition has a higher version | park at version 1, reopen with version 2 | WP-04 |
-| R4 | under `dontAsk`, one allow rule covers `sf report ... <<'EOF'`, and another limits edits to the worktree (`Edit(//<path>/**)`) | one Haiku session; if the heredoc is refused, take the text from a file | WP-05 |
-| R5 | `sf launch` with `process.execve` keeps the terminal, hc's status, and Ctrl+C, and the default login still works with the variables removed | one Haiku session under the prefix | WP-05 |
-| R6 | killing a session and starting it with `--resume`, a new message, and the full flags continues the conversation under the same limits | kill, resume, then try a denied command | WP-05 |
 | R7 | a daemon started by launchd can reach hc, sign commits, and read the Keychain | a one-shot LaunchAgent, run by the owner | WP-10 |
 | R8 | pi-ai answers with the owner's API key | one short request, run by the owner | WP-13 |
-| R9 | a finished Claude Code session stays `done` in hc, and does not turn `idle` by itself or after attach and detach | leave a finished session for five minutes, then attach and detach | WP-05 |
 | R11 | hc accepts the digit and letter names in `PROMPT_KEYS`, and Claude Code's permission prompt takes `1` | press `1` in one real prompt; if not, use `enter`, `down`, and `esc` only | WP-07, WP-12 |
-| R10 | the login an account names is the one that answers, and where trust is stored when an account sets `CLAUDE_CONFIG_DIR` | the owner runs `/status` in `sf trust .`, once per account | WP-12 |
+| R10 | the login an account names is the one that answers, and trust is stored in `$CLAUDE_CONFIG_DIR/.claude.json` when an account sets that variable | the owner runs `/status` in `sf trust .`, once per account | WP-12 |
+| R12 | `${NAME}` is replaced in a file given by `--mcp-config`. The documentation says so for `.mcp.json` | start one remote MCP server that needs a header; only when a factory first uses one | not in v0.1's demo |
 
 ## 7. Not in v0.1
 

@@ -59,5 +59,6 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0017](0017-evals.md) | Benchmarks reuse the engine and are graded by checks first | accepted |
 | [0018](0018-one-launch-per-message.md) | Every message that starts a turn starts a terminal; hc types only into a working agent | accepted |
 | [0019](0019-roles-render-to-isolated-launches.md) | A role renders to a launch that loads nothing else, and denies what is not listed | accepted |
-| [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | accepted |
+| [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | superseded by 0022 |
 | [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | accepted |
+| [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | `sf launch` sets the factory's login, passes its secrets, and marks the process as a worker | accepted |
