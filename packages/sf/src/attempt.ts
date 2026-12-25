@@ -121,7 +121,7 @@ function changedLines(worktree: string, base: string): number {
     const [added, removed] = row.split("\t");
     lines += (Number(added) || 0) + (Number(removed) || 0);
   }
-  for (const file of git(worktree, "ls-files","--others", "--exclude-standard", "-z").split("\0")) {
+  for (const file of git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0")) {
     if (file) lines += lineCount(join(worktree, file));
   }
   return lines;
