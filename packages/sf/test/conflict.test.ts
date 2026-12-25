@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { finished, git, hc, json, makeRepo, repo, SF_STATE_DIR, started, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, sf, SF_STATE_DIR, started, worker } from "./env.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -143,4 +143,35 @@ test("a dirty worktree with a moved target still starts, and is not rebased", op
 
   assert.equal(record.base, before);
   assert.ok(existsSync(join(worktree("dirty"), "loose")));
+});
+
+test("a rebase past its time limit leaves the attempt not started, and no rebase open", options, async () => {
+  await attempt("hung", `write hung-a yes\n${done("add hung-a")}`);
+  const before = head("sf/hung");
+  commitOnMain("hung-b", "x");
+  const program = join(root, "hung-gpg");
+  writeFileSync(program, "#!/bin/sh\nsleep 3201\n", { mode: 0o755 });
+  git(repo, "config", "commit.gpgsign", "true");
+  git(repo, "config", "gpg.program", program);
+  try {
+    const brief = join(root, "hung.md");
+    writeFileSync(brief, "# Work on hung\n\nstub:\nsay Looked.\\nOUTCOME: failed\n");
+    // Long enough for the rebase to be open when the limit passes.
+    const { status } = sf(["start", "implementer", "--brief", brief, "--order", "hung"], { SF_COMMIT_LIMIT_MS: "2000" });
+    assert.equal(status, 1);
+  } finally {
+    git(repo, "config", "commit.gpgsign", "false");
+    git(repo, "config", "--unset", "gpg.program");
+  }
+
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  try {
+    const row = db.prepare("SELECT result, summary FROM attempts WHERE attempt_id = ?").get("hung/implementer/2")!;
+    assert.equal(row.result, "not_started");
+    assert.match(row.summary as string, /the rebase passed its time limit of 2 seconds/);
+  } finally {
+    db.close();
+  }
+  assert.equal(head("sf/hung"), before);
+  assert.ok(!existsSync(git(worktree("hung"), "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")));
 });
