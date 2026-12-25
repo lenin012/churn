@@ -1,12 +1,12 @@
 // Factory work orders, tasks, proofs, and attempts by repository, from `sf roster --json`.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, watchFolder, theme, props, run, closeOverlay, checking, window } from "herdr";
+import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared } from "herdr";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
 const PRINT_STATE = `${STATE}; printf %s "$state"`;
-const ROSTER = `${STATE}; "\${SF_ROSTER_COMMAND:-$state/bin/sf}" roster --json`;
+const ROSTER = `${STATE}; "\${SF_COMMAND:-$state/bin/sf}" roster --json`;
 
 const ORDER_COLOR = { blocked: "blocked", merged: "done", cancelled: "muted" };
 const TASK_COLOR = { waiting: "muted", running: "working", passed: "done", failed: "blocked" };
@@ -45,12 +45,14 @@ export default class FactoryRoster extends View {
     this.watching = false;
     this.loading = false;
     this.readAt = 0;
+    this.sent = shared("sf.sent");
+    // The orders the last read found blocked; undefined before the first read.
+    this.blocked = undefined;
     if (checking()) return;
     this.refresh(cx);
     this.watch(cx);
     // The only clock: no refresh comes sooner than 10 seconds after the one before.
     cx.timer.every(10_000, (cx) => {
-      if (!window()?.visible) return;
       const minute = this.running() && Date.now() - this.readAt >= 59_000;
       if (this.stale || !this.watching || minute) this.refresh(cx);
     });
@@ -88,7 +90,10 @@ export default class FactoryRoster extends View {
       try {
         const r = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
         if (r.code !== 0) throw new Error(errorLine(r));
-        if (r.stdout !== output) repos = JSON.parse(r.stdout).repos;
+        if (r.stdout !== output) {
+          repos = JSON.parse(r.stdout).repos;
+          this.announce(repos);
+        }
         output = r.stdout;
         error = null;
       } catch (e) {
@@ -99,6 +104,33 @@ export default class FactoryRoster extends View {
       // Elapsed minutes move on even when the roster does not.
       if (changed || this.running()) cx.notify();
     });
+  }
+
+  announce(repos) {
+    const blocked = new Map(
+      repos.flatMap((repo) => repo.orders.filter((o) => o.state === "blocked").map((o) => [`${repo.repo} ${o.order}`, o])),
+    );
+    if (this.blocked) {
+      for (const [key, order] of blocked) {
+        if (!this.blocked.has(key)) notify({ title: `Blocked: ${order.title || order.slug}`, body: order.reason ?? "", level: "warning" });
+      }
+    }
+    if (blocked.size !== this.blocked?.size) setBadge(blocked.size ? String(blocked.size) : null);
+    this.blocked = new Set(blocked.keys());
+  }
+
+  newOrder() {
+    openOverlay({ mod: "sf-intake", kind: "dialog", modal: true, width: 560, height: 520 });
+  }
+
+  reply(order) {
+    const props = { order: order.order, title: order.title || order.slug };
+    openOverlay({ mod: "sf-intake", kind: "dialog", modal: true, width: 520, height: 260, props });
+  }
+
+  button(id, label, color, t, action) {
+    return div().id(id).px(8).rounded(6).border(1).border_color(color).text_color(color).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click(action).child(label);
   }
 
   peek(terminal) {
@@ -213,18 +245,28 @@ export default class FactoryRoster extends View {
           .px(8)
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child(order.title || order.slug))
           .child(div().text_color(t.dim).child(order.branch))
-          .when(!open, (el) => el.child(div().text_color(color).child(order.state))),
+          .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
+          .child(
+            this.button(`reply-${repo}-${order.order}`, "Reply", order.state === "blocked" ? color : t.dim, t, () => this.reply(order)),
+          ),
       )
       .when(order.state === "blocked" && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
       .children(order.tasks.map((task) => this.task(task, repo, order, t)));
   }
 
-  render() {
+  render(cx) {
+    const sent = shared("sf.sent");
+    if (sent !== this.sent) {
+      this.sent = sent;
+      // A read already under way may predate the order, so the timer reads once more.
+      this.refresh(cx);
+      this.stale = true;
+    }
     const t = theme();
     const repos = (this.repos ?? []).filter((repo) => repo.orders.length);
     let note = null;
     if (!this.repos) note = this.error ? null : "Loading...";
-    else if (!repos.length) note = "No factory work yet. Start some with: sf start <role> --brief <file> --order <slug>";
+    else if (!repos.length) note = "No factory work yet. Hand some in with New work order.";
     return v_flex()
       .size_full()
       .min_h(0)
@@ -232,7 +274,12 @@ export default class FactoryRoster extends View {
       .gap(14)
       .bg(t.popover)
       .text_size(12)
-      .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Factory roster"))
+      .child(
+        h_flex()
+          .items_center()
+          .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Factory roster"))
+          .child(this.button("new-order", "New work order", t.foreground, t, () => this.newOrder())),
+      )
       .when(!!this.error, (el) => el.child(div().truncate().text_color(t.blocked).child(this.error)))
       .child(
         v_flex()

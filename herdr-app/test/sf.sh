@@ -1,7 +1,22 @@
 #!/bin/sh
-# Stand-in for `sf roster --json`: a fixed roster with every state the mod shows.
-# The mod runs it when SF_ROSTER_COMMAND holds its absolute path.
+# Stand-in for sf: a fixed roster with every state the mods show, and the commands the dialogs run.
+# The mods run it when SF_COMMAND holds its absolute path. Each call is added to the log below.
+# An order or a reply whose text says "fail" fails.
 dir="$(cd "$(dirname "$0")" && pwd)"
+log="${TMPDIR:-/tmp}/sf-stand-in.log"
+{ printf 'sf'; printf " '%s'" "$@"; echo; } >>"$log"
+case "$1" in
+  factories)
+    echo '{"factories":[{"repo":"/tmp/demo/software-factories","name":"software-factories"},{"repo":"/tmp/demo/other","name":"other"}]}'
+    exit ;;
+  order | say)
+    for file; do :; done
+    sed 's/^/    | /' "$file" >>"$log"
+    echo >>"$log"
+    if grep -q fail "$file"; then echo "stand-in: $1 failed, as the text asked" >&2; exit 1; fi
+    if [ "$1" = order ]; then echo '{"order":"sf/demo","slug":"demo","event":"input:00000000-0000-0000-0000-000000000000"}'; fi
+    exit ;;
+esac
 start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat <<EOF
 {"repos":[
