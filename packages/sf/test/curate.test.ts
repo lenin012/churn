@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { CuratorResult } from "../src/curator.ts";
-import { createRequest, failRequest, finishRequest, openDb, requestById, requestRows } from "../src/db.ts";
+import { createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner } from "../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { makeRepo, repo, root, sf, until } from "./env.ts";
+import { cli, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo({
@@ -69,6 +72,15 @@ test("a request that has ended does not change again", () => {
     failRequest(db, id, "second");
     assert.deepEqual(row(id), before);
   }
+});
+
+test("a runner that has handed the request on cannot fail it", () => {
+  const id = create("handed on");
+  setRunner(db, id, process.pid + 1);
+  failRequest(db, id, "gone", process.pid);
+  assert.equal(requestById(db, id).state, "running");
+  failRequest(db, id, "gone", process.pid + 1);
+  assert.equal(requestById(db, id).state, "failed");
 });
 
 test("the newest request comes first", () => {
@@ -178,6 +190,42 @@ test("sf curate new returns while the run goes on", async () => {
   assert.equal(listed(id).state, "running");
   writeFileSync(waitFor, "");
   assert.equal((await ended(id)).state, "asked");
+});
+
+const asks = (waitFor: string) => ({ calls: [["ask_owner", { questions: [question] }]], waitFor });
+const runners = (id: string) => spawnSync("pgrep", ["-f", `curate-run ${id}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+
+test("a killed run is shown as failed", async () => {
+  const waitFor = join(root, "go-killed");
+  const id = submit(asks(waitFor));
+  const [pid] = await until(() => runners(id).length === 1 && runners(id), "the curator's run");
+  process.kill(Number(pid), "SIGKILL");
+  await until(() => runners(id).length === 0, "the curator's run to be gone");
+  const { state, reason, entries } = listed(id);
+  assert.deepEqual(
+    { state, reason, entries },
+    { state: "failed", reason: "the curator's run ended without a result", entries: [] },
+  );
+  writeFileSync(waitFor, "");
+});
+
+test("a second run of a request waits for the first and does not run pi again", async () => {
+  const waitFor = join(root, "go-locked");
+  const id = submit(asks(waitFor));
+  const runs = join(SF_STATE_DIR!, "requests", id, "runs");
+  const logs = () => readdirSync(runs).filter((name) => name.endsWith(".jsonl"));
+  await until(() => existsSync(runs) && logs().length === 1, "pi to start");
+  const second = spawn(process.execPath, [cli, "curate-run", id], { stdio: "ignore" });
+  const exit = once(second, "exit");
+  // Nothing tells that it waits for the lock, so give it time to get there.
+  await sleep(1_000);
+  assert.equal(second.exitCode, null);
+  writeFileSync(waitFor, "");
+  assert.deepEqual(await exit, [0, null]);
+  await until(() => runners(id).length === 0, "the first run to end");
+  const { state, entries } = listed(id);
+  assert.deepEqual({ state, entries: entries.length }, { state: "asked", entries: 1 });
+  assert.equal(logs().length, 1);
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

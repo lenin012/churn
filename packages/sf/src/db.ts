@@ -946,9 +946,16 @@ export function finishRequest(db: Db, requestId: string, result: CuratorResult) 
   });
 }
 
-export function failRequest(db: Db, requestId: string, reason: string) {
-  db.prepare("UPDATE requests SET state = 'failed', reason = ?, updated_at = ? WHERE request_id = ? AND state = 'running'")
-    .run(reason, now(), requestId);
+export function setRunner(db: Db, requestId: string, pid: number) {
+  db.prepare("UPDATE requests SET runner_pid = ? WHERE request_id = ?").run(pid, requestId);
+}
+
+/** With `runnerPid`, only while that process is still the runner: one found dead may have handed the request on. */
+export function failRequest(db: Db, requestId: string, reason: string, runnerPid?: number) {
+  db.prepare(
+    `UPDATE requests SET state = 'failed', reason = ?1, updated_at = ?2
+     WHERE request_id = ?3 AND state = 'running' AND (?4 IS NULL OR runner_pid = ?4)`,
+  ).run(reason, now(), requestId, runnerPid ?? null);
 }
 
 /** Every request with its entries, newest first. */

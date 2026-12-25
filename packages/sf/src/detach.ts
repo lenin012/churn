@@ -14,8 +14,10 @@ function detach(paths: StatePaths, dir: string, command: string[], logName: stri
   // The new process is not the program of this terminal.
   const { HC_TERMINAL_ID: _, ...env } = process.env;
   const main = fileURLToPath(new URL("./main.ts", import.meta.url));
-  spawn(process.execPath, [main, ...command], { cwd: paths.root, env, detached: true, stdio: ["ignore", log, log] }).unref();
+  const child = spawn(process.execPath, [main, ...command], { cwd: paths.root, env, detached: true, stdio: ["ignore", log, log] });
+  child.unref();
   closeSync(log);
+  return child.pid;
 }
 
 export const wakeDetached = (paths: StatePaths, order: DetachedOrder) =>
