@@ -321,6 +321,17 @@ test("two work orders at once both end with their rows", async () => {
   }
 });
 
+test("a database of another program is refused and left unchanged", () => {
+  const path = join(root, "theirs.sqlite");
+  const theirs = new DatabaseSync(path);
+  theirs.exec("CREATE TABLE tasks (name TEXT)");
+  theirs.close();
+  const before = readFileSync(path);
+
+  assert.throws(() => openDb(path), { message: `${path} is not a factory database` });
+  assert.deepEqual(readFileSync(path), before);
+});
+
 test("a file at schema version 0 is brought to the current version, also by many at once", async () => {
   const path = join(root, "old.sqlite");
   const old = new DatabaseSync(path);

@@ -107,6 +107,12 @@ function transaction<T>(db: Db, run: () => T): T {
 export function openDb(path: string): Db {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path, { timeout: 5_000, enableForeignKeyConstraints: true });
+  // Before useWal, which writes to the file.
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+  if (tables.length && !tables.some((table) => table.name === "schema_version")) {
+    db.close();
+    throw new Error(`${path} is not a factory database`);
+  }
   useWal(db);
   transaction(db, () => {
     db.exec("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
