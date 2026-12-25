@@ -121,7 +121,9 @@ function changedLines(worktree: string, base: string): number {
 async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: string): Promise<boolean[]> {
   const slug = record.id.split("/")[0];
   const message = `${subject ?? orderTitle(db, record.id)}\n\nWork order ${slug}, attempt ${record.id}.`;
-  const { head } = await wtDriver.commit(record.worktree, message);
+  // Tests set this, so that they need not wait the 2 minutes.
+  const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
+  const { head } = await wtDriver.commit(record.worktree, message, limitMs);
   setHeadCommit(db, record.id, head);
 
   const passed: boolean[] = [];

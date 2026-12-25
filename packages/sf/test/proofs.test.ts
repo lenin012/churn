@@ -12,6 +12,9 @@ import {
   until, worker,
 } from "./env.ts";
 
+// `sf start` carries this to the wrapper. It fits the normal commits and the 30 seconds that `finished` waits.
+process.env.SF_COMMIT_LIMIT_MS = "10000";
+
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}
       prompt: Do the work.
@@ -214,6 +217,42 @@ test("a commit that git refuses fails the task and says why", async () => {
     git(repo, "config", "commit.gpgsign", "false");
     git(repo, "config", "--unset", "gpg.program");
   }
+});
+
+/** Makes git's signing hang, as a passphrase dialog does, while `body` runs. */
+async function withHungSigning(body: () => Promise<void>) {
+  const program = join(root, "hung-gpg");
+  writeFileSync(program, "#!/bin/sh\nsleep 3191 & sleep 3192\n", { mode: 0o755 });
+  git(repo, "config", "commit.gpgsign", "true");
+  git(repo, "config", "gpg.program", program);
+  try {
+    await body();
+  } finally {
+    git(repo, "config", "commit.gpgsign", "false");
+    git(repo, "config", "--unset", "gpg.program");
+  }
+}
+
+const signing = () => spawnSync("pgrep", ["-f", "sleep 319[12]"]).status === 0;
+
+test("a commit that hangs is stopped, fails the task, and says why", async () => {
+  await withHungSigning(async () => {
+    const { done } = await run("implementer", "stuck", "write a.txt a\nsay Done.\\nOUTCOME: done");
+    assert.deepEqual([done.exit_code, done.labels["sf.proofs"]], [1, "none"]);
+    assert.deepEqual(taskStates("stuck"), ["failed"]);
+    assert.deepEqual(proofs("stuck"), []);
+    assert.match(events("stuck")[0].payload.error, /time limit/);
+    assert.equal(signing(), false);
+  });
+});
+
+test("a killed terminal takes its commit with it", async () => {
+  await withHungSigning(async () => {
+    const { terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nOUTCOME: done");
+    await until(signing, "the signing");
+    await hc.kill(terminal);
+    await until(() => !signing(), "the signing to stop");
+  });
 });
 
 test("the same event starts one attempt", async () => {

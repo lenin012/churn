@@ -1,25 +1,78 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { WtError, type Worktree, type WtDriver } from "@sf/contracts";
 
+const COMMIT_LIMIT_MS = 120_000;
+const KILL_GRACE_MS = 1_000;
+
 type Run = { code: number; stdout: string; stderr: string; failure: () => WtError };
 
-function run(file: "wt" | "git", args: string[], env: Record<string, string> = {}): Promise<Run> {
+function run(file: "wt" | "git", args: string[], env: Record<string, string> = {}, limitMs?: number): Promise<Run> {
   return new Promise((resolve, reject) => {
-    const options = { env: { ...process.env, ...env }, maxBuffer: Infinity };
-    const child = execFile(file, args, options, (error, stdout, stderr) => {
-      // A string code (ENOENT) or a signal means the program never gave an exit status.
-      if (error && typeof error.code !== "number") return reject(error);
-      const code = Number(error?.code ?? 0);
+    // A limited command gets its own process group, so that all it started can be stopped with it.
+    const detached = limitMs !== undefined;
+    const child = spawn(file, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-child.pid!, signal);
+      } catch (error) {
+        if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+      }
+    };
+    // A signal to the caller's group no longer reaches the command, so pass it on.
+    const abandon = () => {
+      signalGroup("SIGTERM");
+      process.exit(1);
+    };
+    const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      for (const signal of signals) process.off(signal, abandon);
+    };
+    const expire = () => {
+      timedOut = true;
+      // SIGTERM first, so that git can remove its lock files.
+      signalGroup("SIGTERM");
+      timer = setTimeout(() => {
+        signalGroup("SIGKILL");
+        cleanup();
+        // A process that left the group may still hold the pipes.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(new Error(
+          `the commit passed its time limit of ${limitMs! / 1000} seconds and was stopped; a signing prompt may have been waiting`,
+        ));
+      }, KILL_GRACE_MS);
+    };
+    if (limitMs !== undefined && child.pid !== undefined) {
+      for (const signal of signals) process.on(signal, abandon);
+      timer = setTimeout(expire, Math.min(limitMs, 2 ** 31 - 1));
+    }
+
+    child.on("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      if (timedOut) return; // the SIGKILL is still to come
+      cleanup();
+      // Without a code the program never gave an exit status.
+      if (code === null) return reject(new Error(`${file} ${args.join(" ")} was killed by ${signal}`));
       const failure = () => new WtError(`${file} ${args.join(" ")} exited ${code}: ${stderr.trim()}`, code, stderr);
       resolve({ code, stdout, stderr, failure });
     });
-    child.stdin?.end();
   });
 }
 
-async function output(file: "wt" | "git", args: string[], env?: Record<string, string>): Promise<string> {
-  const result = await run(file, args, env);
+async function output(file: "wt" | "git", args: string[], env?: Record<string, string>, limitMs?: number): Promise<string> {
+  const result = await run(file, args, env, limitMs);
   if (result.code !== 0) throw result.failure();
   return result.stdout;
 }
@@ -91,11 +144,11 @@ async function isAncestor(repo: string, ancestor: string, descendant: string): P
   return result.code === 0;
 }
 
-async function commit(worktree: string, message: string) {
+async function commit(worktree: string, message: string, limitMs = COMMIT_LIMIT_MS) {
   const committed = (await git(worktree, "status", "--porcelain", "--untracked-files=normal")) !== "";
   if (committed) {
     const { args, env } = withMessage(message);
-    await output("wt", wtArgs(worktree, ["step", "commit", "--stage", "all", "--no-hooks", ...args]), env);
+    await output("wt", wtArgs(worktree, ["step", "commit", "--stage", "all", "--no-hooks", ...args]), env, limitMs);
   }
   return { head: await head(worktree), committed };
 }

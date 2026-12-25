@@ -10,7 +10,6 @@ The design is in [ADR 0025](../adr/0025-no-daemon-tables-events-herdr-app.md) an
 
 ## Known gaps
 
-- **A commit can wait for ever on a signing prompt.** When the GPG passphrase is not cached, the commit in the wrapper waits for a dialog on the owner's screen. Nothing limits that wait, and the terminal stays live, so reconcile leaves it. Put a time limit on the commit in the wt driver.
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id` and on `<state>/orders/<slug>`.

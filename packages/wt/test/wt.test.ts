@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +159,24 @@ test("a signing failure in commit, rebase, or merge is a WtError that says so", 
   await assert.rejects(wt.rebase(path, "main"), signingError);
   assert.ok(!rebaseOpen(path));
   assert.equal(git(path, "rev-parse", "HEAD"), head);
+});
+
+test("a commit past its time limit is stopped with everything it started", async () => {
+  const { repo, path } = await makeBranch();
+  const program = join(mkdtempSync(join(TMP, "sign-")), "gpg");
+  writeFileSync(program, "#!/bin/sh\ntrap '' TERM; sleep 3181 & sleep 3182\n", { mode: 0o755 });
+  git(repo, "config", "commit.gpgsign", "true");
+  git(repo, "config", "gpg.program", program);
+  put(path, "c", "c\n");
+  const head = git(path, "rev-parse", "HEAD");
+  await assert.rejects(wt.commit(path, "m", 2_000), /(?=.*time limit)(?=.*signing prompt)/);
+  assert.equal(git(path, "rev-parse", "HEAD"), head);
+  const running = () => spawnSync("pgrep", ["-f", "sleep 318[12]"]).status !== 1;
+  for (let i = 0; i < 20 && running(); i++) await sleep(100);
+  assert.ok(!running());
+
+  git(repo, "config", "commit.gpgsign", "false");
+  assert.equal((await wt.commit(path, "m")).committed, true);
 });
 
 test("merge lands two commits as one with the given message and keeps the worktree", async () => {

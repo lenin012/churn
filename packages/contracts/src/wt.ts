@@ -29,8 +29,8 @@ export interface WtDriver {
   ensure(repo: string, branch: string, base: string): Promise<Worktree>;
   /** Undefined also when the worktree's directory is gone. */
   find(repo: string, branch: string): Promise<Worktree | undefined>;
-  /** Commits everything not ignored. Returns the head, unchanged if there was nothing to commit. */
-  commit(worktree: string, message: string): Promise<{ head: string; committed: boolean }>;
+  /** Commits everything not ignored. Returns the head, unchanged if there was nothing to commit. A commit that takes longer than `limitMs` (default 2 minutes) is stopped with everything it started, and the call throws. */
+  commit(worktree: string, message: string, limitMs?: number): Promise<{ head: string; committed: boolean }>;
   rebase(worktree: string, target: string): Promise<RebaseResult>;
   /** Squash and fast-forward, without rebase or hooks, keeping the worktree. Loose changes would be included: the caller checks that it is clean. */
   merge(repo: string, branch: string, target: string, message: string): Promise<MergeResult>;
