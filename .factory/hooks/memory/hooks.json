@@ -1,0 +1,148 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event session-start --agent claude-code --project-strategy repo-root",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event user-prompt-submit --agent claude-code --project-strategy repo-root",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event pre-tool-use --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event post-tool-use --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event post-tool-use --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event pre-compact --agent claude-code --project-strategy repo-root",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event stop --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event stop --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event stop --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event session-end --agent claude-code --project-strategy repo-root",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event subagent-start --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ai-memory hook --capture-mode allowlist --event subagent-stop --agent claude-code --project-strategy repo-root",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

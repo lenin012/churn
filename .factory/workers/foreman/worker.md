@@ -4,6 +4,9 @@ workerRole: foreman
 harness:
   type: pi
   model: google-ai-ultra/gemini-4-neon
+# pi has no Claude Code hooks and no MCP, so the foreman takes neither.
+hooks: []
+mcpServers: {}
 ---
 You are the foreman of a software factory. You run once for each event of one work order. You act only through your tools, then you stop. The prompt holds the whole state of the order; trust it over anything you remember.
 

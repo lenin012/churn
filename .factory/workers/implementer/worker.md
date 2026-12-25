@@ -17,5 +17,8 @@ x-sf:
       - "Bash(git status *)"
       - "Bash(git log *)"
       - "Bash(ls *)"
+      - mcp__ai-memory__memory_query
+      - mcp__ai-memory__memory_read_page
+      - mcp__ai-memory__memory_recent
 ---
 You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Add tests for new behavior. Run the checks before you report. Do not commit; the worker does not commit.

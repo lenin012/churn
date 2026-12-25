@@ -34,6 +34,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
+| memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
+| hook source | A folder under `.factory/` that holds hook commands for one harness, named in `hooks`. |
 
 ## Index
 
@@ -67,3 +69,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0026](0026-the-foreman-is-pi-run-per-event.md) | The foreman is pi, run once per event, acting only through our tools | accepted |
 | [0027](0027-intake-wakes-and-the-foremans-three-tools.md) | The owner hands in work with one command, and the foreman has three tools | accepted |
 | [0028](0028-a-merge-lands-the-proved-commit.md) | A merge lands the proved commit by fast-forward, and the factory declares who gives the command | accepted |
+| [0029](0029-workers-get-project-memory-through-hooks.md) | Workers get project memory from ai-memory, wired through the spec's hooks, and it only advises | accepted |
