@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
+import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { openDb } from "./db.ts";
 import { merge, mergeRun } from "./merge.ts";
@@ -25,6 +26,7 @@ const usage = `usage:
   sf curate hand-in <request id>
   sf curate list --json
   sf attempt <run directory>
+  sf check [name]
   sf reconcile
   sf roster --json`;
 
@@ -60,8 +62,8 @@ async function main() {
     },
   });
   const [command, first, second] = positionals;
-  // A worker reports in its last message, so it has no reason to run sf at all.
-  if (process.env.SF_WORKER) throw new Error("a worker may not run sf");
+  // A worker reports in its last message, so it has no reason to run any other command (ADR 0033).
+  if (process.env.SF_WORKER && command !== "check") throw new Error("a worker may run no sf command but `sf check`");
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -96,6 +98,8 @@ async function main() {
     await curateRun(first);
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
+  } else if (command === "check" && !second) {
+    await check(first);
   } else if (command === "reconcile") {
     await reconciled(false);
   } else if (command === "roster" && values.json) {

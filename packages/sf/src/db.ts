@@ -380,7 +380,7 @@ export function recordProof(db: Db, attemptId: string, proof: Proof) {
 }
 
 /** Keeps a pass for the files of `tree`. The first one of a command stays, and so does its log. */
-export function recordPass(db: Db, attemptId: string, tree: string, pass: Proof & { ranAt: string }) {
+export function recordPass(db: Db, attemptId: string, tree: string, pass: Omit<Proof, "commit"> & { ranAt: string }) {
   db.prepare(
     `INSERT INTO check_passes (order_id, name, tree_sha, command, exit_code, log_path, output_sha256, ran_at)
      SELECT order_id, ?, ?, ?, ?, ?, ?, ? FROM attempts WHERE attempt_id = ?

@@ -265,7 +265,7 @@ test("a worker may run no sf command", async () => {
   for (const args of [["start", "implementer", "--brief", brief, "--order", "worker"], ["attempt", join(root, "nowhere")], ["report", "a/b/1", "done"]]) {
     const result = sf(args, { SF_WORKER: "1" });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /a worker may not run sf/);
+    assert.match(result.stderr, /a worker may run no sf command but `sf check`/);
   }
   assert.equal((await terminals()).length, before);
 });

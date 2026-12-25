@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-const [briefPath, sfPath, transcriptPath] = process.argv.slice(2);
+const [briefPath, transcriptPath] =process.argv.slice(2);
 const brief = readFileSync(briefPath!, "utf8");
 const attemptId = /^# Attempt (\S+)/m.exec(brief)![1]!;
 const [, role, n] = attemptId.split("/");
@@ -40,7 +40,7 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
     process.stdout.write(`\x1b]7501;state=${first}\x1b\\`);
   } else if (command === "sf") {
     // A refusal is an expected result, so only a failure to start counts.
-    const { error } = spawnSync(sfPath!, [first!, ...rest.split(" ").filter(Boolean)], { stdio: ["ignore", "inherit", "inherit"] });
+    const { error } = spawnSync("sf",[first!, ...rest.split(" ").filter(Boolean)], { stdio: ["ignore", "inherit", "inherit"] });
     if (error) throw error;
   } else if (command === "exit") {
     process.exit(Number(first));

@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "@sf/contracts";
+import { checkEnvironment } from "../src/index.ts";
 
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
 
@@ -47,6 +48,18 @@ test("replaces itself with the agent on the account's variables only", () => {
   const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY|SF_WORKER)/.test(name)));
   // The token's source variable is read before it is removed.
   assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", SF_WORKER: "1" });
+});
+
+test("a check gets the environment without the agent's login, secrets, and mark", () => {
+  const config: UserConfig = {
+    factories: [],
+    accounts: { personal: { env: { EXTRA: "1" }, secretEnv: { AGENT_KEY: "key" } } },
+    trees: [],
+    secrets: {},
+    maxWorkers: 3,
+  };
+  const inherited = { ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", AGENT_KEY: "k", DEPLOY: "d", SF_WORKER: "1", KEPT: "yes" };
+  assert.deepEqual(checkEnvironment(config, { account: "personal", secrets: ["DEPLOY"] }, inherited), { KEPT: "yes" });
 });
 
 test("starts nothing when it may not", () => {

@@ -1,17 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { launchEnvironment, readDirection } from "@sf/agents";
+import { delimiter, dirname, join } from "node:path";
+import { checkEnvironment, launchEnvironment, readDirection } from "@sf/agents";
 import { loadUserConfig } from "@sf/definition";
 import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
-import { runCheck } from "./checks.ts";
-import {
-  type Db, findPass, finishAttempt, foremanOrder, openDb, orderTitle, recordPass, recordProof, recordResult, setHeadCommit,
-} from "./db.ts";
+import { passOrRun } from "./checks.ts";
+import { type Db, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
 
@@ -31,9 +29,13 @@ async function watchStatus(hc: HcDriver, attempt: string, signal: AbortSignal, c
 }
 
 /** Runs the agent on this terminal until it exits, stops working, or runs out of time. */
-async function runAgent(record: AttemptRecord, hc: HcDriver): Promise<AgentEnd> {
+async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Promise<AgentEnd> {
   const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
   const env = launchEnvironment(config, record, { ...process.env, ...record.env });
+  // For the worker's `sf check`, which gets the wrapper's environment for its checks, not the agent's.
+  env.PATH = [dirname(statePaths(process.env).sf), env.PATH].filter(Boolean).join(delimiter);
+  env.SF_ATTEMPT = runDir;
+  env.SF_CHECK_ENV = JSON.stringify(checkEnvironment(config, record));
 
   let timedOut = false;
   let stopped: NodeJS.Timeout | undefined;
@@ -109,12 +111,6 @@ function lineCount(path: string): number {
 const git = (worktree: string, ...args: string[]) =>
   execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
 
-const treeOf = (worktree: string, commit: string) => git(worktree, "rev-parse", `${commit}^{tree}`).trim();
-
-/** Whether the worktree holds exactly the files of `tree`, apart from those git ignores. */
-const holds = (worktree: string, tree: string) =>
-  !git(worktree, "status", "--porcelain", "--untracked-files=normal") && treeOf(worktree, "HEAD") === tree;
-
 function changedLines(worktree: string, base: string): number {
   let lines = 0;
   for (const row of git(worktree, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, "--").split("\n")) {
@@ -140,24 +136,20 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const { head } = await wtDriver.commit(record.worktree, message, limitMs);
   setHeadCommit(db, record.id, head);
 
-  const tree = treeOf(record.worktree, head);
+  const tree = git(record.worktree, "rev-parse", `${head}^{tree}`).trim();
   const passed: boolean[] = [];
-  for (const check of record.checks) {
-    const earlier = findPass(db, record.id, check.name, tree, check.run);
-    if (earlier) {
-      console.log(`${check.name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
-      recordProof(db, record.id, { name: check.name, commit: head, ...earlier });
-      passed.push(true);
-      continue;
+  // A `sf check` that the agent left running finishes first.
+  const unlock = lock(join(runDir, "check.lock"));
+  try {
+    const env = checkEnvironment(await loadUserConfig(process.env.SF_CONFIG_DIR!), record);
+    for (const check of record.checks) {
+      const logPath = join(runDir, "checks", `${check.name}.log`);
+      const result = await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logPath, env });
+      recordProof(db, record.id, { name: check.name, commit: head, ...result });
+      passed.push(result.passed);
     }
-    const logPath = join(runDir, "checks", `${check.name}.log`);
-    // An earlier check of this loop may have changed the files.
-    const heldBefore = holds(record.worktree, tree);
-    const run = await runCheck(check, record.worktree, logPath);
-    const proof = { name: check.name, commit: head, logPath, ranAt: new Date().toISOString(), ...run };
-    recordProof(db, record.id, proof);
-    if (proof.passed && heldBefore && holds(record.worktree, tree)) recordPass(db, record.id, tree, proof);
-    passed.push(proof.passed);
+  } finally {
+    unlock();
   }
   return passed;
 }
@@ -167,7 +159,7 @@ export async function attempt(runDir: string): Promise<void> {
   const startedAt = new Date().toISOString();
   const hc = createHcDriver();
   // An agent that could not start is one that ended without a report.
-  const ended = await runAgent(record, hc).catch((error: Error): AgentEnd => {
+  const ended = await runAgent(record, runDir, hc).catch((error: Error): AgentEnd => {
     console.error(error.message);
     return { exitCode: null, signal: null, timedOut: false };
   });

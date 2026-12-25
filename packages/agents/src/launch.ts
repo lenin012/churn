@@ -31,6 +31,15 @@ function executable(program: string, path = ""): string {
 
 type LaunchOptions = { account: string; secrets: string[] };
 
+/** Variables of the model and its harness, which only the account may set. */
+const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
+
+/** The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark. */
+export function checkEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
+  const removed = new Set([...Object.keys(config.accounts[options.account]!.secretEnv), ...options.secrets, "SF_WORKER"]);
+  return Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name)));
+}
+
 /**
  * The environment of an agent on the account's login (ADR 0022).
  * Throws when the account may not run in the current directory or a secret is missing.
@@ -40,7 +49,7 @@ export function launchEnvironment(config: UserConfig, options: LaunchOptions, in
   if (problem) throw new Error(problem.message);
   const account = config.accounts[options.account]!;
 
-  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^(ANTHROPIC_|CLAUDE)/.test(name)));
+  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name)));
   Object.assign(env, account.env);
   for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name);
   for (const name of options.secrets) env[name] = secretValue(config, name);
