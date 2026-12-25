@@ -1,8 +1,8 @@
 // Factory work orders, tasks, proofs, and attempts by repository, from `sf roster --json`.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared } from "herdr";
-import { button, orderRow } from "./rows.js";
+import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared, setShared } from "herdr";
+import { button, orderRow, undecided } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
@@ -40,10 +40,15 @@ export default class FactoryRoster extends View {
     if (checking()) return;
     this.refresh(cx);
     this.watch(cx);
-    // The only clock: no refresh comes sooner than 10 seconds after the one before.
-    cx.timer.every(10_000, (cx) => {
-      const minute = this.running() && Date.now() - this.readAt >= 59_000;
-      if (this.stale || !this.watching || minute) this.refresh(cx);
+    // The only clock: no refresh comes sooner than 10 seconds after the one before,
+    // or 5 while the foreman has an order to answer.
+    cx.timer.every(1000, (cx) => {
+      const age = Date.now() - this.readAt;
+      const waiting = this.waiting();
+      // The row counts the seconds.
+      if (waiting) cx.notify();
+      const due = waiting || this.stale || !this.watching || (this.running() && age >= 59_000);
+      if (due && age >= (waiting ? 5_000 : 10_000)) this.refresh(cx);
     });
   }
 
@@ -67,6 +72,10 @@ export default class FactoryRoster extends View {
 
   running() {
     return this.repos?.some((repo) => repo.running > 0);
+  }
+
+  waiting() {
+    return this.repos?.some((repo) => repo.orders.some(undecided));
   }
 
   refresh(cx) {
@@ -196,6 +205,8 @@ export default class FactoryRoster extends View {
     const sent = shared("sf.sent");
     if (sent !== this.sent) {
       this.sent = sent;
+      // Tells the dialog that a roster is on screen, so that it does not open another.
+      cx.spawn(async () => setShared("sf.seen", sent));
       // A read already under way may predate the order, so the timer reads once more.
       this.refresh(cx);
       this.stale = true;

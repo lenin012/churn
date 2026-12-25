@@ -22,9 +22,16 @@ case "$1" in
     exit ;;
 esac
 start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# The start of this minute, so that the count of seconds moves between reads.
+minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
 cat <<EOF
 {"repos":[
-{"repo":"/tmp/demo/software-factories","name":"software-factories","running":1,"orders":[
+{"repo":"/tmp/demo/software-factories","name":"software-factories","running":2,"orders":[
+ {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","tasks":[]},
+ {"order":"sf/checking","slug":"checking","title":"Checks under way","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/checking","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"running",
+    "attempts":[{"attempt":"checking/implementer/1","terminal":"t8","result":"reported","outcome":"done","summary":"Added the limit.","changedLines":9,"minutes":30,"startedAt":"$start","endedAt":"$start","headCommit":"b31d0aa"}],
+    "proofs":[]}]},
  {"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/outcome-line","updatedAt":"$start",
   "tasks":[
    {"n":1,"role":"implementer","state":"passed",

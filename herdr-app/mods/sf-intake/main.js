@@ -1,7 +1,7 @@
 // The factory's dialogs: a new work order, or with props().order a reply to one.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Switch } from "gpui-base";
-import { exec, theme, props, closeOverlay, setShared, checking } from "herdr";
+import { exec, theme, props, closeOverlay, shared, setShared, checking, notify, run } from "herdr";
 
 // The shell reads the environment, which a mod cannot.
 const SF = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"; sf="${SF_COMMAND:-$state/bin/sf}"';
@@ -52,11 +52,12 @@ export default class FactoryIntake extends View {
     if (this.busy) return;
     const text = this.goal.value();
     let args;
+    let title;
     if (this.order) {
       if (!text.trim()) return this.fail("Write a reply first.", cx);
       args = [text, "say", this.order, "--text-file"];
     } else {
-      const title = this.title.value().trim();
+      title = this.title.value().trim();
       if (!this.repo || !title || !text.trim()) return this.fail("Pick a repository, then give a title and a goal.", cx);
       args = [text, "order", "--repo", this.repo, "--title", title, ...(this.direct ? ["--direct"] : []), "--goal-file"];
     }
@@ -66,9 +67,16 @@ export default class FactoryIntake extends View {
     cx.spawn(async (cx) => {
       try {
         await sf(CALL_WITH_FILE, args);
+        const sent = Date.now();
         // The roster reads again when this changes.
-        setShared("sf.sent", Date.now());
-        closeOverlay(props().overlay);
+        setShared("sf.sent", sent);
+        if (this.order) return closeOverlay(props().overlay);
+        notify({ title: `Handed in: ${title}`, level: "success" });
+        cx.timer.after(300, () => {
+          // mod.open closes an open roster, so only call it if none answered.
+          if (shared("sf.seen") !== sent) run("mod.open", { name: "sf-roster" });
+          closeOverlay(props().overlay);
+        });
       } catch (e) {
         this.busy = false;
         this.fail(e.message ?? String(e), cx);

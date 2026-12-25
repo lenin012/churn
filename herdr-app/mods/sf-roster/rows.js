@@ -16,6 +16,8 @@ const RESULT_COLOR = {
 
 const two = (n) => String(n).padStart(2, "0");
 
+export const undecided = (order) => order.state === "open" && !order.tasks.length;
+
 function ended(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -60,9 +62,8 @@ function proofMark(view, proof, id, t) {
 function attemptRow(view, a, repo, t) {
   const running = a.result === "running";
   const key = `${repo} ${a.attempt}`;
-  const time = running
-    ? `${Math.max(0, Math.floor((Date.now() - Date.parse(a.startedAt)) / 60_000))} of ${a.minutes} min`
-    : ended(a.endedAt);
+  const minutes = (Date.now() - Date.parse(a.startedAt)) / 60_000;
+  const time = running ? `${Math.max(0, Math.floor(minutes))} of ${a.minutes} min` : ended(a.endedAt);
   const row = h_flex()
     .id(`attempt-${key}`)
     .gap(10)
@@ -78,7 +79,7 @@ function attemptRow(view, a, repo, t) {
     })
     .child(div().w(100).text_color(t[RESULT_COLOR[a.result]] ?? t.muted).child(a.result))
     .child(div().w(100).truncate().text_color(t.foreground).child(a.outcome ?? ""))
-    .child(div().flex_1().text_color(t.muted).child(time));
+    .child(div().flex_1().text_color(running && minutes > a.minutes ? t.blocked : t.muted).child(time));
   const summary = !running && view.expanded.get(key);
   if (!summary) return row;
   return v_flex().child(row).child(block(summary, t, false));
@@ -88,6 +89,8 @@ function taskRows(view, task, repo, order, t) {
   const id = `${repo}-${order.order}-${task.n}`;
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const logs = task.proofs.map((p) => view.expanded.get(`${p.logPath} ${p.ranAt}`)).filter(Boolean);
+  // The roster has no field for checks: the task still runs after its newest attempt has ended.
+  const checking = task.state === "running" && !!attempts.length && attempts[0].result !== "running";
   return v_flex()
     .gap(2)
     .child(
@@ -96,7 +99,7 @@ function taskRows(view, task, repo, order, t) {
         .gap(10)
         .px(8)
         .child(div().text_color(t.foreground).child(task.role))
-        .child(div().text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(task.state))
+        .child(div().text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(checking ? "Running checks" : task.state))
         .children(task.proofs.map((proof) => proofMark(view, proof, id, t))),
     )
     .children(logs.map((lines) => block(lines, t, true)))
@@ -108,6 +111,8 @@ export function orderRow(view, order, repo, t) {
   const color = t[ORDER_COLOR[order.state]] ?? t.muted;
   const key = `${repo} ${order.order}`;
   const refused = view.refused.get(key);
+  // The roster gives no creation time. Nothing changes an order before the foreman answers it.
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(order.updatedAt)) / 1000));
   return v_flex()
     .gap(4)
     .child(
@@ -128,5 +133,6 @@ export function orderRow(view, order, repo, t) {
     )
     .when(order.state === "blocked" && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
     .when(!!refused, (el) => el.child(div().px(8).text_color(t.blocked).child(refused)))
+    .when(undecided(order), (el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${seconds} s`)))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
 }
