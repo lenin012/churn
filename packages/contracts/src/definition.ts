@@ -36,7 +36,8 @@ export interface CheckSpec {
 
 export interface Role {
   name: string; // directory name under workers/
-  kind: "foreman" | "triage" | "spec" | "implement" | "review" | "verify" | "custom";
+  // "curator" comes from the folder name, not from `workerRole`.
+  kind: "foreman" | "curator" | "triage" | "spec" | "implement" | "review" | "verify" | "custom";
   instructions: string; // Markdown body of worker.md
   harness: { type: string; model: string; effort?: string };
   guidance: { path: string; text: string }[]; // repository files put before the instructions

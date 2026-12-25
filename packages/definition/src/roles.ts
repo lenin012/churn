@@ -19,14 +19,19 @@ function inherit(base: any, layer: any): any {
 }
 
 /** The contract's harness, after checking that this version can run it. */
-export function toHarness(raw: any, report: (key: string, message: string) => void, foreman = false): Role["harness"] {
+export function toHarness(
+  raw: any,
+  report: (key: string, message: string) => void,
+  piRole?: "foreman" | "curator",
+): Role["harness"] {
   if (!raw?.model) report("model", "no model is named, here or in workerDefaults");
   else if (raw.model.startsWith("router:")) report("model", "shared model routers are not supported");
   if (raw?.type === "pi") {
-    if (!foreman) report("type", 'harness type "pi" is only for the foreman');
+    if (!piRole) report("type", 'harness type "pi" is only for the foreman and the curator');
     else if (raw.reasoningLevel && !thinkingLevels.includes(raw.reasoningLevel))
       report("reasoningLevel", `pi's thinking levels are: ${thinkingLevels.join(", ")}`);
-  } else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
+  } else if (piRole === "curator") report("type", 'the curator\'s harness type must be "pi"');
+  else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
   if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-sf.account");
   return {
     type: raw?.type ?? "claude-code",
@@ -83,10 +88,14 @@ export function buildRoles(
   const roles = documents
     .filter((d) => d.kind === "worker")
     .map(({ name, file, data, body }): [string, Role] => {
+      const curator = name === "curator";
+      if (curator && data.workerRole !== undefined)
+        report(file, "/workerRole", "the curator is marked by its folder and has no workerRole");
+      const kind: Role["kind"] = curator ? "curator" : (data.workerRole ?? "custom");
       const harness = toHarness(
         inherit(inherit(undefined, defaults), data),
         (key, message) => report(file, data.model != null ? "/model" : pointer("harness", key), message),
-        data.workerRole === "foreman",
+        kind === "foreman" || kind === "curator" ? kind : undefined,
       );
       const xsf = { ...defaults["x-sf"], ...data["x-sf"] };
       const permissions: Permissions = {
@@ -113,7 +122,7 @@ export function buildRoles(
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
         name,
-        kind: data.workerRole ?? "custom",
+        kind,
         instructions: body,
         harness,
         // A name that could not be read has already been reported.

@@ -38,6 +38,7 @@ export function buildBlueprint(
     const action = xsf.action ?? "work";
 
     if (!Object.hasOwn(roles, stage.worker)) error(at + "/worker", `workers/${stage.worker}/worker.md does not exist`);
+    else if (roles[stage.worker]!.kind === "curator") error(at + "/worker", "a stage may not use the curator");
     else if (stage.worker === foreman && action !== "merge")
       error(at + "/worker", "only a merge stage may use the foreman");
 

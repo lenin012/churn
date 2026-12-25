@@ -81,6 +81,10 @@ const withSource = (source: string, text = hooksFile({ Stop: [{ hooks: [command]
 const source = "{ format: claude-code, path: .factory/hooks/a }";
 const withFlag = (flag: string) => withSource(source.replace(" }", `, ${flag} }`));
 
+const curator = ".factory/workers/curator/worker.md";
+const addCurator = add(curator, "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nCurate.\n");
+const withCurator = (from: string, to: string) => (files: Files) => edit(curator, from, to)(addCurator(files));
+
 type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
 
 const stage = "/blueprint/stages";
@@ -125,6 +129,12 @@ const cases: Case[] = [
   // Rule 7 (uniqueness is in user-config.test.ts) and the account's presence.
   ["a bad id", inFactory("id: sf\n", "id: Software-Factory\n"), "factory.yaml", "/x-sf/id"],
   ["no account", inFactory("  account: personal\n", ""), "factory.yaml", "/x-sf/account"],
+  // The curator (ADR 0032).
+  ["a curator on claude-code", withCurator("type: pi", "type: claude-code"), "workers/curator/worker.md", "/harness/type"],
+  ["a curator that inherits claude-code", withCurator("  type: pi\n", ""), "workers/curator/worker.md", "/harness/type"],
+  ["a curator with a workerRole", withCurator("harness:", "workerRole: triage\nharness:"), "workers/curator/worker.md", "/workerRole"],
+  ["the curator in a work stage", (files) => inFactory("worker: planner", "worker: curator")(addCurator(files)), "factory.yaml", `${stage}/plan/worker`],
+  ["the curator in a merge stage", (files) => inFactory("worker: foreman\n      prompt:", "worker: curator\n      prompt:")(addCurator(files)), "factory.yaml", `${stage}/merge/worker`],
   // The spec's own rules.
   ["two foremen", edit(planner, "workerRole: spec", "workerRole: foreman"), "factory.yaml", ""],
   ["a blueprint worker that is not the foreman", inFactory("  worker: foreman\n  start:", "  worker: planner\n  start:"), "factory.yaml", "/blueprint/worker"],
@@ -297,7 +307,21 @@ test("the curator's rules load, and each has its own default", async () => {
   assert.deepEqual(await rules("{ mustAsk: [] }"), { mustAsk: [], publicNames: [] });
 });
 
+test("a curator on pi loads", async () => {
+  const role = (await definitionOf(addCurator(example))).roles.curator!;
+  assert.equal(role.kind, "curator");
+  assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });
+});
+
 const implementer = ".factory/workers/implementer/worker.md";
+
+test("a role's denied permissions load unchanged", async () => {
+  const deny = ["Read(.env*)", "Read(**/*.pem)"];
+  const d = await definitionOf(
+    replace(example, implementer, 'deny: ["Bash(npm publish *)"]', `deny: ${JSON.stringify(deny)}`),
+  );
+  assert.deepEqual(d.roles.implementer!.permissions.deny, deny);
+});
 
 test("a role's limits default to 60 minutes and no diff limit", async () => {
   const defaults = await definitionOf(example);
