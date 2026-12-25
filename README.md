@@ -59,7 +59,7 @@ Open a terminal in your copy of the repository.
    You should see Claude Code open. The first time, it asks whether you trust this folder.
 5. Accept the trust question.
 6. Type `/exit`. You should be back in your terminal.
-7. Add the two factory panels to herdr-app.
+7. Add the three factory panels to herdr-app.
    ```sh
    sh herdr-app/install.sh
    ```

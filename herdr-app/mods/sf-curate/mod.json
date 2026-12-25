@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Curator requests",
+  "overlay": { "width": 640, "height": 620 },
+  "palette": [{ "title": "Curator requests", "command": "mod.open", "args": { "name": "sf-curate" }, "words": "sf factory curator request question answer" }]
+}
