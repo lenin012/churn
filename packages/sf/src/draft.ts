@@ -1,4 +1,4 @@
-// The curator's work order draft, and its check against the repository (ADR 0032).
+// The curator's work order and feature drafts, and their checks against the repository (ADR 0032).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 
@@ -62,6 +62,8 @@ const decided = {
   description: "The owner's answers that this order relies on. Empty until the owner has answered.",
 };
 const check = { type: "string", enum: ["test", "command", "inspect"], description: "How the outcome is checked." };
+const where = text("A test file's path, which may be new, or the exact command.");
+const shows = text("What the check shows when the outcome holds.");
 
 export const orderDraft = object({
   title,
@@ -82,8 +84,8 @@ export const orderDraft = object({
     items: object({
       outcome: text("The id of the outcome this proves."),
       check,
-      where: text("A test file's path, which may be new, or the exact command."),
-      shows: text("What the check shows when the outcome holds."),
+      where,
+      shows,
     }),
     description: "How the factory proves each outcome.",
   },
@@ -108,6 +110,46 @@ export interface OrderDraft {
   decisions: { follows: string[]; needs_adr: string | null };
   assumptions: { field: string; text: string; kind: keyof typeof KINDS }[];
   decided: { field: string; text: string }[];
+}
+
+export const featureDraft = object({
+  title,
+  need,
+  evidence,
+  decisions,
+  assumptions,
+  decided,
+  slices: {
+    type: "array",
+    items: object({
+      id: text("s1, s2, and so on."),
+      title,
+      kind,
+      change: text("What this slice changes."),
+      outcome: text("One thing that is true after it merges and false before."),
+      proof: object({ check, where, shows }, "How the factory proves the outcome."),
+      touches: paths("Existing files it changes."),
+      adds: paths("Files it creates."),
+      after: { type: "array", items: { type: "string" }, description: "Ids of the slices that must merge first." },
+    }),
+    minItems: 2,
+    description: "The slices, in the order they merge.",
+  },
+});
+
+export interface FeatureDraft
+  extends Pick<OrderDraft, "title" | "need" | "evidence" | "decisions" | "assumptions" | "decided"> {
+  slices: {
+    id: string;
+    title: string;
+    kind: OrderDraft["kind"];
+    change: string;
+    outcome: string;
+    proof: { check: "test" | "command" | "inspect"; where: string; shows: string };
+    touches: string[];
+    adds: string[];
+    after: string[];
+  }[];
 }
 
 export const questions = object({
@@ -191,8 +233,9 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
     return false;
   };
   const exists = (path: string) => existsSync(join(repo, path));
+  const fileAt = (path: string) => exists(path) && statSync(join(repo, path)).isFile();
   const isFile = (field: string, path: string) => {
-    if (exists(path) && statSync(join(repo, path)).isFile()) return true;
+    if (fileAt(path)) return true;
     problems.push(`The path "${path}" in ${field} is not a file in the repository.`);
     return false;
   };
@@ -219,7 +262,7 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
     else problems.push(`decisions.follows "${number}" has no file docs/adr/${number}-*.md.`);
   }
 
-  return { problems, inside, exists, isFile };
+  return { problems, inside, exists, fileAt, isFile };
 }
 
 /** One sentence per problem of the draft against the files under `repo`, and against `rules`. */
@@ -252,5 +295,74 @@ export function groundOrder(order: OrderDraft, repo: string, rules: Rules): stri
     ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
   ];
   problems.push(...unasked(order, texts, rules));
+  return problems;
+}
+
+/** For each slice, the slices it waits for, directly or through other slices. */
+function waited(slices: FeatureDraft["slices"]) {
+  const all = new Map<string, Set<string>>();
+  for (const { id, after } of slices) {
+    all.set(id, new Set(after.flatMap((other) => [other, ...(all.get(other) ?? [])])));
+  }
+  return all;
+}
+
+/** One sentence per problem of the feature against the files under `repo`, and against `rules`. */
+export function groundFeature(feature: FeatureDraft, repo: string, rules: Rules): string[] {
+  const { problems, inside, exists, fileAt } = grounding(feature, repo);
+  const { slices } = feature;
+  const waits = waited(slices);
+  const waitsFor = (a: string, b: string) => waits.get(a)!.has(b);
+  const named = slices.map(({ touches, adds }) => new Set([...touches, ...adds].map((path) => normalize(path))));
+  const added = new Map<string, string[]>();
+  for (const { id, adds } of slices) {
+    for (const path of new Set(adds.map((path) => normalize(path)))) added.set(path, [...(added.get(path) ?? []), id]);
+  }
+
+  const earlier = new Set<string>();
+  slices.forEach(({ id, touches, adds, after, proof }, index) => {
+    const files = named[index]!;
+    if (earlier.has(id)) problems.push(`Slice id ${id} is used twice.`);
+    for (const other of after) {
+      if (!earlier.has(other)) problems.push(`Slice ${id} is after ${other}, which is not an earlier slice.`);
+    }
+    earlier.add(id);
+    for (const path of adds) {
+      if (inside(`slice ${id}'s adds`, path) && exists(path)) {
+        problems.push(`Slice ${id} adds ${path}, which already exists.`);
+      }
+    }
+    for (const path of touches) {
+      if (!inside(`slice ${id}'s touches`, path) || fileAt(path)) continue;
+      if (added.get(normalize(path))?.some((other) => waitsFor(id, other))) continue;
+      problems.push(
+        `Slice ${id} touches ${path}, which is not a file in the repository and which no slice it waits for adds.`,
+      );
+    }
+    if (files.size > MAX_FILES) {
+      problems.push(`Slice ${id} names ${files.size} files, over the limit of ${MAX_FILES}; split it.`);
+    }
+    if (proof.check === "test" && inside(`slice ${id}'s proof.where`, proof.where) && !files.has(normalize(proof.where))) {
+      problems.push(`Slice ${id} proves itself with ${proof.where}, which it neither touches nor adds.`);
+    }
+    slices.slice(0, index).forEach((other, before) => {
+      if (waitsFor(id, other.id)) return;
+      for (const path of files) {
+        if (!named[before]!.has(path)) continue;
+        problems.push(
+          `Slices ${other.id} and ${id} both change ${path} and neither waits for the other; add one to the other's after, or move the change.`,
+        );
+      }
+    });
+  });
+  for (const [path, ids] of added) {
+    if (ids.length > 1) problems.push(`Slices ${ids.join(" and ")} both add ${path}.`);
+  }
+
+  const texts = [
+    feature.title,
+    ...slices.flatMap(({ title, change, outcome, proof }) => [title, change, outcome, proof.where, proof.shows]),
+  ];
+  problems.push(...unasked(feature, texts, rules));
   return problems;
 }

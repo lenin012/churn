@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { groundOrder, type OrderDraft, type Rules } from "../src/draft.ts";
+import { groundFeature, groundOrder, type FeatureDraft, type OrderDraft, type Rules } from "../src/draft.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "sf-draft-"));
 after(() => rmSync(repo, { recursive: true }));
@@ -167,3 +167,126 @@ test("a decided entry is accepted once the owner has answered", () => {
   order.decided = [{ field: "outcome.o1", text: "43" }];
   assert.deepEqual(problems(order, { ...rules, answers: "43" }), []);
 });
+
+const slice = (id: string, touches: string[], adds: string[], afterIds: string[]): FeatureDraft["slices"][number] => ({
+  id,
+  title: `Slice ${id}`,
+  kind: "feat",
+  change: "Change it.",
+  outcome: "It is changed.",
+  proof: { check: "inspect", where: "a.ts", shows: "the change" },
+  touches,
+  adds,
+  after: afterIds,
+});
+
+const feature: FeatureDraft = {
+  title: "Change the answer",
+  need: good.need,
+  evidence: good.evidence,
+  decisions: good.decisions,
+  assumptions: [],
+  decided: [],
+  slices: [
+    slice("s1", ["a.ts"], ["c.ts"], []),
+    slice("s2", ["docs/adr/0030-journals.md"], ["b.test.ts"], []),
+    slice("s3", ["c.ts"], [], ["s1"]),
+    // Reaches what s1 adds and changes through s3.
+    slice("s4", ["a.ts", "c.ts"], [], ["s3"]),
+  ],
+};
+feature.slices[1]!.proof = { check: "test", where: "b.test.ts", shows: "43" };
+
+test("a grounded feature has no problem", () => {
+  assert.deepEqual(groundFeature(feature, repo, none), []);
+});
+
+test("a slice that names 10 files has no problem", () => {
+  const draft = structuredClone(feature);
+  draft.slices[1]!.adds.push(...many(8));
+  assert.deepEqual(groundFeature(draft, repo, none), []);
+});
+
+const notEarlier = (other: string) => `Slice s2 is after ${other}, which is not an earlier slice.`;
+
+const featureCases: [string, (draft: FeatureDraft) => void, string][] = [
+  ["an id used twice", (f) => (f.slices[1]!.id = "s1"), "Slice id s1 is used twice."],
+  ["an after that names a later slice", (f) => (f.slices[1]!.after = ["s3"]), notEarlier("s3")],
+  ["an after that names no slice", (f) => (f.slices[1]!.after = ["s9"]), notEarlier("s9")],
+  ["an after that names itself", (f) => (f.slices[1]!.after = ["s2"]), notEarlier("s2")],
+  [
+    "an added path that leaves",
+    (f) => f.slices[1]!.adds.push("../x.ts"),
+    `The path "../x.ts" in slice s2's adds leaves the repository.`,
+  ],
+  [
+    "a touched path that leaves",
+    (f) => f.slices[1]!.touches.push("/x.ts"),
+    `The path "/x.ts" in slice s2's touches leaves the repository.`,
+  ],
+  [
+    "a slice's test path that leaves",
+    (f) => (f.slices[1]!.proof.where = "../b.test.ts"),
+    `The path "../b.test.ts" in slice s2's proof.where leaves the repository.`,
+  ],
+  ["a slice that adds a path that exists", (f) => f.slices[2]!.adds.push("docs"), "Slice s3 adds docs, which already exists."],
+  ["a path that two slices add", (f) => f.slices[2]!.adds.push("c.ts"), "Slices s1 and s3 both add c.ts."],
+  [
+    "a touched path that nothing before it adds",
+    (f) => f.slices[1]!.touches.push("d.ts"),
+    "Slice s2 touches d.ts, which is not a file in the repository and which no slice it waits for adds.",
+  ],
+  [
+    "a slice over the file limit",
+    (f) => f.slices[1]!.adds.push(...many(9)),
+    "Slice s2 names 11 files, over the limit of 10; split it.",
+  ],
+  [
+    "a test that the slice neither touches nor adds",
+    (f) => (f.slices[1]!.proof.where = "other.test.ts"),
+    "Slice s2 proves itself with other.test.ts, which it neither touches nor adds.",
+  ],
+  [
+    "two slices on one file that do not wait",
+    (f) => f.slices[0]!.touches.push("docs/adr/0030-journals.md"),
+    "Slices s1 and s2 both change docs/adr/0030-journals.md and neither waits for the other; add one to the other's after, or move the change.",
+  ],
+  [
+    "a feature's quote that is not in the file",
+    (f) => (f.evidence = [{ claim: "c", file: "a.ts", quote: "answer = 7" }]),
+    'The quote "answer = 7" does not occur in a.ts.',
+  ],
+];
+
+for (const [name, spoil, expected] of featureCases) {
+  test(name, () => {
+    const draft = structuredClone(feature);
+    spoil(draft);
+    assert.deepEqual(groundFeature(draft, repo, none), [expected]);
+  });
+}
+
+test("a feature's assumption of a kind the owner decides", () => {
+  const draft = structuredClone(feature);
+  draft.assumptions = [{ field: "slices.s1", text: "The flag is --answer.", kind: "public_name" }];
+  assert.deepEqual(groundFeature(draft, repo, rules), [
+    "The assumption on slices.s1 is a public_name decision, which the owner makes in this repository; ask the owner about it.",
+  ]);
+});
+
+const slicePlaces: [string, (draft: FeatureDraft) => void][] = [
+  ["a feature's title", (f) => (f.title = "Add ERR_NEW")],
+  ["a slice's title", (f) => (f.slices[1]!.title = "Add ERR_NEW")],
+  ["a slice's change", (f) => (f.slices[1]!.change = "Throw ERR_NEW.")],
+  ["a slice's outcome", (f) => (f.slices[1]!.outcome = "ERR_NEW")],
+  ["where a slice is checked", (f) => (f.slices[0]!.proof.where = "ERR_NEW")],
+  ["what a slice shows", (f) => (f.slices[1]!.proof.shows = "ERR_NEW")],
+];
+
+for (const [place, spoil] of slicePlaces) {
+  test(`a new public name in ${place}`, () => {
+    const draft = structuredClone(feature);
+    spoil(draft);
+    assert.deepEqual(groundFeature(draft, repo, rules), [unknown("ERR_NEW")]);
+  });
+}
