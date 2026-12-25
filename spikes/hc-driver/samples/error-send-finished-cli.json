@@ -1,0 +1,10 @@
+{
+  "code": 11,
+  "body": {
+    "error": {
+      "hint": "hc read t80",
+      "kind": "finished",
+      "message": "t80 has finished"
+    }
+  }
+}

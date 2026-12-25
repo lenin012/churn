@@ -1,0 +1,61 @@
+{
+  "hidden_finished": 0,
+  "machines": [
+    {
+      "name": "surface",
+      "state": "connected"
+    }
+  ],
+  "terminals": [
+    {
+      "address": "t7d",
+      "agent": "sh",
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "exit_code": 3,
+      "name": "sfspk-my2l0n07-exit",
+      "reason": "exited",
+      "state": "finished",
+      "turn": 0
+    },
+    {
+      "address": "t7f",
+      "agent": "sh",
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "exit_code": 0,
+      "name": "sfspk-my2l0n07-env",
+      "reason": "exited",
+      "state": "finished",
+      "turn": 0
+    },
+    {
+      "address": "t7g",
+      "agent": "sh",
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "exit_code": 0,
+      "name": "sfspk-my2l0n07-envcli",
+      "reason": "exited",
+      "state": "finished",
+      "turn": 0
+    },
+    {
+      "address": "t7h",
+      "agent": "sleep",
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "name": "sfspk-my2l0n07-name",
+      "reason": "killed",
+      "signal": 1,
+      "state": "finished",
+      "turn": 0
+    },
+    {
+      "address": "t7j",
+      "agent": "true",
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "exit_code": 0,
+      "name": "sfspk-my2l0n07-name",
+      "reason": "exited",
+      "state": "finished",
+      "turn": 0
+    }
+  ]
+}

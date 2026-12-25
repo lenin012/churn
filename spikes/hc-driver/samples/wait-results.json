@@ -1,0 +1,32 @@
+{
+  "exit": {
+    "children": [],
+    "ended": true,
+    "exit_code": 3,
+    "reason": "exit",
+    "signal": null,
+    "status": null,
+    "terminal": "t83",
+    "turn": 0
+  },
+  "timeout": {
+    "children": [],
+    "ended": false,
+    "exit_code": null,
+    "reason": "timeout",
+    "signal": null,
+    "status": null,
+    "terminal": "t82",
+    "turn": 0
+  },
+  "output": {
+    "children": [],
+    "ended": true,
+    "exit_code": null,
+    "reason": "output",
+    "signal": null,
+    "status": null,
+    "terminal": "t82",
+    "turn": 0
+  }
+}

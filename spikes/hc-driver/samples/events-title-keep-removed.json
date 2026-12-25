@@ -1,0 +1,84 @@
+[
+  {
+    "data": {
+      "address": "t85",
+      "argv": [
+        "sh",
+        "-c",
+        "printf '\\033]0;sf-title\\007'; sleep 30"
+      ],
+      "cols": 200,
+      "created_ms": 1798178484236,
+      "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": null,
+      "identity": "ghostty 1.3.2-dev",
+      "keep": false,
+      "labels": {
+        "sf.run": "my2l0n07",
+        "sf.spike": "hc-driver"
+      },
+      "name": "sfspk-my2l0n07-title",
+      "notify": false,
+      "parent": null,
+      "pid": 36748,
+      "reason": null,
+      "reported": false,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "live",
+      "status": null,
+      "status_ms": null,
+      "template": null,
+      "title": "",
+      "turn": 0
+    },
+    "seq": 14201,
+    "terminal": "t85",
+    "type": "created"
+  },
+  {
+    "data": {
+      "title": "sf-title"
+    },
+    "seq": 14202,
+    "terminal": "t85",
+    "type": "title"
+  },
+  {
+    "data": {
+      "keep": true
+    },
+    "seq": 14203,
+    "terminal": "t85",
+    "type": "keep"
+  },
+  {
+    "data": {
+      "keep": false
+    },
+    "seq": 14204,
+    "terminal": "t85",
+    "type": "keep"
+  },
+  {
+    "data": {
+      "exit_code": null,
+      "finished_ms": 1798178484254,
+      "reason": "killed",
+      "signal": 1
+    },
+    "seq": 14205,
+    "terminal": "t85",
+    "type": "finished"
+  },
+  {
+    "data": {},
+    "seq": 14206,
+    "terminal": "t85",
+    "type": "removed"
+  }
+]

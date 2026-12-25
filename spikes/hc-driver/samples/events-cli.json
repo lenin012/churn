@@ -1,0 +1,86 @@
+[
+  {
+    "channel": null,
+    "seq": 14123,
+    "terminals": []
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "data": {
+        "address": "t7d",
+        "argv": [
+          "sh",
+          "-c",
+          "echo started; sleep 2; echo finished; exit 3"
+        ],
+        "cols": 200,
+        "created_ms": 1798178443697,
+        "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+        "die_with_parent": false,
+        "exit_code": null,
+        "finished_ms": null,
+        "identity": "ghostty 1.3.2-dev",
+        "keep": false,
+        "labels": {
+          "sf.run": "my2l0n07",
+          "sf.spike": "hc-driver"
+        },
+        "name": "sfspk-my2l0n07-exit",
+        "notify": false,
+        "parent": null,
+        "pid": 67597,
+        "reason": null,
+        "reported": false,
+        "rm": false,
+        "rows": 120,
+        "screen": "exact",
+        "signal": null,
+        "state": "live",
+        "status": null,
+        "status_ms": null,
+        "template": null,
+        "title": "",
+        "turn": 0
+      },
+      "seq": 14124,
+      "terminal": "t7d",
+      "type": "created"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "data": {
+        "argv": [
+          "sh",
+          "-c",
+          "echo started; sleep 2; echo finished; exit 3"
+        ],
+        "cwd": "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.spike-hc-driver/spikes/hc-driver",
+        "name": "bash",
+        "pid": 67597
+      },
+      "seq": 14125,
+      "terminal": "t7d",
+      "type": "foreground"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "data": {
+        "exit_code": 3,
+        "finished_ms": 1798178445703,
+        "reason": "exited",
+        "signal": null
+      },
+      "seq": 14126,
+      "terminal": "t7d",
+      "type": "finished"
+    }
+  }
+]

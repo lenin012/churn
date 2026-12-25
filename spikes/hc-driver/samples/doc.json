@@ -1,0 +1,60 @@
+{
+  "start": {
+    "value": null,
+    "version": 3
+  },
+  "set": {
+    "version": 4
+  },
+  "got": {
+    "value": {
+      "n": 1
+    },
+    "version": 4
+  },
+  "updated": {
+    "version": 5
+  },
+  "deleted": {
+    "value": null,
+    "version": 6
+  },
+  "events": [
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "data": {
+          "name": "sf.spike.hc-driver",
+          "version": 4
+        },
+        "seq": 14208,
+        "type": "doc"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "data": {
+          "name": "sf.spike.hc-driver",
+          "version": 5
+        },
+        "seq": 14209,
+        "type": "doc"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "data": {
+          "name": "sf.spike.hc-driver",
+          "version": 6
+        },
+        "seq": 14210,
+        "type": "doc"
+      }
+    }
+  ]
+}
