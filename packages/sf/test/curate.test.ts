@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -14,8 +14,13 @@ import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { cli, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+const factory = foremanFactory();
 makeRepo({
-  ...foremanFactory(),
+  ...factory,
+  // A new name of this shape is refused until the repository or an answer holds it.
+  ".factory/factory.yaml": factory[".factory/factory.yaml"]!.replace(
+    "  id: t\n", "  id: t\n  curator: { publicNames: ['ERR_[A-Z]+'] }\n",
+  ),
   "src/a.ts": "export const answer = 42;\n",
   ".factory/workers/curator/worker.md": `---
 description: The curator of the test factory.
@@ -133,18 +138,25 @@ test("an answer to a running, a handed in or an unknown request is refused and c
   assert.deepEqual(requestRows(db), before);
 });
 
-// The commands, with a stand-in for pi that does what the request text says.
+// The commands, with a stand-in for pi that does what the request text says, or the script file of its session.
 const standIn = join(root, "pi.mjs");
 writeFileSync(standIn, `#!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-const script = JSON.parse(args.at(-1).split("Request from the owner:\\n\\n")[1]);
+const session = import.meta.dirname + "/" + args[args.indexOf("--session-id") + 1];
+appendFileSync(session + ".prompts", JSON.stringify(args.at(-1)) + "\\n");
+const script = JSON.parse(existsSync(session + ".json")
+  ? readFileSync(session + ".json", "utf8")
+  : args.at(-1).split("Request from the owner:\\n\\n")[1]);
 const tools = {};
 const extension = await import(args[args.indexOf("-e") + 1]);
 extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
-for (const [name, params] of script.calls) await tools[name].execute("c", params);
+let refused;
+for (const [name, params] of script.calls) {
+  await tools[name].execute("c", params).catch((error) => (refused = { stopReason: "error", errorMessage: error.message }));
+}
 while (script.waitFor && !existsSync(script.waitFor)) await new Promise((done) => setTimeout(done, 50));
-const message = { role: "assistant", content: [], stopReason: "toolUse", ...script.message };
+const message = { role: "assistant", content: [], stopReason: "toolUse", ...script.message, ...refused };
 console.log(JSON.stringify({ type: "message_end", message }));
 `, { mode: 0o700 });
 process.env.SF_PI = standIn;
@@ -266,6 +278,105 @@ test("a second run of a request waits for the first and does not run pi again", 
   const { state, entries } = listed(id);
   assert.deepEqual({ state, entries: entries.length }, { state: "asked", entries: 1 });
   assert.equal(logs().length, 1);
+});
+
+/** `sf curate answer`, after telling the stand-in what to do with it. */
+function answer(id: string, text: string, script: object) {
+  writeFileSync(join(root, `${id}.json`), JSON.stringify(script));
+  const file = join(root, "answer.txt");
+  writeFileSync(file, text);
+  return sf(["curate", "answer", id, "--text-file", file]);
+}
+
+async function answered(id: string, text: string, script: object) {
+  const result = answer(id, text, script);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { request: id });
+  return ended(id);
+}
+
+const prompts = (id: string): string[] =>
+  readFileSync(join(root, `${id}.prompts`), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+const said = (text: string) => `The owner answered:\n\n${text}`;
+const kinds = (request: any) => request.entries.map((entry: any) => entry.kind);
+
+const asking = { calls: [["ask_owner", { questions: [question] }]] };
+const proposing = (order: OrderDraft) => ({ calls: [["propose_order", order]] });
+const named: OrderDraft = { ...draft, title: "Add ERR_NEW", decided: [{ field: "title", text: "ERR_NEW" }] };
+
+test("answers carry a request from questions to a work order with the name the owner gave", async () => {
+  const id = submit(asking);
+  assert.equal((await ended(id)).state, "asked");
+  assert.equal((await answered(id, "Call it ERR_NEW.", asking)).state, "asked");
+  const request = await answered(id, "Change it to 43.", proposing(named));
+  assert.equal(request.state, "drafted");
+  assert.deepEqual(kinds(request), ["questions", "answer", "questions", "answer", "order"]);
+  assert.deepEqual(request.entries.at(-1).order, named);
+  assert.deepEqual(prompts(id).slice(1), [said("Call it ERR_NEW."), said("Change it to 43.")]);
+});
+
+test("a name no answer gave is still refused, and a later answer can give it", async () => {
+  const id = submit(asking);
+  await ended(id);
+  const failed = await answered(id, "Change it to 43.", proposing(named));
+  assert.equal(failed.state, "failed");
+  assert.match(failed.reason, /"ERR_NEW" is a new public name/);
+  const request = await answered(id, "Call it ERR_NEW.", proposing(named));
+  assert.deepEqual({ state: request.state, reason: request.reason }, { state: "drafted", reason: null });
+  assert.equal(prompts(id).at(-1), `${said("Change it to 43.")}\n\n${said("Call it ERR_NEW.")}`);
+});
+
+test("an answer revises a waiting draft, and the first draft stays listed", async () => {
+  const id = submit(proposing(draft));
+  await ended(id);
+  const revised = { ...draft, title: "Change the answer to 43" };
+  const request = await answered(id, "Say the number in the title.", proposing(revised));
+  assert.equal(request.state, "drafted");
+  assert.deepEqual(kinds(request), ["order", "answer", "order"]);
+  assert.deepEqual([request.entries[0].order, request.entries.at(-1).order], [draft, revised]);
+});
+
+test("an answer retries a failed request, and pi gets the request again", async () => {
+  const script = { calls: [], message: { stopReason: "error", errorMessage: "overloaded" } };
+  const id = submit(script);
+  await ended(id);
+  const request = await answered(id, "Try again.", proposing(draft));
+  assert.deepEqual({ state: request.state, reason: request.reason }, { state: "drafted", reason: null });
+  assert.equal(prompts(id).at(-1), `Request from the owner:\n\n${JSON.stringify(script)}\n\n${said("Try again.")}`);
+});
+
+test("sf curate answer returns while the run goes on, and a running request takes no answer", async () => {
+  const id = submit(asking);
+  await ended(id);
+  const waitFor = join(root, "go-answered");
+  const first = answer(id, "43", asks(waitFor));
+  assert.equal(first.status, 0, first.stderr);
+  const before = listed(id);
+  assert.equal(before.state, "running");
+  const second = answer(id, "44", asks(waitFor));
+  assert.equal(second.status, 1);
+  assert.equal(second.stderr.trim(), `request ${id} is running`);
+  assert.deepEqual(listed(id).entries, before.entries);
+  writeFileSync(waitFor, "");
+  assert.equal((await ended(id)).state, "asked");
+});
+
+test("a killed run can be answered before the list shows it", async () => {
+  const waitFor = join(root, "go-killed-answered");
+  const id = submit(asks(waitFor));
+  const [pid] = await until(() => runners(id).length === 1 && runners(id), "the curator's run");
+  process.kill(Number(pid), "SIGKILL");
+  await until(() => runners(id).length === 0, "the curator's run to be gone");
+  const request = await answered(id, "Try again.", asking);
+  assert.equal(request.state, "asked");
+  assert.deepEqual(kinds(request), ["answer", "questions"]);
+  writeFileSync(waitFor, "");
+});
+
+test("an answer to an unknown request is refused", () => {
+  const result = answer("nope", "43", asking);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), "no request nope");
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

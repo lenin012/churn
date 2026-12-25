@@ -1,11 +1,11 @@
 // `sf curate`: a request from the owner, and the curator's run on it (ADR 0032).
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { statePaths } from "@sf/journal";
+import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
-  createRequest, failRequest, finishRequest, lock, openDb, requestById, requestEntries, type RequestRow, requestRows,
-  setRunner,
+  addAnswer, createRequest, type Db, failRequest, finishRequest, lock, openDb, requestById, requestEntries,
+  type RequestRow, requestRows, setRunner,
 } from "./db.ts";
 import { curateDetached } from "./detach.ts";
 import { alive } from "./reconcile.ts";
@@ -27,6 +27,21 @@ async function curatorOf(repo: string) {
   return { definition, role };
 }
 
+/** Starts the curator's run on a request in the background, and makes it the request's runner. */
+function startRun(paths: StatePaths, db: Db, requestId: string) {
+  const pid = curateDetached(paths, requestId);
+  if (pid !== undefined) setRunner(db, requestId, pid);
+}
+
+/** There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested. */
+function failKilled(db: Db) {
+  for (const { requestId, state, runnerPid } of requestRows(db)) {
+    if (state === "running" && !alive(runnerPid)) {
+      failRequest(db, requestId, "the curator's run ended without a result", runnerPid);
+    }
+  }
+}
+
 export async function curateNew(options: { textFile: string; repo?: string }): Promise<void> {
   const repo = mainCheckout(options.repo ?? process.cwd());
   await curatorOf(repo);
@@ -36,8 +51,19 @@ export async function curateNew(options: { textFile: string; repo?: string }): P
   const db = openDb(paths.db);
   const requestId = createRequest(db, { repo, text });
   console.log(JSON.stringify({ request: requestId }));
-  const pid = curateDetached(paths, requestId);
-  if (pid !== undefined) setRunner(db, requestId, pid);
+  startRun(paths, db, requestId);
+  db.close();
+}
+
+export function curateAnswer(requestId: string, textFile: string): void {
+  const text = readFileSync(textFile, "utf8");
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  // So that a request whose run was killed can be answered.
+  failKilled(db);
+  addAnswer(db, requestId, text);
+  console.log(JSON.stringify({ request: requestId }));
+  startRun(paths, db, requestId);
   db.close();
 }
 
@@ -89,12 +115,7 @@ export async function curateRun(requestId: string): Promise<void> {
 
 export function curateList(): void {
   const db = openDb(statePaths(process.env).db);
-  // There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested.
-  for (const { requestId, state, runnerPid } of requestRows(db)) {
-    if (state === "running" && !alive(runnerPid)) {
-      failRequest(db, requestId, "the curator's run ended without a result", runnerPid);
-    }
-  }
+  failKilled(db);
   const requests = requestRows(db).map(({ requestId, repo, text, state, reason, createdAt, updatedAt, entries }) => (
     { request: requestId, repo, name: basename(repo), text, state, reason, createdAt, updatedAt, entries }
   ));

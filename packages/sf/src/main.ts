@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
-import { curateList, curateNew, curateRun } from "./curate.ts";
+import { curateAnswer, curateList,curateNew, curateRun } from "./curate.ts";
 import { openDb } from "./db.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, say } from "./order.ts";
@@ -21,6 +21,7 @@ const usage = `usage:
   sf merge <order id>
   sf factories --json
   sf curate new --text-file <file> [--repo <path>]
+  sf curate answer <request id> --text-file <file>
   sf curate list --json
   sf attempt <run directory>
   sf reconcile
@@ -57,7 +58,7 @@ async function main() {
       foreman: { type: "boolean" },
     },
   });
-  const [command, first] = positionals;
+  const [command, first, second] = positionals;
   // A worker reports in its last message, so it has no reason to run sf at all.
   if (process.env.SF_WORKER) throw new Error("a worker may not run sf");
 
@@ -83,10 +84,12 @@ async function main() {
     await factories();
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     await curateNew({ textFile: values["text-file"], repo: values.repo });
+  } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
+    curateAnswer(second, values["text-file"]);
   } else if (command === "curate" && first === "list" && values.json) {
     curateList();
   } else if (command === "curate-run" && first) {
-    // What `sf curate new` starts in the background.
+    // What `sf curate new` and `sf curate answer` start in the background.
     await curateRun(first);
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
