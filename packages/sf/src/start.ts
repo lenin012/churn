@@ -62,6 +62,15 @@ function nextAttempt(attempts: string, role: string): number {
   return Math.max(0, ...taken) + 1;
 }
 
+/** hc takes at most 32 characters. The slug gives way, so that the roles of one order keep different names. */
+export function terminalName(order: string, role: string): string {
+  const safe = (text: string) => text.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  const kept = safe(role);
+  const slug = safe(order).slice(0, Math.max(0, 31 - kept.length)).replace(/-+$/, "");
+  // A role too long to leave room for any slug stands alone.
+  return (slug ? `${slug}-${kept}` : kept).slice(0, 32);
+}
+
 export async function start(options: StartOptions): Promise<void> {
   const { order } = options;
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
@@ -141,7 +150,7 @@ export async function start(options: StartOptions): Promise<void> {
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";
     const terminal = await hc.run({
       // hc refuses a second live terminal of this name, which also stops two starts at once.
-      name: `${order}-${role.name}`.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 32),
+      name: terminalName(order, role.name),
       cwd: worktree.path,
       command: { argv: [paths.sf, "attempt", runDir] },
       env: {},
