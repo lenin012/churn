@@ -38,12 +38,17 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Not verified yet
 
-- A real work order with the memory wired (ADR 0029). One session on the rendered role files was captured by a test server and could call `memory_recent`.
+These paths have run only in tests, or not at all. They are not a test plan: the owner does not try them one by one. Real work reaches each of them in time, and it is handled then.
+
+If a work order blocks or behaves oddly, look here first. If the cause is one of these paths, fix what it shows and remove the entry. If the path simply worked, remove the entry. The evidence is the order's reason in the roster, and `wake.log` and `merge.log` under `<state>/orders/<slug>/`.
+
+- A worker that calls a memory tool. Nine real work orders ran with the memory wired (ADR 0029), their sessions were captured, and no worker asked the memory anything.
 - A worker when `ai-memory` is not on the path, or when the server is down for a whole attempt. A hook with the server down returned in 0.06 seconds in a test.
-- The Reply button. The owner has handed in an order from the dialog and merged one from the roster.
+- The Reply button. A reply sent with `sf say` reopened a blocked order and the foreman acted on it.
+- The "Direct (skip plan)" switch of the composer. Nine orders handed in from it were all recorded as not direct. The code passes `--direct` when the switch is on and turns it off after each hand-in.
 - The dialog opening the roster after "Hand in", with the roster open and with it closed.
-- The foreman with the real model on a failed check, on a task out of attempts, on a worker's question, and on a reply to a blocked order. Four real work orders ran with no failure.
-- A real merge that waits for another's lock. Eight orders merged on the foreman's command, two of them 4 seconds apart, and none found the lock held.
+- The foreman with the real model on a failed check, on a task out of attempts, and on a worker's question. It has handled a reply to a blocked order and a failed merge.
+- A real merge that waits for another's lock. Eight orders merged on the foreman's command, two of them 4 seconds apart, and none found the lock held. The merge's log line now gives the seconds it waited.
 - A second `merge_failed` event on one order, the cause `check`, and the cap. One real order met a conflict at its merge; a worker resolved the conflict commit and the order merged.
 - A foreman's merge stopped by a protected path, and the owner's merge of that blocked order from the roster.
 - Whether hc can show a real agent as stopped while it is only between two tool calls. Eight attempts ended correctly.
