@@ -23,6 +23,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | definition | The parsed, validated content of `.factory/`. Its hash identifies one version. |
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
 | worker | A live agent session in an hc terminal, started from a role. |
+| foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
+| event | An owner's input or the end of an attempt. Each has an id, and each starts one run of the foreman. |
 | work order | What the owner asks for: the goal and how to know it is done. |
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
@@ -62,3 +64,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0023](0023-an-approval-covers-one-change.md) | An approval covers one change, and only the default branch is a merge target | accepted |
 | [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |
 | [0025](0025-no-daemon-tables-events-herdr-app.md) | No daemon: plain tables, a dispatcher run by events, and herdr-app as the interface | accepted |
+| [0026](0026-the-foreman-is-pi-run-per-event.md) | The foreman is pi, run once per event, acting only through our tools | accepted |
