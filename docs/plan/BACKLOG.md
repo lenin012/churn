@@ -32,6 +32,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A start that never happens counts as an attempt.** A folder that Claude Code does not trust stopped the first start, and the order had 2 attempts left of 3.
 - **No command registers a factory.** `registerFactory` has no caller, so the second repository was added to the user config by hand. Folder trust is checked at an order's first start and not when the factory is added.
 - **A factory worker does not show under its space in herdr-app.** The hc driver starts it with no parent and with `sf.*` labels only. A terminal started by hand with a `herdr.space` label and no parent is placed in that space by `hc ls`; the agents pane was not checked.
+- **A worker's allow list refuses harmless read-only commands, and the worker finds out by trying.** An implementer ran `git ls-files ... | tr ... | wc -l; git version` and was refused: none of the four parts is on its list. For a later refinement, with the owner's answer still open: allow `git ls-files`, `git check-ignore`, `git show`, `git rev-parse` and `git version` for the implementer, planner and reviewer; decide whether `tr` and `wc` join them, since the example line stays refused without them; and tell each worker at its start which shell commands run for its role, and that a pipe or chain into any other command is refused.
 
 ## Cleanup
 
