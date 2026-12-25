@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
+import { curateList, curateNew, curateRun } from "./curate.ts";
 import { openDb } from "./db.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, say } from "./order.ts";
@@ -19,6 +20,8 @@ const usage = `usage:
   sf wake <order id>
   sf merge <order id>
   sf factories --json
+  sf curate new --text-file <file> [--repo <path>]
+  sf curate list --json
   sf attempt <run directory>
   sf reconcile
   sf roster --json`;
@@ -78,6 +81,13 @@ async function main() {
     await mergeRun(first, values.foreman ? "foreman" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
+  } else if (command === "curate" && first === "new" && values["text-file"]) {
+    await curateNew({ textFile: values["text-file"], repo: values.repo });
+  } else if (command === "curate" && first === "list" && values.json) {
+    curateList();
+  } else if (command === "curate-run" && first) {
+    // What `sf curate new` starts in the background.
+    await curateRun(first);
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
   } else if (command === "reconcile") {

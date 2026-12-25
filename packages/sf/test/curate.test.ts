@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CuratorResult } from "../src/curator.ts";
 import { createRequest, failRequest, finishRequest, openDb, requestById, requestRows } from "../src/db.ts";
-import { makeRepo, repo, root } from "./env.ts";
+import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
+import { makeRepo, repo, root, sf, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo({
@@ -77,4 +79,112 @@ test("the newest request comes first", () => {
 
 test("an unknown request is refused", () => {
   assert.throws(() => requestById(db, "nope"), { message: "no request nope" });
+});
+
+// The commands, with a stand-in for pi that does what the request text says.
+const standIn = join(root, "pi.mjs");
+writeFileSync(standIn, `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+const args = process.argv.slice(2);
+const script = JSON.parse(args.at(-1).split("Request from the owner:\\n\\n")[1]);
+const tools = {};
+const extension = await import(args[args.indexOf("-e") + 1]);
+extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
+for (const [name, params] of script.calls) await tools[name].execute("c", params);
+while (script.waitFor && !existsSync(script.waitFor)) await new Promise((done) => setTimeout(done, 50));
+const message = { role: "assistant", content: [], stopReason: "toolUse", ...script.message };
+console.log(JSON.stringify({ type: "message_end", message }));
+`, { mode: 0o700 });
+process.env.SF_PI = standIn;
+
+const list = () => {
+  const result = sf(["curate", "list", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).requests as any[];
+};
+
+const curateNew = (script: object) => {
+  const file = join(root, "request.txt");
+  writeFileSync(file, JSON.stringify(script));
+  return sf(["curate", "new", "--text-file", file]);
+};
+
+function submit(script: object): string {
+  const result = curateNew(script);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).request;
+}
+
+const listed = (id: string) => list().find((request) => request.request === id);
+const ended = (id: string) =>
+  until(() => {
+    const request = listed(id);
+    return request.state !== "running" && request;
+  }, `request ${id} to end`);
+
+const question = { field: "outcome.o1", question: "Which?", options: ["43", "44"], default: "43", blocks: true };
+const draft: OrderDraft = {
+  title: "Change the answer",
+  kind: "fix",
+  need: "The answer is wrong.",
+  evidence: [{ claim: "The answer is 42.", file: "src/a.ts", quote: "export const answer = 42;" }],
+  outcome: [{ id: "o1", text: "The answer is 43." }],
+  acceptance: [{ outcome: "o1", check: "inspect", where: "src/a.ts", shows: "43" }],
+  scope: { change: ["src/a.ts"], add: ["new.ts"], leave: [] },
+  decisions: { follows: [], needs_adr: null },
+  assumptions: [],
+  decided: [],
+};
+const slice = (id: string): FeatureDraft["slices"][number] => ({
+  id, title: id, kind: "feat", change: "Change it.", outcome: "It is changed.",
+  proof: { check: "inspect", where: `${id}.ts`, shows: "the change" }, touches: [], adds: [`${id}.ts`], after: [],
+});
+const { title, need, evidence, decisions, assumptions, decided } = draft;
+const sliced: FeatureDraft = {
+  title, need, evidence, decisions, assumptions, decided, slices: [slice("s1"), slice("s2")],
+};
+
+test("a request with questions ends asked, and the list shows them", async () => {
+  const script = { calls: [["ask_owner", { questions: [question] }]] };
+  const request = await ended(submit(script));
+  const { state, reason, name, text, entries } = request;
+  assert.deepEqual(
+    { repo: request.repo, name, text, state, reason },
+    { repo, name: "repo", text: JSON.stringify(script), state: "asked", reason: null },
+  );
+  assert.deepEqual(entries, [{ kind: "questions", questions: [question], at: entries[0].at }]);
+});
+
+test("a work order and a feature end drafted, stored as they were proposed", async () => {
+  for (const [tool, args, result] of [
+    ["propose_order", draft, { kind: "order", order: draft }],
+    ["propose_feature", sliced, { kind: "feature", feature: sliced }],
+  ] as const) {
+    const { state, entries } = await ended(submit({ calls: [[tool, args]] }));
+    assert.equal(state, "drafted");
+    assert.deepEqual(entries, [{ ...result, at: entries[0].at }]);
+  }
+});
+
+test("a model error ends the request failed, with its reason", async () => {
+  const id = submit({ calls: [], message: { stopReason: "error", errorMessage: "overloaded" } });
+  const { state, reason, entries } = await ended(id);
+  assert.deepEqual({ state, reason, entries }, { state: "failed", reason: "overloaded", entries: [] });
+});
+
+test("sf curate new returns while the run goes on", async () => {
+  const waitFor = join(root, "go");
+  const id = submit({ calls: [["ask_owner", { questions: [question] }]], waitFor });
+  assert.equal(listed(id).state, "running");
+  writeFileSync(waitFor, "");
+  assert.equal((await ended(id)).state, "asked");
+});
+
+test("a factory with no curator refuses a request and stores nothing", () => {
+  const before = list().length;
+  rmSync(join(repo, ".factory/workers/curator"), { recursive: true });
+  const result = curateNew({ calls: [] });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\.factory\/workers\/curator\/worker\.md/);
+  assert.equal(list().length, before);
 });

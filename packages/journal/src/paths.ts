@@ -14,7 +14,8 @@ export function statePaths(env: NodeJS.ProcessEnv) {
     sf: join(root, "bin", "sf"),
     order,
     attempts,
-    /** The run directory of `<order>/<role>/<n>`. */
+    request: (id: string) => join(root, "requests", id),
+    /**The run directory of `<order>/<role>/<n>`. */
     attempt: (id: string) => {
       const [order, role, n] = id.split("/");
       return join(attempts(order!), `${role}-${n}`);

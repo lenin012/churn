@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@sf/contracts";
+import { statePaths } from "@sf/journal";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
 import { KINDS } from "./draft.ts";
 import { agentDir, isolation, spawnPi } from "./pi.ts";
@@ -32,7 +33,7 @@ export async function runCurator(
   // A rule that cannot be applied, or a folder without git, fails here and not inside pi.
   reader(repo, role.permissions.deny).files();
 
-  const sessionDir = join(run.state, "requests", run.id);
+  const sessionDir = statePaths({ SF_STATE_DIR: run.state }).request(run.id);
   const runs = join(sessionDir, "runs");
   const context: CuratorContext = {
     repo,
