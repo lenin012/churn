@@ -43,10 +43,9 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - The Reply button. The owner has handed in an order from the dialog and merged one from the roster.
 - The dialog opening the roster after "Hand in", with the roster open and with it closed.
 - The foreman with the real model on a failed check, on a task out of attempts, on a worker's question, and on a reply to a blocked order. Four real work orders ran with no failure.
-- A real merge that conflicts, and a real worker resolving a conflict commit (ADR 0030). Only stub workers have. One real merge rebased onto a moved target, ran both checks again, and landed.
-- Two real work orders of one repository merging at the same time.
+- A real merge that waits for another's lock. Eight orders merged on the foreman's command, two of them 4 seconds apart, and none found the lock held.
+- A second `merge_failed` event on one order, the cause `check`, and the cap. One real order met a conflict at its merge; a worker resolved the conflict commit and the order merged.
 - A foreman's merge stopped by a protected path, and the owner's merge of that blocked order from the roster.
-- The foreman's `merge` tool with the real model, under `merge.policy: auto`, and the foreman with the real model on a `merge_failed` event.
 - Whether hc can show a real agent as stopped while it is only between two tool calls. Eight attempts ended correctly.
 - A worker that ends its turn while a background command still runs is ended after 5 seconds.
 - A wrapper killed during a check, and a check that starts its own session and so escapes the group kill.
