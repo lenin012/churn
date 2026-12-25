@@ -38,6 +38,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | hook source | A folder under `.factory/` that holds hook commands for one harness, named in `hooks`. |
 | protected path | A path matching a pattern of `x-sf.protectedPaths`. Only the owner's merge lands a change to one. |
 | conflict commit | The one unsigned commit, `sf: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
+| queued start | A task that `start_attempt` could not start because every worker was busy. It starts when an attempt ends. |
 
 ## Index
 
@@ -73,3 +74,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0028](0028-a-merge-lands-the-proved-commit.md) | A merge lands the proved commit by fast-forward, and the factory declares who gives the command | accepted |
 | [0029](0029-workers-get-project-memory-through-hooks.md) | Workers get project memory from ai-memory, wired through the spec's hooks, and it only advises | accepted |
 | [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md) | Merges wait in line for each repository, and a merge a worker can fix goes back to the foreman | accepted |
+| [0031](0031-a-work-order-waits-for-a-free-worker.md) | A work order waits for a free worker | accepted |

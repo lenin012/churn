@@ -1,12 +1,12 @@
 # Backlog
 
-The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) to [0030](../adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md). Each slice must be used on real work before the next one starts. Remove an entry when it is done.
+The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) to [0031](../adr/0031-a-work-order-waits-for-a-free-worker.md). Each slice must be used on real work before the next one starts. Remove an entry when it is done.
 
 ## Slices
 
 1. **The factory writes each work order's record to memory** (ADR 0029): the goal, each attempt's report, failed checks, refused calls, and the owner's replies, as one page for each order. Until then the memory holds session records only, which name prompts and tools, not what was learned.
 2. **A reviewer.** A second model family reads the change and returns one checked verdict; agy is the candidate (ADR 0026). Until then the checks are the only sign-off of a merge under `merge.policy: auto` (ADR 0030).
-3. **A queue for a free worker.** A work order that finds every worker busy waits and starts when one ends, instead of being blocked.
+3. **A queue for a free worker** (ADR 0031). A work order that finds every worker busy waits and starts when one ends, instead of being blocked.
 4. **Other sources of work.** A backlog file in the repository, then GitHub issues.
 5. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
 6. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
