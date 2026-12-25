@@ -11,7 +11,17 @@ import { cli, configure, HOME, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf,
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+makeRepo({
+  ...foremanFactory(),
+  ".factory/workers/curator/worker.md": `---
+description: The curator of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the curator of the test factory.
+`,
+});
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: 120_000 };
 
@@ -77,7 +87,7 @@ test("a direct order runs until every task has passed, with no command but sf or
   assert.deepEqual(tasks("straight"), ["implementer passed"]);
   const [first, second] = model.prompts.straight!;
   assert.match(first!, /Direct: yes/);
-  assert.match(first!, /Roles that may have a task: (planner, implementer|implementer, planner)/);
+  assert.match(first!, /Roles that may have a task: (planner, implementer|implementer, planner)$/m);
   assert.match(second!, /attempt straight\/implementer\/1 of task 1 \(implementer\) ended\. Result: reported\. Outcome: done\. Checks: fixed passed\./);
   assert.match(second!, /Proofs of the newest commit \w{7}: fixed passed/);
   assert.deepEqual(rows("SELECT tool, model, is_error FROM decisions WHERE event_id = ?", made.event), [
@@ -248,6 +258,10 @@ test("sf start refuses the foreman, and sf factories lists the user config", () 
   const started = sf(["start", "foreman", "--brief", file("f.md", "x"), "--order", "f"]);
   assert.equal(started.status, 1);
   assert.match(started.stderr, /"foreman" is the foreman/);
+
+  const curated = sf(["start", "curator", "--brief", file("c.md", "x"), "--order", "c"]);
+  assert.equal(curated.status, 1);
+  assert.match(curated.stderr, /"curator" is the curator/);
 
   configure(`factories:\n  - path: ${repo}\n`);
   const listed = sf(["factories", "--json"]);

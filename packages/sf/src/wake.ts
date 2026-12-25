@@ -23,16 +23,17 @@ function log(text: string) {
   for (const line of text.split("\n")) console.log(`${new Date().toISOString()} ${line}`);
 }
 
+const workerRoles = ({ roles, foreman }: Factory["definition"]) =>
+  Object.values(roles).filter((role) => role.name !== foreman && role.kind !== "curator");
+
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
   const { definition } = await loadFactory(order.repo);
   const roles = Object.fromEntries(
-    Object.values(definition.roles)
-      .filter((role) => role.name !== definition.foreman)
-      .map((role) => {
-        const checks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
-        return [role.name, { minutes: role.limits.minutes, checks: [...new Set(checks)] }];
-      }),
+    workerRoles(definition).map((role) => {
+      const checks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
+      return [role.name, { minutes: role.limits.minutes, checks: [...new Set(checks)] }];
+    }),
   );
   const { attempts, workers } = definition.limits;
   const context = {
@@ -116,7 +117,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   } catch (error) {
     return giveUp((error as Error).message);
   }
-  const { foreman, limits, roles } = factory.definition;
+  const { limits } = factory.definition;
   mkdirSync(paths.attempts(order.slug), { recursive: true, mode: 0o700 });
   const claim = claimTask(db, {
     orderId,
@@ -127,7 +128,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
     attempts: limits.attempts,
     workers: limits.workers,
     minutes: Object.fromEntries(
-      Object.values(roles).filter((role) => role.name !== foreman).map((role) => [role.name, role.limits.minutes]),
+      workerRoles(factory.definition).map((role) => [role.name, role.limits.minutes]),
     ),
     lastRunDir: (role) => lastRunDir(paths.attempts(order.slug), role),
     runDir: paths.attempt,
