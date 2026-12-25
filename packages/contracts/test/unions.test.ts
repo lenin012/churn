@@ -5,14 +5,9 @@ import {
   WtError,
   type AgentState,
   type Attention,
-  type Command,
-  type CommandResult,
   type HcEvent,
-  type ItemCheckpoint,
-  type ItemControl,
   type ItemStatus,
   type JournalEvent,
-  type Live,
   type LoadResult,
   type McpServer,
   type MergeResult,
@@ -31,12 +26,7 @@ export const unions = {
   itemStatus: "queued" satisfies ItemStatus,
   reservedOutcome: "failed" satisfies ReservedOutcome,
   attention: { kind: "blocked", reason: "setup failed" } satisfies Attention,
-  itemControl: { type: "pause" } satisfies ItemControl,
-  itemCheckpoint: { phase: "prepare" } satisfies ItemCheckpoint,
   journalEvent: { v: 1, at: "2026-01-01T00:00:00Z", key: "item:created", type: "item.created", title: "t" } satisfies JournalEvent,
-  command: { type: "work.create", factory: "sf", title: "t", body: "" } satisfies Command,
-  commandResult: { ok: true } satisfies CommandResult,
-  live: { type: "hello", state: { factories: [], items: [] } } satisfies Live,
 };
 
 test("error classes keep their fields", () => {

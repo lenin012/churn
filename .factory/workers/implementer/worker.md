@@ -12,8 +12,6 @@ x-sf:
       - "Bash(npm ci)"
       - "Bash(npm run typecheck *)"
       - "Bash(npm test *)"
-      - "Bash(npm run e2e *)"
-      - "Bash(npm run build -w @sf/web)"
       - "Bash(git diff *)"
       - "Bash(git status *)"
       - "Bash(git log *)"

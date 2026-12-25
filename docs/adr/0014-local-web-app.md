@@ -1,6 +1,6 @@
 # 0014: The interface is a web app on 127.0.0.1 with a token
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 
 ## Context

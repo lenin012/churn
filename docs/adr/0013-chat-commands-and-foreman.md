@@ -1,6 +1,6 @@
 # 0013: Chat works without a model; the foreman is optional and cannot answer gates
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 
 ## Context

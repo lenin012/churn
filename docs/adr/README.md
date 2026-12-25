@@ -23,44 +23,42 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | definition | The parsed, validated content of `.factory/`. Its hash identifies one version. |
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
 | worker | A live agent session in an hc terminal, started from a role. |
-| foreman | The role with `workerRole: foreman`. It talks in the room. It does not run in a terminal. |
-| work item | One unit of requested work, with an id such as `sf-12`. |
-| stage | One step of the blueprint. |
-| attempt | One pass of a work item through a stage, counted from 1. |
-| run | One attempt carried out by a worker. Id: `<item>/<stage>/<attempt>`. |
+| work order | What the owner asks for: the goal and how to know it is done. |
+| task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
+| attempt | One run of a task: one new session in one hc terminal, counted from 1. |
 | check | A declared command judged only by its exit code. |
-| gate | A point where the work item waits for the owner's answer. |
-| outcome | The single word a run reports, used to choose the next stage. |
-| room | The chat conversation of a factory. |
-| thread | The chat conversation of one work item. |
-| journal | The append-only `events.jsonl` of a work item. |
-| daemon | The long-running local process that owns all of the above. |
+| proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
+| dispatcher | The function that starts what is due. It runs on an event and exits. |
+| roster | The list of work orders and tasks, running and next, across repositories. |
+| mod | A herdr-app panel kept in this repository. |
 
 ## Index
 
 | ADR | Decision | Status |
 |---|---|---|
-| [0001](0001-one-local-daemon.md) | One local daemon owns all factories and is the only writer | accepted |
-| [0002](0002-build-on-hc-wt-pi-durable.md) | Build on hc, wt, and pi-durable, not on OpenRig or Warp | accepted |
+| [0001](0001-one-local-daemon.md) | One local daemon owns all factories and is the only writer | superseded by 0025 |
+| [0002](0002-build-on-hc-wt-pi-durable.md) | Build on hc, wt, and pi-durable, not on OpenRig or Warp | superseded by 0025 |
 | [0003](0003-typescript-node-npm-workspaces.md) | TypeScript on Node 24 with npm workspaces | accepted |
 | [0004](0004-open-factory-spec.md) | `.factory/` follows the Open Factory Spec; local settings live in `x-sf` | accepted |
 | [0005](0005-desired-state-plan-apply.md) | Desired state is in the repository; plan and apply converge on stable ids | superseded by 0024 |
-| [0006](0006-pi-durable-is-the-ledger.md) | pi-durable holds all orchestration state; there are no tables of our own | accepted |
+| [0006](0006-pi-durable-is-the-ledger.md) | pi-durable holds all orchestration state; there are no tables of our own | superseded by 0025 |
 | [0007](0007-checks-gates-transitions.md) | Checks and gates decide first; judgment only chooses among what is left | accepted |
 | [0008](0008-hc-starts-every-process.md) | hc starts every worker and check, without `--keep` | superseded by 0018 |
 | [0009](0009-wt-and-the-merge-rule.md) | wt owns worktrees, and only a checked commit merges | superseded by 0021 |
 | [0010](0010-roles-render-to-launches.md) | A role renders to a full agent launch, so permissions are set once | superseded by 0019 |
 | [0011](0011-accounts-and-secrets.md) | Accounts and secrets are references resolved at launch | superseded by 0020 |
 | [0012](0012-journal-and-transcripts.md) | One journal per work item, plus pointers to agent transcripts | accepted |
-| [0013](0013-chat-commands-and-foreman.md) | Chat works without a model; the foreman is optional and cannot answer gates | accepted |
-| [0014](0014-local-web-app.md) | The interface is a web app on 127.0.0.1 with a token | accepted |
+| [0013](0013-chat-commands-and-foreman.md) | Chat works without a model; the foreman is optional and cannot answer gates | superseded by 0025 |
+| [0014](0014-local-web-app.md) | The interface is a web app on 127.0.0.1 with a token | superseded by 0025 |
 | [0015](0015-workerd-not-local.md) | workerd is not used on the local machine | accepted |
-| [0016](0016-crash-recovery.md) | launchd restarts the daemon, and the daemon reconciles before it acts | accepted |
-| [0017](0017-evals.md) | Benchmarks reuse the engine and are graded by checks first | accepted |
-| [0018](0018-one-launch-per-message.md) | Every message that starts a turn starts a terminal; hc types only into a working agent | accepted |
+| [0016](0016-crash-recovery.md) | launchd restarts the daemon, and the daemon reconciles before it acts | superseded by 0025 |
+| [0017](0017-evals.md) | Benchmarks reuse the engine and are graded by checks first | superseded by 0025 |
+| [0018](0018-one-launch-per-message.md) | Every message that starts a turn starts a terminal; hc types only into a working agent | superseded by 0025 |
 | [0019](0019-roles-render-to-isolated-launches.md) | A role renders to a launch that loads nothing else, and denies what is not listed | accepted |
 | [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | superseded by 0022 |
 | [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | superseded by 0023 |
 | [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | `sf launch` sets the factory's login, passes its secrets, and marks the process as a worker | accepted |
 | [0023](0023-an-approval-covers-one-change.md) | An approval covers one change, and only the default branch is a merge target | accepted |
 | [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |
+| [0025](0025-no-daemon-tables-events-herdr-app.md) | No daemon: plain tables, a dispatcher run by events, and herdr-app as the interface | accepted |

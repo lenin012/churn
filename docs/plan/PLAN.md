@@ -1,5 +1,7 @@
 # Build plan for v0.1
 
+> History. [ADR 0025](../adr/0025-no-daemon-tables-events-herdr-app.md) replaced this design. The current work is in [BACKLOG.md](BACKLOG.md).
+
 The decisions behind this plan are in [`docs/adr/`](../adr/README.md), with the vocabulary used here. If this plan and an accepted ADR disagree, the ADR wins and the plan must be fixed.
 
 ## 1. Scope of v0.1

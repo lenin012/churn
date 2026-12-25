@@ -1,6 +1,6 @@
 # 0001: One local daemon owns all factories and is the only writer
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 
 ## Context

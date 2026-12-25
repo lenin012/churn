@@ -1,6 +1,6 @@
 # 0002: Build on hc, wt, and pi-durable, not on OpenRig or Warp
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 
 ## Context

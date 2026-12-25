@@ -1,6 +1,6 @@
 # 0016: launchd restarts the daemon, and the daemon reconciles before it acts
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 
 ## Context

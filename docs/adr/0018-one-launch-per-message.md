@@ -1,6 +1,6 @@
 # 0018: Every message that starts a turn starts a terminal; hc types only into a working agent
 
-- Status: accepted
+- Status: superseded by [0025](0025-no-daemon-tables-events-herdr-app.md)
 - Date: 2026-12-25
 - Supersedes: [0008](0008-hc-starts-every-process.md)
 
