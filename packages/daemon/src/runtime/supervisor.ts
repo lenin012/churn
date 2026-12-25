@@ -9,19 +9,15 @@ import type {
   RunRecord,
   WorkItem,
 } from "@sf/contracts";
+import { setupChecks } from "@sf/engine";
 import { readDefinition, readResult } from "@sf/journal";
 import { promptOf, SCREEN_LINES, type Context } from "./context.ts";
 import { saveCheckLog } from "./effects.ts";
 
-const SETUP_TIMEOUT_MINUTES = 15;
-
 /** The line and limit of a check record, as the engine chooses them. */
 function checkCommand(definition: FactoryDefinition, check: string) {
-  const setup = /^setup-(\d+)$/.exec(check);
-  if (setup) {
-    const lines = [...new Set(Object.values(definition.roles).flatMap((role) => role.setupCommands))];
-    return { line: lines[Number(setup[1]) - 1]!, timeoutMinutes: SETUP_TIMEOUT_MINUTES };
-  }
+  const setup = setupChecks(definition)[check];
+  if (setup) return setup;
   const { run, timeoutMinutes } = definition.checks[check]!;
   return { line: run, timeoutMinutes };
 }

@@ -43,8 +43,10 @@ export function nextRound(item: WorkItem, first: number): number {
 	return Math.max(first, ...item.checks.map((record) => roundOf(record) + 1));
 }
 
-export function setupCommands(definition: FactoryDefinition): string[] {
-	return [...new Set(Object.values(definition.roles).flatMap((role) => role.setupCommands))];
+/** Every role's setup commands, once each, as the checks `setup-<n>`. */
+export function setupChecks(definition: FactoryDefinition): Record<string, { line: string; timeoutMinutes: number }> {
+	const lines = [...new Set(Object.values(definition.roles).flatMap((role) => role.setupCommands))];
+	return Object.fromEntries(lines.map((line, index) => [`setup-${index + 1}`, { line, timeoutMinutes: 15 }]));
 }
 
 export function sessionId(item: string, stage: string): string {

@@ -35,7 +35,7 @@ import {
 	roundRecords,
 	saveRecords,
 	sessionId,
-	setupCommands,
+	setupChecks,
 	statusOf,
 } from "./flow.ts";
 import { claimSlot, releaseSlot } from "./slots.ts";
@@ -71,7 +71,6 @@ interface Ctx<C extends ItemCheckpoint = ItemCheckpoint> {
 	handling?: boolean;
 }
 
-const DEFAULT_TIMEOUT_MINUTES = 15;
 const merges = new Map<string, Promise<unknown>>();
 
 /** Merges are serial per factory. In memory: a restart drops the lock and the phase takes it again. */
@@ -354,7 +353,7 @@ export function defineWorkItemTask(deps: Deps) {
 			const records = newRound(
 				item,
 				nextRound(item, 0),
-				setupCommands(c.definition).map((_line, index) => ({ check: `setup-${index + 1}`, required: true })),
+				Object.keys(setupChecks(c.definition)).map((check) => ({ check, required: true })),
 			);
 			await move(c, { phase: "awaitSetup", pending: records.map((r) => r.id) }, (doc) => {
 				doc.checks.push(...copy(records));
@@ -369,11 +368,8 @@ export function defineWorkItemTask(deps: Deps) {
 				await move(c, { phase: "enter", stage: c.definition.start });
 			};
 			if (!first) return finish([]);
-			const lines = setupCommands(c.definition);
-			const command = (check: string) => ({
-				line: lines[Number(check.slice("setup-".length)) - 1]!,
-				timeoutMinutes: DEFAULT_TIMEOUT_MINUTES,
-			});
+			const checks = setupChecks(c.definition);
+			const command = (check: string) => checks[check]!;
 			await waitForRound(c, Number(first.split("/")[2]), command, finish);
 		},
 

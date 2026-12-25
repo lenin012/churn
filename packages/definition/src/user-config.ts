@@ -39,7 +39,8 @@ export async function loadUserConfig(dir: string): Promise<UserConfig> {
   return toUserConfig(await readText(path), path);
 }
 
-async function factoryId(repo: string): Promise<FactoryId | undefined> {
+/** The factory id that the checkout at `repo` declares, if it has a factory.yaml with one. */
+export async function factoryId(repo: string): Promise<FactoryId | undefined> {
   const text = await directorySource(repo).read(".factory/factory.yaml");
   return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-sf"]?.id;
 }

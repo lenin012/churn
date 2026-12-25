@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { UserConfig } from "@sf/contracts";
-import { checkAccount, factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
+import { checkAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
 import { exampleRepo } from "./helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
@@ -53,6 +53,11 @@ test("registering keeps comments, and twice adds once", async (t) => {
     for (const comment of before.match(/# [a-z ]+/g) ?? []) assert.ok(text.includes(comment), text);
     assert.deepEqual((await loadUserConfig(dir)).factories, [{ path: repo }]);
   }
+});
+
+test("factoryId reads a checkout's id, and gives nothing without a factory", async (t) => {
+  assert.equal(await factoryId(exampleRepo), "sf");
+  assert.equal(await factoryId(await temporary(t)), undefined);
 });
 
 test("a second factory with the same id is refused", async (t) => {

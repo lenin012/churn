@@ -16,7 +16,7 @@ import {
   type WorkerNeed,
   type WtDriver,
 } from "@sf/contracts";
-import { factoryIdProblem, loadUserConfig } from "@sf/definition";
+import { factoryId, loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
 import { createJournal, statePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
@@ -72,11 +72,9 @@ export function createContext(options: RuntimeOptions) {
 
   /** The registered checkout whose `.factory/factory.yaml` has this id. */
   async function findRepo(user: UserConfig, id: FactoryId): Promise<string | undefined> {
-    // It skips the checkout it is asked about, and "" would mean the current directory. No checkout is a file.
-    const notACheckout = join(configDir, "config.yaml");
     for (const factory of user.factories) {
-      // factoryIdProblem is the only export that reads a checkout's id: it objects when `factory` has `id`.
-      if (await factoryIdProblem({ ...user, factories: [factory] }, notACheckout, id)) return factory.path;
+      // A checkout that cannot be read now must not hide the ones after it.
+      if ((await factoryId(factory.path).catch(() => undefined)) === id) return factory.path;
     }
     return undefined;
   }
