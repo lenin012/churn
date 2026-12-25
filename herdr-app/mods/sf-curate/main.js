@@ -1,7 +1,7 @@
-// Requests to the curator, from `sf curate list --json`: type a new one, or answer its questions.
+// Requests to the curator, from `sf curate list --json`: type a new one, answer its questions, or hand in its drafts.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { exec, theme, props, closeOverlay, checking } from "herdr";
+import { exec, theme, props, closeOverlay, shared, setShared, checking, run } from "herdr";
 
 // The shell reads the environment, which a mod cannot.
 const SF = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"; sf="${SF_COMMAND:-$state/bin/sf}"';
@@ -37,6 +37,9 @@ export default class FactoryCurate extends View {
     // The one open form, under its request's row.
     this.form = null;
     this.answering = false;
+    // The id of the request being handed in, and the last hand-in that failed.
+    this.handingIn = null;
+    this.handInError = null;
     this.handle = cx.focus_handle();
     this.text = TextareaState.new({ rows: 4, placeholder: "What you want, in your own words" });
     this.text.focus();
@@ -149,6 +152,38 @@ export default class FactoryCurate extends View {
     cx.notify();
   }
 
+  handIn(id, cx) {
+    if (this.handingIn) return;
+    this.handingIn = id;
+    this.handInError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await sf(CALL, ["curate", "hand-in", id]);
+        // So that the button goes now and not at the next poll.
+        const request = this.requests.find((r) => r.request === id);
+        if (request) request.state = "handed_in";
+        // An open roster reads again when this changes.
+        setShared("sf.sent", Date.now());
+        this.read(cx);
+      } catch (e) {
+        this.handInError = { id, message: e.message ?? String(e) };
+      }
+      this.handingIn = null;
+      cx.notify();
+    });
+  }
+
+  openRoster(cx) {
+    const sent = Date.now();
+    setShared("sf.sent", sent);
+    cx.timer.after(300, () => {
+      // mod.open closes an open roster, so only call it if none answered.
+      if (shared("sf.seen") !== sent) run("mod.open", { name: "sf-roster" });
+      closeOverlay(props().overlay);
+    });
+  }
+
   key(e, cx) {
     if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
   }
@@ -239,6 +274,71 @@ export default class FactoryCurate extends View {
       );
   }
 
+  card(t, lines) {
+    return v_flex()
+      .gap(4)
+      .p(10)
+      .rounded(8)
+      .border(1)
+      .border_color(t.input)
+      .children(lines.map((line) => div().child(line)));
+  }
+
+  draftRows(request, t) {
+    const entry = request.entries.findLast((e) => e.kind === "order" || e.kind === "feature");
+    const { order, feature } = entry;
+    // A handed-in draft shows only titles.
+    if (request.state === "handed_in") {
+      const titles = order ? [order.title] : feature.slices.map((s) => s.title);
+      return v_flex().gap(4).text_color(t.muted).children(titles.map((title) => div().child(title)));
+    }
+    const guesses = (list) => list.map((a) => `Guess: ${a.text}`);
+    const paths = (label, list) => (list.length ? [`${label}: ${list.join(", ")}`] : []);
+    let rows;
+    if (order) {
+      rows = [
+        this.card(t, [
+          order.title,
+          ...paths("Changes", order.scope.change),
+          ...paths("Adds", order.scope.add),
+          ...order.outcome.map((o) => o.text),
+          ...guesses(order.assumptions),
+        ]),
+      ];
+    } else {
+      // A feature keeps its guesses itself; each names its slice in `field`.
+      const about = (a, slice) => a.field.split(/\W+/).includes(slice.id);
+      const general = feature.assumptions.filter((a) => !feature.slices.some((s) => about(a, s)));
+      rows = [
+        div().font_semibold().child(feature.title),
+        ...guesses(general).map((line) => div().child(line)),
+        ...feature.slices.map((s) =>
+          this.card(t, [
+            `${s.id} · ${s.title}`,
+            s.change,
+            s.outcome,
+            ...guesses(feature.assumptions.filter((a) => about(a, s))),
+            ...(s.after.length ? [`Waits for ${s.after.join(", ")}`] : []),
+          ]),
+        ),
+      ];
+    }
+    const failed = this.handInError?.id === request.request;
+    return v_flex()
+      .gap(6)
+      .children(rows)
+      .when(failed, (el) => el.child(div().text_color(t.blocked).child(this.handInError.message)))
+      .child(
+        h_flex()
+          .justify_end()
+          .child(
+            this.button(`hand-in-${request.request}`, this.handingIn === request.request ? "Handing in..." : "Hand in", true, t, (_e, cx) =>
+              this.handIn(request.request, cx),
+            ),
+          ),
+      );
+  }
+
   row(request, t) {
     const [words, color] = STATES[request.state];
     const action = { asked: "Answer", failed: "Try again" }[request.state];
@@ -257,7 +357,8 @@ export default class FactoryCurate extends View {
       .when(!!action && !open, (el) =>
         el.child(h_flex().child(this.button(`open-${request.request}`, action, false, t, (_e, cx) => this.open(request, cx)))),
       )
-      .when(!!open, (el) => el.child(this.formRows(request, t)));
+      .when(!!open, (el) => el.child(this.formRows(request, t)))
+      .when(request.state === "drafted" || request.state === "handed_in", (el) => el.child(this.draftRows(request, t)));
   }
 
   render() {
@@ -276,7 +377,13 @@ export default class FactoryCurate extends View {
       .bg(t.popover)
       .text_size(12)
       .text_color(t.foreground)
-      .child(div().text_size(15).font_semibold().child("Curator requests"))
+      .child(
+        h_flex()
+          .justify_between()
+          .items_center()
+          .child(div().text_size(15).font_semibold().child("Curator requests"))
+          .child(this.button("roster", "Open the roster", false, t, (_e, cx) => this.openRoster(cx))),
+      )
       .children(this.repositories(t))
       .child(this.field(Textarea.new(this.text), t).h(80))
       .when(!!this.error, (el) => el.child(div().text_color(t.blocked).child(this.error)))
