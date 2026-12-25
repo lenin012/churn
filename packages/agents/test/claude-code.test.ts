@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { Role } from "@sf/contracts";
+import { directorySource, loadDefinition } from "@sf/definition";
+import { sandbox, sessionId } from "./helpers.ts";
+
+const loaded = await loadDefinition(
+  directorySource(fileURLToPath(new URL("../../definition/test/fixtures/example", import.meta.url))),
+);
+assert.ok(loaded.ok);
+const roles = loaded.definition.roles;
+
+const files = (dir: string): string[] =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => join(f.parentPath, f.name));
+
+for (const name of ["foreman", "implementer", "planner", "reviewer"]) {
+  test(`renders the ${name} role`, async (t) => {
+    const { root, request, adapter } = sandbox(roles[name]!);
+    const launch = await adapter.prepare(request);
+    const rendered = Object.fromEntries(
+      files(request.runDir).sort().map((f) => [f.slice(request.runDir.length + 1), readFileSync(f, "utf8")]),
+    );
+    delete rendered["brief.md"];
+    // The sandbox and its transcript folder are named at random.
+    const slug = root.replace(/[^a-zA-Z0-9]/g, "-");
+    t.assert.snapshot(JSON.parse(JSON.stringify({ launch, rendered }).replaceAll(root, "<root>").replaceAll(slug, "<slug>")));
+  });
+}
+
+const full: Role = {
+  ...roles.implementer!,
+  guidance: [{ path: "AGENTS.md", text: "Use tabs." }],
+  secrets: ["DEPLOY_TOKEN"],
+  mcpServers: { docs: { url: "https://example.com/mcp" }, local: { command: "node", args: ["s.mjs"] } },
+  skills: [{ name: "release", files: { "SKILL.md": "# Release\n", "scripts/run.sh": "true\n" } }],
+};
+
+test("renders guidance, MCP servers, and skills", async () => {
+  const { request, adapter } = sandbox(full);
+  const { argv } = await adapter.prepare(request);
+  const read = (name: string) => readFileSync(join(request.runDir, name), "utf8");
+
+  assert.equal(read("instructions.md"), `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}`);
+  assert.deepEqual(JSON.parse(read("mcp.json")).mcpServers, {
+    docs: { type: "http", url: "https://example.com/mcp" },
+    local: { command: "node", args: ["s.mjs"] },
+  });
+  assert.equal(read("plugin/skills/release/scripts/run.sh"), "true\n");
+  assert.equal(argv[argv.indexOf("--plugin-dir") + 1], join(request.runDir, "plugin"));
+});
+
+test("maps unlisted to a permission mode", async () => {
+  for (const [access, unlisted, mode] of [
+    ["write", "deny", "dontAsk"],
+    ["read", "auto", "auto"],
+    ["write", "ask", "acceptEdits"],
+    ["read", "ask", "manual"],
+  ] as const) {
+    const { request, adapter } = sandbox({ ...full, permissions: { access, unlisted, allow: [], deny: [] } });
+    const { argv } = await adapter.prepare(request);
+    assert.equal(argv[argv.indexOf("--permission-mode") + 1], mode);
+  }
+});
+
+test("puts no secret value in any file, argument, or variable", async () => {
+  const { root, request, adapter } = sandbox(full);
+  process.env.SF_TEST_SECRET = "hunter2-value";
+  const account = { env: {}, secretEnv: { ANTHROPIC_AUTH_TOKEN: "SF_TEST_SECRET" } };
+  const launch = await adapter.prepare({ ...request, account });
+  delete process.env.SF_TEST_SECRET;
+
+  const everything = [JSON.stringify(launch), ...files(root).map((f) => readFileSync(f, "utf8"))];
+  assert.ok(everything.every((text) => !text.includes("hunter2-value")));
+});
+
+test("resumes exactly when the transcript exists", async () => {
+  const { root, request, adapter } = sandbox(full);
+  const first = await adapter.prepare({ ...request, message: "continue" });
+  assert.equal(first.argv[first.argv.indexOf("--session-id") + 1], sessionId);
+  assert.ok(!first.argv.includes("--resume"));
+  // A session that never started has nothing to continue.
+  assert.match(first.argv.at(-1)!, /^Read the brief at /);
+
+  const slug = `${root}/wt.feat`.replace(/[^a-zA-Z0-9]/g, "-");
+  assert.equal(first.transcriptPath, join(root, "home/.claude/projects", slug, `${sessionId}.jsonl`));
+  mkdirSync(dirname(first.transcriptPath!), { recursive: true });
+  writeFileSync(first.transcriptPath!, "");
+
+  const second = await adapter.prepare({ ...request, message: "continue" });
+  assert.equal(second.argv[second.argv.indexOf("--resume") + 1], sessionId);
+  assert.ok(!second.argv.includes("--session-id"));
+  assert.match(second.argv.at(-1)!, /^You were stopped/);
+});
+
+test("finds the transcript under the account's folder, through a symlink, and when the name is hashed", async () => {
+  const { root, request, adapter } = sandbox(full);
+  const long = join(root, "a".repeat(200));
+  mkdirSync(long);
+  symlinkSync(long, join(root, "link"));
+  const account = { env: { CLAUDE_CONFIG_DIR: join(root, "work-claude") }, secretEnv: {} };
+  const unknown = await adapter.prepare({ ...request, worktree: join(root, "link"), account });
+  assert.equal(unknown.transcriptPath, undefined);
+
+  const path = join(root, "work-claude/projects/cut-and-hashed", `${sessionId}.jsonl`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "");
+  const found = await adapter.prepare({ ...request, worktree: join(root, "link"), account });
+  assert.equal(found.transcriptPath, path);
+  assert.ok(found.argv.includes("--resume"));
+});
+
+test("reads folder trust without writing it", async () => {
+  const { root, env, request, adapter } = sandbox(full);
+  const account = { env: {}, secretEnv: {} };
+  assert.equal(await adapter.isTrusted(request.worktree, account), undefined);
+
+  mkdirSync(env.HOME);
+  const projects = { [join(root, "wt.feat")]: { hasTrustDialogAccepted: true } };
+  writeFileSync(join(env.HOME, ".claude.json"), JSON.stringify({ projects }));
+  assert.equal(await adapter.isTrusted(request.worktree, account), true);
+  assert.equal(await adapter.isTrusted(root, account), false);
+});

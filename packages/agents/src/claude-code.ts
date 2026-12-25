@@ -1,0 +1,158 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Account, AgentAdapter, LaunchMessage, LaunchRequest, McpServer, Role } from "@sf/contracts";
+import { readDirection } from "./direction.ts";
+
+/** ADR 0019: no role can lift these. */
+const alwaysDenied = [
+  "Bash(git commit *)",
+  "Bash(git push *)",
+  "Bash(git merge *)",
+  "Bash(wt *)",
+  "Bash(hc *)",
+  "Read(//**/.env)",
+  "Read(//**/.env.*)",
+];
+
+const messages: Record<LaunchMessage, (brief: string) => string> = {
+  start: (brief) => `Read the brief at ${brief} and do what it says.`,
+  report: (brief) => `You have not reported yet. Read ${brief} again, finish your work, and run the report command at its end.`,
+  continue: (brief) => `You were stopped. Read the brief at ${brief} again, because it may have changed, and continue.`,
+};
+
+const permissionMode = ({ access, unlisted }: Role["permissions"]) =>
+  unlisted === "deny" ? "dontAsk" : unlisted === "auto" ? "auto" : access === "write" ? "acceptEdits" : "manual";
+
+/** In a permission rule, `//` starts an absolute path. */
+const rulePath = (path: string) => `/${path}`;
+
+function permissions(request: LaunchRequest, runDir: string, brief: string, configDir: string) {
+  const { role, runId, sfPath } = request;
+  const state = rulePath(dirname(dirname(sfPath)));
+  const config = rulePath(configDir);
+  const write = role.permissions.access === "write";
+  return {
+    allow: [
+      ...role.permissions.allow,
+      ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
+      `Read(${rulePath(brief)})`,
+      `Read(${rulePath(runDir)}/plugin/**)`,
+      `Bash(${sfPath} report ${runId} *)`,
+    ],
+    deny: [
+      ...role.permissions.deny,
+      ...alwaysDenied,
+      ...(write ? [] : ["Edit", "Write", "NotebookEdit"]),
+      // Not all of the state directory: the brief and the skills are read from it.
+      `Read(${state}/token)`,
+      `Read(${state}/sf.sqlite*)`,
+      `Read(${state}/daemon.*)`,
+      `Read(${state}/definitions/**)`,
+      `Edit(${state}/**)`,
+      `Read(${config}/**)`,
+      `Edit(${config}/**)`,
+    ],
+  };
+}
+
+// Claude Code needs `type` to read a server with a `url`.
+const mcpServer = (server: McpServer) => ("url" in server ? { type: "http", ...server } : server);
+
+/** Writes the role's files into the run directory and returns the flags that name them. */
+function render(request: LaunchRequest, runDir: string, brief: string, configDir: string): string[] {
+  const { role } = request;
+  const write = (name: string, body: string) => {
+    const path = join(runDir, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body);
+    return path;
+  };
+  const json = (name: string, value: unknown) => write(name, `${JSON.stringify(value, null, 2)}\n`);
+
+  const settings = json("settings.json", {
+    permissions: permissions(request, runDir, brief, configDir),
+    autoMemoryEnabled: false,
+    disableBundledSkills: true,
+    env: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" },
+  });
+  const mcp = json("mcp.json", {
+    mcpServers: Object.fromEntries(Object.entries(role.mcpServers).map(([name, s]) => [name, mcpServer(s)])),
+  });
+  const instructions = write(
+    "instructions.md",
+    [...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`), role.instructions].join("\n\n"),
+  );
+  const plugin = join(runDir, "plugin");
+  rmSync(plugin, { recursive: true, force: true });
+  for (const skill of role.skills) {
+    for (const [file, text] of Object.entries(skill.files)) write(join("plugin/skills", skill.name, file), text);
+  }
+
+  return [
+    "--setting-sources", "",
+    "--settings", settings,
+    "--mcp-config", mcp,
+    "--strict-mcp-config",
+    "--append-system-prompt-file", instructions,
+    ...(role.skills.length ? ["--plugin-dir", plugin] : []),
+  ];
+}
+
+export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): AgentAdapter {
+  const home = env.HOME || homedir();
+  const configDir = env.SF_CONFIG_DIR || join(home, ".config/software-factories");
+  const claudeDir = (account: Account) => account.env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+
+  /** Where the session's transcript is, or will be. Unknown before the first turn when the folder name is hashed. */
+  function transcript(account: Account, worktree: string, sessionId: string) {
+    const projects = join(claudeDir(account), "projects");
+    const slug = realpathSync(worktree).replace(/[^a-zA-Z0-9]/g, "-");
+    const file = `${sessionId}.jsonl`;
+    // Claude Code cuts and hashes a longer folder name, so look for the session in every folder.
+    const folders = slug.length <= 200 ? [slug] : existsSync(projects) ? readdirSync(projects) : [];
+    const path = folders.map((folder) => join(projects, folder, file)).find((p) => existsSync(p));
+    if (path) return { path, exists: true };
+    return { path: slug.length <= 200 ? join(projects, slug, file) : undefined, exists: false };
+  }
+
+  return {
+    harness: "claude-code",
+
+    async prepare(request) {
+      mkdirSync(request.runDir, { recursive: true });
+      const runDir = realpathSync(request.runDir);
+      const brief = realpathSync(request.briefPath);
+      const { role, sessionId, account } = request;
+      const session = transcript(account, request.worktree, sessionId);
+      return {
+        argv: [
+          "claude",
+          "--model", role.harness.model,
+          ...(role.harness.effort ? ["--effort", role.harness.effort] : []),
+          "--permission-mode", permissionMode(role.permissions),
+          session.exists ? "--resume" : "--session-id", sessionId,
+          ...render(request, runDir, brief, configDir),
+          // --mcp-config takes several values, so "--" keeps the message from being read as one.
+          "--",
+          messages[session.exists ? request.message : "start"](brief),
+        ],
+        // `sf report` must find the same state directory, whatever environment hc has.
+        env: { SF_STATE_DIR: dirname(dirname(request.sfPath)) },
+        ...(session.path && { transcriptPath: session.path }),
+      };
+    },
+
+    direction: readDirection,
+
+    async isTrusted(repo, account) {
+      const file = account.env.CLAUDE_CONFIG_DIR ? join(claudeDir(account), ".claude.json") : join(home, ".claude.json");
+      try {
+        const { projects } = JSON.parse(readFileSync(file, "utf8"));
+        return projects?.[realpathSync(repo)]?.hasTrustDialogAccepted === true;
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}

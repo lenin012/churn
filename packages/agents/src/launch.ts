@@ -1,0 +1,49 @@
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
+import type { UserConfig } from "@sf/contracts";
+import { checkAccount } from "@sf/definition";
+
+function secretValue(config: UserConfig, name: string): string {
+  const secret = Object.hasOwn(config.secrets, name) ? config.secrets[name]! : undefined;
+  if (!secret) throw new Error(`secret "${name}" is not in the user config`);
+  const value =
+    "env" in secret
+      ? process.env[secret.env]
+      : execFileSync(secret.command[0]!, secret.command.slice(1), { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\n$/, "");
+  if (!value) throw new Error(`secret "${name}" has no value`);
+  return value;
+}
+
+function executable(program: string, path = ""): string {
+  const candidates = program.includes("/") ? [resolve(program)] : path.split(delimiter).map((dir) => join(dir || ".", program));
+  const found = candidates.find((file) => {
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (!found) throw new Error(`cannot run ${program}: not found`);
+  return found;
+}
+
+/**
+ * `sf launch` (ADR 0020): replaces this process with `argv` on the account's login.
+ * Throws, and starts nothing, when the account may not run here or a secret is missing.
+ */
+export function launch(config: UserConfig, options: { account: string; secrets: string[] }, argv: string[]): never {
+  const problem = checkAccount(config, options.account, process.cwd());
+  if (problem) throw new Error(problem.message);
+  const account = config.accounts[options.account]!;
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ANTHROPIC_|CLAUDE)/.test(name)));
+  Object.assign(env, account.env);
+  for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name);
+  for (const name of options.secrets) env[name] = secretValue(config, name);
+
+  const file = executable(argv[0]!, env.PATH);
+  process.execve!(file, argv, env as NodeJS.ProcessEnv);
+  throw new Error(`cannot run ${file}`);
+}

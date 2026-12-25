@@ -1,0 +1,48 @@
+exports[`reads the direction from a real session 1`] = `
+{
+  "todos": [
+    {
+      "text": "alpha",
+      "status": "completed"
+    },
+    {
+      "text": "beta",
+      "status": "pending"
+    }
+  ],
+  "lastMessage": "All four steps are done.\\n\\n1. Created \`/Users/USER/Desktop/SocialSystemsLab/software-factories.spike-claude-launch/spikes/claude-launch/tmp/fresh.wt/note.txt\` containing \`hi\`.\\n2. Recorded two tasks: \`alpha\` (completed, #1) and \`beta\` (pending, #2).\\n3. Skills available to me, from the list in my session context:\\n   - spike-cwd-skill\\n   - plugin:spike-plugin-skill\\n   - dataviz\\n   - update-config\\n   - keybindings-help\\n   - code-review\\n   - simplify\\n   - ship-local (ship)\\n   - steward\\n   - fewer-permission-prompts\\n   - claude-approvals\\n   - loop\\n   - schedule\\n   - eval-builder\\n   - claude-api\\n   - workflow-authoring\\n   - claude-in-chrome\\n   - computer-use\\n   - run\\n   - plugin-authoring\\n   - init\\n   - security-review\\n4. \`./unlisted.sh\` ran from the worktree root and printed \`ran-unlisted\`.\\n\\nROLE-OK",
+  "recentTools": [
+    {
+      "name": "Write",
+      "summary": "/Users/USER/Desktop/SocialSystemsLab/software-factories.spike-claude-launch/spikes/claude-launch/tmp/fresh.wt/note.txt",
+      "at": "2026-12-25T06:03:43.079Z"
+    },
+    {
+      "name": "ToolSearch",
+      "summary": "select:TaskCreate,TaskUpdate",
+      "at": "2026-12-25T06:03:44.035Z"
+    },
+    {
+      "name": "TaskCreate",
+      "summary": "alpha",
+      "at": "2026-12-25T06:03:45.675Z"
+    },
+    {
+      "name": "TaskCreate",
+      "summary": "beta",
+      "at": "2026-12-25T06:03:45.825Z"
+    },
+    {
+      "name": "TaskUpdate",
+      "summary": "{\\"taskId\\":\\"1\\",\\"status\\":\\"completed\\"}",
+      "at": "2026-12-25T06:03:46.833Z"
+    },
+    {
+      "name": "Bash",
+      "summary": "./unlisted.sh",
+      "at": "2026-12-25T06:03:48.348Z"
+    }
+  ],
+  "denied": []
+}
+`;

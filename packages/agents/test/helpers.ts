@@ -1,0 +1,31 @@
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LaunchRequest, Role } from "@sf/contracts";
+import { createClaudeCodeAdapter } from "../src/index.ts";
+
+export const sessionId = "11111111-2222-4333-8444-555555555555";
+
+/** A home, state directory, worktree, and brief of its own for one test. */
+export function sandbox(role: Role) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-agents-")));
+  const worktree = join(root, "wt.feat");
+  const runDir = join(root, "state/items/sf-1/runs/implement-1");
+  const briefPath = join(runDir, "brief.md");
+  mkdirSync(worktree);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(briefPath, "# Run sf-1/implement/1\n");
+  const env = { HOME: join(root, "home") };
+  const request: LaunchRequest = {
+    runId: "sf-1/implement/1",
+    role,
+    worktree,
+    runDir,
+    briefPath,
+    sessionId,
+    message: "start",
+    sfPath: join(root, "state/bin/sf"),
+    account: { env: {}, secretEnv: {} },
+  };
+  return { root, env, request, adapter: createClaudeCodeAdapter(env) };
+}
