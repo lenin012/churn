@@ -241,3 +241,20 @@ test("a check named like a setup command is rejected", async () => {
   assert.equal(result.ok, false);
   assert.match(result.problems.map((p) => p.message).join(), /"setup-1" is kept for setup commands/);
 });
+
+const implementer = ".factory/workers/implementer/worker.md";
+
+test("a role's limits default to 60 minutes and no diff limit", async () => {
+  const defaults = await definitionOf(example);
+  assert.deepEqual(defaults.roles.implementer!.limits, { minutes: 60 });
+  const own = await definitionOf(replace(example, implementer, "x-sf:\n", "x-sf:\n  limits: { minutes: 0.5, diffLines: 400 }\n"));
+  assert.deepEqual(own.roles.implementer!.limits, { minutes: 0.5, diffLines: 400 });
+  assert.deepEqual(own.roles.planner!.limits, { minutes: 60 });
+});
+
+test("a limit must be a positive number, and no other limit exists", async () => {
+  for (const limits of ["{ minutes: 0 }", "{ diffLines: -1 }", "{ minutes: '30' }", "{ tokens: 5 }"]) {
+    const result = await load(replace(example, implementer, "x-sf:\n", `x-sf:\n  limits: ${limits}\n`));
+    assert.equal(result.ok, false, limits);
+  }
+});

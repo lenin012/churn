@@ -7,7 +7,6 @@ import {
   type Attention,
   type HcEvent,
   type ItemStatus,
-  type JournalEvent,
   type LoadResult,
   type McpServer,
   type MergeResult,
@@ -26,7 +25,6 @@ export const unions = {
   itemStatus: "queued" satisfies ItemStatus,
   reservedOutcome: "failed" satisfies ReservedOutcome,
   attention: { kind: "blocked", reason: "setup failed" } satisfies Attention,
-  journalEvent: { v: 1, at: "2026-01-01T00:00:00Z", key: "item:created", type: "item.created", title: "t" } satisfies JournalEvent,
 };
 
 test("error classes keep their fields", () => {

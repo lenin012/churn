@@ -106,6 +106,7 @@ export function buildRoles(
         guidance: (xsf.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),
         secrets: data.secrets ?? defaults.secrets ?? [],
         permissions,
+        limits: { minutes: 60, ...defaults["x-sf"]?.limits, ...data["x-sf"]?.limits },
         mcpServers: toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) }),
         skills: [...own, ...sharedSkills.filter((s) => !own.some((o) => o.name === s.name))],
         setupCommands: (runners.get(runner ?? "")?.setupCommands ?? []).filter((c: unknown) => c !== null),

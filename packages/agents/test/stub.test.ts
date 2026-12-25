@@ -7,13 +7,13 @@ import { test } from "node:test";
 import { stubAdapter } from "../src/index.ts";
 import { sandbox } from "./helpers.ts";
 
-async function run(body: string, runId = "sf-1/implement/1") {
+async function run(body: string, attemptId = "o/implement/1") {
   const dir = mkdtempSync(join(tmpdir(), "sf-agents-"));
   const sf = join(dir, "sf");
-  writeFileSync(sf, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/sf.args'\ncat > '${dir}/sf.stdin'\n[ "$1" != answer ]\n`);
+  writeFileSync(sf, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/sf.args'\n[ "$1" != answer ]\n`);
   chmodSync(sf, 0o755);
   const brief = join(dir, "brief.md");
-  writeFileSync(brief, `# Run ${runId}\n\n## Work item: x\n\n${body}\n\n## Your task\n\nwrite task.txt no\n`);
+  writeFileSync(brief, `# Attempt ${attemptId}\n\n${body}\n\n## Report\n\nwrite task.txt no\n`);
   const { request } = sandbox({} as never);
   const { argv } = await stubAdapter.prepare({ ...request, briefPath: brief, sfPath: sf });
   const { status } = spawnSync(argv[0]!, argv.slice(1), { cwd: dir });
@@ -25,8 +25,7 @@ test("carries out the lines after stub:", async () => {
   const { status, read } = await run("Do it.\n\nstub:\nwrite a/b.txt hello there\nsleep 0\nreport done All good.\nexit 3");
   assert.equal(status, 3);
   assert.equal(read("a/b.txt"), "hello there\n");
-  assert.equal(read("sf.args"), "report sf-1/implement/1 --outcome done\n");
-  assert.equal(read("sf.stdin"), "All good.");
+  assert.equal(read("sf.args"), "report o/implement/1 done --summary All good.\n");
   assert.equal(read("task.txt"), undefined);
 });
 
@@ -45,17 +44,16 @@ report done Fixed it.
 stub review:
 report approve Looks right.`;
 
-test("picks the most specific script for the stage and attempt", async () => {
-  for (const [runId, outcome, text] of [
-    ["sf-1/implement/1", "done", "Changed it."],
-    ["sf-1/implement/2", "done", "Fixed it."],
-    ["sf-1/review/1", "approve", "Looks right."],
-    ["sf-1/plan/1", "failed", "Fallback."],
+test("picks the most specific script for the role and attempt", async () => {
+  for (const [attemptId, outcome, text] of [
+    ["o/implement/1", "done", "Changed it."],
+    ["o/implement/2", "done", "Fixed it."],
+    ["o/review/1", "approve", "Looks right."],
+    ["o/plan/1", "failed", "Fallback."],
   ] as const) {
-    const { status, read } = await run(perStage, runId);
+    const { status, read } = await run(perStage, attemptId);
     assert.equal(status, 0);
-    assert.equal(read("sf.args"), `report ${runId} --outcome ${outcome}\n`);
-    assert.equal(read("sf.stdin"), text);
+    assert.equal(read("sf.args"), `report ${attemptId} ${outcome} --summary ${text}\n`);
   }
 });
 

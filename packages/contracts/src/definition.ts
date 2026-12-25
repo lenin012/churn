@@ -33,9 +33,16 @@ export interface Role {
   guidance: { path: string; text: string }[]; // repository files put before the instructions
   secrets: string[]; // each is also the variable the agent gets
   permissions: Permissions;
+  limits: Limits;
   mcpServers: Record<string, McpServer>;
   skills: SkillRef[]; // worker-scoped skills first; a name appears once
   setupCommands: string[]; // from the role's runner
+}
+
+/** An attempt over a limit fails. */
+export interface Limits {
+  minutes: number;
+  diffLines?: number;
 }
 
 export interface Permissions {

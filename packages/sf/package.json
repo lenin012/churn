@@ -1,0 +1,18 @@
+{
+  "name": "@sf/sf",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --import tsx --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@sf/agents": "0.0.0",
+    "@sf/contracts": "0.0.0",
+    "@sf/definition": "0.0.0",
+    "@sf/hc": "0.0.0",
+    "@sf/journal": "0.0.0",
+    "@sf/wt": "0.0.0"
+  }
+}

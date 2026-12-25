@@ -41,6 +41,9 @@ export function createHcDriver(options: { command?: string[] } = {}): HcDriver {
     },
     read: async (terminal, lines) =>
       (await onTerminal<{ text: string }>("terminal.read", terminal, { lines })).text,
+    label: async (terminal, labels) => {
+      await onTerminal("terminal.label", terminal, { labels });
+    },
     sendWhileWorking: async (terminal, text) => {
       const { turn } = await onTerminal<{ turn: number }>("terminal.send", terminal, { text, if: "working" });
       return { turn };

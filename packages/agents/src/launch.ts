@@ -29,22 +29,32 @@ function executable(program: string, path = ""): string {
   return found;
 }
 
+type LaunchOptions = { account: string; secrets: string[] };
+
 /**
- * `sf launch` (ADR 0022): replaces this process with `argv` on the account's login.
- * Throws, and starts nothing, when the account may not run here or a secret is missing.
+ * The environment of an agent on the account's login (ADR 0022).
+ * Throws when the account may not run in the current directory or a secret is missing.
  */
-export function launch(config: UserConfig, options: { account: string; secrets: string[] }, argv: string[]): never {
+export function launchEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
   const problem = checkAccount(config, options.account, process.cwd());
   if (problem) throw new Error(problem.message);
   const account = config.accounts[options.account]!;
 
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ANTHROPIC_|CLAUDE)/.test(name)));
+  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !/^(ANTHROPIC_|CLAUDE)/.test(name)));
   Object.assign(env, account.env);
   for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name);
   for (const name of options.secrets) env[name] = secretValue(config, name);
   env.SF_WORKER = "1";
+  return env;
+}
 
+export function replaceProcess(argv: string[], env: NodeJS.ProcessEnv): never {
   const file = executable(argv[0]!, env.PATH);
   process.execve!(file, argv, env as NodeJS.ProcessEnv);
   throw new Error(`cannot run ${file}`);
+}
+
+/** `sf launch`: replaces this process with `argv`, or throws and starts nothing. */
+export function launch(config: UserConfig, options: LaunchOptions, argv: string[]): never {
+  replaceProcess(argv, launchEnvironment(config, options));
 }

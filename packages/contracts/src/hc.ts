@@ -46,6 +46,8 @@ export interface HcDriver {
   list(labels: Record<string, string>, options?: { all?: boolean }): Promise<HcTerminal[]>;
   get(terminal: string): Promise<HcTerminal | undefined>;
   read(terminal: string, lines: number): Promise<string>;
+  /** Sets these labels and leaves the others. */
+  label(terminal: string, labels: Record<string, string>): Promise<void>;
   /** Types only if the status is "working"; otherwise rejects with "status_mismatch", "blocked", or "finished". */
   sendWhileWorking(terminal: string, text: string): Promise<{ turn: number }>;
   keys(terminal: string, keys: string[]): Promise<void>;

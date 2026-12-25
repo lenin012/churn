@@ -2,6 +2,7 @@
 description: Makes one scoped change and runs the checks.
 workerRole: implement
 x-sf:
+  limits: { minutes: 30, diffLines: 400 }
   permissions:
     access: write
     unlisted: deny

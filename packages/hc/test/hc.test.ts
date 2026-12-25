@@ -60,6 +60,12 @@ test("run, read, and exit code", async () => {
   assert.match(await hc.read(address, 10), /started/);
 });
 
+test("label sets some labels and keeps the others", async () => {
+  const { address } = await run("sleep 60");
+  await hc.label(address, { "sf.result": "reported" });
+  assert.deepEqual((await hc.get(address))!.labels, { ...labels, "sf.result": "reported" });
+});
+
 test("a live name is name_taken", async () => {
   const first = await run("sleep 60");
   await assert.rejects(
