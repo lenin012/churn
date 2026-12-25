@@ -271,6 +271,32 @@ test("reconcile ends an attempt whose wrapper was killed, once", async () => {
   assert.deepEqual(events("killed").map((e) => e.payload.result), ["lost"]);
 });
 
+test("reconcile fails the task of a reported attempt whose wrapper died, once", async () => {
+  const { runDir, terminal } = started("implementer", "unproved", "sleep 60");
+  await until(agentRunning(runDir), "the agent");
+  const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+  const agents = processes(runDir).filter((pid) => pid !== wrapper);
+  process.kill(Number(wrapper), "SIGKILL");
+  for (const pid of agents) spawnSync("kill", ["-9", pid]);
+  await finished(terminal);
+  // What the wrapper has written when it dies between the report and the commit.
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  db.exec(`UPDATE attempts SET result = 'reported', outcome = 'done', ended_at = started_at
+    WHERE attempt_id = 'unproved/implementer/1'`);
+  db.close();
+
+  const state = () => [attemptRow("unproved"), taskStates("unproved"), events("unproved")];
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.equal(attemptRow("unproved").result, "reported");
+  assert.deepEqual(taskStates("unproved"), ["failed"]);
+  assert.deepEqual(events("unproved").map((e) => [e.event_id, e.payload.result]), [
+    ["ended:unproved/implementer/1", "reported"],
+  ]);
+  const settled = state();
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(state(), settled);
+});
+
 test("two work orders at once both end with their rows", async () => {
   const orders = ["left", "right"];
   const results = await Promise.all(
