@@ -1,0 +1,11 @@
+{
+  "name": "claude-launch-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --import tsx --test render.test.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
+  }
+}
