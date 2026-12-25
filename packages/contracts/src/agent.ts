@@ -1,5 +1,5 @@
-import type { Role } from "./definition.ts";
-import type { RunId, RunResult } from "./work.ts";
+import type { Account, Role } from "./definition.ts";
+import type { LaunchMessage, RunId, RunResult } from "./work.ts";
 
 export interface LaunchRequest {
   runId: RunId;
@@ -7,36 +7,32 @@ export interface LaunchRequest {
   worktree: string;
   runDir: string; // absolute; the adapter writes its generated files here
   briefPath: string; // absolute
-  sessionId: string; // UUID
-  resume: boolean; // continue the session instead of starting it
+  sessionId: string; // UUID; the adapter resumes the session if its transcript exists, else starts it
+  message: LaunchMessage;
   sfPath: string; // absolute path of the `sf` executable
+  account: Account; // only `env` may be used, for example to find the transcript folder
 }
 
 export interface Launch {
-  argv: string[];
+  argv: string[]; // the agent's own command; the daemon puts `sf launch` before it
   env: Record<string, string>; // no secret values
   transcriptPath?: string;
 }
 
 export interface Direction {
-  todos: { text: string; status: "pending" | "in_progress" | "completed" }[];
+  todos: { text: string; status: "pending" | "in_progress" | "completed" }[]; // best effort; often empty
   lastMessage?: string;
   recentTools: { name: string; summary: string; at: string }[]; // newest last, at most 10
+  denied: { tool: string; input: string }[]; // refused by a permission rule; newest last, at most 10
 }
 
 export interface AgentAdapter {
   readonly harness: string; // matches Role.harness.type
   prepare(request: LaunchRequest): Promise<Launch>;
-  /** The message that starts another run in a live session. It names the run id and the brief. */
-  followUp(runId: RunId, briefPath: string): string;
-  /** Whether the transcript already holds the message for this run; undefined when unknown. */
-  received(transcriptPath: string, runId: RunId): Promise<boolean | undefined>;
   /** Never throws: an unreadable transcript gives undefined. */
   direction(transcriptPath: string): Promise<Direction | undefined>;
-  /** Keys that accept the folder trust prompt, if this screen is that prompt. */
-  trustPromptKeys(screen: string): string[] | undefined;
-  /** Whether the owner has trusted the main checkout; undefined when the harness has no such idea. */
-  isTrusted(repo: string): Promise<boolean | undefined>;
+  /** Whether the owner has trusted the main checkout; undefined when unknown or not needed. */
+  isTrusted(repo: string, account: Account): Promise<boolean | undefined>;
 }
 
 /** `result.json` in the run directory, written by `sf report` with a rename. */

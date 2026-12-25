@@ -18,6 +18,9 @@ export type ItemStatus =
 /** Reserved outcomes, allowed in every stage. All others come from the stage's edges and gate. */
 export type ReservedOutcome = "needs_input" | "failed";
 
+/** What a launch says to the agent: read the brief, report the result, or go on after a pause or a loss. */
+export type LaunchMessage = "start" | "report" | "continue";
+
 export interface RunResult {
   outcome: string;
   text: string; // Markdown, passed to later stages
@@ -28,7 +31,8 @@ export interface RunRecord {
   stage: string;
   attempt: number; // never reused within an item
   role: string;
-  terminal: { name: string; address: string };
+  launch: number; // of the latest terminal, counted from 1
+  terminal?: { name: string; address: string }; // of the latest launch
   sessionId: string;
   transcriptPath?: string;
   startedAt: string;
@@ -48,10 +52,13 @@ export interface CheckRecord {
   endedAt?: string;
 }
 
+/** "interrupted": a person stopped the turn. "not_started": no turn 30 seconds after launch. */
+export type WorkerNeed = "permission" | "question" | "auth" | "error" | "interrupted" | "not_started" | "unknown";
+
 /** What the owner must answer. Present exactly when the item needs the owner. */
 export type Attention =
   | { kind: "gate"; key: string; stage: string; gate: string; prompt: string; answers: string[]; commit?: string; protectedPaths: string[] }
-  | { kind: "prompt"; run: RunId; promptKind: string; screen: string } // the worker's program asks
+  | { kind: "prompt"; run: RunId; promptKind: WorkerNeed; screen: string } // the worker's program needs the owner
   | { kind: "blocked"; reason: string };
 
 /** The conversation document "sf.item" on the item's thread. */
@@ -86,7 +93,7 @@ export type ItemControl =
   | { type: "cancel" };
 
 // Signals. Each names its pi-durable kind and key.
-export interface RunSignal { runId: RunId; ended: "reported" | "no_report" | "lost" } // "sf.run", key: runId, or `${runId}#2` after one reminder
+export interface RunSignal { runId: RunId; launch: number; ended: "reported" | "no_report" | "lost" } // "sf.run", key: `${runId}#${launch}`
 export interface CheckSignal { id: CheckRunId; status: "passed" | "failed" | "timed_out"; exitCode?: number } // "sf.check", key: id
 export interface GateSignal { answer: string; note?: string } // "sf.gate", key: Attention.key = `${stage}/${attempt}/${gate}`
 export interface ControlSignal { control: ItemControl } // "sf.control", key: `c${controlSeq}`
@@ -97,10 +104,10 @@ export type ItemCheckpoint =
   | { phase: "prepare" } // ensure worktree, start setup commands as check round 0
   | { phase: "awaitSetup"; pending: CheckRunId[] }
   | { phase: "enter"; stage: string; feedback?: string } // choose work or merge, count the try
-  | { phase: "claimSlot"; stage: string; attempt: number }
-  | { phase: "dispatch"; stage: string; attempt: number } // ensureRun
-  | { phase: "awaitRun"; stage: string; attempt: number; reminded: boolean }
-  | { phase: "commitWork"; stage: string; attempt: number } // release slot, commit, protected paths
+  | { phase: "claimSlot"; stage: string; attempt: number; launch: number; message: LaunchMessage }
+  | { phase: "dispatch"; stage: string; attempt: number; launch: number; message: LaunchMessage } // ensureRun
+  | { phase: "awaitRun"; stage: string; attempt: number; launch: number; message: LaunchMessage }
+  | { phase: "commitWork"; stage: string; attempt: number } // end the worker, release slot, commit, protected paths
   | { phase: "startChecks"; stage: string; attempt: number; then: "gate" | "integrate" }
   | { phase: "awaitChecks"; stage: string; attempt: number; round: number; then: "gate" | "integrate" }
   | { phase: "gate"; stage: string; attempt: number }

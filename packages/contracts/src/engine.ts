@@ -1,7 +1,7 @@
 import type { DefinitionHash, FactoryDefinition, FactoryId } from "./definition.ts";
 import type { JournalEvent } from "./journal.ts";
 import type { Command, CommandResult, Live, RoomEntry } from "./protocol.ts";
-import type { CheckRunId, CheckSignal, ItemId, RunId, RunSignal, WorkItem } from "./work.ts";
+import type { CheckRunId, CheckSignal, ItemId, LaunchMessage, RunId, RunSignal, WorkerNeed, WorkItem } from "./work.ts";
 import type { MergeResult, RebaseResult, Worktree } from "./wt.ts";
 
 /** Everything the engine can do to the world. Each call must be safe to repeat with the same input. */
@@ -9,12 +9,12 @@ export interface Effects {
   loadDefinition(hash: DefinitionHash): Promise<FactoryDefinition>;
   targetHead(factory: FactoryId): Promise<string>;
   ensureWorktree(item: WorkItem): Promise<Worktree>;
-  /** Writes the brief, then starts the worker, resumes it, or sends to it. */
+  /** Writes the brief and starts the terminal for this launch number, unless one with that number exists, live or finished. */
   ensureRun(request: RunRequest): Promise<{ terminal: { name: string; address: string }; transcriptPath?: string }>;
-  /** Asks a worker that ended its turn without a report to report. */
-  remind(item: WorkItem, runId: RunId): Promise<void>;
-  steer(item: WorkItem, text: string): Promise<void>;
-  interrupt(item: WorkItem): Promise<void>;
+  /** False when the worker is not working, or has already reported. Nothing was typed then. */
+  steer(item: WorkItem, text: string): Promise<boolean>;
+  /** Interrupts the current turn if there is one, ends the worker's terminal, and waits until it is finished. */
+  stopWorker(item: WorkItem): Promise<void>;
   readResult(item: WorkItem, runId: RunId): Promise<{ outcome: string; text: string } | undefined>;
   ensureCheck(request: CheckRequest): Promise<void>;
   checkTail(item: WorkItem, id: CheckRunId, lines: number): Promise<string>;
@@ -32,6 +32,8 @@ export interface RunRequest {
   runId: RunId;
   stage: string;
   attempt: number;
+  launch: number;
+  message: LaunchMessage;
   sessionId: string;
   feedback?: string; // failed check, conflict, or the owner's note
 }
@@ -51,7 +53,7 @@ export interface Engine {
   signalRun(item: ItemId, signal: RunSignal): Promise<void>;
   signalCheck(item: ItemId, signal: CheckSignal): Promise<void>;
   /** Sets or clears the "prompt" attention. */
-  noteWorker(item: ItemId, run: RunId, prompt?: { kind: string; screen: string }): Promise<void>;
+  noteWorker(item: ItemId, run: RunId, prompt?: { kind: WorkerNeed; screen: string }): Promise<void>;
   factories(): Promise<{ id: FactoryId; applied?: DefinitionHash }[]>;
   items(factory?: FactoryId, options?: { closed?: boolean }): Promise<WorkItem[]>;
   item(id: ItemId): Promise<WorkItem | undefined>;

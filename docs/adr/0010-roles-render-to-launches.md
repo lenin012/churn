@@ -1,6 +1,6 @@
 # 0010: A role renders to a full agent launch, so permissions are set once
 
-- Status: accepted
+- Status: superseded by [0019](0019-roles-render-to-isolated-launches.md)
 - Date: 2026-12-25
 
 ## Context

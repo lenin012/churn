@@ -8,7 +8,7 @@ export interface HcTerminal {
   cwd: string;
   state: "live" | "finished";
   status: { state: AgentState; kind?: string | null; msg?: string } | null;
-  turn: number; // goes up each time the status leaves "working"
+  turn: number; // goes up when a turn is done, and also when the program blocks
   exit_code: number | null;
   signal: number | null;
   reason: string | null;
@@ -39,15 +39,16 @@ export class HcError extends Error {
 
 /** `terminal` is always an address. A name can point at someone else's terminal. */
 export interface HcDriver {
-  /** Always no_parent, outlive_parent, no_notify, and never keep. */
+  /** Always no_parent and no_notify, and never keep. */
   run(request: HcRunRequest): Promise<HcTerminal>;
   list(labels: Record<string, string>, options?: { all?: boolean }): Promise<HcTerminal[]>;
   get(terminal: string): Promise<HcTerminal | undefined>;
   read(terminal: string, lines: number): Promise<string>;
-  /** Rejects with kind "blocked" when the program waits for a person. */
-  send(terminal: string, text: string): Promise<{ turn: number }>;
+  /** Types only if the status is "working"; otherwise rejects with "status_mismatch", "blocked", or "finished". */
+  sendWhileWorking(terminal: string, text: string): Promise<{ turn: number }>;
   keys(terminal: string, keys: string[]): Promise<void>;
   interrupt(terminal: string): Promise<{ outcome: string }>;
+  /** Resolves when the terminal is finished. Success if it already was. */
   kill(terminal: string): Promise<void>;
   rm(terminal: string): Promise<void>;
   /** Reconnects by itself; ends only when `signal` aborts. */

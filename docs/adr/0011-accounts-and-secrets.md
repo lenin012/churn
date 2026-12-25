@@ -1,6 +1,6 @@
 # 0011: Accounts and secrets are references resolved at launch
 
-- Status: accepted
+- Status: superseded by [0020](0020-a-factory-names-its-account.md)
 - Date: 2026-12-25
 
 ## Context

@@ -1,6 +1,6 @@
 # 0008: hc starts every worker and check, without `--keep`
 
-- Status: accepted
+- Status: superseded by [0018](0018-one-launch-per-message.md)
 - Date: 2026-12-25
 
 ## Context

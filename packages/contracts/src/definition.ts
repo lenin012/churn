@@ -6,6 +6,7 @@ export type DefinitionHash = string; // sha256 hex of the canonical JSON of Fact
 export interface FactoryDefinition {
   id: FactoryId;
   name: string;
+  account: string; // name in user config
   repository: { owner: string; name: string };
   merge: { policy: "manual" | "auto"; target: string };
   limits: { workers: number; attempts: number };
@@ -29,8 +30,8 @@ export interface Role {
   kind: "foreman" | "triage" | "spec" | "implement" | "review" | "verify" | "custom";
   instructions: string; // Markdown body of worker.md
   harness: { type: string; model: string; effort?: string };
-  account?: string; // name in user config
-  secrets: string[];
+  guidance: { path: string; text: string }[]; // repository files put before the instructions
+  secrets: string[]; // each is also the variable the agent gets
   permissions: Permissions;
   mcpServers: Record<string, McpServer>;
   skills: SkillRef[]; // worker-scoped skills first; a name appears once
@@ -115,10 +116,17 @@ export interface Change {
   after?: unknown;
 }
 
+/** `secretEnv` maps a variable to a name in UserConfig.secrets. */
+export interface Account {
+  env: Record<string, string>;
+  secretEnv: Record<string, string>;
+}
+
 // ~/.config/software-factories/config.yaml
 export interface UserConfig {
-  factories: { path: string; trustWorktrees: boolean }[];
-  accounts: Record<string, { env: Record<string, string>; secretEnv: Record<string, string> }>;
+  factories: { path: string }[];
+  accounts: Record<string, Account>;
+  trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account
   secrets: Record<string, { env: string } | { command: string[] }>;
   maxWorkers: number; // across all factories; default 3
   foremanModel?: { provider: string; modelId: string; secret: string };

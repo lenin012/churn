@@ -11,6 +11,7 @@
     "test": "node --import tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "@sf/contracts": "0.0.0"
+    "@sf/contracts": "0.0.0",
+    "@sf/definition": "0.0.0"
   }
 }
