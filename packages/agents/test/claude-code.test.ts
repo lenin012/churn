@@ -45,13 +45,34 @@ test("renders guidance, MCP servers, and skills", async () => {
   const { argv } = await adapter.prepare(request);
   const read = (name: string) => readFileSync(join(request.runDir, name), "utf8");
 
-  assert.equal(read("instructions.md"), `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}`);
+  assert.equal(
+    read("instructions.md"),
+    `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.`,
+  );
   assert.deepEqual(JSON.parse(read("mcp.json")).mcpServers, {
     docs: { type: "http", url: "https://example.com/mcp" },
     local: { command: "node", args: ["s.mjs"] },
   });
   assert.equal(read("plugin/skills/release/scripts/run.sh"), "true\n");
   assert.equal(argv[argv.indexOf("--plugin-dir") + 1], join(request.runDir, "plugin"));
+});
+
+test("warns only a dontAsk role not to write files through the shell", async () => {
+  const base = `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}`;
+  const warning =
+    "Do not write files through the shell: redirects to a file, heredocs, `tee`, `sed -i`, and the like are refused.";
+  for (const [access, unlisted, expected] of [
+    ["write", "deny", `${base}\n\n${warning} Use the Edit and Write tools from the start.`],
+    ["read", "deny", `${base}\n\n${warning}`],
+    ["read", "auto", base],
+    ["write", "auto", base],
+    ["read", "ask", base],
+    ["write", "ask", base],
+  ] as const) {
+    const { request, adapter } = sandbox({ ...full, permissions: { access, unlisted, allow: [], deny: [] } });
+    await adapter.prepare(request);
+    assert.equal(readFileSync(join(request.runDir, "instructions.md"), "utf8"), expected, `${access} ${unlisted}`);
+  }
 });
 
 test("merges the hooks of every source into settings.json, in order", async () => {

@@ -27,6 +27,14 @@ const messages: Record<LaunchMessage, (brief: string) => string> = {
 const permissionMode = ({ access, unlisted }: Role["permissions"]) =>
   unlisted === "deny" ? "dontAsk" : unlisted === "auto" ? "auto" : access === "write" ? "acceptEdits" : "manual";
 
+/** `dontAsk` refuses a shell write, so say so before the worker tries one. */
+function shellWriteWarning({ access, unlisted }: Role["permissions"]) {
+  if (unlisted !== "deny") return [];
+  const warning =
+    "Do not write files through the shell: redirects to a file, heredocs, `tee`, `sed -i`, and the like are refused.";
+  return [access === "write" ? `${warning} Use the Edit and Write tools from the start.` : warning];
+}
+
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
@@ -94,7 +102,11 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
   });
   const instructions = write(
     "instructions.md",
-    [...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`), role.instructions].join("\n\n"),
+    [
+      ...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`),
+      role.instructions,
+      ...shellWriteWarning(role.permissions),
+    ].join("\n\n"),
   );
   const plugin = join(runDir, "plugin");
   rmSync(plugin, { recursive: true, force: true });
