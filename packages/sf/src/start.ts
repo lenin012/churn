@@ -162,7 +162,9 @@ export async function launchAttempt(
     const { target } = definition.merge;
     let conflict = await wtDriver.unresolved(worktree.path);
     if (checks.length && !conflict && !worktree.dirty) {
-      const rebased = await wtDriver.rebase(worktree.path, target);
+      // Tests set this, so that they need not wait the 2 minutes.
+      const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
+      const rebased = await wtDriver.rebase(worktree.path, target, limitMs);
       if (rebased.status === "conflict") conflict = await wtDriver.leaveConflict(worktree.path, target);
     }
     const base = (await wtDriver.resolve(worktree.path, "HEAD"))!;
