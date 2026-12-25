@@ -2,32 +2,16 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared } from "herdr";
+import { button, orderRow } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
 const PRINT_STATE = `${STATE}; printf %s "$state"`;
-const ROSTER = `${STATE}; "\${SF_COMMAND:-$state/bin/sf}" roster --json`;
+const SF = `${STATE}; "\${SF_COMMAND:-$state/bin/sf}"`;
+const ROSTER = `${SF} roster --json`;
+const MERGE = `${SF} merge "$1"`;
 
-const ORDER_COLOR = { blocked: "blocked", merged: "done", cancelled: "muted" };
-const TASK_COLOR = { waiting: "muted", running: "working", passed: "done", failed: "blocked" };
-const RESULT_COLOR = {
-  running: "working",
-  reported: "done",
-  no_report: "blocked",
-  over_minutes: "blocked",
-  over_diff: "blocked",
-  lost: "blocked",
-  not_started: "blocked",
-};
-
-const two = (n) => String(n).padStart(2, "0");
-
-function ended(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  const day = d.toDateString() === new Date().toDateString() ? "" : `${d.getMonth() + 1}/${d.getDate()} `;
-  return `ended ${day}${two(d.getHours())}:${two(d.getMinutes())}`;
-}
+const DAY = 24 * 60 * 60_000;
 
 function errorLine({ code, stderr }) {
   const lines = stderr.trim().split("\n");
@@ -41,6 +25,11 @@ export default class FactoryRoster extends View {
     this.output = null;
     // Attempt id or proof log -> its lines, for the rows that are open.
     this.expanded = new Map();
+    // By "<repo> <order id>": merges asked for and not yet over, and the lines of refused ones.
+    this.merging = new Set();
+    this.refused = new Map();
+    // Repositories whose older merged orders are shown.
+    this.openMerged = new Set();
     this.stale = false;
     this.watching = false;
     this.loading = false;
@@ -93,6 +82,7 @@ export default class FactoryRoster extends View {
         if (r.stdout !== output) {
           repos = JSON.parse(r.stdout).repos;
           this.announce(repos);
+          this.settle(repos);
         }
         output = r.stdout;
         error = null;
@@ -119,6 +109,34 @@ export default class FactoryRoster extends View {
     this.blocked = new Set(blocked.keys());
   }
 
+  settle(repos) {
+    for (const repo of repos) {
+      for (const o of repo.orders) {
+        if (o.state !== "merged" && o.state !== "blocked") continue;
+        this.merging.delete(`${repo.repo} ${o.order}`);
+        this.refused.delete(`${repo.repo} ${o.order}`);
+      }
+    }
+  }
+
+  merge(order, key, cx) {
+    if (this.merging.has(key)) return;
+    this.merging.add(key);
+    this.refused.delete(key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", MERGE, "sf", order.order]);
+        if (r.code !== 0) throw new Error(errorLine(r));
+        this.stale = true;
+      } catch (e) {
+        this.merging.delete(key);
+        this.refused.set(key, e.message ?? String(e));
+      }
+      cx.notify();
+    });
+  }
+
   newOrder() {
     openOverlay({ mod: "sf-intake", kind: "dialog", modal: true, width: 560, height: 520 });
   }
@@ -126,11 +144,6 @@ export default class FactoryRoster extends View {
   reply(order) {
     const props = { order: order.order, title: order.title || order.slug };
     openOverlay({ mod: "sf-intake", kind: "dialog", modal: true, width: 520, height: 260, props });
-  }
-
-  button(id, label, color, t, action) {
-    return div().id(id).px(8).rounded(6).border(1).border_color(color).text_color(color).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).on_click(action).child(label);
   }
 
   peek(terminal) {
@@ -159,99 +172,24 @@ export default class FactoryRoster extends View {
     }
   }
 
-  block(lines, t, truncate) {
-    return v_flex()
-      .mx(8)
-      .p(8)
+  repoRows(repo, t) {
+    const old = repo.orders.filter((o) => o.state === "merged" && Date.now() - Date.parse(o.updatedAt) > DAY);
+    const rows = repo.orders.filter((o) => !old.includes(o)).map((o) => orderRow(this, o, repo.repo, t));
+    if (!old.length) return rows;
+    const open = this.openMerged.has(repo.repo);
+    const fold = div()
+      .id(`merged-${repo.repo}`)
+      .px(8)
       .rounded(6)
-      .bg(t.background)
-      .text_size(11)
+      .cursor_pointer()
       .text_color(t.muted)
-      .children(lines.map((line) => div().when(truncate, (el) => el.truncate()).child(line || " ")));
-  }
-
-  proof(proof, id, t) {
-    const passed = proof.passed && !proof.timedOut;
-    const mark = h_flex()
-      .id(`proof-${id}-${proof.name}`)
-      .gap(4)
-      .px(4)
-      .rounded(4)
-      .text_color(passed ? t.done : t.blocked)
-      .child(passed ? "✓" : "✗")
-      .child(proof.name);
-    if (passed) return mark;
-    const key = `${proof.logPath} ${proof.ranAt}`;
-    return mark
-      .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => this.toggle(key, () => this.logTail(proof.logPath), cx));
-  }
-
-  attempt(a, repo, t) {
-    const running = a.result === "running";
-    const key = `${repo} ${a.attempt}`;
-    const time = running
-      ? `${Math.max(0, Math.floor((Date.now() - Date.parse(a.startedAt)) / 60_000))} of ${a.minutes} min`
-      : ended(a.endedAt);
-    const row = h_flex()
-      .id(`attempt-${key}`)
-      .gap(10)
-      .pl(24)
-      .pr(8)
-      .py(3)
-      .rounded(6)
-      .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => {
-        if (running) this.peek(a.terminal);
-        else this.toggle(key, () => (a.summary ?? "(no summary)").split("\n"), cx);
+        if (!this.openMerged.delete(repo.repo)) this.openMerged.add(repo.repo);
+        cx.notify();
       })
-      .child(div().w(100).text_color(t[RESULT_COLOR[a.result]] ?? t.muted).child(a.result))
-      .child(div().w(100).truncate().text_color(t.foreground).child(a.outcome ?? ""))
-      .child(div().flex_1().text_color(t.muted).child(time));
-    const summary = !running && this.expanded.get(key);
-    if (!summary) return row;
-    return v_flex().child(row).child(this.block(summary, t, false));
-  }
-
-  task(task, repo, order, t) {
-    const id = `${repo}-${order.order}-${task.n}`;
-    const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-    const logs = task.proofs.map((p) => this.expanded.get(`${p.logPath} ${p.ranAt}`)).filter(Boolean);
-    return v_flex()
-      .gap(2)
-      .child(
-        h_flex()
-          .flex_wrap()
-          .gap(10)
-          .px(8)
-          .child(div().text_color(t.foreground).child(task.role))
-          .child(div().text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(task.state))
-          .children(task.proofs.map((proof) => this.proof(proof, id, t))),
-      )
-      .children(logs.map((lines) => this.block(lines, t, true)))
-      .children(attempts.map((a) => this.attempt(a, repo, t)));
-  }
-
-  order(order, repo, t) {
-    const open = order.state === "open";
-    const color = t[ORDER_COLOR[order.state]] ?? t.muted;
-    return v_flex()
-      .gap(4)
-      .child(
-        h_flex()
-          .gap(10)
-          .px(8)
-          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child(order.title || order.slug))
-          .child(div().text_color(t.dim).child(order.branch))
-          .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
-          .child(
-            this.button(`reply-${repo}-${order.order}`, "Reply", order.state === "blocked" ? color : t.dim, t, () => this.reply(order)),
-          ),
-      )
-      .when(order.state === "blocked" && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
-      .children(order.tasks.map((task) => this.task(task, repo, order, t)));
+      .child(`${old.length} merged`);
+    return [...rows, fold, ...(open ? old.map((o) => orderRow(this, o, repo.repo, t)) : [])];
   }
 
   render(cx) {
@@ -278,7 +216,7 @@ export default class FactoryRoster extends View {
         h_flex()
           .items_center()
           .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Factory roster"))
-          .child(this.button("new-order", "New work order", t.foreground, t, () => this.newOrder())),
+          .child(button("new-order", "New work order", t.foreground, t, () => this.newOrder())),
       )
       .when(!!this.error, (el) => el.child(div().truncate().text_color(t.blocked).child(this.error)))
       .child(
@@ -298,7 +236,7 @@ export default class FactoryRoster extends View {
                     .child(div().text_size(13).font_semibold().text_color(t.foreground).child(repo.name))
                     .child(div().text_color(t.dim).child(`${repo.running} running`)),
                 )
-                .children(repo.orders.map((order) => this.order(order, repo.repo, t))),
+                .children(this.repoRows(repo, t)),
             ),
           ),
       );
