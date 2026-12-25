@@ -1,6 +1,6 @@
 # 0009: wt owns worktrees, and only a checked commit merges
 
-- Status: accepted
+- Status: superseded by [0021](0021-wt-hooks-and-the-merge-rule.md)
 - Date: 2026-12-25
 
 ## Context

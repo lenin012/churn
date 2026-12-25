@@ -25,12 +25,12 @@ export interface HcRunRequest {
 }
 
 export type HcEvent =
-  | { type: "snapshot"; terminals: HcTerminal[] } // on every (re)connect
-  | { type: "changed"; terminal: HcTerminal; change: string } // the driver merges hc's partial events into the full terminal
+  | { type: "snapshot"; terminals: HcTerminal[] } // first, and after every gap
+  | { type: "changed"; terminal: HcTerminal; change: string } // created, status, turn, labels, or finished; `terminal` is complete. Status "done" comes before its "turn"
   | { type: "removed"; address: string };
 
 export class HcError extends Error {
-  readonly kind: string; // hc's data.kind, e.g. "name_taken", "not_found", "blocked"
+  readonly kind: string; // hc's data.kind, e.g. "name_taken", "not_found", "blocked"; "disconnected" when hc connect ended during the call
   constructor(kind: string, message: string) {
     super(message);
     this.kind = kind;
@@ -40,6 +40,8 @@ export class HcError extends Error {
 /** `terminal` is always an address. A name can point at someone else's terminal. */
 export interface HcDriver {
   /** Always no_parent and no_notify, and never keep. */
+  // After a "disconnected" error hc may still have started it: list by label before trying again.
+  // argv[0] must be an absolute path, because hc takes a bare name as a template if one exists.
   run(request: HcRunRequest): Promise<HcTerminal>;
   list(labels: Record<string, string>, options?: { all?: boolean }): Promise<HcTerminal[]>;
   get(terminal: string): Promise<HcTerminal | undefined>;

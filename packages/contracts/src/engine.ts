@@ -8,6 +8,7 @@ import type { MergeResult, RebaseResult, Worktree } from "./wt.ts";
 export interface Effects {
   loadDefinition(hash: DefinitionHash): Promise<FactoryDefinition>;
   targetHead(factory: FactoryId): Promise<string>;
+  /** Called only while item.worktree is unset. Removes what an earlier try left, then creates. */
   ensureWorktree(item: WorkItem): Promise<Worktree>;
   /** Writes the brief and starts the terminal for this launch number, unless one with that number exists, live or finished. */
   ensureRun(request: RunRequest): Promise<{ terminal: { name: string; address: string }; transcriptPath?: string }>;

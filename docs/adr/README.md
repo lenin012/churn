@@ -48,7 +48,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0006](0006-pi-durable-is-the-ledger.md) | pi-durable holds all orchestration state; there are no tables of our own | accepted |
 | [0007](0007-checks-gates-transitions.md) | Checks and gates decide first; judgment only chooses among what is left | accepted |
 | [0008](0008-hc-starts-every-process.md) | hc starts every worker and check, without `--keep` | superseded by 0018 |
-| [0009](0009-wt-and-the-merge-rule.md) | wt owns worktrees, and only a checked commit merges | accepted |
+| [0009](0009-wt-and-the-merge-rule.md) | wt owns worktrees, and only a checked commit merges | superseded by 0021 |
 | [0010](0010-roles-render-to-launches.md) | A role renders to a full agent launch, so permissions are set once | superseded by 0019 |
 | [0011](0011-accounts-and-secrets.md) | Accounts and secrets are references resolved at launch | superseded by 0020 |
 | [0012](0012-journal-and-transcripts.md) | One journal per work item, plus pointers to agent transcripts | accepted |
@@ -60,3 +60,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0018](0018-one-launch-per-message.md) | Every message that starts a turn starts a terminal; hc types only into a working agent | accepted |
 | [0019](0019-roles-render-to-isolated-launches.md) | A role renders to a launch that loads nothing else, and denies what is not listed | accepted |
 | [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | accepted |
+| [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | accepted |

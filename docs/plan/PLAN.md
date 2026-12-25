@@ -63,7 +63,9 @@ Allowed imports: every package may import `contracts`. `daemon` may import `hc`,
 State directory, mode 0700, `~/.local/state/software-factories/` (override: `SF_STATE_DIR`):
 
 ```text
-daemon.lock  daemon.log  token  sf.sqlite
+daemon.lock.db                       held with an exclusive SQLite lock while the daemon runs
+daemon.lock                          the daemon's pid, for messages only
+daemon.log  token  sf.sqlite
 bin/sf                               the executable workers call
 definitions/<hash>.json              applied definitions, never changed
 items/<item>/                        see ADR 0012
@@ -104,7 +106,7 @@ Defaults are in parentheses. ADR 0004 lists the features that are errors.
 7. `x-sf.id` matches `^[a-z][a-z0-9]{0,7}$` and is unique among registered factories.
 8. `x-sf.account` exists in user config and may run in the checkout's directory (ADR 0020). This rule needs user config; `loadDefinition` does not check it, `checkAccount` does.
 
-Warnings: a root `CLAUDE.md` or `AGENTS.md` that no role lists as guidance; a guidance file with an `@` import, which is not followed; a `pre-merge` hook in `.config/wt.toml`.
+Warnings: a root `CLAUDE.md` or `AGENTS.md` that no role lists as guidance; a guidance file with an `@` import, which is not followed; any hook in `.config/wt.toml` other than `pre-start` and `post-start`, because it will not run (ADR 0021).
 
 **User config**
 
@@ -541,12 +543,12 @@ export interface HcRunRequest {
 }
 
 export type HcEvent =
-  | { type: "snapshot"; terminals: HcTerminal[] } // on every (re)connect
-  | { type: "changed"; terminal: HcTerminal; change: string } // the driver merges hc's partial events into the full terminal
+  | { type: "snapshot"; terminals: HcTerminal[] } // first, and after every gap
+  | { type: "changed"; terminal: HcTerminal; change: string } // created, status, turn, labels, or finished; `terminal` is complete. Status "done" comes before its "turn"
   | { type: "removed"; address: string };
 
 export class HcError extends Error {
-  readonly kind: string; // hc's data.kind, e.g. "name_taken", "not_found", "blocked"
+  readonly kind: string; // hc's data.kind, e.g. "name_taken", "not_found", "blocked"; "disconnected" when hc connect ended during the call
   constructor(kind: string, message: string) {
     super(message);
     this.kind = kind;
@@ -556,6 +558,8 @@ export class HcError extends Error {
 /** `terminal` is always an address. A name can point at someone else's terminal. */
 export interface HcDriver {
   /** Always no_parent and no_notify, and never keep. */
+  // After a "disconnected" error hc may still have started it: list by label before trying again.
+  // argv[0] must be an absolute path, because hc takes a bare name as a template if one exists.
   run(request: HcRunRequest): Promise<HcTerminal>;
   list(labels: Record<string, string>, options?: { all?: boolean }): Promise<HcTerminal[]>;
   get(terminal: string): Promise<HcTerminal | undefined>;
@@ -590,7 +594,7 @@ export type RebaseResult =
 export type MergeResult =
   | { status: "merged"; targetHead: string }
   | { status: "target_moved" }
-  | { status: "failed"; message: string };
+  | { status: "failed"; message: string }; // a failed commit, for example signing, throws WtError instead
 
 export class WtError extends Error {
   readonly exitCode: number;
@@ -603,19 +607,21 @@ export class WtError extends Error {
 }
 
 export interface WtDriver {
-  /** Creates or adopts. `base` is used only when the branch does not exist. */
+  /** Creates or adopts. `base` is used, and creation hooks run, only when the branch does not exist. Success does not prove that the hooks ran: a failed creation is adopted by the next call. */
   ensure(repo: string, branch: string, base: string): Promise<Worktree>;
+  /** Undefined also when the worktree's directory is gone. */
   find(repo: string, branch: string): Promise<Worktree | undefined>;
   /** Commits everything not ignored. Returns the head, unchanged if there was nothing to commit. */
   commit(worktree: string, message: string): Promise<{ head: string; committed: boolean }>;
   rebase(worktree: string, target: string): Promise<RebaseResult>;
-  /** Squash and fast-forward, without rebase or hooks, keeping the worktree. */
+  /** Squash and fast-forward, without rebase or hooks, keeping the worktree. Loose changes would be included: the caller checks that it is clean. */
   merge(repo: string, branch: string, target: string, message: string): Promise<MergeResult>;
-  /** Throws for a dirty worktree. An unmerged branch is kept. A missing branch gives removed false. */
+  /** Throws for a dirty worktree. An unmerged branch is kept. `removed` is false when nothing was removed. */
   remove(repo: string, branch: string): Promise<{ removed: boolean; branchKept: boolean }>;
   /** Read-only git. */
   resolve(repo: string, ref: string): Promise<string | undefined>;
   isAncestor(repo: string, ancestor: string, descendant: string): Promise<boolean>;
+  /** Both report commits since the merge base, not uncommitted changes. */
   changedPaths(worktree: string, base: string): Promise<string[]>;
   diff(worktree: string, base: string): Promise<string>;
 }
@@ -745,7 +751,7 @@ export interface WorkItem {
   stage?: string;
   branch: string;
   base: string; // commit the branch started from
-  worktree?: string;
+  worktree?: string; // set only after creation and its hooks succeeded
   head?: string;
   tries: Record<string, number>; // per stage, since the owner last intervened
   runs: RunRecord[];
@@ -774,7 +780,7 @@ export interface SlotSignal { granted: true } // "sf.slot", key: runId
 
 /** Checkpoint of the task "sf.work-item". `stage` and `attempt` name the current pass. */
 export type ItemCheckpoint =
-  | { phase: "prepare" } // ensure worktree, start setup commands as check round 0
+  | { phase: "prepare" } // once without item.worktree: create it; once with it: start setup commands as check round 0
   | { phase: "awaitSetup"; pending: CheckRunId[] }
   | { phase: "enter"; stage: string; feedback?: string } // choose work or merge, count the try
   | { phase: "claimSlot"; stage: string; attempt: number; launch: number; message: LaunchMessage }
@@ -804,6 +810,7 @@ import type { MergeResult, RebaseResult, Worktree } from "./wt.ts";
 export interface Effects {
   loadDefinition(hash: DefinitionHash): Promise<FactoryDefinition>;
   targetHead(factory: FactoryId): Promise<string>;
+  /** Called only while item.worktree is unset. Removes what an earlier try left, then creates. */
   ensureWorktree(item: WorkItem): Promise<Worktree>;
   /** Writes the brief and starts the terminal for this launch number, unless one with that number exists, live or finished. */
   ensureRun(request: RunRequest): Promise<{ terminal: { name: string; address: string }; transcriptPath?: string }>;
@@ -957,7 +964,7 @@ Phases of the task `sf.work-item`. Each does one effect, then commits the next c
 
 | Phase | Does | Next |
 |---|---|---|
-| `prepare` | ensures the worktree; ensures each setup command as a check of round 0 | `awaitSetup` |
+| `prepare` | if `item.worktree` is unset: `ensureWorktree`, then commits the path. If it is set: ensures each setup command as a check of round 0 | `prepare` again, then `awaitSetup` |
 | `awaitSetup` | waits for `sf.check` | `enter` start stage; any failure: `hold` blocked |
 | `enter` | merge stage: go to `integrate`. Otherwise, if `tries` reached the limit, `hold` blocked; else count the try and take the next attempt number | `claimSlot` |
 | `claimSlot` | takes a slot in `sf.daemon`, or queues and waits for `sf.slot` | `dispatch` |
@@ -969,7 +976,7 @@ Phases of the task `sf.work-item`. Each does one effect, then commits the next c
 | `gate` | if the outcome is in `openOn`, sets `attention` | `awaitGate`, else `route` |
 | `awaitGate` | waits for `sf.gate`; if the note is not empty it becomes feedback. Any answer resets `tries` | `route` |
 | `route` | follows the edge for the outcome; the run's text becomes feedback when the target stage has run before | `enter`, or `cleanup` at `end` |
-| `integrate` | holds the factory's merge lock. Applies the merge rule of ADR 0009. Conflict: feedback to the implementing stage | `startChecks`, `route` with `done`, or `enter` |
+| `integrate` | holds the factory's merge lock. Applies the merge rule of ADR 0021. `target_moved`: rebase again. Conflict: feedback to the implementing stage. `failed`: `hold` blocked | `startChecks`, `route` with `done`, or `enter` |
 | `cleanup` | `Effects.cleanup`; sets `done` or `cancelled` | terminal |
 | `hold` | waits for `sf.control` | `resumeAt`, or `cleanup` |
 
@@ -986,6 +993,8 @@ The **implementing stage** is the last stage with a `write` role that the item p
 | `cancel` | goes to `cleanup`. An unmerged branch and its worktree are kept, and the thread says where |
 
 `integrate` does not wait, so a control sent during a merge is read afterwards.
+
+**Failed effects.** If an effect rejects, the phase goes to `hold` with status `blocked` and the error's message, and `resumeAt` is the same phase. The phase must catch the rejection: the owner can act on a held item, but not on a task that has ended.
 
 **Crash repair.** On start, an item whose task is `faulted` is set to `blocked`. `retry` creates a new task from the item document.
 
@@ -1007,6 +1016,8 @@ The supervisor turns hc events into signals. It keeps no state that recovery can
 | check `finished` | exit code | log saved first, then `sf.check` |
 | check past its limit | | kill, then `sf.check` `timed_out` |
 
+hc sends `status` and `turn` as two events, and the first still carries the old `turn`. The supervisor therefore evaluates the table on every event and every snapshot, not only on status changes.
+
 Each launch is a new terminal, so `turn` starts at 0 and needs no stored baseline. The supervisor looks only at the terminal with the latest `sf.launch` of the run. `turn` alone never means finished, because it also rises on `blocked`.
 
 After a daemon restart, an `idle` worker with a result may have finished while nobody listened. It is shown as `interrupted`, and `/retry` or a look at the terminal settles it. R9 tells whether this happens in practice.
@@ -1018,7 +1029,7 @@ A run that is `lost` twice in a row without a turn between goes to `hold`.
 The full command, as rendered in spike S3 (`spikes/claude-launch/render.ts`), with `sf launch` in front:
 
 ```sh
-sf launch --account <name> [--secret <NAME>]... -- \
+<state>/bin/sf launch --account <name> [--secret <NAME>]... -- \
   claude --model <m> [--effort <e>] --permission-mode <mode> \
   --session-id <uuid> | --resume <uuid> \
   --setting-sources "" --settings <runDir>/settings.json \
@@ -1027,6 +1038,9 @@ sf launch --account <name> [--secret <NAME>]... -- \
   --plugin-dir <runDir>/plugin -- "<message>"
 ```
 
+- **Paths.** `<state>/bin/sf` is `statePaths(env).sf`, given to the adapter as `sfPath`. It is absolute, so an hc template cannot take its place. `sf launch` finds `claude` on `PATH` and replaces itself with the absolute path.
+- **Message.** The adapter writes the text for `start`, `report`, and `continue`. Each names the run and the brief file. The brief does not contain it.
+- **Reporting.** The brief prints `<state>/bin/sf report <run> --outcome <word> <<'EOF'`. The allow rule must match exactly this form.
 - **Mode.** `unlisted: deny` is `dontAsk`, `auto` is `auto`, `ask` is `acceptEdits` for `write` and `manual` for `read`.
 - **Settings file.** The allow and deny rules, `autoMemoryEnabled: false`, `disableBundledSkills: true`, and `env.CLAUDE_CODE_ENABLE_TODO_TOOLS: "1"`.
 - **Skills.** Written to `<runDir>/plugin/skills/<name>/SKILL.md`. No manifest is needed. They load as `plugin:<name>`.
@@ -1038,7 +1052,7 @@ sf launch --account <name> [--secret <NAME>]... -- \
 
 ### The brief
 
-`brief.md` has these parts in this order: run id, work item title and body, the stage's prompt, `inputs`, the text reported by the latest run of each earlier stage, feedback, the allowed outcomes with each edge's `when`, and the exact `sf report` command. Role instructions and guidance are not in the brief; they go to the agent as its system prompt addition.
+`brief.md` has these parts in this order: run id, work item title and body, the stage's prompt, `inputs`, the text reported by the latest run of each earlier stage, feedback, the allowed outcomes with each edge's `when`, and the exact `sf report` command. It is written again for each launch, with `outcomes.json` beside it: a JSON array of the outcomes this run may report, `needs_input` and `failed` included. Role instructions and guidance are not in the brief; they go to the agent as its system prompt addition.
 
 ### Slash commands
 
@@ -1096,25 +1110,25 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-03: wt driver
 
 - **Goal.** Implement `WtDriver`.
-- **Do.** Start from `spikes/wt-driver` and its report. Pass the commit message through an environment variable read by `commit.generation.command`, as the spike does. Apply the hook rule of ADR 0009.
+- **Do.** Start from `spikes/wt-driver` and its report. Pass the commit message through an environment variable read by `commit.generation.command`, as the spike does. Apply the hook rule of ADR 0021.
 - **Check.** `P npm run typecheck -w @sf/wt && P npm test -w @sf/wt`
 - **Accept.** In throwaway repositories: `ensure` twice gives the same path; a deleted worktree directory is recovered; `commit` with nothing to commit returns the same head; a conflict returns the files and leaves no rebase open; a moved target gives `target_moved` and leaves the target alone; a merge of two commits lands one commit with the given message; `remove` twice succeeds; a signing failure is a `WtError` whose message says so; a `.config/wt.toml` written on the branch never runs.
 - **Out of scope.** Remotes, pull requests, choosing the worktree directory.
-- **Spike here.** R2.
+- **Spike.** R2, settled.
 
 ### WP-04: engine
 
 - **Goal.** Implement `Engine` on pi-durable, with the state machine above.
 - **Do.** Follow the S1 report's "Rules for writing durable tasks". Documents `sf.daemon`, `sf.factory`, `sf.item`; signals from `work.ts`; slash commands. `openEngine({ file, effects, now })`. Room and thread messages are `write` submissions of kind `sf.message` with no `model` field.
 - **Check.** `P npm run typecheck -w @sf/engine && P npm test -w @sf/engine`
-- **Accept.** With fake `Effects`: the golden path of the example definition ends in `done`; a failed check returns to `implement` with feedback and no transition is taken, whatever outcome was reported; the attempt limit blocks; each control works in each waiting phase; `stopWorker` comes before `commit` and before the next launch; a lost run gets a new launch number and a new signal key; a gate answered twice counts once; the same command id twice creates one item; two items with one slot run one after the other. A crash test runs the golden path in a child process, sends SIGKILL at every phase, reopens, and reaches the same end with no effect started twice under a different id.
+- **Accept.** With fake `Effects`: the golden path of the example definition ends in `done`; a failed check returns to `implement` with feedback and no transition is taken, whatever outcome was reported; the attempt limit blocks; each control works in each waiting phase; `stopWorker` comes before `commit` and before the next launch; a lost run gets a new launch number and a new signal key; a gate answered twice counts once; the same command id twice creates one item; two items with one slot run one after the other; an effect that rejects gives a `blocked` item, and `resume` tries it again; a crash during `ensureWorktree` calls it again, and one after it does not. A crash test runs the golden path in a child process, sends SIGKILL at every phase, reopens, and reaches the same end with no effect started twice under a different id.
 - **Out of scope.** Real drivers, the foreman, migrations beyond one tested example.
 - **Spike here.** R3.
 
 ### WP-05: agent adapters
 
 - **Goal.** Launch Claude Code from a role with no manual setup, and take its result.
-- **Do.** The `claude-code` adapter from `spikes/claude-launch` and its report, following ADR 0019 and "Launching Claude Code" above. The `stub` adapter: a Node script that reads the brief, carries out the lines after `stub:` in the work item's body (`write <file> <text>`, `sleep <s>`, `report <outcome> <text>`, `exit <code>`), and ends. `writeReport(runDir, ...)` for `sf report`, which rejects an outcome not listed in the run's `outcomes.json`. `launch(config, options, argv)` for `sf launch`, with the four steps of ADR 0020; it uses `checkAccount` from `@sf/definition`. The direction parser. The parser is tested on `spikes/claude-launch/samples/session.jsonl`, copied as a fixture.
+- **Do.** The `claude-code` adapter from `spikes/claude-launch` and its report, following ADR 0019 and "Launching Claude Code" above. The `stub` adapter: a Node script that reads the brief, carries out the lines after `stub:` in the work item's body (`write <file> <text>`, `sleep <s>`, `report <outcome> <text>`, `exit <code>`), and ends. `writeReport(runDir, ...)` for `sf report`, which rejects an outcome not listed in the run's `outcomes.json` and writes what `readResult` of `@sf/journal` reads. `launch(config, options, argv)` for `sf launch`, with the four steps of ADR 0020; it uses `checkAccount` from `@sf/definition`. The direction parser. The parser is tested on `spikes/claude-launch/samples/session.jsonl`, copied as a fixture.
 - **Check.** `P npm run typecheck -w @sf/agents && P npm test -w @sf/agents`
 - **Accept.** Rendered files and arguments for the four example roles match snapshots. No secret value appears in any rendered file, argument, or `env`. `--resume` is used exactly when the transcript exists. A damaged transcript gives `undefined`. With a fake program in place of `claude`, `launch` shows that inherited `ANTHROPIC_*` and `CLAUDE*` variables are gone, that the account's are set, and that a wrong tree or unknown account starts nothing. The report shows, from at most six manual Haiku sessions, that R4 to R6 and R9 are settled.
 - **Out of scope.** Codex and other agents. Automated tests must not start a model session.
@@ -1131,9 +1145,9 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-07: daemon runtime
 
 - **Goal.** Connect the engine to hc, wt, agents, and files.
-- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison.
+- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison. Use `createHcDriver()`, `wtDriver`, and the exports of `@sf/journal`. `ensureWorktree` calls `remove`, rejects if the branch was kept, then calls `ensure`. `merge` checks that the worktree is clean first and compares the trees afterwards. After a `run` that fails with `disconnected`, list by label before starting again. Start agents by the absolute `statePaths(env).sf`.
 - **Check.** `P npm run typecheck -w @sf/daemon && P npm test -w @sf/daemon -- test/runtime`
-- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account`. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. A disallowed account gives a blocked item and no terminal.
+- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account`. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. `done` followed by a separate `turn` event gives one `reported`. A failed creation hook is run again on the next try, and loose files or a kept branch reject. A dirty worktree is not merged. A disallowed account gives a blocked item and no terminal.
 - **Out of scope.** HTTP, startup order.
 
 ### WP-08: server
@@ -1156,9 +1170,9 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-10: CLI and startup
 
 - **Goal.** The `sf` command, and a daemon that starts, stops, and is kept alive.
-- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
+- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order, with `acquireLock` from `@sf/journal`. The daemon puts an executable at `statePaths(env).sf` before it starts any worker; it runs the installed CLI with the Node binary's absolute path. The CLI's entry stays `packages/cli/src/main.ts`, which `bin` names. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
 - **Check.** `P npm run typecheck -w @sf/cli && P npm test -w @sf/cli`
-- **Accept.** The LaunchAgent text matches a snapshot and holds an explicit `PATH`. `validate`, `trust`, `report`, and `launch` work with no daemon. Other commands say how to start it. `trust` starts Claude Code through `sf launch`. `apply` refuses an untrusted checkout, an account that is not allowed there, and uncommitted `.factory/` changes. A second daemon refuses to start. Installing on the owner's machine is a manual step that the owner runs.
+- **Accept.** The LaunchAgent text matches a snapshot and holds an explicit `PATH`. `validate`, `trust`, `report`, and `launch` work with no daemon. Other commands say how to start it. `trust` starts Claude Code through `sf launch`. `apply` refuses an untrusted checkout, an account that is not allowed there, and uncommitted `.factory/` changes. A second daemon refuses to start. A state directory whose path has a space is refused, because the report command would break. `bin/sf` works with an empty `PATH`. Installing on the owner's machine is a manual step that the owner runs.
 - **Out of scope.** Linux services, shell completion.
 - **Spike here.** R7.
 
@@ -1208,12 +1222,11 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 
 **Folder trust.** A git worktree inherits the trust of its main checkout, so `sf trust` once per checkout is enough. S3 tested this in a throwaway repository; WP-12 confirms it in this one. If a worktree does prompt, the owner sees it in the room like any other prompt.
 
-**Remaining.** None of these blocks wave 0.
+**Remaining.** R2 is settled by WP-03: a conflict exits 2, prints no JSON, and leaves the rebase open.
 
 | Id | Unverified fact | Cheapest test | In |
 |---|---|---|---|
 | R1 | the shape of hc's `status`, `turn`, `lost`, and `missed` events, which S2 did not see (`status` was seen once while planning: `data.status`, `data.status_ms`) | print OSC 7501 reports from a script, with the format taken from herdr-core's own docs; stop reading for a while. On any unknown event, resubscribe | WP-02 |
-| R2 | `wt step rebase` on a real conflict: exit code, output, and state. (A moved target with `wt merge --no-rebase` is tested: exit 2, `merged: false`.) | two commits that change one line | WP-03 |
 | R3 | `migrate` runs for a parked task whose definition has a higher version | park at version 1, reopen with version 2 | WP-04 |
 | R4 | under `dontAsk`, one allow rule covers `sf report ... <<'EOF'`, and another limits edits to the worktree (`Edit(//<path>/**)`) | one Haiku session; if the heredoc is refused, take the text from a file | WP-05 |
 | R5 | `sf launch` with `process.execve` keeps the terminal, hc's status, and Ctrl+C, and the default login still works with the variables removed | one Haiku session under the prefix | WP-05 |

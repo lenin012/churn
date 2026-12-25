@@ -72,7 +72,7 @@ export interface WorkItem {
   stage?: string;
   branch: string;
   base: string; // commit the branch started from
-  worktree?: string;
+  worktree?: string; // set only after creation and its hooks succeeded
   head?: string;
   tries: Record<string, number>; // per stage, since the owner last intervened
   runs: RunRecord[];
@@ -101,7 +101,7 @@ export interface SlotSignal { granted: true } // "sf.slot", key: runId
 
 /** Checkpoint of the task "sf.work-item". `stage` and `attempt` name the current pass. */
 export type ItemCheckpoint =
-  | { phase: "prepare" } // ensure worktree, start setup commands as check round 0
+  | { phase: "prepare" } // once without item.worktree: create it; once with it: start setup commands as check round 0
   | { phase: "awaitSetup"; pending: CheckRunId[] }
   | { phase: "enter"; stage: string; feedback?: string } // choose work or merge, count the try
   | { phase: "claimSlot"; stage: string; attempt: number; launch: number; message: LaunchMessage }
