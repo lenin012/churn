@@ -4,10 +4,12 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Slices
 
-1. **A reviewer.** A second model family reads the change and returns one checked verdict; agy is the candidate (ADR 0026). Until then the checks are the only sign-off of a merge under `merge.policy: auto` (ADR 0030).
-2. **Other sources of work.** A backlog file in the repository, then GitHub issues.
-3. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
-4. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
+1. **A curator.** It turns a rough request into a work order grounded in the repository, or asks the owner. `spikes/pi-curator` holds the schema, the grounding check, the must-ask rule and the measurements. Not decided: whether a draft needs the owner's word before it is handed in, and where a repository's must-ask rules live.
+2. **The factory's page drives the work.** A conversation per request in the herdr-app mod: the curator's questions as buttons, its drafts as cards with "Hand in", the roster beside it. It needs the curator's commands first.
+3. **A reviewer.** A second model family reads the change and returns one checked verdict; agy is the candidate (ADR 0026). Until then the checks are the only sign-off of a merge under `merge.policy: auto` (ADR 0030). On the fastify trial the checks passed a fix that fails one case of the maintainers' test, and a change that no test needs.
+4. **Other sources of work.** A backlog file in the repository, then GitHub issues.
+5. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
+6. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
 
 ## Known gaps
 
@@ -26,7 +28,10 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A merge can be asked for twice.** An order stays `mergeable` while its merge runs, and a reopened roster forgets that it asked, so it shows Merge again. The second run waits for the first and then does nothing.
 - **The roster shows nothing while the foreman decides what follows an ended task.** Only an order with no tasks says "The foreman is deciding".
 - **The checks run twice for each implementer attempt.** The role file tells the worker to run them, and the wrapper runs them again for the proof: 6 test runs and 5 typechecks for a README change. A fix is proposed and not decided: one `sf check` command for workers, a result reused while the files are unchanged, and checks that name the paths they cover.
-- **A foreman decision takes 5 to 34 seconds** on `gemini-4-neon` at pi's default thinking level. The role file sets no `effort`.
+- **Nothing holds a worker to the files an order names.** On fastify a worker changed `lib/reply.js`, outside the order's scope. The foreman said so and merged. No test needs the change.
+- **A start that never happens counts as an attempt.** A folder that Claude Code does not trust stopped the first start, and the order had 2 attempts left of 3.
+- **No command registers a factory.** `registerFactory` has no caller, so the second repository was added to the user config by hand. Folder trust is checked at an order's first start and not when the factory is added.
+- **A factory worker does not show under its space in herdr-app.** The hc driver starts it with no parent and with `sf.*` labels only. A terminal started by hand with a `herdr.space` label and no parent is placed in that space by `hc ls`; the agents pane was not checked.
 
 ## Cleanup
 
@@ -42,17 +47,15 @@ If a work order blocks or behaves oddly, look here first. If the cause is one of
 - A worker that calls a memory tool. Nine real work orders ran with the memory wired (ADR 0029), their sessions were captured, and no worker asked the memory anything.
 - A worker when `ai-memory` is not on the path, or when the server is down for a whole attempt. A hook with the server down returned in 0.06 seconds in a test.
 - The Reply button. A reply sent with `sf say` reopened a blocked order and the foreman acted on it.
-- The "Direct (skip plan)" switch of the composer. Nine orders handed in from it were all recorded as not direct. The code passes `--direct` when the switch is on and turns it off after each hand-in.
+- The "Direct (skip plan)" switch of the composer. Nine orders handed in from it were all recorded as not direct. The code passes `--direct` when the switch is on and turns it off after each hand-in. `sf order --direct` from the command line works: five orders skipped the plan.
 - The dialog opening the roster after "Hand in", with the roster open and with it closed.
 - The foreman with the real model on a failed check, on a task out of attempts, and on a worker's question. It has handled a reply to a blocked order and a failed merge.
-- A real merge that waits for another's lock. Eight orders merged on the foreman's command, two of them 4 seconds apart, and none found the lock held. The merge's log line now gives the seconds it waited.
 - A second `merge_failed` event on one order, the cause `check`, and the cap. One real order met a conflict at its merge; a worker resolved the conflict commit and the order merged.
 - A foreman's merge stopped by a protected path, and the owner's merge of that blocked order from the roster.
 - Whether hc can show a real agent as stopped while it is only between two tool calls. Eight attempts ended correctly.
 - A worker that ends its turn while a background command still runs is ended after 5 seconds.
 - A wrapper killed during a check, and a check that starts its own session and so escapes the group kill.
-- pi with a real model error, a used-up allowance, or an expired sign-in. Only a fake model's error was tried.
-- A second repository with its own factory.
+- pi with a real model error or a used-up allowance. A missing sign-in blocked the order with the reason `foreman failed: No API key found`, and a reply reopened it.
 - R10: where Claude Code records folder trust when an account sets `CLAUDE_CONFIG_DIR`.
 - R12: whether `${NAME}` is replaced in a file given by `--mcp-config`.
 - The repository owner `SocialSystemsLabs` in `.factory/factory.yaml` is an assumption; there is no remote.
