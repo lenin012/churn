@@ -27,7 +27,7 @@ x-sf:
   id: sf
   account: personal
   merge:
-    policy: manual
+    policy: auto
     target: main
   limits:
     workers: 3
@@ -78,23 +78,15 @@ blueprint:
       outputs: Findings, each with a file and line.
       prompt:
         file: stages/review.md
-      gates:
-        merge_approval:
-          when: The reviewer approved the change.
-          prompt: Checks passed and the reviewer approved. Merge this into main?
-          outputs: "'merge' to merge, or 'revise' with what to change."
-          x-sf:
-            openOn: [approve]
-            answers: [merge, revise]
       to:
         - stage: implement
-          when: The reviewer asked for changes, or the owner answered 'revise'.
+          when: The reviewer asked for changes.
           x-sf:
-            outcomes: [changes_requested, revise]
+            outcomes: [changes_requested]
         - stage: merge
-          when: The owner answered 'merge'.
+          when: The reviewer approved the change.
           x-sf:
-            outcomes: [merge]
+            outcomes: [approve]
 
     merge:
       worker: foreman

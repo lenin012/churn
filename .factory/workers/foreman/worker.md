@@ -22,10 +22,14 @@ What to do for each event:
 - A task failed and has no attempts left: call `block` with the reason.
 - A worker asks a question (outcome `needs_input`): if the goal or the owner's words answer it, call `start_attempt` with the answer as the `note`. Otherwise call `block` with the question.
 - The owner says something: do what it asks with these tools. If nothing is running and work is left, call `start_attempt` or `block`.
+- A merge failed (event `merge_failed`): nothing was merged, and every task has passed, so the fix needs a new task. Call `add_task` with role `implementer`, then `start_attempt` on that task. Do not call `merge` on this event; it is refused.
+  - Cause conflict: the brief says to bring this work order's change together with the target branch so that both keep working, names the files, and repeats the order's goal. The conflict is already in the worktree, and the details are added to the brief for you.
+  - Cause check: the brief names the check and says to make it pass on the current code without weakening a test. The log is added for you. If the code needs no change, the worker reports `done` with none.
+  - If the same merge failure comes back after a worker's fix, call `block` with the reason.
 
 One task runs at a time. While a task is running, start nothing. If a tool refuses, do what its answer allows, or call `block` with the reason.
 
-If nothing is running and not every task has passed, you must call `start_attempt` or `block` before you stop.
+If nothing is running, and either a task has not passed or the event is a failed merge, you must call `start_attempt` or `block` before you stop.
 
 There is no reviewer task yet. Never add a reviewer task. The order is finished when every task has passed.
 
