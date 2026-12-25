@@ -1,0 +1,40 @@
+#!/bin/sh
+# Stand-in for `sf roster --json`: a fixed roster with every state the mod shows.
+# The mod runs it when SF_ROSTER_COMMAND holds its absolute path.
+dir="$(cd "$(dirname "$0")" && pwd)"
+start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat <<EOF
+{"repos":[
+{"repo":"/tmp/demo/software-factories","name":"software-factories","running":1,"orders":[
+ {"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","reason":null,"branch":"sf/outcome-line","updatedAt":"$start",
+  "tasks":[
+   {"n":1,"role":"implementer","state":"passed",
+    "attempts":[
+     {"attempt":"outcome-line/implementer/1","terminal":"t1","result":"no_report","outcome":null,"summary":null,"changedLines":0,"minutes":30,"startedAt":"2026-12-24T10:00:00Z","endedAt":"2026-12-24T10:12:00Z","headCommit":null},
+     {"attempt":"outcome-line/implementer/2","terminal":"t2","result":"reported","outcome":"done","summary":"Accepted bold and code outcome lines.\nAdded two tests.","changedLines":14,"minutes":30,"startedAt":"2026-12-24T11:00:00Z","endedAt":"2026-12-24T11:09:00Z","headCommit":"e74475a"}],
+    "proofs":[{"name":"typecheck","passed":true,"timedOut":false,"commit":"e74475a","ranAt":"2026-12-24T11:10:00Z","logPath":"$dir/failed-check.txt"}]},
+   {"n":2,"role":"reviewer","state":"running",
+    "attempts":[{"attempt":"outcome-line/reviewer/1","terminal":"t3","result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"$start","endedAt":null,"headCommit":null}],
+    "proofs":[]},
+   {"n":3,"role":"verifier","state":"waiting","attempts":[],"proofs":[]}]},
+ {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","reason":"the tests fail twice in a row","branch":"sf/slow-checks","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"failed",
+    "attempts":[
+     {"attempt":"slow-checks/implementer/1","terminal":"t4","result":"over_minutes","outcome":null,"summary":null,"changedLines":3,"minutes":1,"startedAt":"2026-12-23T09:00:00Z","endedAt":"2026-12-23T09:01:00Z","headCommit":null},
+     {"attempt":"slow-checks/implementer/2","terminal":"t5","result":"over_diff","outcome":null,"summary":null,"changedLines":900,"minutes":30,"startedAt":"2026-12-23T10:00:00Z","endedAt":"2026-12-23T10:20:00Z","headCommit":null},
+     {"attempt":"slow-checks/implementer/3","terminal":"t6","result":"reported","outcome":"done","summary":"Done, but a test still fails.","changedLines":22,"minutes":30,"startedAt":"2026-12-23T11:00:00Z","endedAt":"2026-12-23T11:15:00Z","headCommit":"98ad7cc"}],
+    "proofs":[
+     {"name":"typecheck","passed":true,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:16:00Z","logPath":"$dir/failed-check.txt"},
+     {"name":"test","passed":false,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:17:00Z","logPath":"$dir/failed-check.txt"},
+     {"name":"slow","passed":false,"timedOut":true,"commit":"98ad7cc","ranAt":"2026-12-23T11:18:00Z","logPath":"$dir/no-such.log"}]}]}]},
+{"repo":"/tmp/demo/other","name":"other","running":0,"orders":[
+ {"order":"sf/merged-one","slug":"merged-one","title":"A merged order","state":"merged","reason":null,"branch":"sf/merged-one","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"failed",
+    "attempts":[{"attempt":"merged-one/implementer/1","terminal":"t7","result":"lost","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T09:00:00Z","endedAt":"2026-12-22T09:30:00Z","headCommit":null}],
+    "proofs":[]}]},
+ {"order":"sf/cancelled-one","slug":"cancelled-one","title":"A cancelled order","state":"cancelled","reason":null,"branch":"sf/cancelled-one","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"failed",
+    "attempts":[{"attempt":"cancelled-one/implementer/1","terminal":null,"result":"not_started","outcome":null,"summary":"wt: branch already exists","changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:00:00Z","endedAt":null,"headCommit":null}],
+    "proofs":[]}]}]}
+]}
+EOF
