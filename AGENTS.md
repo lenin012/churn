@@ -32,7 +32,7 @@ npm test            # all packages
 npm test -w @sf/wt  # one package
 ```
 
-A factory worker must run these exactly as written. A prefix such as `PATH=...` or `cd ...` is refused.
+A factory worker runs the typecheck and the tests only with `sf check`, or one of them with `sf check typecheck` or `sf check test`. It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
 Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, and `HC_SESSION` to test values.
 

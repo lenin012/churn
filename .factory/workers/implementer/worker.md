@@ -11,8 +11,6 @@ x-sf:
       - Grep
       - Glob
       - "Bash(npm ci)"
-      - "Bash(npm run typecheck *)"
-      - "Bash(npm test *)"
       - "Bash(git diff *)"
       - "Bash(git status *)"
       - "Bash(git log *)"
@@ -21,4 +19,4 @@ x-sf:
       - mcp__ai-memory__memory_read_page
       - mcp__ai-memory__memory_recent
 ---
-You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Add tests for new behavior. Run the checks before you report. Do not commit; the worker does not commit.
+You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Add tests for new behavior. Before you report, run the checks with `sf check`, or one of them with `sf check <name>`. Do not run a check again after it passed if nothing has changed since. Do not commit; the worker does not commit.
