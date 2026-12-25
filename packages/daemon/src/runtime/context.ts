@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
 import {
@@ -45,6 +45,40 @@ const git = promisify(execFile);
 const gitTree = async (repo: string, commit: string) =>
   (await git("git", ["-C", repo, "rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`])).stdout.trim();
 
+/**
+ * Names the change `commit` makes to the target. It stays the same across a rebase and a squash.
+ * `--full-index` puts a binary file's content into it, and `--verbatim` keeps whitespace.
+ */
+export async function changeId(repo: string, target: string, commit: string): Promise<string> {
+  const flags = ["--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+  const diff = await git("git", ["-C", repo, "diff", ...flags, `${target}...${commit}`, "--"], { maxBuffer: Infinity });
+  const patchId = git("git", ["-C", repo, "patch-id", "--verbatim"]);
+  patchId.child.stdin!.end(diff.stdout);
+  return (await patchId).stdout.split(" ")[0]!;
+}
+
+/** The commits of `head` that are in neither `approved` nor the target, one per line. */
+export const commitsSince = async (repo: string, target: string, approved: string, head: string) =>
+  (await git("git", ["-C", repo, "log", "--format=%h %s", head, `^${approved}`, `^${target}`, "--"])).stdout.trim();
+
+/** Keeps every terminal and lookup to this ledger: item ids restart with a new database. */
+function scopedTo(hc: HcDriver, state: string): HcDriver {
+  const mine = (labels: Record<string, string>) => ({ ...labels, "sf.state": state });
+  return {
+    run: (request) => hc.run({ ...request, labels: mine(request.labels) }),
+    list: (labels, options) => hc.list(mine(labels), options),
+    events: (labels, signal) => hc.events(mine(labels), signal),
+    get: (terminal) => hc.get(terminal),
+    read: (terminal, lines) => hc.read(terminal, lines),
+    sendWhileWorking: (terminal, text) => hc.sendWhileWorking(terminal, text),
+    keys: (terminal, keys) => hc.keys(terminal, keys),
+    interrupt: (terminal) => hc.interrupt(terminal),
+    kill: (terminal) => hc.kill(terminal),
+    rm: (terminal) => hc.rm(terminal),
+    close: () => hc.close(),
+  };
+}
+
 /** Runs the calls of one key one after the other. */
 function keyedLock() {
   const tails = new Map<string, Promise<unknown>>();
@@ -83,7 +117,7 @@ export function createContext(options: RuntimeOptions) {
     env,
     paths,
     config,
-    hc: options.hc ?? createHcDriver(),
+    hc: scopedTo(options.hc ?? createHcDriver(), resolve(paths.root)),
     wt: options.wt ?? wtDriver,
     journal: options.journal ?? createJournal(paths),
     adapters: options.adapters ?? [createClaudeCodeAdapter(env), stubAdapter],

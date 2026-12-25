@@ -59,3 +59,8 @@ test("subscribe gets a factory once per change, and direction only when the tran
   assert.equal(messages[1]!.type, "direction");
   unsubscribe();
 });
+
+test("the diff is against the merge target, not against the item's old base", async (t) => {
+  const { item, views } = await setup(t);
+  assert.equal(await views.diff({ ...item, base: "before-the-rebase" }), "the diff");
+});

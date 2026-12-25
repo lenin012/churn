@@ -252,3 +252,75 @@ test("the comparison runs again after a reconnect and on a timer", async (t) => 
   second.w.hc.terminals.set(second.address, { ...other, state: "finished" });
   await until(() => signals(second.w).length);
 });
+
+test("a kill that rejects leaves the worker's end to be reported", async (t) => {
+  const { w, item, supervisor } = await running(t);
+  w.hc.killDisconnects = true;
+  await assert.rejects(w.effects.stopWorker(item), /gone/);
+  await supervisor.compare();
+  assert.deepEqual(signals(w), [run("lost")]);
+});
+
+test("a check that hc lost is run again, not failed", async (t) => {
+  const w = await world(t);
+  const item = await newItem(w, { runs: [] });
+  const supervisor = await supervise(t, w);
+  for (const reason of ["holder_lost", "stopped_by_restart", "server_stop", "host_shutdown"]) {
+    const address = await startCheck(w, item, w.hc.requests.length + 1);
+    const before = w.hc.requests.length;
+    w.hc.finish(address, null, reason);
+    await supervisor.compare();
+    await supervisor.compare();
+    assert.equal(w.hc.requests.length, before + 1, reason);
+    assert.deepEqual(signals(w), []);
+    item.checks = [];
+    for (const terminal of [...w.hc.terminals.keys()]) await w.hc.rm(terminal);
+  }
+});
+
+test("an interruption after done and more work is reported", async (t) => {
+  const { w, address } = await running(t);
+  w.hc.status(address, "done", 1);
+  w.hc.status(address, "working", 2);
+  w.hc.status(address, "idle", 2);
+  await until(() => notes(w).some(([, , , asked]) => asked));
+  assert.deepEqual(notes(w).at(-1), prompt("interrupted", 2));
+});
+
+test("idle with a turn and a result is reported, and nobody is asked", async (t) => {
+  const { w, address } = await running(t);
+  await report(w, RUN);
+  w.hc.status(address, "idle", 1);
+  await until(() => signals(w).length);
+  assert.deepEqual(signals(w), [run("reported")]);
+  assert.deepEqual(notes(w), []);
+});
+
+test("a held call that rejects does not drop the calls behind it", async (t) => {
+  const w = await world(t);
+  const item = await newItem(w);
+  const address = await launch(w, item);
+  w.hc.finish(address, 1);
+  await startCheck(w, item);
+  item.status = "running";
+  item.checks = [];
+  w.items.set("sf-2", { ...item, id: "sf-2", status: "checking", runs: [] });
+  await w.effects.ensureCheck({ item: w.items.get("sf-2")!, id: "sf-2/checks/1/test", line: "true", timeoutMinutes: 1 });
+  w.items.get("sf-2")!.checks = [{ id: "sf-2/checks/1/test", check: "test", status: "running" } as never];
+  w.hc.finish([...w.hc.terminals.keys()].at(-1)!, 0);
+  w.engine.signalRun = async () => Promise.reject(new Error("the ledger is busy"));
+  await supervise(t, w);
+  assert.equal(signals(w).filter(([name]) => name === "signalCheck").length, 1);
+  assert.ok(w.logged.includes("the ledger is busy"));
+});
+
+test("a working note that rejects is sent again", async (t) => {
+  const { w, address, supervisor } = await running(t);
+  const note = w.engine.noteWorker;
+  w.engine.noteWorker = async () => Promise.reject(new Error("the ledger is busy"));
+  w.hc.status(address, "working");
+  await until(() => w.logged.includes("the ledger is busy"));
+  w.engine.noteWorker = note;
+  await supervisor.compare();
+  assert.deepEqual(notes(w), [["noteWorker", "sf-1", RUN, undefined]]);
+});

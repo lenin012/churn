@@ -50,6 +50,12 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
   const { start, stages } = buildBlueprint(files, factory, roles, foreman, report);
   const suites = buildSuites(documents, repository, roles, stages, report, warn);
   checkInactive(documents, roles, stages, report);
+  const target: string = xsf.merge?.target ?? "main";
+  const defaultBranch = await source.defaultBranch?.();
+  if (defaultBranch !== undefined && target !== defaultBranch) {
+    const message = `v0.1 supports only the default branch as the merge target; it is "${defaultBranch}", not "${target}"`;
+    report("factory.yaml", "/x-sf/merge/target", message);
+  }
 
   if (failed()) return { ok: false, problems };
   const definition: FactoryDefinition = {
@@ -57,7 +63,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     name: factory.name,
     account: xsf.account,
     repository,
-    merge: { policy: xsf.merge?.policy ?? "manual", target: xsf.merge?.target ?? "main" },
+    merge: { policy: xsf.merge?.policy ?? "manual", target },
     limits: { workers: xsf.limits?.workers ?? 3, attempts: xsf.limits?.attempts ?? 3 },
     protectedPaths: xsf.protectedPaths ?? [],
     checks: toChecks(xsf.checks),

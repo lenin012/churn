@@ -126,6 +126,8 @@ export function buildBlueprint(
 
   const run = new Set(stages.flatMap(([, stage]) => stage.checks));
   for (const [name, check] of Object.entries<any>(checks)) {
+    // The engine records the roles' setup commands as checks of these names.
+    if (/^setup-\d+$/.test(name)) error(pointer("x-sf", "checks", name), `the name "${name}" is kept for setup commands`);
     if ((check.required ?? true) && !run.has(name))
       error(pointer("x-sf", "checks", name), `required check "${name}" is run by no stage`);
   }

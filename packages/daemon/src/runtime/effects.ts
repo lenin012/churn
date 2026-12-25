@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { HcError, type Effects, type Engine, type HcTerminal, type WorkItem } from "@sf/contracts";
 import { checkAccount } from "@sf/definition";
 import { readDefinition, readResult, writeBrief, writeFileAtomic } from "@sf/journal";
-import { adapterFor, promptOf, SCREEN_LINES, startTerminal, terminalName, type Context } from "./context.ts";
+import { adapterFor, changeId, commitsSince, promptOf, SCREEN_LINES, startTerminal, terminalName, type Context } from "./context.ts";
 
 const LOG_LINES = 10_000;
 const KEYS_POLL_MS = 50;
@@ -169,7 +169,11 @@ export function createEffects(context: Context, engine: () => Engine): Effects {
         context.stopped.add(terminal.address);
         // The interrupt lets the agent close its turn; the kill is what ends it.
         if (terminal.status?.state === "working") await hc.interrupt(terminal.address).catch(() => {});
-        await hc.kill(terminal.address);
+        await hc.kill(terminal.address).catch((error) => {
+          // hc may have ended it all the same, and then its loss must be reported.
+          context.stopped.delete(terminal.address);
+          throw error;
+        });
       }
     },
 
@@ -222,12 +226,28 @@ export function createEffects(context: Context, engine: () => Engine): Effects {
 
     async protectedChanges(item) {
       const patterns = (await definitionOf(item)).protectedPaths.map(pathPattern);
-      const changed = await wt.changedPaths(item.worktree!, item.base);
+      const changed = await wt.changedPaths(item.worktree!, (await definitionOf(item)).merge.target);
       return changed.filter((path) => patterns.some((pattern) => pattern.test(path)));
     },
 
     async rebase(item) {
-      return wt.rebase(item.worktree!, (await definitionOf(item)).merge.target);
+      const { target } = (await definitionOf(item)).merge;
+      const { repo, worktree } = await worktreeOf(item);
+      const { head } = worktree;
+      const approved = item.head!;
+      if (await wt.isAncestor(repo, head, target)) {
+        // A merge that a crash interrupted after it landed: the squash moved the branch.
+        if ((await context.treeOf(repo, head)) === (await context.treeOf(repo, approved))) {
+          return { status: "unchanged", head: approved };
+        }
+      } else if (head !== approved && (await changeId(repo, target, head)) !== (await changeId(repo, target, approved))) {
+        const extra = await commitsSince(repo, target, approved, head);
+        throw new Error(
+          `the change on ${item.branch} is not the one approved at ${approved}, so nothing was merged.` +
+            (extra ? ` Commits added since:\n${extra}\nRemove them or cancel the item.` : ` It is now at ${head}.`),
+        );
+      }
+      return wt.rebase(item.worktree!, target);
     },
 
     async merge(item, message) {
@@ -263,8 +283,10 @@ export function createEffects(context: Context, engine: () => Engine): Effects {
         await effects.stopChecks(item);
         for (const terminal of await hc.list({ "sf.item": item.id }, { all: true })) await hc.rm(terminal.address);
         if (item.mergedAs) await wt.remove(await context.repo(item.factory), item.branch);
-      } finally {
+      } catch (error) {
+        // After a success the id stays: the item looks open until the engine's last commit.
         context.cleaning.delete(item.id);
+        throw error;
       }
     },
 

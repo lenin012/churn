@@ -71,7 +71,7 @@ export function createViews(context: Context, engine: Engine, working: () => Ite
     async diff(item) {
       if (item.mergedAs) return "";
       const worktree = await context.wt.find(await context.repo(item.factory), item.branch);
-      return worktree ? context.wt.diff(worktree.path, item.base) : "";
+      return worktree ? context.wt.diff(worktree.path, (await readDefinition(context.paths, item.definition)).merge.target) : "";
     },
 
     subscribe(listener) {

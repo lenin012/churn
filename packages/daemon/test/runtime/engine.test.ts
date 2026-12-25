@@ -76,3 +76,46 @@ test("a steering message that a crash interrupted becomes unconfirmed and is not
   assert.deepEqual(w.hc.typed, []);
   await engine.close();
 });
+
+test("a crash after landing records the merge: no check again and no new worker", async (t) => {
+  const w = await world(t);
+  let checks = 0;
+  w.hc.onRun = (terminal) =>
+    setImmediate(async () => {
+      // The first round fails, so that there are two commits to squash.
+      if (terminal.labels["sf.kind"] === "check") return w.hc.finish(terminal.address, checks++ === 0 ? 1 : 0);
+      w.hc.status(terminal.address, "working");
+      await report(w, terminal.labels["sf.run"]!);
+      w.hc.status(terminal.address, "done", 1);
+    });
+  const record = w.effects.record;
+  let crashed = false;
+  w.effects.record = async (item, event) => {
+    if (event.type === "merged" && !crashed) {
+      crashed = true;
+      throw new Error("died before the commit");
+    }
+    return record(item, event);
+  };
+  const engine = await start(t, w);
+  await until(async () => (await engine.item("sf-1"))?.status === "blocked");
+  const started = w.hc.requests.length;
+  await engine.execute("c2", { type: "item.control", item: "sf-1", control: { type: "resume" } }, "owner");
+  await until(async () => (await engine.item("sf-1"))?.status === "done");
+  assert.equal(w.hc.requests.length, started);
+  assert.equal(w.wt.merges, 1);
+  assert.equal(w.wt.landedMessages.at(-1), "Thing (sf-1)\n\nWork-Item: sf-1");
+});
+
+test("an item with one commit lands with the trailer", async (t) => {
+  const w = await world(t);
+  w.hc.onRun = (terminal) =>
+    setImmediate(async () => {
+      if (terminal.labels["sf.kind"] === "check") return w.hc.finish(terminal.address, 0);
+      await report(w, terminal.labels["sf.run"]!);
+      w.hc.status(terminal.address, "done", 1);
+    });
+  const engine = await start(t, w);
+  await until(async () => (await engine.item("sf-1"))?.status === "done");
+  assert.deepEqual(w.wt.landedMessages, ["sf-1: Thing (implement 1)\n\nWork-Item: sf-1"]);
+});

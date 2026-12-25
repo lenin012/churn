@@ -15,6 +15,9 @@ import { promptOf, SCREEN_LINES, type Context } from "./context.ts";
 import { saveCheckLog } from "./effects.ts";
 
 /** The line and limit of a check record, as the engine chooses them. */
+/** hc's reasons for a program that did not end by itself. */
+const LOST_BY_HC = ["holder_lost", "stopped_by_restart", "server_stop", "host_shutdown"];
+
 function checkCommand(definition: FactoryDefinition, check: string) {
   const setup = setupChecks(definition)[check];
   if (setup) return setup;
@@ -94,6 +97,7 @@ export async function startSupervisor(
     // Only the latest launch of the latest run, while it has not ended.
     if (!run || run.id !== labels["sf.run"] || run.endedAt || launch < run.launch) return;
     const state = terminal.state === "live" ? terminal.status?.state : undefined;
+    if (state === "working") finishedTurn.delete(address);
     if (state === "working") working.set(address, item.id);
     else working.delete(address);
     const result = () => readResult(paths, run.id);
@@ -121,8 +125,10 @@ export async function startSupervisor(
 
     if (state === "working") {
       if (noted.get(address) === "working") return;
-      noted.set(address, "working");
-      return tell(() => engine.noteWorker(item.id, run.id));
+      return tell(async () => {
+        await engine.noteWorker(item.id, run.id);
+        noted.set(address, "working");
+      });
     }
     if (state === "done") {
       if (terminal.turn === 0) return;
@@ -135,6 +141,9 @@ export async function startSupervisor(
       });
       return;
     }
+
+    // Interrupted after it reported: there is nothing to ask the owner.
+    if (state === "idle" && terminal.turn > 0 && (await result())) return signalRun(item.id, run, launch, "reported");
 
     const prompt = promptOf(terminal);
     if (!prompt) return;
@@ -150,9 +159,11 @@ export async function startSupervisor(
     }
     // Told again when the item lost the attention, for example because it was not yet running.
     if (noted.get(address) === prompt.key && item.attention?.kind === "prompt") return;
-    noted.set(address, prompt.key);
     const screen = await hc.read(address, SCREEN_LINES);
-    await tell(() => engine.noteWorker(item.id, run.id, { ...prompt, screen }));
+    await tell(async () => {
+      await engine.noteWorker(item.id, run.id, { ...prompt, screen });
+      noted.set(address, prompt.key);
+    });
   }
 
   async function check(terminal: HcTerminal, item: WorkItem) {
@@ -174,6 +185,9 @@ export async function startSupervisor(
       if (ended) await check(ended, item);
       return;
     }
+
+    // Not a result of the check. Once removed it is missing, and the next comparison runs it again.
+    if (LOST_BY_HC.includes(terminal.reason!)) return hc.rm(address);
 
     await saveCheckLog(context, terminal);
     // Judged by the time it took, so that a restart between the kill and the signal changes nothing.
@@ -262,7 +276,7 @@ export async function startSupervisor(
   await enqueue(async () => {
     const calls = held!;
     held = undefined;
-    for (const call of calls) await call();
+    for (const call of calls) await call().catch((error) => log(error instanceof Error ? error.message : String(error)));
   });
   const watching = watch().catch((error) => log(`hc events ended: ${error}`));
   const interval = setInterval(() => void enqueue(compareNow), timing.compareMs);

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { writeFileAtomic } from "@sf/journal";
 import { pathPattern } from "../../src/runtime/effects.ts";
 import { launch, newItem, report, runRequest, SECRET, startCheck, world } from "./fakes.ts";
+import { startSupervisor } from "../../src/runtime/index.ts";
 
 const RUN = "sf-1/implement/1";
 
@@ -36,6 +37,7 @@ test("a worker starts through sf launch with the account and each secret; no sec
   assert.equal(request!.cwd, item.worktree);
   assert.match(request!.name, /^[a-z0-9_-]{1,32}$/);
   assert.deepEqual(request!.labels, {
+    "sf.state": w.context.paths.root,
     "sf.factory": "sf",
     "sf.item": "sf-1",
     "sf.stage": "implement",
@@ -135,6 +137,7 @@ test("merge refuses a dirty worktree and an unchecked head, and compares the tre
   assert.deepEqual(await w.effects.merge(item, "m"), { status: "merged", targetHead: "squashed" });
 
   w.wt.landed.clear();
+  worktree.head = "base";
   w.context.treeOf = async (_repo, commit) => commit;
   const result = await w.effects.merge(item, "m");
   assert.match(result.status === "failed" ? result.message : "", /differ/);
@@ -204,4 +207,41 @@ test("the small effects read the journal's files and the target branch", async (
   await writeFileAtomic(w.context.paths.result(RUN), JSON.stringify({ runId: RUN, outcome: "done", text: "t" }));
   assert.deepEqual(await w.effects.readResult(item, RUN), { outcome: "done", text: "t" });
   assert.equal(await w.effects.isDirty(item), false);
+});
+
+test("a terminal of another ledger is not adopted, and every new one carries the state directory", async (t) => {
+  const w = await world(t);
+  const item = await newItem(w);
+  const foreign = await w.hc.run({
+    name: "old",
+    cwd: item.worktree!,
+    command: { line: "true" },
+    env: {},
+    labels: { "sf.check": "sf-1/checks/1/test", "sf.item": "sf-1", "sf.kind": "check", "sf.state": "/elsewhere" },
+  });
+  await startCheck(w, item);
+  assert.equal(w.hc.requests.length, 2);
+  assert.equal(w.hc.requests[1]!.labels["sf.state"], w.context.paths.root);
+  await w.effects.cleanup(item);
+  assert.deepEqual([...w.hc.terminals.keys()], [foreign.address]);
+});
+
+test("protected changes are those against the merge target, not against the item's old base", async (t) => {
+  const w = await world(t);
+  const item = await newItem(w);
+  w.wt.changed = ["src/a.ts"];
+  w.wt.upstream = [".github/other.yml"];
+  assert.deepEqual(await w.effects.protectedChanges(item), []);
+});
+
+test("after a cancel the comparison starts no check again", async (t) => {
+  const w = await world(t);
+  const item = await newItem(w);
+  await startCheck(w, item);
+  const supervisor = await startSupervisor(w.context, w.engine, w.effects);
+  t.after(() => supervisor.close());
+  // The item still reads as "checking": the engine's last commit has not landed.
+  await w.effects.cleanup(item);
+  await supervisor.compare();
+  assert.equal(w.hc.requests.length, 1);
 });

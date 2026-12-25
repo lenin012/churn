@@ -24,7 +24,7 @@ function commit(repo: string): void {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { env });
-  git("init", "-q");
+  git("init", "-q", "-b", "main");
   git("add", ".");
   git("commit", "-qm", "example");
 }
@@ -64,4 +64,15 @@ test("a commit loads as it was committed, whatever the working copy says", async
   const after = await loadDefinition(commitSource(repo, "HEAD"));
   assert.ok(after.ok);
   assert.equal(after.hash, committed.hash);
+});
+
+test("a merge target that is not the default branch is rejected", async (t) => {
+  const repo = await repository(t);
+  commit(repo);
+  execFileSync("git", ["-C", repo, "branch", "-m", "trunk"]);
+  for (const source of [directorySource(repo), commitSource(repo, "HEAD")]) {
+    const result = await loadDefinition(source);
+    assert.equal(result.ok, false);
+    assert.match(result.problems.map((p) => p.message).join(), /only the default branch[^]*"trunk", not "main"/);
+  }
 });

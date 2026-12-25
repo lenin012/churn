@@ -508,7 +508,7 @@ export function defineWorkItemTask(deps: Deps) {
 			if (definition.roles[run.role]!.permissions.access === "read" && (await effects.isDirty(item))) {
 				return block(c, `${run.role} may only read, but left changes in ${item.worktree}`, cp);
 			}
-			const message = `${item.id}: ${item.title} (${cp.stage} ${cp.attempt})`;
+			const message = `${item.id}: ${item.title} (${cp.stage} ${cp.attempt})\n\nWork-Item: ${item.id}`;
 			const { head } = await effects.commit(item, message);
 			if (head !== item.head) {
 				await deps.record(item.id, { ...event(`commit:${item.id}:${head}`), type: "commit", head, message });
@@ -629,7 +629,7 @@ export function defineWorkItemTask(deps: Deps) {
 					([name, spec]) => spec.required && !passedOn(item, name, rebased.head),
 				);
 				if (unchecked) return move(c, check, (doc) => void (doc.head = rebased.head));
-				const merged = await effects.merge(item, `${item.title} (${item.id})`);
+				const merged = await effects.merge(item, `${item.title} (${item.id})\n\nWork-Item: ${item.id}`);
 				if (merged.status === "failed") return block(c, merged.message, cp);
 				// Through startChecks, which rebases and checks again only what the new head lacks.
 				if (merged.status === "target_moved") return move(c, check);

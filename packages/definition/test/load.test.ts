@@ -235,3 +235,9 @@ test("the hash ignores key order and comments, and follows guidance", async () =
   assert.equal(await hash(reordered), before);
   assert.notEqual(await hash({ ...files, "AGENTS.md": "two" }), before);
 });
+
+test("a check named like a setup command is rejected", async () => {
+  const result = await load(replace(example, factory, "  checks:\n", "  checks:\n    setup-1: { run: \"true\", required: false }\n"));
+  assert.equal(result.ok, false);
+  assert.match(result.problems.map((p) => p.message).join(), /"setup-1" is kept for setup commands/);
+});

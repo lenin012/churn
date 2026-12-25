@@ -35,6 +35,8 @@ export class FakeHc implements HcDriver {
   onRun: (terminal: HcTerminal) => void = () => {};
   onKeys: (terminal: HcTerminal) => void = () => {};
   onSend: () => void = () => {};
+  /** The next kill ends the program, and the connection drops before the reply. */
+  killDisconnects = false;
   private listeners = new Set<(event: HcEvent) => void>();
   private last = 0;
 
@@ -73,8 +75,9 @@ export class FakeHc implements HcDriver {
   status(address: string, state: "idle" | "working" | "done" | "blocked" | "error", turn?: number, kind?: string) {
     this.set(address, { status: { state, ...(kind ? { kind } : {}) }, ...(turn === undefined ? {} : { turn }) });
   }
-  finish(address: string, exitCode: number | null = 0) {
-    this.set(address, { state: "finished", status: null, exit_code: exitCode, finished_ms: Date.now() }, "finished");
+  finish(address: string, exitCode: number | null = 0, reason = "exited") {
+    const patch = { state: "finished" as const, status: null, exit_code: exitCode, reason, finished_ms: Date.now() };
+    this.set(address, patch, "finished");
   }
   emit(event: HcEvent) {
     for (const listener of this.listeners) listener(event);
@@ -98,6 +101,8 @@ export class FakeHc implements HcDriver {
     return { turn: 1 };
   }
   async keys(address: string, keys: string[]) {
+    // hc presses only after the program has been quiet.
+    await sleep(10);
     this.pressed.push(keys);
     this.onKeys(this.terminals.get(address)!);
   }
@@ -106,15 +111,21 @@ export class FakeHc implements HcDriver {
   }
   async kill(address: string) {
     this.killed.push(address);
-    if (this.terminals.get(address)!.state === "live") this.finish(address, null);
+    if (this.terminals.get(address)!.state === "live") this.finish(address, null, "killed");
+    if (this.killDisconnects) {
+      this.killDisconnects = false;
+      throw new HcError("disconnected", "gone");
+    }
   }
   async rm(address: string) {
     this.terminals.delete(address);
   }
-  async *events(_labels: Record<string, string>, signal: AbortSignal) {
-    const pending: HcEvent[] = [{ type: "snapshot", terminals: [...this.terminals.values()] }];
+  async *events(labels: Record<string, string>, signal: AbortSignal) {
+    const matches = (t: HcTerminal) => Object.entries(labels).every(([k, v]) => t.labels[k] === v);
+    const pending: HcEvent[] = [{ type: "snapshot", terminals: [...this.terminals.values()].filter(matches) }];
     let wake = () => {};
     const listener = (event: HcEvent) => {
+      if (event.type === "changed" && !matches(event.terminal)) return;
       pending.push(event);
       wake();
     };
@@ -139,6 +150,15 @@ export class FakeWt implements WtDriver {
   landed = new Set<string>();
   merges = 0;
   mergeResult: MergeResult = { status: "merged", targetHead: "squashed" };
+  /** The target has commits that the next rebase puts the branch on. */
+  targetMoved = false;
+  conflicts: string[] = [];
+  /** Paths that others landed: they show when a branch is compared with anything but the target. */
+  upstream: string[] = [];
+  /** The message of each commit, per worktree path. */
+  commits = new Map<string, string[]>();
+  /** The message of each commit that landed. */
+  landedMessages: string[] = [];
   private root: string;
   constructor(root: string) {
     this.root = root;
@@ -161,25 +181,43 @@ export class FakeWt implements WtDriver {
   async find(_repo: string, branch: string) {
     return this.worktrees.get(branch);
   }
-  async commit(worktree: string) {
-    const found = [...this.worktrees.values()].find((w) => w.path === worktree)!;
+  private at(path: string) {
+    return [...this.worktrees.values()].find((w) => w.path === path)!;
+  }
+  async commit(worktree: string, message: string) {
+    const found = this.at(worktree);
+    this.commits.set(worktree, [...(this.commits.get(worktree) ?? []), message]);
     found.head = `${found.branch}-work`;
     return { head: found.head, committed: true };
   }
   async rebase(worktree: string) {
-    return { status: "unchanged" as const, head: [...this.worktrees.values()].find((w) => w.path === worktree)!.head };
+    if (this.conflicts.length > 0) return { status: "conflict" as const, files: this.conflicts };
+    const found = this.at(worktree);
+    const before = found.head;
+    // A head the target holds is fast-forwarded to the target's.
+    if (this.landed.has(before)) found.head = [...this.landed].at(-1)!;
+    else if (this.targetMoved) found.head = `${before}-rebased`;
+    this.targetMoved = false;
+    return { status: found.head === before ? ("unchanged" as const) : ("rebased" as const), head: found.head };
   }
-  async merge(_repo: string, branch: string) {
+  async merge(_repo: string, branch: string, _target: string, message: string) {
     this.merges++;
     if (this.mergeResult.status === "merged") {
-      this.landed.add(this.worktrees.get(branch)!.head).add(this.mergeResult.targetHead);
+      const worktree = this.worktrees.get(branch)!;
+      const commits = this.commits.get(worktree.path) ?? [];
+      // Several commits are squashed under `message`; one is fast-forwarded and keeps its own.
+      this.landedMessages.push(commits.length === 1 ? commits[0]! : message);
+      this.landed.add(worktree.head).add(this.mergeResult.targetHead);
+      worktree.head = this.mergeResult.targetHead;
     }
     return this.mergeResult;
   }
   async remove(_repo: string, branch: string) {
     const worktree = this.worktrees.get(branch);
     if (worktree?.dirty) throw new Error("the worktree is dirty");
-    if (this.branchKept) return { removed: true, branchKept: true };
+    // wt keeps a branch whose head the default branch does not hold.
+    const unmerged = worktree !== undefined && worktree.head !== "base" && !this.landed.has(worktree.head);
+    if (this.branchKept || unmerged) return { removed: true, branchKept: true };
     this.worktrees.delete(branch);
     return { removed: Boolean(worktree), branchKept: false };
   }
@@ -189,11 +227,11 @@ export class FakeWt implements WtDriver {
   async isAncestor(_repo: string, ancestor: string) {
     return this.landed.has(ancestor);
   }
-  async changedPaths() {
-    return this.changed;
+  async changedPaths(_worktree: string, base: string) {
+    return base === "main" ? this.changed : [...this.changed, ...this.upstream];
   }
-  async diff() {
-    return "the diff";
+  async diff(_worktree: string, base: string) {
+    return base === "main" ? "the diff" : "the diff with upstream changes";
   }
 }
 
