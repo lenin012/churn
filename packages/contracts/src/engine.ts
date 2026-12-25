@@ -14,11 +14,21 @@ export interface Effects {
   ensureRun(request: RunRequest): Promise<{ terminal: { name: string; address: string }; transcriptPath?: string }>;
   /** False when the worker is not working, or has already reported. Nothing was typed then. */
   steer(item: WorkItem, text: string): Promise<boolean>;
+  /**
+   * Presses keys for a prompt the owner answered. False when nothing was pressed, because the run's
+   * latest terminal no longer shows the prompt that `key` names. Keys are in PROMPT_KEYS.
+   */
+  sendKeys(item: WorkItem, run: RunId, key: string, keys: string[]): Promise<boolean>;
   /** Interrupts the current turn if there is one, ends the worker's terminal, and waits until it is finished. */
   stopWorker(item: WorkItem): Promise<void>;
+  /** Ends the item's running checks and waits until they are finished. Success if there are none. */
+  stopChecks(item: WorkItem): Promise<void>;
   readResult(item: WorkItem, runId: RunId): Promise<{ outcome: string; text: string } | undefined>;
-  ensureCheck(request: CheckRequest): Promise<void>;
+  /** Starts the check unless a terminal with this id exists, live or finished. The path is absolute. */
+  ensureCheck(request: CheckRequest): Promise<{ logPath: string }>;
   checkTail(item: WorkItem, id: CheckRunId, lines: number): Promise<string>;
+  /** Whether the worktree has changes that are not committed and not ignored. */
+  isDirty(item: WorkItem): Promise<boolean>;
   commit(item: WorkItem, message: string): Promise<{ head: string }>;
   protectedChanges(item: WorkItem): Promise<string[]>;
   rebase(item: WorkItem): Promise<RebaseResult>;
@@ -53,8 +63,8 @@ export interface Engine {
   execute(id: string, command: Command, by: "owner" | "foreman"): Promise<CommandResult>;
   signalRun(item: ItemId, signal: RunSignal): Promise<void>;
   signalCheck(item: ItemId, signal: CheckSignal): Promise<void>;
-  /** Sets or clears the "prompt" attention. */
-  noteWorker(item: ItemId, run: RunId, prompt?: { kind: WorkerNeed; screen: string }): Promise<void>;
+  /** Sets or clears the "prompt" attention. `key` names one prompt. Without a prompt it means: a turn is running. */
+  noteWorker(item: ItemId, run: RunId, prompt?: { key: string; kind: WorkerNeed; screen: string }): Promise<void>;
   factories(): Promise<{ id: FactoryId; applied?: DefinitionHash }[]>;
   items(factory?: FactoryId, options?: { closed?: boolean }): Promise<WorkItem[]>;
   item(id: ItemId): Promise<WorkItem | undefined>;

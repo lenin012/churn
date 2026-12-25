@@ -47,7 +47,7 @@ export interface CheckRecord {
   required: boolean;
   status: "running" | "passed" | "failed" | "timed_out";
   exitCode?: number;
-  logPath: string;
+  logPath: string; // absolute, as returned by Effects.ensureCheck
   startedAt: string;
   endedAt?: string;
 }
@@ -58,7 +58,7 @@ export type WorkerNeed = "permission" | "question" | "auth" | "error" | "interru
 /** What the owner must answer. Present exactly when the item needs the owner. */
 export type Attention =
   | { kind: "gate"; key: string; stage: string; gate: string; prompt: string; answers: string[]; commit?: string; protectedPaths: string[] }
-  | { kind: "prompt"; run: RunId; promptKind: WorkerNeed; screen: string } // the worker's program needs the owner
+  | { kind: "prompt"; run: RunId; promptKind: WorkerNeed; screen: string; key?: string } // the worker's program needs the owner; the engine always sets `key`
   | { kind: "blocked"; reason: string };
 
 /** The conversation document "sf.item" on the item's thread. */
@@ -97,7 +97,7 @@ export interface RunSignal { runId: RunId; launch: number; ended: "reported" | "
 export interface CheckSignal { id: CheckRunId; status: "passed" | "failed" | "timed_out"; exitCode?: number } // "sf.check", key: id
 export interface GateSignal { answer: string; note?: string } // "sf.gate", key: Attention.key = `${stage}/${attempt}/${gate}`
 export interface ControlSignal { control: ItemControl } // "sf.control", key: `c${controlSeq}`
-export interface SlotSignal { granted: true } // "sf.slot", key: runId
+export interface SlotSignal { granted: true } // "sf.slot", key: runId the first time the item queues, then `${runId}#${n}` with n counting its earlier queueings
 
 /** Checkpoint of the task "sf.work-item". `stage` and `attempt` name the current pass. */
 export type ItemCheckpoint =

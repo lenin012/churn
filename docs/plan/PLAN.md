@@ -45,7 +45,7 @@ npm workspaces. Each package has `src/`, `test/`, and scripts `typecheck` and `t
 
 | Path | Package | Responsibility |
 |---|---|---|
-| `packages/contracts` | `@sf/contracts` | Types shared between packages. The only runtime code is two error classes. |
+| `packages/contracts` | `@sf/contracts` | Types shared between packages. The only runtime code is two error classes and the list `PROMPT_KEYS`. |
 | `packages/definition` | `@sf/definition` | Read `.factory/` and user config, validate, normalize, hash, and compare. |
 | `packages/hc` | `@sf/hc` | `HcDriver` over `hc connect`. |
 | `packages/wt` | `@sf/wt` | `WtDriver` over the wt CLI. |
@@ -726,7 +726,7 @@ export interface CheckRecord {
   required: boolean;
   status: "running" | "passed" | "failed" | "timed_out";
   exitCode?: number;
-  logPath: string;
+  logPath: string; // absolute, as returned by Effects.ensureCheck
   startedAt: string;
   endedAt?: string;
 }
@@ -737,7 +737,7 @@ export type WorkerNeed = "permission" | "question" | "auth" | "error" | "interru
 /** What the owner must answer. Present exactly when the item needs the owner. */
 export type Attention =
   | { kind: "gate"; key: string; stage: string; gate: string; prompt: string; answers: string[]; commit?: string; protectedPaths: string[] }
-  | { kind: "prompt"; run: RunId; promptKind: WorkerNeed; screen: string } // the worker's program needs the owner
+  | { kind: "prompt"; run: RunId; promptKind: WorkerNeed; screen: string; key?: string } // the worker's program needs the owner; the engine always sets `key`
   | { kind: "blocked"; reason: string };
 
 /** The conversation document "sf.item" on the item's thread. */
@@ -776,7 +776,7 @@ export interface RunSignal { runId: RunId; launch: number; ended: "reported" | "
 export interface CheckSignal { id: CheckRunId; status: "passed" | "failed" | "timed_out"; exitCode?: number } // "sf.check", key: id
 export interface GateSignal { answer: string; note?: string } // "sf.gate", key: Attention.key = `${stage}/${attempt}/${gate}`
 export interface ControlSignal { control: ItemControl } // "sf.control", key: `c${controlSeq}`
-export interface SlotSignal { granted: true } // "sf.slot", key: runId
+export interface SlotSignal { granted: true } // "sf.slot", key: runId the first time the item queues, then `${runId}#${n}` with n counting its earlier queueings
 
 /** Checkpoint of the task "sf.work-item". `stage` and `attempt` name the current pass. */
 export type ItemCheckpoint =
@@ -816,11 +816,21 @@ export interface Effects {
   ensureRun(request: RunRequest): Promise<{ terminal: { name: string; address: string }; transcriptPath?: string }>;
   /** False when the worker is not working, or has already reported. Nothing was typed then. */
   steer(item: WorkItem, text: string): Promise<boolean>;
+  /**
+   * Presses keys for a prompt the owner answered. False when nothing was pressed, because the run's
+   * latest terminal no longer shows the prompt that `key` names. Keys are in PROMPT_KEYS.
+   */
+  sendKeys(item: WorkItem, run: RunId, key: string, keys: string[]): Promise<boolean>;
   /** Interrupts the current turn if there is one, ends the worker's terminal, and waits until it is finished. */
   stopWorker(item: WorkItem): Promise<void>;
+  /** Ends the item's running checks and waits until they are finished. Success if there are none. */
+  stopChecks(item: WorkItem): Promise<void>;
   readResult(item: WorkItem, runId: RunId): Promise<{ outcome: string; text: string } | undefined>;
-  ensureCheck(request: CheckRequest): Promise<void>;
+  /** Starts the check unless a terminal with this id exists, live or finished. The path is absolute. */
+  ensureCheck(request: CheckRequest): Promise<{ logPath: string }>;
   checkTail(item: WorkItem, id: CheckRunId, lines: number): Promise<string>;
+  /** Whether the worktree has changes that are not committed and not ignored. */
+  isDirty(item: WorkItem): Promise<boolean>;
   commit(item: WorkItem, message: string): Promise<{ head: string }>;
   protectedChanges(item: WorkItem): Promise<string[]>;
   rebase(item: WorkItem): Promise<RebaseResult>;
@@ -855,8 +865,8 @@ export interface Engine {
   execute(id: string, command: Command, by: "owner" | "foreman"): Promise<CommandResult>;
   signalRun(item: ItemId, signal: RunSignal): Promise<void>;
   signalCheck(item: ItemId, signal: CheckSignal): Promise<void>;
-  /** Sets or clears the "prompt" attention. */
-  noteWorker(item: ItemId, run: RunId, prompt?: { kind: WorkerNeed; screen: string }): Promise<void>;
+  /** Sets or clears the "prompt" attention. `key` names one prompt. Without a prompt it means: a turn is running. */
+  noteWorker(item: ItemId, run: RunId, prompt?: { key: string; kind: WorkerNeed; screen: string }): Promise<void>;
   factories(): Promise<{ id: FactoryId; applied?: DefinitionHash }[]>;
   items(factory?: FactoryId, options?: { closed?: boolean }): Promise<WorkItem[]>;
   item(id: ItemId): Promise<WorkItem | undefined>;
@@ -910,13 +920,16 @@ export type Command =
   | { type: "work.create"; factory: FactoryId; title: string; body: string }
   | { type: "item.control"; item: ItemId; control: ItemControl }
   | { type: "gate.answer"; item: ItemId; key: string; answer: string; note?: string } // owner only
-  | { type: "prompt.answer"; item: ItemId; run: string; keys: string[] } // owner only
+  | { type: "prompt.answer"; item: ItemId; run: string; key?: string; keys: string[] } // owner only; key: Attention.key, so that a newer prompt is not answered by mistake
   | { type: "room.say"; factory: FactoryId; item?: ItemId; text: string } // with item: a thread; text may be a slash command
   | { type: "definition.apply"; factory: FactoryId; hash: DefinitionHash }; // owner only
 
 export type CommandResult =
   | { ok: true; item?: ItemId }
   | { ok: false; error: "not_found" | "invalid" | "stale" | "not_allowed"; message: string };
+
+/** The keys the owner may send from a room. For anything else, attach to the terminal. */
+export const PROMPT_KEYS = ["enter", "esc", "tab", "up", "down", "left", "right", "1", "2", "3", "4", "5", "6", "7", "8", "9", "y", "n"];
 
 /** An entry in a room or thread, as the UI shows it. */
 export interface RoomEntry {
@@ -935,6 +948,16 @@ export interface FactoryView {
   foreman: boolean; // a model credential is configured
 }
 
+/** What the server shows that neither the engine nor the journal knows. The daemon runtime implements it. */
+export interface Views {
+  factories(): Promise<FactoryView[]>;
+  direction(item: WorkItem): Promise<Direction | undefined>;
+  /** Commits since the merge base. "" when the worktree is gone. */
+  diff(item: WorkItem): Promise<string>;
+  /** Only "factory" and "direction" messages. The engine sends the others. */
+  subscribe(listener: (message: Live) => void): () => void;
+}
+
 // HTTP. Every request needs the token: cookie `sf_token`, or `Authorization: Bearer`.
 //   GET  /api/state                          -> StateResponse
 //   GET  /api/items/:id                      -> ItemResponse
@@ -943,6 +966,7 @@ export interface FactoryView {
 //   GET  /api/items/:id/checks/:n/:check     -> text/plain
 //   GET  /api/factories/:id/entries?limit=<n> -> { entries: RoomEntry[] }
 //   POST /api/commands   CommandRequest      -> CommandResult (200, also when ok is false)
+//   POST /api/login-codes                    -> { code: string }, valid for one GET /login
 //   GET  /login?code=<one-time code>         -> sets the cookie, redirects to /
 //   WS   /api/live                           -> Live messages, server to client only
 export interface StateResponse { factories: FactoryView[]; items: WorkItem[] } // open items, and those closed in the last 7 days
@@ -970,8 +994,8 @@ Phases of the task `sf.work-item`. Each does one effect, then commits the next c
 | `claimSlot` | takes a slot in `sf.daemon`, or queues and waits for `sf.slot` | `dispatch` |
 | `dispatch` | `ensureRun` with the launch number | `awaitRun` |
 | `awaitRun` | waits for `sf.run`. `reported`: continue. `no_report`: `stopWorker`, then `dispatch` with the next launch number and the message `report`; if this launch was already that, `hold`. `lost`: `dispatch` with the next number and the message `continue`, or `report` if this launch was that | `commitWork` |
-| `commitWork` | `stopWorker`; releases the slot and grants it to the next in the queue. `needs_input` or `failed`: `hold` with the worker's text. A `read` role that left changes: `hold`. Otherwise `commit` | `startChecks` |
-| `startChecks` | skips checks that already passed on this commit; ensures the rest as a new round | `awaitChecks` |
+| `commitWork` | `stopWorker`; releases the slot and grants it to the next in the queue. `needs_input` or `failed`: `hold` with the worker's text. For a `read` role, if `isDirty`: `hold` with `resumeAt` this phase, and the changes stay loose. Otherwise `commit` | `startChecks` |
+| `startChecks` | skips checks that already passed on this commit; starts the rest as a new round (see "Check rounds") | `awaitChecks` |
 | `awaitChecks` | waits for all. A required failure: `enter` the same stage with feedback (from `integrate`: the implementing stage, see below) | `gate` or `integrate` |
 | `gate` | if the outcome is in `openOn`, sets `attention` | `awaitGate`, else `route` |
 | `awaitGate` | waits for `sf.gate`; if the note is not empty it becomes feedback. Any answer resets `tries` | `route` |
@@ -989,12 +1013,27 @@ The **implementing stage** is the last stage with a `write` role that the item p
 | `steer` | types the text if the worker is working, then waits on the same event key again. Otherwise nothing is typed, and the thread says so and names `/retry` |
 | `pause` | `stopWorker`, releases the slot, goes to `hold`. In `awaitChecks`, checks finish but nothing follows |
 | `resume` | leaves `hold` at `resumeAt`. After a pause of a run, that is `claimSlot`, then `dispatch` with the next launch number and the message `continue` |
-| `retry` | in `awaitRun`: `stopWorker` first. Otherwise leaves `hold`. Resets `tries`, enters the stage again with the note as feedback |
+| `retry` | in every phase that accepts it: `stopWorker`, then `stopChecks`. Checks that were running are recorded as `failed` without an exit code. Resets `tries`, enters the stage again with the note as feedback |
 | `cancel` | goes to `cleanup`. An unmerged branch and its worktree are kept, and the thread says where |
 
 `integrate` does not wait, so a control sent during a merge is read afterwards.
 
 **Failed effects.** If an effect rejects, the phase goes to `hold` with status `blocked` and the error's message, and `resumeAt` is the same phase. The phase must catch the rejection: the owner can act on a held item, but not on a task that has ended.
+
+**Check rounds.** The records of a round, with their commit, are committed to the item before its first check starts. A round number therefore belongs to one commit, also when starting a check fails and the owner retries. Otherwise a pass on an old commit could count for a new one. The simplest way: `startChecks` commits the records and goes to `awaitChecks`, and `awaitChecks` calls `ensureCheck` for each record that is still `running` before it waits. `logPath` is filled in from the first `ensureCheck`; until then it is `""`. The same holds for setup rounds.
+
+**A read role that left changes.** The daemon does not commit or delete them. The reason names the worktree. The owner cleans it and uses `/resume`, which looks again, or `/retry`, which starts another attempt and stops here again if the worktree is still dirty.
+
+**Answering a prompt.** `prompt.answer` is handled by `Engine.execute`, not by the task, because the task keeps waiting for the run. The engine:
+
+1. refuses with `not_allowed` if the sender is not the owner, and with `invalid` if `keys` is empty or has a key outside `PROMPT_KEYS`;
+2. refuses with `stale` if the item has no `prompt` attention, or the command's `run` or `key` differs from it. `/keys` takes both from the current attention;
+3. records the command id, then calls `sendKeys`. A repeat of the id never presses keys again;
+4. returns `stale` if `sendKeys` gave false, and says in the thread which keys were sent if it gave true.
+
+If `sendKeys` rejects, the command returns `not_allowed` with the message, and the item is not blocked. The attention is not cleared here; the supervisor clears or replaces it when the worker's status changes.
+
+**Options of the engine.** `openEngine({ file, effects, now, maxWorkers?, beforePhase? })`. `maxWorkers` comes from user config and defaults to 3. `beforePhase` runs before each phase and exists only for the crash test.
 
 **Crash repair.** On start, an item whose task is `faulted` is set to `blocked`. `retry` creates a new task from the item document.
 
@@ -1017,6 +1056,10 @@ The supervisor turns hc events into signals. It keeps no state that recovery can
 | check past its limit | | kill, then `sf.check` `timed_out` |
 
 hc sends `status` and `turn` as two events, and the first still carries the old `turn`. The supervisor therefore evaluates the table on every event and every snapshot, not only on status changes.
+
+**The key of a prompt** is `<run>#<launch>/<turn>/<kind>`. `turn` rises each time the program blocks, so each prompt has its own key. `sendKeys` compares it with the terminal's present launch, status, and `turn`, and presses nothing if they differ. It handles one call per terminal at a time, and after pressing it waits up to one second for the status to change. A second click therefore finds a different status, and does not answer the next prompt. If the status has not changed, for example after `down`, it calls `noteWorker` with the same key and the new screen.
+
+`noteWorker` without a prompt must be called whenever a launch starts `working`, because the engine learns from it that the launch had a turn.
 
 Each launch is a new terminal, so `turn` starts at 0 and needs no stored baseline. The supervisor looks only at the terminal with the latest `sf.launch` of the run. `turn` alone never means finished, because it also rises on `blocked`.
 
@@ -1056,7 +1099,7 @@ The full command, as rendered in spike S3 (`spikes/claude-launch/render.ts`), wi
 
 ### Slash commands
 
-`/work <title>` (further lines are the body), `/ls`, `/show <item>`, `/say <item> <text>`, `/answer <item> <answer> [note]`, `/keys <item> <key>...`, `/pause <item>`, `/resume <item>`, `/retry <item> [note]`, `/cancel <item>`, `/help`. In a thread, the item is implied. `Engine.execute` parses the text of `room.say`: a slash command runs as that command, other text in a thread becomes `steer`, and other text in a room goes to the foreman or gets the list of commands.
+`/work <title>` (further lines are the body), `/ls`, `/show <item>`, `/say <item> <text>`, `/answer <item> <answer> [note]`, `/keys <item> <key>...` (keys from `PROMPT_KEYS`), `/pause <item>`, `/resume <item>`, `/retry <item> [note]`, `/cancel <item>`, `/help`. In a thread, the item is implied. `Engine.execute` parses the text of `room.say`: a slash command runs as that command, other text in a thread becomes `steer`, and other text in a room goes to the foreman or gets the list of commands.
 
 ## 5. Work packages
 
@@ -1119,9 +1162,9 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-04: engine
 
 - **Goal.** Implement `Engine` on pi-durable, with the state machine above.
-- **Do.** Follow the S1 report's "Rules for writing durable tasks". Documents `sf.daemon`, `sf.factory`, `sf.item`; signals from `work.ts`; slash commands. `openEngine({ file, effects, now })`. Room and thread messages are `write` submissions of kind `sf.message` with no `model` field.
+- **Do.** Follow the S1 report's "Rules for writing durable tasks". Documents `sf.daemon`, `sf.factory`, `sf.item`; signals from `work.ts`; slash commands. `openEngine` with the options above. Room and thread messages are `write` submissions of kind `sf.message` with no `model` field.
 - **Check.** `P npm run typecheck -w @sf/engine && P npm test -w @sf/engine`
-- **Accept.** With fake `Effects`: the golden path of the example definition ends in `done`; a failed check returns to `implement` with feedback and no transition is taken, whatever outcome was reported; the attempt limit blocks; each control works in each waiting phase; `stopWorker` comes before `commit` and before the next launch; a lost run gets a new launch number and a new signal key; a gate answered twice counts once; the same command id twice creates one item; two items with one slot run one after the other; an effect that rejects gives a `blocked` item, and `resume` tries it again; a crash during `ensureWorktree` calls it again, and one after it does not. A crash test runs the golden path in a child process, sends SIGKILL at every phase, reopens, and reaches the same end with no effect started twice under a different id.
+- **Accept.** With fake `Effects`: the golden path of the example definition ends in `done`; a failed check returns to `implement` with feedback and no transition is taken, whatever outcome was reported; the attempt limit blocks; each control works in each waiting phase; `stopWorker` comes before `commit` and before the next launch; a lost run gets a new launch number and a new signal key; a gate answered twice counts once; the same command id twice creates one item; two items with one slot run one after the other; an effect that rejects gives a `blocked` item, and `resume` tries it again; a crash during `ensureWorktree` calls it again, and one after it does not; `/keys` and `prompt.answer` press the keys once, and refuse a foreman, an unknown key, an old prompt, and a repeated id; a read role's loose changes are not committed, and `resume` goes on once they are gone; `/retry` in `awaitChecks`, and `/retry` after `/pause` there, stop the old checks before the new worker starts; after one check of a round fails to start and the owner retries, a pass from the old round does not count for the new commit. A crash test runs the golden path in a child process, sends SIGKILL at every phase, reopens, and reaches the same end with no effect started twice under a different id.
 - **Out of scope.** Real drivers, the foreman, migrations beyond one tested example.
 - **Spike here.** R3.
 
@@ -1145,9 +1188,10 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 ### WP-07: daemon runtime
 
 - **Goal.** Connect the engine to hc, wt, agents, and files.
-- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison. Use `createHcDriver()`, `wtDriver`, and the exports of `@sf/journal`. `ensureWorktree` calls `remove`, rejects if the branch was kept, then calls `ensure`. `merge` checks that the worktree is clean first and compares the trees afterwards. After a `run` that fails with `disconnected`, list by label before starting again. Start agents by the absolute `statePaths(env).sf`.
+- **Do.** `createEffects(...)`, the supervisor table above, and the recovery of ADR 0016, including the 60 second comparison. Use `createHcDriver()`, `wtDriver`, and the exports of `@sf/journal`. `ensureWorktree` calls `remove`, rejects if the branch was kept, then calls `ensure`. `merge` checks that the worktree is clean first and compares the trees afterwards. After a `run` that fails with `disconnected`, list by label before starting again. Start agents by the absolute `statePaths(env).sf`. Write check logs to `items/<item>/checks/<n>-<check>.log` and return the absolute path. Role and check names are not safe for terminal names; replace other characters and cut to 32, and look up by label.
+- **Also do.** `createViews(...)`, which implements `Views` from `@sf/contracts`. `factories()` joins user config, the applied definition, and `Engine.factories()`; a changed view is sent as a `factory` message by the 60 second comparison. While a worker is `working`, its direction is read again at most every two seconds, and only if the transcript's size changed.
 - **Check.** `P npm run typecheck -w @sf/daemon && P npm test -w @sf/daemon -- test/runtime`
-- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account`. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. `done` followed by a separate `turn` event gives one `reported`. A failed creation hook is run again on the next try, and loose files or a kept branch reject. A dirty worktree is not merged. A disallowed account gives a blocked item and no terminal.
+- **Accept.** With fake drivers: every row of the supervisor table and of ADR 0016's recovery table has a test. `ensureRun` called twice with one launch number starts one worker, also when the first has finished. Every worker's command starts with `sf launch --account`. A steering message to a worker that is not working is refused and types nothing; one interrupted by a crash becomes `unconfirmed`. A dialog under status `done`, and one with no status, never receive typed text. `done` followed by a separate `turn` event gives one `reported`. A failed creation hook is run again on the next try, and loose files or a kept branch reject. A dirty worktree is not merged. `sendKeys` answers a prompt; two calls with one key press once; a call with the key of an earlier prompt presses nothing. `stopChecks` returns only when the checks are finished. `Views` has a test per method, and `diff` gives "" for a merged item. A disallowed account gives a blocked item and no terminal.
 - **Out of scope.** HTTP, startup order.
 
 ### WP-08: server
@@ -1157,6 +1201,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Check.** `P npm run typecheck -w @sf/daemon && P npm test -w @sf/daemon -- test/server`
 - **Accept.** Each route has a test. A missing token, a foreign `Origin`, and a foreign `Host` are each refused, on HTTP and WebSocket. The login code works once. A slow client is disconnected rather than buffered without limit.
 - **Out of scope.** TLS and remote access.
+- **Follow-up.** Import `Views` from `@sf/contracts` instead of defining it. Accept an optional string `key` in `prompt.answer`.
 
 ### WP-09: web app
 
@@ -1166,11 +1211,12 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Accept.** State handling is a pure function from `Live` messages to view state, with tests. Terminal and agent text is rendered as text, never as HTML. Every action works by keyboard. The worker checks each screen against the mock server and lists in the report what was looked at.
 - **Out of scope.** Editing definitions, themes, phone layout.
 - **Note.** WP-08's mock is built at the same time. Until it is merged, use recorded `Live` messages in the test folder.
+- **Follow-up.** Send `attention.key` with `prompt.answer`.
 
 ### WP-10: CLI and startup
 
 - **Goal.** The `sf` command, and a daemon that starts, stops, and is kept alive.
-- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order, with `acquireLock` from `@sf/journal`. The daemon puts an executable at `statePaths(env).sf` before it starts any worker; it runs the installed CLI with the Node binary's absolute path. The CLI's entry stays `packages/cli/src/main.ts`, which `bin` names. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
+- **Do.** `packages/daemon/src/main.ts` follows ADR 0016's start order, with `acquireLock` from `@sf/journal`. It passes `maxWorkers` from user config to `openEngine`, and connects `createEffects`, `createViews`, and `startServer`. `sf ui` gets a code from `POST /api/login-codes` and opens `http://127.0.0.1:<port>/login?code=<code>`. `sf validate` also calls `factoryIdProblem` and `checkAccount`. The daemon puts an executable at `statePaths(env).sf` before it starts any worker; it runs the installed CLI with the Node binary's absolute path. The CLI's entry stays `packages/cli/src/main.ts`, which `bin` names. Commands: `register`, `trust`, `validate`, `plan`, `apply`, `work`, `ls`, `show`, `say`, `answer`, `keys`, `pause`, `resume`, `retry`, `cancel`, `attach`, `ui`, `report`, `launch`, and `daemon run|install|uninstall|status|pid|logs`. `--json` on every reading command. `install --print` shows the LaunchAgent without writing it.
 - **Check.** `P npm run typecheck -w @sf/cli && P npm test -w @sf/cli`
 - **Accept.** The LaunchAgent text matches a snapshot and holds an explicit `PATH`. `validate`, `trust`, `report`, and `launch` work with no daemon. Other commands say how to start it. `trust` starts Claude Code through `sf launch`. `apply` refuses an untrusted checkout, an account that is not allowed there, and uncommitted `.factory/` changes. A second daemon refuses to start. A state directory whose path has a space is refused, because the report command would break. `bin/sf` works with an empty `PATH`. Installing on the owner's machine is a manual step that the owner runs.
 - **Out of scope.** Linux services, shell completion.
@@ -1189,7 +1235,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - **Goal.** The factory builds this repository.
 - **Do.** Write the section 3 example to `.factory/`, adjust it to the real scripts and remote, add `guidance` if the repository has an `AGENTS.md` by then, and write `DEMO.md` with the section 1 script and what was seen.
 - **Check.** `P npx sf validate`
-- **Accept.** The orchestrator runs the demo with the owner present, on one small real change, including the kill in step 5. `DEMO.md` lists every place where the owner had to act beyond the script.
+- **Accept.** The orchestrator runs the demo with the owner present, on one small real change, including the kill in step 5. The owner answers one permission prompt from the room, with the implementer set to `unlisted: ask` for that item. `DEMO.md` lists every place where the owner had to act beyond the script.
 - **Out of scope.** Fixing what the demo finds; each finding becomes a work item.
 
 ### WP-13: foreman
@@ -1234,6 +1280,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 | R7 | a daemon started by launchd can reach hc, sign commits, and read the Keychain | a one-shot LaunchAgent, run by the owner | WP-10 |
 | R8 | pi-ai answers with the owner's API key | one short request, run by the owner | WP-13 |
 | R9 | a finished Claude Code session stays `done` in hc, and does not turn `idle` by itself or after attach and detach | leave a finished session for five minutes, then attach and detach | WP-05 |
+| R11 | hc accepts the digit and letter names in `PROMPT_KEYS`, and Claude Code's permission prompt takes `1` | press `1` in one real prompt; if not, use `enter`, `down`, and `esc` only | WP-07, WP-12 |
 | R10 | the login an account names is the one that answers, and where trust is stored when an account sets `CLAUDE_CONFIG_DIR` | the owner runs `/status` in `sf trust .`, once per account | WP-12 |
 
 ## 7. Not in v0.1
@@ -1248,7 +1295,7 @@ No wave has more than three workers, which is the owner's usual limit. Within a 
 - A model choosing between transitions: every edge names its outcomes.
 - Pull requests and pushing: merges are local.
 - More than one repository per factory.
-- Structured permission prompts: the owner sees the screen and picks keys.
+- Structured permission prompts: the owner sees the screen and picks from `PROMPT_KEYS`.
 - A sandbox around workers: permission rules are guard rails only.
 - Cost and token reports.
 - A desktop wrapper, notifications outside the browser, and phone layout.
