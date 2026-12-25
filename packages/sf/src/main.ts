@@ -5,6 +5,7 @@ import { createHcDriver } from "@sf/hc";
 import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { openDb } from "./db.ts";
+import { merge, mergeRun } from "./merge.ts";
 import { factories, order, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { roster } from "./roster.ts";
@@ -16,6 +17,7 @@ const usage = `usage:
   sf order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
   sf say <order id> --text-file <file>
   sf wake <order id>
+  sf merge <order id>
   sf factories --json
   sf attempt <run directory>
   sf reconcile
@@ -68,6 +70,11 @@ async function main() {
     say(first, values["text-file"]);
   } else if (command === "wake" && first) {
     await wake(first);
+  } else if (command === "merge" && first) {
+    await merge(first);
+  } else if (command === "merge-run" && first) {
+    // What `sf merge` starts in the background.
+    await mergeRun(first);
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (command === "attempt" && first) {

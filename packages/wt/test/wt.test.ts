@@ -215,6 +215,27 @@ test("merge fails when the target worktree has conflicting uncommitted changes",
   assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "owner\n");
 });
 
+test("fastForward lands the branch's own commits, and a moved or dirty target stays", async () => {
+  const { repo, path } = await makeBranch();
+  commitFile(path, "c", "c\n");
+  commitFile(path, "d", "d\n");
+  const tip = git(path, "rev-parse", "HEAD");
+  put(repo, "c", "owner\n");
+  const failed = await wt.fastForward(path, "main");
+  assert.match(failed.status === "failed" ? failed.message : "", /uncommitted changes/);
+  rmSync(join(repo, "c"));
+
+  assert.deepEqual(await wt.fastForward(path, "main"), { status: "merged", targetHead: tip });
+  assert.deepEqual(await wt.fastForward(path, "main"), { status: "merged", targetHead: tip });
+  assert.equal(git(repo, "rev-list", "--count", "main"), "3");
+
+  commitFile(repo, "b", "b\n");
+  commitFile(path, "e", "e\n");
+  const main = git(repo, "rev-parse", "main");
+  assert.deepEqual(await wt.fastForward(path, "main"), { status: "target_moved" });
+  assert.equal(git(repo, "rev-parse", "main"), main);
+});
+
 test("remove succeeds twice for a merged branch", async () => {
   const { repo, path } = await makeBranch();
   commitFile(path, "c", "c\n");
@@ -284,6 +305,7 @@ test("a .config/wt.toml written on the branch never runs", async () => {
   rmSync(path, { recursive: true });
   await wt.ensure(repo, "work", "main");
   put(path, "c", "c\n");
+  assert.equal((await wt.fastForward(path, "main")).status, "merged");
   assert.equal((await wt.merge(repo, "work", "main", "m")).status, "merged");
   assert.equal((await wt.remove(repo, "work")).removed, true);
   await sleep(1000); // post-* hooks run in the background

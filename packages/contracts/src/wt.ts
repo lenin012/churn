@@ -34,6 +34,8 @@ export interface WtDriver {
   rebase(worktree: string, target: string): Promise<RebaseResult>;
   /** Squash and fast-forward, without rebase or hooks, keeping the worktree. Loose changes would be included: the caller checks that it is clean. */
   merge(repo: string, branch: string, target: string, message: string): Promise<MergeResult>;
+  /** Fast-forwards the target to the worktree's head: no commit, squash, rebase, or wt hook. */
+  fastForward(worktree: string, target: string): Promise<MergeResult>;
   /** Throws for a dirty worktree. An unmerged branch is kept. `removed` is false when nothing was removed. */
   remove(repo: string, branch: string): Promise<{ removed: boolean; branchKept: boolean }>;
   /** Read-only git. */

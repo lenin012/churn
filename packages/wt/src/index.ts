@@ -193,6 +193,13 @@ const merge: WtDriver["merge"] = async (repo, branch, target, message) => {
   return { status: "failed", message: result.failure().message };
 };
 
+const fastForward: WtDriver["fastForward"] = async (worktree, target) => {
+  const result = await run("wt", wtArgs(worktree, ["step", "push", target]));
+  if (result.code === 0) return { status: "merged", targetHead: (await resolve(worktree, `refs/heads/${target}`))! };
+  if (!(await isAncestor(worktree, target, "HEAD"))) return { status: "target_moved" };
+  return { status: "failed", message: result.failure().message };
+};
+
 const remove: WtDriver["remove"] = async (repo, branch) => {
   const row = await findRow(repo, branch);
   if (!row) return { removed: false, branchKept: false };
@@ -213,6 +220,7 @@ export const wtDriver: WtDriver = {
   commit,
   rebase,
   merge,
+  fastForward,
   remove,
   resolve,
   isAncestor,

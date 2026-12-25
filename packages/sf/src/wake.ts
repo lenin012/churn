@@ -6,9 +6,10 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { type StatePaths, statePaths } from "@sf/journal";
 import {
-  blockIfIdle, blockOrder, type Db, type Event, failRun, lockOrder, nextEvent, openDb, type Order, orderById, orderHistory,
-  setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt, wasDecided,
+  blockIfIdle, blockOrder, type Db, type Event, failRun, lockOrder, mergeDecided, mergeRefusal, nextEvent, openDb, type Order,
+  orderById, orderHistory, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt, wasDecided,
 } from "./db.ts";
+import { mergeDetached } from "./detach.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
@@ -42,6 +43,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     roles,
     attempts,
     workers,
+    merge: definition.merge.policy === "auto",
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, { roles: Object.keys(roles), attempts });
   return runPi(definition.roles[definition.foreman]!, context, prompt);
@@ -102,7 +104,8 @@ export async function wake(orderId: string): Promise<void> {
     let said = "";
     for (let event: Event | undefined; (event = nextEvent(db, orderId)); ) {
       const order = orderById(db, orderId);
-      if (!wasDecided(db, event.eventId)) {
+      // A merged order has nothing left to decide.
+      if (order.state !== "merged" && !wasDecided(db, event.eventId)) {
         log(`asking the foreman about ${event.eventId}`);
         try {
           said = await ask(db, paths, order, event);
@@ -115,6 +118,8 @@ export async function wake(orderId: string): Promise<void> {
         log(`the foreman says: ${said}`);
       }
       await startClaimed(db, hc, paths, order, event);
+      // The merge takes the order's lock, so it runs once this wake has ended.
+      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId)) mergeDetached(paths, order);
       settleEvent(db, event.eventId);
     }
     const reason = `foreman took no action: ${said}`;

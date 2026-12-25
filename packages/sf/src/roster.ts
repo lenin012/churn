@@ -17,6 +17,8 @@ export function roster(db: Db) {
       state: order.state,
       reason: order.reason,
       branch: order.branch,
+      mergeable: order.mergeable,
+      mergedCommit: short(order.merged_commit),
       updatedAt: order.updated_at,
       tasks: order.tasks.map((task: any) => ({
         n: task.n,

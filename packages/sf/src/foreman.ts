@@ -1,7 +1,7 @@
 // The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@sf/journal";
-import { addTask, blockOrder, claimTask, openDb, recordDecision } from "./db.ts";
+import { addTask, blockOrder, claimTask, mergeRefusal, openDb, recordDecision } from "./db.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -14,6 +14,8 @@ export interface ForemanContext {
   roles: Record<string, { minutes: number; checks: string[] }>;
   attempts: number;
   workers: number;
+  /** Whether the factory's merge policy lets the foreman merge. */
+  merge: boolean;
 }
 
 // The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
@@ -107,6 +109,13 @@ export default function foreman(pi: Pi) {
     blockOrder(db, context.order, reason);
     return "the work order is blocked";
   });
+
+  if (context.merge) {
+    tool("merge", "Merge the finished work order into the target branch.", schema({}, []), () => {
+      const refused = mergeRefusal(db, context.order);
+      return refused ? `refused: ${refused}` : "the merge starts when you stop";
+    });
+  }
 
   const args = new Map<string, unknown>();
   pi.on("tool_execution_start", (event) => void args.set(event.toolCallId, event.args));

@@ -13,11 +13,18 @@ const LIMIT_MS = 3 * 60_000;
 
 const extension = fileURLToPath(new URL("./foreman.ts", import.meta.url));
 
-export function piArgs(role: Role, sessionDir: string, agentDir: string, slug: string, prompt: string): string[] {
+export function piArgs(
+  role: Role,
+  context: ForemanContext,
+  sessionDir: string,
+  agentDir: string,
+  prompt: string,
+): string[] {
+  const tools = ["add_task", "start_attempt", "block", ...(context.merge ? ["merge"] : [])];
   return [
     "--mode", "json", "-p",
     "--no-extensions", "-e", extension,
-    "--no-builtin-tools", "--tools", "add_task,start_attempt,block",
+    "--no-builtin-tools", "--tools", tools.join(","),
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
     "--offline",
     "--system-prompt", role.instructions,
@@ -26,7 +33,7 @@ export function piArgs(role: Role, sessionDir: string, agentDir: string, slug: s
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
     "--agent-dir", agentDir,
     "--session-dir", sessionDir,
-    "--session-id", slug,
+    "--session-id", context.slug,
     prompt,
   ];
 }
@@ -62,7 +69,7 @@ export async function runPi(role: Role, context: ForemanContext, prompt: string)
   };
 
   const file = openSync(output, "w", 0o600);
-  const child = spawn("pi", piArgs(role, sessionDir, agentDir(context.state), context.slug, prompt), {
+  const child = spawn("pi", piArgs(role, context, sessionDir, agentDir(context.state), prompt), {
     cwd,
     env,
     stdio: ["ignore", file, "pipe"],

@@ -85,6 +85,7 @@ const migrations = [
      voided INTEGER NOT NULL DEFAULT 0
    );
    ALTER TABLE attempts ADD COLUMN note TEXT;`,
+  `ALTER TABLE orders ADD COLUMN merged_commit TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -360,7 +361,8 @@ export function settleLost(db: Db, attemptId: string) {
 /** Everything the roster shows, newest work order first. */
 export function rosterRows(db: Db) {
   const orders = db.prepare(
-    `SELECT order_id, repo, slug, title, state, reason, branch, updated_at FROM orders ORDER BY created_at DESC, rowid DESC`,
+    `SELECT order_id, repo, slug, title, state, reason, branch, merged_commit, updated_at FROM orders
+     ORDER BY created_at DESC, rowid DESC`,
   );
   const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
@@ -374,6 +376,7 @@ export function rosterRows(db: Db) {
   return transaction(db, () =>
     orders.all().map((order) => ({
       ...order,
+      mergeable: !mergeRefusal(db, order.order_id as string),
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -395,13 +398,14 @@ export interface Order {
   slug: string;
   title: string;
   goal: string;
+  branch: string;
   state: "open" | "blocked" | "merged" | "cancelled";
   reason: string | null;
 }
 
 export function orderById(db: Db, orderId: string): Order {
   const row = db
-    .prepare("SELECT order_id AS orderId, repo, slug, title, goal, state, reason FROM orders WHERE order_id = ?")
+    .prepare("SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason FROM orders WHERE order_id = ?")
     .get(orderId);
   if (!row) throw new Error(`no work order ${orderId}`);
   return { ...row } as unknown as Order;
@@ -457,10 +461,13 @@ export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug
   return row && { orderId: row.orderId as string, slug: row.slug as string };
 }
 
-/** Holds the lock of a work order until the returned function is called, or the process ends. */
+/**
+ * Holds the lock of a work order until the returned function is called, or the process ends. It waits as long as it
+ * takes: a merge holds the lock while its checks run.
+ */
 export function lockOrder(path: string): () => void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lock = new DatabaseSync(path, { timeout: 120_000 });
+  const lock = new DatabaseSync(path, { timeout: 2 ** 31 - 1 });
   lock.exec("BEGIN IMMEDIATE");
   return () => lock.close();
 }
@@ -505,8 +512,53 @@ export function recordDecision(
     decision.eventId, decision.model, decision.tool, decision.args, decision.result, Number(decision.isError), now());
 }
 
+/** A merged order stays merged. */
 export function blockOrder(db: Db, orderId: string, reason: string) {
-  db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ?").run(reason, now(), orderId);
+  db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ? AND state != 'merged'")
+    .run(reason, now(), orderId);
+}
+
+/** Why the order may not be merged, or nothing if it may. */
+export function mergeRefusal(db: Db, orderId: string): string | undefined {
+  const { state } = orderById(db, orderId);
+  if (state !== "open") return `the work order is ${state}`;
+  if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
+  const task = db.prepare("SELECT n, state FROM tasks WHERE order_id = ? AND state != 'passed' ORDER BY n").get(orderId);
+  return task && `task ${task.n} is ${task.state}`;
+}
+
+/** Whether the foreman asked for a merge on this event and was not refused. */
+export function mergeDecided(db: Db, eventId: string): boolean {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM decisions WHERE event_id = ? AND tool = 'merge' AND NOT voided AND NOT is_error
+         AND result NOT LIKE 'refused:%'`,
+      )
+      .get(eventId),
+  );
+}
+
+/** Every check named by a task of the order. */
+export function requiredChecks(db: Db, orderId: string): string[] {
+  const tasks = db.prepare("SELECT checks FROM tasks WHERE order_id = ? ORDER BY n").all(orderId);
+  return [...new Set(tasks.flatMap((task) => JSON.parse(task.checks as string) as string[]))];
+}
+
+export function hasPassingProof(db: Db, orderId: string, name: string, commit: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed").get(orderId, name, commit),
+  );
+}
+
+export function newestAttempt(db: Db, orderId: string): string {
+  return db.prepare("SELECT attempt_id FROM attempts WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)!
+    .attempt_id as string;
+}
+
+export function setMerged(db: Db, orderId: string, commit: string) {
+  db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
+    .run(commit, now(), orderId);
 }
 
 /** A failed run: what it claimed is given back, so that the event can be asked again. */

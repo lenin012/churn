@@ -26,6 +26,7 @@ function tools(order: string, event: string, changed: Partial<ForemanContext> = 
     roles: { implementer: { minutes: 5, checks: ["unit"] } },
     attempts: 2,
     workers: 2,
+    merge: false,
     ...changed,
   };
   process.env.SF_FOREMAN = JSON.stringify(context);
@@ -34,7 +35,7 @@ function tools(order: string, event: string, changed: Partial<ForemanContext> = 
     registerTool: (tool) => (found[tool.name] = async (args) => (await tool.execute("c", args)).content[0]!.text),
     on: () => {},
   });
-  return found as Record<"add_task" | "start_attempt" | "block", (args: object) => Promise<string>>;
+  return found as Record<"add_task" | "start_attempt" | "block" | "merge", (args: object) => Promise<string>>;
 }
 
 const set = (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
@@ -69,6 +70,25 @@ test("start_attempt says why it refuses", async () => {
   assert.equal(await refusal("e2", 1, { attempts: 1 }), "refused: task 1 has no attempts left");
   set("UPDATE orders SET state = 'blocked' WHERE order_id = ?", order);
   assert.equal(await refusal("e2", 1), "refused: the work order is blocked");
+});
+
+test("merge exists only when the policy lets the foreman merge, and says why it refuses", async () => {
+  const order = orderFor("merge");
+  assert.equal(tools(order, "e").merge, undefined);
+  const { merge, add_task } = tools(order, "e", { merge: true });
+  const task = (state: string) => set("UPDATE tasks SET state = ? WHERE order_id = ?", state, order);
+
+  assert.equal(await merge({}), "refused: the work order has no task");
+  await add_task({ role: "implementer", brief: "b" });
+  assert.equal(await merge({}), "refused: task 1 is waiting");
+  task("running");
+  assert.equal(await merge({}), "refused: task 1 is running");
+  task("failed");
+  assert.equal(await merge({}), "refused: task 1 is failed");
+  task("passed");
+  assert.equal(await merge({}), "the merge starts when you stop");
+  set("UPDATE orders SET state = 'blocked' WHERE order_id = ?", order);
+  assert.equal(await merge({}), "refused: the work order is blocked");
 });
 
 test("block sets the reason, and no tool acts for a wake that has ended", async () => {
