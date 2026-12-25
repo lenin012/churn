@@ -1,0 +1,97 @@
+{
+  "schema": 2,
+  "repo": {
+    "default_branch": "main"
+  },
+  "collected": {
+    "ci": false,
+    "summary": false
+  },
+  "items": [
+    {
+      "branch": "main",
+      "head": {
+        "sha": "c8ea55ed9f8fe12480a393ac2c8ab84b0a010f70",
+        "short_sha": "c8ea55e",
+        "subject": "a.txt",
+        "committed_at": "2026-12-25T06:00:16Z"
+      },
+      "worktree": {
+        "path": "<TMP>/repo-kHRP8N",
+        "modified_at": "2026-12-25T06:00:16Z",
+        "main": true,
+        "current": true,
+        "previous": true,
+        "detached": false,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "changes": {
+          "staged": false,
+          "modified": false,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": false,
+          "diff": {
+            "added": 0,
+            "deleted": 0
+          }
+        }
+      },
+      "display": {
+        "state": "is_main",
+        "symbols": "^",
+        "statusline": "main  \u001b[2m^\u001b[22m"
+      }
+    },
+    {
+      "branch": "work",
+      "head": {
+        "sha": "a6866142190f7e340e7f806488fedabedece36a2",
+        "short_sha": "a686614",
+        "subject": "init",
+        "committed_at": "2026-12-25T06:00:15Z"
+      },
+      "worktree": {
+        "path": "<TMP>/repo-kHRP8N.work",
+        "modified_at": "2026-12-25T06:00:16Z",
+        "main": false,
+        "current": false,
+        "previous": false,
+        "detached": false,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "changes": {
+          "staged": false,
+          "modified": true,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": false,
+          "diff": {
+            "added": 1,
+            "deleted": 1
+          }
+        }
+      },
+      "default_branch": {
+        "ahead": 0,
+        "behind": 1,
+        "diff": {
+          "added": 0,
+          "deleted": 0
+        },
+        "orphan": false,
+        "integration": {
+          "reason": "ancestor"
+        },
+        "merge_conflicts": true
+      },
+      "display": {
+        "state": "would_conflict",
+        "symbols": "!✗",
+        "statusline": "work  \u001b[36m!\u001b[39m\u001b[33m✗\u001b[39m  @\u001b[32m+1\u001b[0m \u001b[31m-1\u001b[0m  \u001b[2m\u001b[31m↓1\u001b[0m"
+      }
+    }
+  ]
+}

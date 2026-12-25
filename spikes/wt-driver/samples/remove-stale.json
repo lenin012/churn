@@ -1,0 +1,10 @@
+[
+  {
+    "kind": "branch_only",
+    "branch": "work",
+    "pruned": true,
+    "branch_outcome": "deleted",
+    "branch_checked_out_at": null,
+    "detached_worktree": null
+  }
+]

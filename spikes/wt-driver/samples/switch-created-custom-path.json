@@ -1,0 +1,7 @@
+{
+  "action": "created",
+  "branch": "feat/x",
+  "path": "<TMP>/trees/feat-x",
+  "created_branch": true,
+  "base_branch": "main"
+}

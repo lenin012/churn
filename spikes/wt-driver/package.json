@@ -1,0 +1,13 @@
+{
+  "name": "wt-driver-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc && node --import tsx --test test/wt.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "schema": 2,
+  "repo": {
+    "default_branch": "main"
+  },
+  "collected": {
+    "ci": false,
+    "summary": false
+  },
+  "items": [
+    {
+      "branch": "main",
+      "head": {
+        "sha": "f58c65c85f3d9082180bb13d08c1ccb21737db7e",
+        "short_sha": "f58c65c",
+        "subject": "a.txt",
+        "committed_at": "2026-12-25T06:00:27Z"
+      },
+      "worktree": {
+        "path": "<TMP>/repo-ARSXnx",
+        "modified_at": "2026-12-25T06:00:27Z",
+        "main": true,
+        "current": true,
+        "previous": true,
+        "detached": false,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "changes": {
+          "staged": false,
+          "modified": false,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": false,
+          "diff": {
+            "added": 0,
+            "deleted": 0
+          }
+        }
+      },
+      "display": {
+        "state": "is_main",
+        "symbols": "^",
+        "statusline": "main  \u001b[2m^\u001b[22m"
+      }
+    },
+    {
+      "branch": "work",
+      "head": {
+        "sha": "f58c65c85f3d9082180bb13d08c1ccb21737db7e",
+        "short_sha": "f58c65c",
+        "subject": "a.txt",
+        "committed_at": "2026-12-25T06:00:27Z"
+      },
+      "worktree": {
+        "path": "<TMP>/repo-ARSXnx.work",
+        "modified_at": "2026-12-25T06:00:27Z",
+        "main": false,
+        "current": false,
+        "previous": false,
+        "detached": true,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "operation": "rebase",
+        "changes": {
+          "staged": false,
+          "modified": false,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": true,
+          "diff": {
+            "added": 0,
+            "deleted": 0
+          }
+        }
+      },
+      "default_branch": {
+        "ahead": 1,
+        "behind": 1,
+        "diff": {
+          "added": 1,
+          "deleted": 1
+        },
+        "orphan": false,
+        "merge_conflicts": true
+      },
+      "display": {
+        "state": "would_conflict",
+        "symbols": "✘✗",
+        "statusline": "work  \u001b[31m✘\u001b[39m\u001b[33m✗\u001b[39m  \u001b[32m↑1\u001b[0m \u001b[2m\u001b[31m↓1\u001b[0m  ^\u001b[32m+1\u001b[0m \u001b[31m-1\u001b[0m"
+      }
+    }
+  ]
+}

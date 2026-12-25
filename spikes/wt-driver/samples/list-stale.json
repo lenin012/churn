@@ -1,0 +1,86 @@
+{
+  "schema": 2,
+  "repo": {
+    "default_branch": "main"
+  },
+  "collected": {
+    "ci": false,
+    "summary": false
+  },
+  "items": [
+    {
+      "branch": "main",
+      "head": {
+        "sha": "1e247db39f1a2aa0511f6c203fc7e93c7c8545c0",
+        "short_sha": "1e247db",
+        "subject": "init",
+        "committed_at": "2026-12-25T06:00:33Z"
+      },
+      "worktree": {
+        "path": "<TMP>/repo-bz0dmD",
+        "modified_at": "2026-12-25T06:00:33Z",
+        "main": true,
+        "current": true,
+        "previous": true,
+        "detached": false,
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "changes": {
+          "staged": false,
+          "modified": false,
+          "untracked": false,
+          "renamed": false,
+          "deleted": false,
+          "conflicted": false,
+          "diff": {
+            "added": 0,
+            "deleted": 0
+          }
+        }
+      },
+      "display": {
+        "state": "is_main",
+        "symbols": "^",
+        "statusline": "main  \u001b[2m^\u001b[22m"
+      }
+    },
+    {
+      "branch": "work",
+      "head": {
+        "sha": "1e247db39f1a2aa0511f6c203fc7e93c7c8545c0",
+        "short_sha": "1e247db",
+        "subject": null,
+        "committed_at": null
+      },
+      "worktree": {
+        "path": "<TMP>/repo-bz0dmD.work",
+        "modified_at": null,
+        "main": false,
+        "current": false,
+        "previous": false,
+        "detached": false,
+        "prunable": {
+          "reason": "gitdir file points to non-existent location"
+        },
+        "branch_mismatch": false,
+        "duplicate_branch": false,
+        "operation": null,
+        "changes": null
+      },
+      "default_branch": {
+        "ahead": null,
+        "behind": null,
+        "diff": null,
+        "orphan": null,
+        "integration": null,
+        "merge_conflicts": null
+      },
+      "upstream": null,
+      "marker": null,
+      "display": {
+        "symbols": "⊟",
+        "statusline": "work  \u001b[33m⊟\u001b[39m"
+      }
+    }
+  ]
+}
