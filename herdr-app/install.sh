@@ -1,9 +1,14 @@
 #!/bin/sh
-# Copies this repository's herdr-app mods into the app home. Other mods are left alone.
+# Copies this repository's herdr-app mods and layouts into the app home. Other mods and layouts are left alone.
 set -eu
 
-src="$(cd "$(dirname "$0")" && pwd)/mods"
-dest="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods"
+here="$(cd "$(dirname "$0")" && pwd)"
+home="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
+src="$here/mods"
+dest="$home/mods"
+
+mkdir -p "$home/layouts"
+rsync -rc "$here/layouts/" "$home/layouts/"
 
 for mod in "$src"/*/; do
   name="$(basename "$mod")"
