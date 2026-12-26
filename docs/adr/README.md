@@ -44,6 +44,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | curator | The role in `workers/curator`. pi runs it on a request. It reads the repository, then proposes a draft or asks the owner. It is never a worker. |
 | lead | The role in `workers/lead`. pi runs it when the queue of work orders changes. From a digest of the open orders, it decides which unstarted orders wait for which. It is never a worker. |
 | request | What the owner types in rough words for the curator, with the questions, answers, and drafts that follow from it. |
+| external request | A request whose words are not exactly what the owner typed: a model wrote or changed them, or they come from another source. |
 | draft | What the curator proposes for a request: one work order, or a feature whose slices each become a work order. It is not a work order until it is handed in. |
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
 
@@ -96,3 +97,5 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |
 | [0044](0044-a-key-makes-a-command-run-once.md) | A key makes a command run once | accepted |
 | [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `sf rm` | accepted |
+| [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted |
+| [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |

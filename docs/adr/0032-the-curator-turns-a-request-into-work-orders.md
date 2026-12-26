@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It fills in [0025](0025-no-daemon-tables-events-herdr-app.md), [0026](0026-the-foreman-is-pi-run-per-event.md) and [0027](0027-intake-wakes-and-the-foremans-three-tools.md), and replaces the parts of them listed under "What changes in earlier ADRs".
+- Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md)
 
 ## Context
 
