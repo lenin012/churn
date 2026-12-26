@@ -140,7 +140,7 @@ export function featureGroup(feature, rows, t) {
         .child(div().text_color(t.dim).child(`${landed} of ${feature.slices.length} slices landed`))
         .when(!!feature.landed, (el) => el.child(div().text_color(t.done).child(feature.landed))),
     )
-    .when(task?.role === "tester-fixer", (el) =>
+    .when(!!task, (el) =>
       el.child(div().px(8).text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(`${task.role} ${task.state}`)),
     )
     .when(!!feature.linePlace, (el) => el.child(div().px(8).text_color(t.working).child(placeLine(feature.linePlace))))
