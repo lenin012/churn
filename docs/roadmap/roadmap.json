@@ -283,6 +283,16 @@
       "detail": "Each writer needs its own worktree, so this is the largest piece of the queue work. Today an order runs one task at a time, so the two limits are the same number."
     },
     {
+      "id": "usage-allowance",
+      "title": "The floor slows and pauses as a subscription's allowance runs out",
+      "stage": "next",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
+      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share.",
+      "waitsFor": ["feature-line"]
+    },
+    {
       "id": "hold-order",
       "title": "A command that holds a work order",
       "stage": "next",
@@ -479,7 +489,7 @@
       "theme": "proof",
       "kind": "fix",
       "summary": "The merge rebases an order onto main and then asks whether the reviewer approved this change. If main changed lines next to the order's edits, the answer is no, and the order needs a second review of the same edits.",
-      "detail": "Seen on 26 Dec on `sf/take-tests-off-the-implementer-station`: the reviewer approved, the owner's merge rebased the branch, and the merge refused with \"the change needs a new review\". A third reviewer attempt approved the same edits and the second merge landed. The cause is in `changeId` in `packages/sf/src/review.ts`: it hashes the diff with `git patch-id --verbatim`, which counts the unchanged lines around each edit. To decide: hash only the added and removed lines of each file, or keep the strict rule and have the foreman ask for the review after its own rebase. The full suite at the merge proves the rebased commit either way.",
+      "detail": "Seen on 26 Dec on `sf/take-tests-off-the-implementer-station`: the reviewer approved, the owner's merge rebased the branch, and the merge refused with \"the change needs a new review\". A third reviewer attempt approved the same edits and the second merge landed. The cause is in `changeId` in `packages/sf/src/review.ts`: it hashes the diff with `git patch-id --verbatim`, which counts the unchanged lines around each edit. Decided on 26 Dec: the identity is the added and removed lines of each file, so a clean rebase keeps the approval and any edit of the change still needs a new review. The full suite at the merge proves the change against its new neighbours. An approval stored under the old identity is read once more. Sent to the curator on 26 Dec.",
       "sources": [{ "label": "ADR 0049", "path": "../adr/0049-a-review-approves-each-change.md" }]
     },
     {
@@ -494,11 +504,11 @@
     {
       "id": "sf-tests-102",
       "title": "Speed up the sf test suite",
-      "stage": "next",
+      "stage": "running",
       "theme": "speed",
       "kind": "fix",
       "summary": "The tests of `packages/sf` are most of every check. Each order runs them twice, in the worker's `sf check` and again at the merge, and merges wait in line behind each other's run.",
-      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. The profiling spike was stopped on 26 Dec before it wrote a report, because the full suite now runs only at the merge and the task cache was to be measured first, a spike that has since been cancelled too; its unfinished script is in the worktree of `sf/profile-the-slow-sf-sf-test-suite`. Still open: profile one typical 10 s test to find the shared cost, list the tests that assert on wall-clock time, and send the fixes as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened.",
+      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. The profiling spike was stopped on 26 Dec before it wrote a report, because the full suite now runs only at the merge and the task cache was to be measured first, a spike that has since been cancelled too; its unfinished script is in the worktree of `sf/profile-the-slow-sf-sf-test-suite`. Still open: profile one typical 10 s test to find the shared cost, list the tests that assert on wall-clock time, and send the fixes as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened. The profiling spike was handed in again on 26 Dec as `sf/profile-sf-sf-tests-and-rank-fixes-by-me`: it reads the recorded merge logs, runs single test files only, and reports to `spikes/sf-tests/REPORT.md`.",
       "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
     },
     {
@@ -589,7 +599,7 @@
       "theme": "setup",
       "kind": "evaluation",
       "summary": "Read the spec's repository again and compare it with what this runtime does: which parts of the spec it uses, which it leaves out, and which of its `x-sf` settings the spec now has a field for.",
-      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle.",
+      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle. Handed in on 26 Dec as the spike `sf/compare-the-runtime-and-factory-with-the`, which reports to `spikes/open-factory-spec/REPORT.md`.",
       "sources": [
         { "label": "Open Factory Spec", "path": "https://github.com/warpdotdev/open-factory-spec" },
         { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" }
