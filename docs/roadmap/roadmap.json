@@ -193,12 +193,11 @@
     {
       "id": "driver-chat",
       "title": "A driver you talk to in the desk",
-      "stage": "running",
+      "stage": "next",
       "theme": "driver",
       "kind": "feature",
       "summary": "One long-lived pi durable session per project, behind a chat in the carbon desk. It takes in work, hands it to the curator, and relays questions and answers word for word.",
-      "detail": "The driver is not the records and does no heavy lifting. It never answers for you and never merges, and the floor works without it. Decided: `sf driver start`, `stop` and `status` run it in an hc terminal that hc restores. Each project's role file names its model, and this one names `openai-codex/gpt-6.3-astra`. The model runs only on your words and on blocked or stuck work; all other news is relayed as plain text. Outside requests are sent with `--external` and always wait for your Hand in. Before it can start here, `sf move-state` must have moved this repository's records.",
-      "progress": { "done": 0, "of": 14 },
+      "detail": "Taken off the line on 26 Dec so that the check and merge work goes first; its eleven open orders were cancelled. Six pieces had merged and stay on main, unused for now: ADRs 0046 and 0047, `sf outbox --repo`, loading an optional driver role, kept hc terminals, and the helper that builds an OSC 7577 resume report. Two finished changes were not merged and wait on their branches: `sf/make-external-drafts-wait-for-explicit-h` and `sf/install-driver-dependencies-and-declare`. Still to build: `sf driver start`, `stop` and `status`, the news relay, Answer and Hand in without the model, the model turn on your words, the judgement of blocked or stuck work, the local bridge, and the chat as the desk's main content. Decided and unchanged: it runs in an hc terminal that hc restores, each project's role file names its model (`openai-codex/gpt-6.3-astra` here), it never answers for you and never merges, and outside requests always wait for your Hand in.",
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
     {
