@@ -87,3 +87,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0035](0035-one-long-lived-driver-per-project.md) | One long-lived driver may run for each project, with its own state | accepted |
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
 | [0037](0037-a-lead-orders-the-queue.md) | A lead orders the queue of work orders | accepted |
+| [0038](0038-a-new-order-waits-for-the-leads-run.md) | A new order waits for the lead's run | accepted |

@@ -6,8 +6,8 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal,
-  nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
+  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, mergeDecided, type MergeFailure,
+  mergeRefusal, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
   unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeQueued } from "./detach.ts";
@@ -149,6 +149,7 @@ export async function wake(orderId: string): Promise<void> {
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     await reconcile(db, hc, paths);
+    if (heldForLead(db, orderId)) return log(`${orderId} waits for the lead`);
     // Its events stay unsettled, so that the wake after the last merge handles them.
     const waits = waitsFor(db, orderId);
     if (waits.length) return log(`${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`);

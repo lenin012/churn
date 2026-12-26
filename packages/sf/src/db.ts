@@ -170,6 +170,8 @@ export const migrations = [
    ALTER TABLE orders ADD COLUMN kind TEXT;
    ALTER TABLE orders ADD COLUMN need TEXT;
    ALTER TABLE orders ADD COLUMN files TEXT;`,
+  // The process that is to run the lead on a new order before the order starts; NULL when nothing holds the order.
+  `ALTER TABLE orders ADD COLUMN lead_pid INTEGER;`,
 ];
 
 export type Db = DatabaseSync;
@@ -552,6 +554,8 @@ interface NewOrder {
   need?: string;
   /** The paths the order is expected to change or add. */
   files?: string[];
+  /** The process that is to run the lead before the order starts. */
+  leadPid?: number;
 }
 
 /**
@@ -566,10 +570,10 @@ function insertOrder(db: Db, order: NewOrder) {
   const at = now();
   db.prepare(
     `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
-       kind, need, files)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+       kind, need, files, lead_pid)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at,
-    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null);
+    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
   return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
@@ -598,7 +602,7 @@ export interface DraftOrder {
 export function handIn(
   db: Db,
   requestId: string,
-  factory: { id: string; hash: string },
+  factory: { id: string; hash: string; leadPid?: number },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
 ): { orderId: string; slug: string; waits: boolean }[] {
   return transaction(db, () => {
@@ -609,7 +613,7 @@ export function handIn(
     const orders = ordersOf(requestEntries(db, requestId)).map(({ id, after, ...order }) => {
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
-        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn,
+        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
       });
       made.set(id, orderId);
       return { orderId, slug, waits: dependsOn.length > 0 };
@@ -725,13 +729,59 @@ export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: st
     .prepare(
       `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
        AND EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)
-       AND NOT ${isWaiting}
+       AND NOT ${isWaiting} AND lead_pid IS NULL
        AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
          OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id)
            AND (? OR NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'running')))`,
     )
     .all(Number(whileBusy))
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
+}
+
+/** Whether the order waits for a run of the lead. */
+export function heldForLead(db: Db, orderId: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM orders WHERE order_id = ? AND lead_pid IS NOT NULL").get(orderId));
+}
+
+/** Hands the orders that `from` holds to `to`. One that another run has taken or released meanwhile is left alone. */
+export function passLeadRun(db: Db, repo: string, from: number, to: number) {
+  db.prepare("UPDATE orders SET lead_pid = ? WHERE repo = ? AND lead_pid = ?").run(to, repo, from);
+}
+
+/** Gives every held order of the repository to `pid`. Says whether there were any. */
+export function claimLeadRun(db: Db, repo: string, pid: number): boolean {
+  return Number(db.prepare("UPDATE orders SET lead_pid = ? WHERE repo = ? AND lead_pid IS NOT NULL").run(pid, repo).changes) > 0;
+}
+
+export function leadRuns(db: Db): { repo: string; pid: number }[] {
+  return db
+    .prepare("SELECT DISTINCT repo, lead_pid AS pid FROM orders WHERE lead_pid IS NOT NULL")
+    .all()
+    .map((row) => ({ repo: row.repo as string, pid: row.pid as number }));
+}
+
+/**
+ * Releases the orders that `pid` holds, and returns those to wake: none when it held none, so that of two callers only
+ * one wakes them. Older orders are among them, because a run can drop an earlier wait and nothing else would wake that
+ * order.
+ */
+export function endLeadRun(db: Db, repo: string, pid: number): { orderId: string; slug: string }[] {
+  return transaction(db, () => {
+    // The roster counts how long the foreman has been deciding from updated_at, which must not include the hold.
+    const { changes } = db
+      .prepare("UPDATE orders SET lead_pid = NULL, updated_at = ? WHERE repo = ? AND lead_pid = ?")
+      .run(now(), repo, pid);
+    if (!changes) return [];
+    return db
+      .prepare(
+        `SELECT order_id AS orderId, slug FROM orders WHERE repo = ? AND state = 'open' AND lead_pid IS NULL
+         AND NOT ${isWaiting}
+         AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
+           OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id))`,
+      )
+      .all(repo)
+      .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
+  });
 }
 
 /** What the owner adds to a work order. It reopens a blocked one. */

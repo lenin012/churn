@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  addInput, addTask, blockOrder, claimAttempt, claimTask, createOrder, longestQueued, migrations, openDb, queueDigest,
-  releasedOrders, setLeadWaits, setMerged, setNotStarted, settleEvent, waitsFor,
+  addInput, addTask, blockOrder, claimAttempt, claimLeadRun, claimTask, createOrder, endLeadRun, heldForLead, leadRuns,
+  longestQueued, migrations, openDb, passLeadRun, queueDigest, releasedOrders, setLeadWaits, setMerged, setNotStarted,
+  settleEvent, waitsFor,
 } from "../src/db.ts";
 import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -337,4 +338,63 @@ test("a file at schema version 9 keeps its waits, with no reason", () => {
   const db = openDb(path);
   assert.deepEqual(waitsFor(db, "t/b"), [{ order: "t/a", slug: "a", title: "a", state: "open", reason: null }]);
   db.close();
+});
+
+const runsOf = (repo: string) =>
+  withDb((db) => leadRuns(db).filter((run) => run.repo === repo).map((run) => run.pid).sort((a, b) => a - b));
+
+test("a claimed lead run takes the held orders of every process in its repository", () => {
+  make("/claim-run", "cr-a", { leadPid: 1 });
+  make("/claim-run", "cr-b", { leadPid: 2 });
+  const free = make("/claim-run", "cr-free");
+  make("/claim-run-other", "cr-other", { leadPid: 3 });
+
+  assert.equal(withDb((db) => claimLeadRun(db, "/claim-run", 4)), true);
+  assert.deepEqual(runsOf("/claim-run"), [4]);
+  assert.deepEqual(runsOf("/claim-run-other"), [3]);
+  assert.equal(withDb((db) => heldForLead(db, free)), false);
+  assert.equal(withDb((db) => claimLeadRun(db, "/claim-nothing", 4)), false);
+});
+
+test("passing a lead run leaves the orders that another process holds", () => {
+  make("/pass", "ps-a", { leadPid: 1 });
+  make("/pass", "ps-b", { leadPid: 2 });
+  withDb((db) => passLeadRun(db, "/pass", 1, 3));
+  assert.deepEqual(runsOf("/pass"), [2, 3]);
+});
+
+test("the end of a lead run releases its orders and returns those to wake", () => {
+  const other = make("/end", "en-other", { leadPid: 2 });
+  const older = make("/end", "en-older");
+  setWaits("/end", [[older, [other]]]);
+  setWaits("/end", [[older, []]]);
+  const independent = make("/end", "en-independent", { leadPid: 1 });
+  const waiting = make("/end", "en-waiting", { leadPid: 1, dependsOn: [independent] });
+  const blocked = make("/end", "en-blocked", { leadPid: 1 });
+  withDb((db) => blockOrder(db, blocked, "stuck"));
+  const held = () => [other, independent, waiting, blocked].map((id) => withDb((db) => heldForLead(db, id)));
+
+  assert.deepEqual(withDb((db) => endLeadRun(db, "/end", 3)), []);
+  assert.deepEqual(held(), [true, true, true, true]);
+
+  const woken = withDb((db) => endLeadRun(db, "/end", 1)).map((order) => order.orderId);
+  assert.deepEqual(woken.sort(), [independent, older].sort());
+  assert.deepEqual(held(), [true, false, false, false]);
+  assert.deepEqual(withDb((db) => endLeadRun(db, "/end", 1)), []);
+});
+
+test("a held order is not released when its dependency has merged", () => {
+  const dependency = make("/held", "h-dependency");
+  const waiter = make("/held", "h-waiter", { dependsOn: [dependency], leadPid: 1 });
+  merge(dependency);
+  assert.equal(released(waiter), false);
+  withDb((db) => endLeadRun(db, "/held", 1));
+  assert.equal(released(waiter), true);
+});
+
+test("sf wake leaves a held order alone", { skip: withoutPi, timeout: 120_000 }, async () => {
+  const orderId = make(repo, "held-wake", { leadPid: process.pid });
+  await wake(orderId);
+  assert.equal(model.prompts["held-wake"], undefined);
+  assert.equal(count("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", orderId), 1);
 });
