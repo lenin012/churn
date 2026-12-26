@@ -35,7 +35,7 @@
       "kind": "feature",
       "summary": "A third role beside the curator and the foreman. It sees every open work order and says what waits for what, with one sentence of reason for each wait.",
       "detail": "Running is the default; an order waits only when running it now would likely be redone. The lead runs on Haiku on a digest from the database, reads no repository, and is not called when there is nothing to decide. Orders handed in together get one run. `sf release` starts an order the lead holds. The last of its nine slices adds this repository's role file and waits for your merge.",
-      "progress": { "done": 4, "of": 9 },
+      "progress": { "done": 5, "of": 9 },
       "needsOwner": true,
       "sources": [{ "label": "ADR 0037", "path": "../adr/0037-a-lead-orders-the-queue.md" }]
     },
@@ -505,6 +505,17 @@
       "kind": "fix",
       "summary": "The journal package is now three small functions.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "rebrand-churn",
+      "title": "Rebrand the software factory as Churn ±",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "The factory takes the name Churn, the tagline \"Issues in. Diffs out.\", a ± mark in diff green and diff red, and a blunt voice that reads like a commit message.",
+      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names.",
+      "needsOwner": true,
+      "sources": [{ "label": "Brand write-up", "path": "../brand/churn.md" }]
     },
 
     {
