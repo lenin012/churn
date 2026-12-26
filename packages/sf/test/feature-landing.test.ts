@@ -4,99 +4,14 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { handInDraft } from "../src/curate.ts";
 import {
-  addAnswer, alive, createOrder, createRequest, finishRequest, joinLine, lineTickets, openDb, removeTicket, rosterRows,
+  alive, createOrder, joinLine, lineTickets, openDb, removeTicket, rosterRows,
 } from "../src/db.ts";
-import type { FeatureDraft } from "../src/draft.ts";
 import { roster } from "../src/roster.ts";
-import { pathsOfRequest } from "../src/state.ts";
-import type { Call } from "./fake.ts";
 import {
-  attemptsOf, briefOf, commitOnMain, database, flaky, holdLine, inLine, ledger, ledgerLines, mainHead, mergeFailures,
-  model, needing, options, orderOf, rolesOf, rows, testProofs, withDb,
+  attemptsOf, blocked, briefOf, commitOnMain, deliver, enroll, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
+  mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs, withDb,
 } from "./feature-landing-env.ts";
-
-const slice = (id: string, title: string, after: string[]): FeatureDraft["slices"][number] => ({
-  id, title, kind: "feat", change: `Change ${title}.`, outcome: `${title} holds.`,
-  proof: { check: "inspect", where: title, shows: `${title} is written.` }, touches: [], adds: [], after,
-});
-
-/**
- * Hands in a feature after a question. The owner's stored answer reaches the tester-fixer's brief, so it carries that
- * worker's stub scripts, one for each of its attempts.
- */
-async function enroll(title: string, slices: FeatureDraft["slices"], ...scripts: string[]) {
-  const feature: FeatureDraft = {
-    title,
-    need: `${title} is missing.`,
-    evidence: [],
-    decisions: { follows: ["0032"], needs_adr: null },
-    assumptions: [],
-    decided: [{ field: "need", text: "The first." }],
-    slices,
-  };
-  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.\\nOUTCOME: done`);
-  const db = openDb(database);
-  try {
-    const requestId = createRequest(db, { repo, text: "Add a feature." });
-    finishRequest(db, requestId, {
-      kind: "questions",
-      questions: [{ field: "need", question: "Which one?", options: ["a", "b"], default: "a", blocks: true }],
-    });
-    addAnswer(db, requestId, `The first.\n\n${stubs.join("\n")}`);
-    finishRequest(db, requestId, { kind: "feature", feature });
-    await handInDraft(pathsOfRequest(requestId), db, requestId);
-    return requestId;
-  } finally {
-    db.close();
-  }
-}
-
-/** A foreman of a landing order, which gives each failed merge to another task of the tester-fixer. */
-function repairing(failed: () => void = () => {}) {
-  let task = 1;
-  return (prompt: string): Call[] => {
-    if (!prompt.includes("Event: the merge failed")) return [];
-    failed();
-    return [["add_task", { role: "tester-fixer", brief: "Repair it." }], ["start_attempt", { task: ++task }]];
-  };
-}
-
-/**
- * A foreman that has a slice implemented and reviewed until a review approves it, and then merges it. A failed merge
- * goes to the tester-fixer, whose change is reviewed again unless the approval still counts.
- */
-function deliver(slug: string, verdicts: string[], repair = "") {
-  let tasks = 0;
-  const run = (role: string, script: string): Call[] => [
-    ["add_task", { role, brief: `Do it.\n\nstub:\n${script}` }],
-    ["start_attempt", { task: ++tasks }],
-  ];
-  // The implementer and the reviewer ask for checks and tests, and get at most the typecheck.
-  const implement = (text: string) =>
-    run("implementer", `write ${slug} ${text}\nsf check test\nsf check\nsay Did it.\\nOUTCOME: done`);
-  const review = () => run("reviewer", `sf check test\nsay OUTCOME: ${verdicts.shift()}`);
-  return (prompt: string): Call[] => {
-    if (prompt.includes("a new work order")) return implement("yes");
-    if (prompt.includes("The review approved the change.")) return [["merge", {}]];
-    if (prompt.includes("(implementer) ended.")) return review();
-    if (prompt.includes("Event: the merge failed")) return run("tester-fixer", `${repair}\nsay Repaired.\\nOUTCOME: done`);
-    if (prompt.includes("(tester-fixer) ended.")) {
-      return prompt.includes("and it still counts") ? [["merge", {}]] : review();
-    }
-    return prompt.includes("(reviewer) ended.") ? implement("fixed") : [];
-  };
-}
-
-const merged = async (slug: string) => {
-  await until(() => orderOf(slug).state !== "open", `${slug} to settle`);
-  assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
-  await until(() => !rows("SELECT * FROM merges").length, "the merges to end");
-};
-
-const blocked = (slug: string) =>
-  until(() => orderOf(slug).state === "blocked" && !rows("SELECT * FROM merges").length, `${slug} to be blocked`);
 
 test("slices land on the feature branch, and the proved whole feature lands on main", options, async () => {
   const landing = "land-a-proved-feature";
@@ -218,69 +133,6 @@ test("a failed candidate leaves main, and its repair waits in line again and lan
       { commit_sha: candidate, passed: 1 },
     ]);
   });
-});
-
-test("the tester-fixer resolves a conflict with main, and the feature lands", options, async () => {
-  const landing = "land-a-clashing-feature";
-  model.scripts["clash-one"] = deliver("clash-one", ["approve"]);
-  model.scripts[landing] = repairing();
-  const release = holdLine();
-  try {
-    await enroll("A clashing feature", [slice("s1", "clash-one", [])], "", "write clash-one both");
-    await until(() => inLine() === 2, "the landing to wait");
-    commitOnMain("clash-one", "main");
-  } finally {
-    release();
-  }
-  await merged(landing);
-
-  assert.deepEqual(mergeFailures(landing), [{ cause: "conflict", files: ["clash-one"] }]);
-  assert.match(briefOf(attemptsOf(landing)[1]!.attempt_id!), /## Resolve the conflict first[\s\S]*\n- clash-one\n/);
-  assert.equal(mainHead(), orderOf(landing).merged_commit);
-  assert.equal(git(repo, "show", "main:clash-one"), "both");
-});
-
-test("a check that keeps failing blocks the landing at the limit, and main stays", options, async () => {
-  const landing = "land-a-hopeless-feature";
-  model.scripts["hope-one"] = deliver("hope-one", ["approve"]);
-  model.scripts[landing] = repairing();
-  await needing("hope", async (main) => {
-    await enroll("A hopeless feature", [slice("s1", "hope-one", [])], "", "", "");
-    await blocked(landing);
-
-    assert.match(orderOf(landing).reason!, /^merge: test failed on [0-9a-f]{7}$/);
-    assert.equal(mergeFailures(landing).length, 2);
-    assert.deepEqual(rolesOf(landing), ["tester-fixer", "tester-fixer", "tester-fixer"]);
-    assert.equal(mainHead(), main);
-  });
-});
-
-test("a standalone order gets a tester-fixer only after a failure, and a review only after its change", options, async () => {
-  const order = (slug: string, repair?: string) => {
-    model.scripts[slug] = deliver(slug, ["approve", "approve"], repair);
-    const goal = join(root, `${slug}.goal`);
-    writeFileSync(goal, "The goal.\n");
-    const made = sf(["order", "--title", slug, "--goal-file", goal, "--direct"]);
-    assert.equal(made.status, 0, made.stderr);
-  };
-
-  order("alone-clean");
-  await merged("alone-clean");
-  assert.deepEqual(rolesOf("alone-clean"), ["implementer", "reviewer"]);
-  assert.deepEqual(mergeFailures("alone-clean"), []);
-
-  await needing("patched", async () => {
-    order("alone-changed", "write patched yes");
-    await merged("alone-changed");
-  });
-  assert.deepEqual(rolesOf("alone-changed"), ["implementer", "reviewer", "tester-fixer", "reviewer"]);
-  assert.equal(mergeFailures("alone-changed").length, 1);
-
-  writeFileSync(flaky, "");
-  order("alone-unchanged");
-  await merged("alone-unchanged");
-  assert.deepEqual(rolesOf("alone-unchanged"), ["implementer", "reviewer", "tester-fixer"]);
-  assert.equal(mergeFailures("alone-unchanged").length, 1);
 });
 
 test("the foreman may not land a protected path of a feature, and the owner may", options, async () => {

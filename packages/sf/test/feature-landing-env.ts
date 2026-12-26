@@ -1,9 +1,15 @@
 // The shared repository, fake model and helpers of the feature landing tests, isolated per test process.
-import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, TEST_LIMIT_MS, worker } from "./env.ts";
+import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createOrder, joinLine, lineTickets, openDb, removeTicket } from "../src/db.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { handInDraft } from "../src/curate.ts";
+import {
+  addAnswer, createOrder, createRequest, finishRequest, joinLine, lineTickets, openDb, removeTicket,
+} from "../src/db.ts";
+import type { FeatureDraft } from "../src/draft.ts";
+import { pathsOfRequest } from "../src/state.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 export const ledger = join(root, "ledger");
@@ -82,7 +88,7 @@ blueprint:
 });
 export const model = await fakeModel(SF_STATE_DIR!, HOME!);
 export const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
-export const database = join(PROJECT_STATE_DIR, "sf.sqlite");
+const database = join(PROJECT_STATE_DIR, "sf.sqlite");
 
 export function withDb<T>(use: (db: ReturnType<typeof openDb>) => T): T {
   const db = openDb(database);
@@ -145,3 +151,84 @@ export function holdLine() {
     return () => withDb((db) => removeTicket(db, ticket));
   });
 }
+
+export const slice = (id: string, title: string, after: string[]): FeatureDraft["slices"][number] => ({
+  id, title, kind: "feat", change: `Change ${title}.`, outcome: `${title} holds.`,
+  proof: { check: "inspect", where: title, shows: `${title} is written.` }, touches: [], adds: [], after,
+});
+
+/**
+ * Hands in a feature after a question. The owner's stored answer reaches the tester-fixer's brief, so it carries that
+ * worker's stub scripts, one for each of its attempts.
+ */
+export async function enroll(title: string, slices: FeatureDraft["slices"], ...scripts: string[]) {
+  const feature: FeatureDraft = {
+    title,
+    need: `${title} is missing.`,
+    evidence: [],
+    decisions: { follows: ["0032"], needs_adr: null },
+    assumptions: [],
+    decided: [{ field: "need", text: "The first." }],
+    slices,
+  };
+  const stubs = scripts.map((script, i) => `stub tester-fixer/${i + 1}:\n${script}\nsay Verified.\\nOUTCOME: done`);
+  const db = openDb(database);
+  try {
+    const requestId = createRequest(db, { repo, text: "Add a feature." });
+    finishRequest(db, requestId, {
+      kind: "questions",
+      questions: [{ field: "need", question: "Which one?", options: ["a", "b"], default: "a", blocks: true }],
+    });
+    addAnswer(db, requestId, `The first.\n\n${stubs.join("\n")}`);
+    finishRequest(db, requestId, { kind: "feature", feature });
+    await handInDraft(pathsOfRequest(requestId), db, requestId);
+    return requestId;
+  } finally {
+    db.close();
+  }
+}
+
+/** A foreman of a landing order, which gives each failed merge to another task of the tester-fixer. */
+export function repairing(failed: () => void = () => {}) {
+  let task = 1;
+  return (prompt: string): Call[] => {
+    if (!prompt.includes("Event: the merge failed")) return [];
+    failed();
+    return [["add_task", { role: "tester-fixer", brief: "Repair it." }], ["start_attempt", { task: ++task }]];
+  };
+}
+
+/**
+ * A foreman that has a slice implemented and reviewed until a review approves it, and then merges it. A failed merge
+ * goes to the tester-fixer, whose change is reviewed again unless the approval still counts.
+ */
+export function deliver(slug: string, verdicts: string[], repair = "") {
+  let tasks = 0;
+  const run = (role: string, script: string): Call[] => [
+    ["add_task", { role, brief: `Do it.\n\nstub:\n${script}` }],
+    ["start_attempt", { task: ++tasks }],
+  ];
+  // The implementer and the reviewer ask for checks and tests, and get at most the typecheck.
+  const implement = (text: string) =>
+    run("implementer", `write ${slug} ${text}\nsf check test\nsf check\nsay Did it.\\nOUTCOME: done`);
+  const review = () => run("reviewer", `sf check test\nsay OUTCOME: ${verdicts.shift()}`);
+  return (prompt: string): Call[] => {
+    if (prompt.includes("a new work order")) return implement("yes");
+    if (prompt.includes("The review approved the change.")) return [["merge", {}]];
+    if (prompt.includes("(implementer) ended.")) return review();
+    if (prompt.includes("Event: the merge failed")) return run("tester-fixer", `${repair}\nsay Repaired.\\nOUTCOME: done`);
+    if (prompt.includes("(tester-fixer) ended.")) {
+      return prompt.includes("and it still counts") ? [["merge", {}]] : review();
+    }
+    return prompt.includes("(reviewer) ended.") ? implement("fixed") : [];
+  };
+}
+
+export const merged = async (slug: string) => {
+  await until(() => orderOf(slug).state !== "open", `${slug} to settle`);
+  assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
+  await until(() => !rows("SELECT * FROM merges").length, "the merges to end");
+};
+
+export const blocked = (slug: string) =>
+  until(() => orderOf(slug).state === "blocked" && !rows("SELECT * FROM merges").length, `${slug} to be blocked`);
