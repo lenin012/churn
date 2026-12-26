@@ -4,12 +4,13 @@ import { basename, join } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, alive, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, once, openDb,
-  requestById, requestEntries, type RequestRow, requestRows, setRunner,
+  addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
+  lock, once, openDb, requestById, requestEntries, type RequestRow, requestRows, setRunner,
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
+import { reviewRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew, pathsOfRequest } from "./state.ts";
 
@@ -169,15 +170,36 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   });
 }
 
+/** The feature to make from the newest draft, or nothing for a single order. */
+function featureOfDraft(requestId: string, entries: RequestRow["entries"]): DraftFeature | undefined {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  if (entry.kind !== "feature") return;
+  const { title, need, decisions, assumptions, decided, slices } = entry.feature as FeatureDraft;
+  return {
+    title,
+    target: `sf-feature/${slugOf(title)}-${requestId.slice(0, 8)}`,
+    brief: {
+      need,
+      decisions,
+      assumptions,
+      slices: slices.map(({ id, title, change, outcome, proof, after }) => ({ id, title, change, outcome, proof, after })),
+      settled: decisionsOf(decided, entries),
+    },
+  };
+}
+
 /**
  * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
- * does that.
+ * does that. With `enroll`, a feature of a factory with a review stage lands its slices on its own branch.
  */
-async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
+export async function handInDraft(paths: StatePaths, db: Db, requestId: string, { enroll = false } = {}) {
   const { repo } = requestById(db, requestId);
   const { definition, hash } = await loadFactory(repo);
   const leadPid = definition.roles.lead ? process.pid : undefined;
-  const orders = handIn(db, requestId, { id: definition.id, hash, leadPid }, ordersOf);
+  const feature = enroll && reviewRole(definition)
+    ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries)
+    : undefined;
+  const orders = handIn(db, requestId, { id: definition.id, hash, leadPid }, ordersOf, feature);
   if (definition.roles.lead) {
     // A second hand-in creates none.
     if (orders.length) leadDetached(db, paths, repo);

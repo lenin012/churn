@@ -809,6 +809,8 @@ export interface DraftOrder {
 /** What the completion of a feature needs from its draft. */
 export type FeatureBrief = Pick<FeatureDraft, "need" | "decisions" | "assumptions"> & {
   slices: Pick<FeatureDraft["slices"][number], "id" | "title" | "change" | "outcome" | "proof" | "after">[];
+  /** The owner's decisions, as the slices' goals give them. */
+  settled: string[];
 };
 
 /** A feature to make from a draft, whose work orders are its slices. */

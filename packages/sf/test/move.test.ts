@@ -123,7 +123,7 @@ test("a feature's slices keep its base and landing commits, and their merges do 
   const db = newDb();
   addRequest(db, "/a", "q");
   const slice = (id: string, after: string[]) => ({ id, title: id, slug: id, goal: "g", after, kind: "fix", need: "n", files: [] });
-  const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [] };
+  const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
   const [first, second] = handIn(
     db, "q", { id: "t", hash: "h" }, () => [slice("s1", []), slice("s2", ["s1"])],
     () => ({ title: "f", target: "sf/f", brief }),
