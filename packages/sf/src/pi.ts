@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Role } from "@sf/contracts";
-import { statePaths } from "@sf/journal";
+import type { StatePaths } from "@sf/journal";
 import type { ForemanContext } from "./foreman.ts";
 
 const LIMIT_MS = 3 * 60_000;
@@ -104,12 +104,12 @@ export async function spawnPi(
 }
 
 /** Runs the model once. Returns the last line it said, or throws why the run does not count. */
-export async function runPi(role: Role, context: ForemanContext, prompt: string): Promise<string> {
+export async function runPi(role: Role, context: ForemanContext, paths: StatePaths, prompt: string): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
-  const sessionDir = join(statePaths({ SF_STATE_DIR: context.state }).order(context.slug), "foreman");
-  const last = await spawnPi(piArgs(role, context, sessionDir, agentDir(context.state), prompt), {
+  const sessionDir = join(paths.order(context.slug), "foreman");
+  const last = await spawnPi(piArgs(role, context, sessionDir, agentDir(paths.top), prompt), {
     // Empty, and never the repository.
-    cwd: join(context.state, "pi-cwd"),
+    cwd: join(paths.top, "pi-cwd"),
     runs: join(sessionDir, "runs"),
     env: { SF_FOREMAN: JSON.stringify(context) },
     limitMs: LIMIT_MS,

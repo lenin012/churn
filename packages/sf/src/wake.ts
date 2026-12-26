@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
-import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
+import { lastRunDir, type StatePaths } from "@sf/journal";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided,
   type MergeFailure, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
@@ -17,6 +17,7 @@ import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
 import { type Factory, launchAttempt, loadFactory, terminalName } from "./start.ts";
+import { pathsOfOrder } from "./state.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
@@ -52,7 +53,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, { roles: Object.keys(roles), attempts });
   addForemanRun(db, order.orderId);
   try {
-    return await runPi(definition.roles[definition.foreman]!, context, prompt);
+    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt);
   } finally {
     removeForemanRun(db, order.orderId);
   }
@@ -147,7 +148,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
 }
 
 export function wake(orderId: string): void {
-  const paths = statePaths(process.env);
+  const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   const { slug } = orderById(db, orderId);
   db.close();
@@ -157,7 +158,7 @@ export function wake(orderId: string): void {
 }
 
 export async function wakeRun(orderId: string): Promise<void> {
-  const paths = statePaths(process.env);
+  const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   const hc = createHcDriver();
   let unlock: (() => void) | undefined;

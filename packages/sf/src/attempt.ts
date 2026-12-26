@@ -12,6 +12,7 @@ import { passOrRun } from "./checks.ts";
 import { type Db, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
+import { pathsOfRun } from "./state.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
 const STOPPED_GRACE_MS = 5_000;
@@ -190,7 +191,7 @@ export async function attempt(runDir: string): Promise<void> {
   };
   await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
 
-  const paths = statePaths(process.env);
+  const paths = pathsOfRun(runDir);
   const db = openDb(paths.db);
   recordResult(db, record.id, summary);
   let checked: boolean[] | undefined;

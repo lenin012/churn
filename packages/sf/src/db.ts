@@ -646,6 +646,10 @@ export function orderById(db: Db, orderId: string): Order {
   return { ...row } as unknown as Order;
 }
 
+export function hasOrder(db: Db, orderId: string): boolean {
+  return db.prepare("SELECT 1 FROM orders WHERE order_id = ?").get(orderId) !== undefined;
+}
+
 function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean }): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(

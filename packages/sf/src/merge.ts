@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { type StatePaths, statePaths } from "@sf/journal";
+import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
@@ -14,6 +14,7 @@ import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { loadFactory } from "./start.ts";
+import { pathsOfOrder } from "./state.ts";
 
 /** How often a target that moved under us is rebased onto again. */
 const RETRIES = 3;
@@ -23,7 +24,7 @@ function log(text: string) {
 }
 
 export async function merge(orderId: string): Promise<void> {
-  const paths = statePaths(process.env);
+  const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   try {
     const order = orderById(db, orderId);
@@ -121,7 +122,7 @@ async function land(
 }
 
 export async function mergeRun(orderId: string, by: Merger): Promise<void> {
-  const paths = statePaths(process.env);
+  const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   const unlocks: (() => void)[] = [];
   try {

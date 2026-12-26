@@ -1,10 +1,10 @@
 // `sf check`: the checks of a running attempt's task, asked for by its worker (ADR 0033).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { statePaths } from "@sf/journal";
 import { filesTree, passOrRun } from "./checks.ts";
 import { lock, openDb } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
+import { pathsOfRun } from "./state.ts";
 
 export async function check(name?: string): Promise<void> {
   const { SF_ATTEMPT: runDir, SF_CHECK_ENV: checkEnv } = process.env;
@@ -17,7 +17,7 @@ export async function check(name?: string): Promise<void> {
   }
   const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
 
-  const db = openDb(statePaths(process.env).db);
+  const db = openDb(pathsOfRun(runDir).db);
   // Two calls at once would run the same check twice.
   const unlock = lock(join(runDir, "check.lock"));
   try {
