@@ -378,7 +378,7 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     assert.deepEqual([failure.cause, failure.checks.map((c: { name: string }) => c.name)], ["check", ["fixed"]]);
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
-    assert.match(told, /## The merge failed the check `fixed` on the commit rebased onto main\. The end of its log:\n\n~~~~\nBROKEN-FILE\n~~~~/);
+    assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. The end of its log:\n\n~~~~\nBROKEN-FILE\n~~~~/);
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
     await until(() => idle("told"), "told to settle");

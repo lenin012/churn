@@ -14,11 +14,11 @@ import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/jo
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
-  attemptByEvent, claimAttempt, type Db, featureOf, newestPassedReport, openDb, orderOfAttempt, setBaseCommit,
+  attemptByEvent, claimAttempt, type Db, featureOf, landingOf, newestPassedReport, openDb, orderOfAttempt, setBaseCommit,
   setFeatureBase, setNotStarted, setTerminal,
 } from "./db.ts";
 import { reconcile } from "./reconcile.ts";
-import { changeId, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
+import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
 import { pathsForNew } from "./state.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
@@ -192,6 +192,23 @@ async function featureTarget(db: Db, repo: string, feature: NonNullable<ReturnTy
   return target;
 }
 
+/** The branch to make a landing order's branch from, once it holds everything that was recorded as landed on it. */
+async function landingSource(repo: string, { target, base, slices }: NonNullable<ReturnType<typeof landingOf>>) {
+  const ref = `refs/heads/${target}`;
+  if (!(await wtDriver.resolve(repo, ref))) throw new Error(`the feature branch ${target} is missing; restore it`);
+  const held = [
+    { what: "its base", commit: base },
+    ...slices.map((slice) => ({ what: `the slice ${slice.sliceId}`, commit: slice.landingCommit })),
+  ];
+  for (const { what, commit } of held) {
+    if (!commit) throw new Error(`the feature branch ${target} has no recorded commit for ${what}`);
+    if (!(await wtDriver.isAncestor(repo, commit, ref))) {
+      throw new Error(`the feature branch ${target} does not hold ${what}, commit ${commit}`);
+    }
+  }
+  return target;
+}
+
 /**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
  * `not_started` and is thrown.
@@ -217,11 +234,19 @@ export async function launchAttempt(
       const names = declared.map((check) => check.name).join(", ");
       throw new Error(`an implementer runs only the check "typecheck", and this task has none of that name, only: ${names}`);
     }
+    if (role.kind === "verify" && !checks.some((check) => check.name === "typecheck")) {
+      throw new Error('a verifier needs the check "typecheck", and this task has none of that name');
+    }
     const branch = `sf/${order}`;
     const { orderId, goal } = orderOfAttempt(db, id);
     const feature = featureOf(db, orderId);
     const target = feature ? await featureTarget(db, repo, feature, definition.merge.target) : definition.merge.target;
-    const worktree = await wtDriver.ensure(repo, branch, target);
+    const landing = landingOf(db, orderId);
+    // Only the new branch comes from the feature's. It is rebased and compared as any other.
+    const source = landing && !(await wtDriver.resolve(repo, `refs/heads/${branch}`))
+      ? await landingSource(repo, landing)
+      : target;
+    const worktree = await wtDriver.ensure(repo, branch, source);
     assertAccount(worktree.path);
 
     // The attempt starts on the current target, unless that would take work out from under it.
@@ -243,12 +268,18 @@ export async function launchAttempt(
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
     let review: AttemptRecord["review"];
-    if (reviewing) {
-      const planners = Object.values(definition.roles).filter((r) => r.kind === "spec").map((r) => r.name);
-      const plan = newestPassedReport(db, orderId, planners);
-      section = reviewSections({ goal, plan, target, diff: await wtDriver.diff(worktree.path, target) });
-      review = { outcomes: reviewOutcomes, change: changeId(worktree.path, target) };
+    const reportOf = (order: string, kind: "spec" | "implement") =>
+      newestPassedReport(db, order, Object.values(definition.roles).filter((r) => r.kind === kind).map((r) => r.name));
+    if (reviewing || role.kind === "verify") {
+      const diff = await wtDriver.diff(worktree.path, target);
+      if (landing && role.kind === "verify") {
+        const slices = landing.slices.map((slice) => ({ ...slice, report: reportOf(slice.orderId, "implement") }));
+        section += featureSections({ brief: landing.brief, slices, target, diff });
+      } else {
+        section += reviewSections({ goal, plan: reportOf(orderId, "spec"), target, diff });
+      }
     }
+    if (reviewing) review = { outcomes: reviewOutcomes, change: changeId(worktree.path, target) };
     const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
 
     const launch = await adapter.prepare({

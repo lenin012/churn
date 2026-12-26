@@ -8,7 +8,7 @@ import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead, lock,
-  locked, mergeDecided, type MergeFailure, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
+  locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb,type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
   setTerminal, settleEvent, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
@@ -90,7 +90,10 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
   setStarter(db, id);
   try {
     const factory = await loadFactory(order.repo);
-    const merge: MergeFailure | undefined = event.kind === "merge_failed" ? event.payload : undefined;
+    // A verifier's retry has another event, and must still be told what the merge found.
+    const merge: MergeFailure | undefined = factory.definition.roles[role]?.kind === "verify"
+      ? newestCheckFailure(db, order.orderId)
+      : event.kind === "merge_failed" ? event.payload : undefined;
     const { target } = factory.definition.merge;
     const brief = [
       attempt.brief.trim(),
@@ -100,9 +103,13 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
         ? [`## The review asked for changes. Its findings:\n\n${attempt.findings}`]
         : []),
       ...attempt.failedChecks.map((check) => failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath)),
-      ...(merge?.cause === "check" ? merge.checks : []).map((check) =>
-        failedCheck(`The merge failed the check \`${check.name}\` on the commit rebased onto ${target}`, check.logPath),
-      ),
+      ...(merge?.cause === "check" ? merge.checks.map((check) =>
+        failedCheck(
+          `The merge failed the check \`${check.name}\` on the commit \`${merge.commit}\` rebased onto ${target} ` +
+            `(full log: \`${check.logPath}\`)`,
+          check.logPath,
+        ),
+      ) : []),
     ].join("\n\n");
     await freeName(hc, order.slug, role, paths.root);
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };

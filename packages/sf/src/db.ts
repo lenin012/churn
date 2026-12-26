@@ -1277,6 +1277,17 @@ export type MergeFailure =
   // The change is not the one that the latest review approved.
   | { cause: "review" };
 
+/** The order's newest merge that failed a check, however many events came after it. */
+export function newestCheckFailure(db: Db, orderId: string): MergeFailure | undefined {
+  const row = db
+    .prepare(
+      `SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed'
+       AND json_extract(payload, '$.cause') = 'check' ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(orderId);
+  return row && JSON.parse(row.payload as string);
+}
+
 const newestKind = (db: Db, orderId: string) =>
   db.prepare("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.kind;
 
