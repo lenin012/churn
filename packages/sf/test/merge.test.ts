@@ -4,78 +4,16 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
 import { lock, openDb, setMerged } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
-import { cli, finished, git,hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-
-const files = foremanFactory();
-// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, make the
-// check slow with a file `slow`, or keep it running with a file `hold`.
-const slow = join(root, "slow");
-const move = join(root, "move");
-const hold = join(root, "hold");
-const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; if test -e ${slow}; then sleep 2; fi; while test -e ${hold}; do sleep 0.1; done; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
-files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(/fixed: \{ run: .*\}/, `fixed: { run: "${check}" }`);
-makeRepo(files);
-const model = await fakeModel(SF_STATE_DIR!, join(root, "h"));
-const options = { timeout: 120_000 };
-const withPi = { ...options, skip: withoutPi };
-
-function sql(statement: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
-  try {
-    return db.prepare(statement).all(...values).map((row) => ({ ...row }));
-  } finally {
-    db.close();
-  }
-}
-const order = (slug: string) => sql("SELECT state, reason, merged_commit FROM orders WHERE slug = ?", slug)[0];
-const proofs = (slug: string, commit: string) =>
-  sql("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, commit);
-const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} (--foreman )?t/${slug}$`]).status === 0;
-const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
-const worktree = (slug: string) => `${repo}.sf-${slug}`;
-const head = (ref: string) => git(repo, "rev-parse", ref);
-const hasBranch = (slug: string) => git(repo, "branch", "--list", `sf/${slug}`) !== "";
-
-function commitOnMain(file: string, text: string) {
-  writeFileSync(join(repo, file), text);
-  git(repo, "add", file);
-  git(repo, "commit", "-q", "-m", `main: ${file}`);
-}
-
-/** Runs one stub worker to its end. It writes a file and commits it under the subject `add <file>`. */
-async function task(slug: string, file: string, text = "yes", role = "implementer", then = "") {
-  const { terminal } = started(role, slug, `write ${file} ${text}\n${then}say Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`);
-  await finished(terminal);
-  await hc.rm(terminal);
-}
-
-function accepted(slug: string) {
-  const result = sf(["merge", `t/${slug}`]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { order: `t/${slug}`, slug });
-}
-
-async function merge(slug: string) {
-  accepted(slug);
-  await until(() => !running("merge-run", slug), `the merge of ${slug}`);
-}
-
-function refused(slug: string, reason: RegExp) {
-  const result = sf(["merge", `t/${slug}`]);
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, reason);
-  assert.equal(result.stderr.trim().split("\n").length, 1);
-}
-
-const rosterOrder = (slug: string) =>
-  JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug);
+import { cli, finished, git,hc, PROJECT_STATE_DIR, repo, root, sf, started, until } from "./env.ts";
+import { type Call } from "./fake.ts";
+import {
+  accepted, brief, commitOnMain, firstTask, handIn, hasBranch, head, hold, idle, merge, mergeLog, model, move, options, order,
+  proofs, refused, rosterOrder, running, script, slow, sql, task, toolNames, withPi, worktree,
+} from "./merge-env.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
   await task("clean", "clean-a");
@@ -212,26 +150,6 @@ test("sf merge killed after the fast-forward ends merged when run again", option
   assert.deepEqual(order("killed"), { state: "merged", reason: null, merged_commit: tip }, mergeLog("killed"));
   assert.ok(!existsSync(worktree("killed")) && !hasBranch("killed"));
 });
-
-const brief = (file: string) => `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nOUTCOME: done`;
-const toolNames = (body: string): string[] => JSON.parse(body).tools.map((t: { function: { name: string } }) => t.function.name);
-
-const firstTask = (file: string): Call[] => [["add_task", { role: "implementer", brief: brief(file) }], ["start_attempt", { task: 1 }]];
-
-/** The model adds one task, and asks to merge when it has passed. */
-function script(slug: string) {
-  model.scripts[slug] = (prompt): Call[] => (prompt.includes("a new work order") ? firstTask(`${slug}-a`) : [["merge", {}]]);
-  handIn(slug);
-}
-
-function handIn(slug: string) {
-  const goal = join(root, `${slug}.goal`);
-  writeFileSync(goal, "The goal.\n");
-  model.bodies.length = 0;
-  assert.equal(sf(["order", "--title", slug, "--goal-file", goal, "--direct"]).status, 0);
-}
-
-const idle = (slug: string) => !running("wake-run", slug) && !running("merge-run", slug);
 
 test("with policy manual the foreman is given no merge tool", withPi, async () => {
   script("manual");
