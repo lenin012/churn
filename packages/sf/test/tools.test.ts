@@ -267,7 +267,7 @@ test("on the order that lands a feature, only the tester-fixer works", async () 
   set(`INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
     VALUES ('fixer', '/repo', 't', 'handed_in', 1, 'at', 'at')`);
   set(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
-    VALUES ('fixer', '/repo', 't', 'feature', '{}', 'at', ?)`, order);
+    VALUES ('fixer', '/repo', 't', 'fixer-feature', '{}', 'at', ?)`, order);
   addTask(db, order, { role: "verifier", brief: "b", checks: [] });
 
   for (const role of ["implementer", "spiker", "reviewer"]) {

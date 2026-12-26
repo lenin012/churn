@@ -34,7 +34,7 @@ What to do for each event:
 
 One task runs at a time. While a task is running, start nothing. If a tool refuses, do what its answer allows, or call `block` with the reason.
 
-A landing order lands a whole feature; its `Review` line says that none is needed. Only the `tester-fixer` works on it: every fix, a conflict's too, is a `tester-fixer` task, and it gets no reviewer task. This replaces the roles and reviews above and below.
+A landing order lands a whole feature; its `Review` line says that none is needed. Only the `tester-fixer` works on it: every fix, a conflict's too, is a `tester-fixer` task, and its fix is not reviewed. This replaces the roles and reviews above and below.
 
 A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change, or its approval still counts.
 

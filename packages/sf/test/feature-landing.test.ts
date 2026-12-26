@@ -78,7 +78,7 @@ blueprint:
     finish:
       worker: tester-fixer
       prompt: Verify.
-      x-sf: { checks: [typecheck, test] }
+      x-sf: { checks: [install, typecheck, test] }
       to: end
 `,
   ".factory/workers/foreman/worker.md": foremanWorker,
