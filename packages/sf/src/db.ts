@@ -172,6 +172,16 @@ export const migrations = [
    ALTER TABLE orders ADD COLUMN files TEXT;`,
   // The process that is to run the lead on a new order before the order starts; NULL when nothing holds the order.
   `ALTER TABLE orders ADD COLUMN lead_pid INTEGER;`,
+  // Outward events, for other programs to read. AUTOINCREMENT never gives a deleted seq out again, so a reader's cursor
+  // keeps its meaning. An attempt starts once and ends once, whichever path ends it and however often.
+  `CREATE TABLE outbox (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     name TEXT NOT NULL,
+     data TEXT NOT NULL,
+     at TEXT NOT NULL
+   );
+   CREATE UNIQUE INDEX outbox_attempt ON outbox (name, json_extract(data, '$.id'))
+     WHERE name IN ('attempt.started', 'attempt.ended');`,
 ];
 
 export type Db = DatabaseSync;
@@ -224,6 +234,24 @@ function useWal(db: Db) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
+}
+
+type OutboxName =
+  | "attempt.started" | "attempt.ended"
+  | "order.blocked" | "order.reopened" | "order.merged"
+  | "request.asked" | "request.drafted" | "request.failed";
+
+/** Ids and states only: never a title, reason, brief, report or reply. Call inside the transaction of the change. */
+function addOutbox(db: Db, name: OutboxName, data: { repo: string; id: string; state: string; orderId?: string }) {
+  db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(name, JSON.stringify(data), now());
+}
+
+/** The attempt's result is the event's state. Call inside the transaction of the change. */
+function addAttemptOutbox(db: Db, attemptId: string, name: "attempt.started" | "attempt.ended") {
+  const { repo, order_id, result } = db
+    .prepare("SELECT repo, order_id, result FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ?")
+    .get(attemptId)!;
+  addOutbox(db, name, { repo: repo as string, id: attemptId, state: result as string, orderId: order_id as string });
 }
 
 export interface Claim {
@@ -322,6 +350,7 @@ function insertAttempt(
      VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
   ).run(attemptId, attempt.orderId, attempt.taskId, attempt.eventId ?? null, attempt.note ?? null, attempt.starterPid,
     runDir, attempt.minutes, attempt.at);
+  addAttemptOutbox(db, attemptId, "attempt.started");
   setTaskState(db, attempt.taskId, "running");
   return { attemptId, runDir };
 }
@@ -348,6 +377,7 @@ export function setNotStarted(db: Db, attemptId: string, error: string) {
   transaction(db, () => {
     const at = now();
     db.prepare("UPDATE attempts SET result = 'not_started', summary = ?, ended_at = ? WHERE attempt_id = ?").run(error, at, attemptId);
+    addAttemptOutbox(db, attemptId, "attempt.ended");
     const { task_id } = db.prepare("SELECT task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
     const other = db.prepare("SELECT 1 FROM attempts WHERE task_id = ? AND result = 'running'").get(task_id!);
     if (!other) setTaskState(db, task_id as string, "waiting");
@@ -427,6 +457,7 @@ function end(db: Db, attemptId: string, passed: boolean, error?: string) {
   const attempt = db
     .prepare("SELECT order_id, task_id, result, outcome, head_commit FROM attempts WHERE attempt_id = ?")
     .get(attemptId)!;
+  addAttemptOutbox(db, attemptId, "attempt.ended");
   setTaskState(db, attempt.task_id as string, passed ? "passed" : "failed");
   const proofs = db
     .prepare("SELECT name, passed FROM proofs WHERE attempt_id = ? ORDER BY rowid")
@@ -1048,6 +1079,7 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
     if (claimed) {
       db.prepare("UPDATE attempts SET result = 'not_started', event_id = NULL, summary = ?, ended_at = ? WHERE attempt_id = ?")
         .run(reason, now(), claimed.attempt_id!);
+      addAttemptOutbox(db, claimed.attempt_id as string, "attempt.ended");
       setTaskState(db, claimed.task_id as string, "waiting");
     }
     db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
