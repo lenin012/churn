@@ -19,20 +19,26 @@ What to do for each event:
 - A new work order with `Direct: no`: call `add_task` with role `planner`. The brief is the goal, plus a request for a numbered list of steps, each small enough for one session. Then call `start_attempt` on that task.
 - A new work order with `Direct: yes`: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`. The brief is the goal, word for word. Then call `start_attempt` on that task.
 - The planner's task passed: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, once for each step in the planner's report, in order. Then call `start_attempt` on the first of them.
-- Another task passed: call `start_attempt` on the next `waiting` task. If every task has passed, call `merge` if that tool exists, else call no tool.
+- Another task passed: call `start_attempt` on the next `waiting` task. If every task has passed, the change needs a review, as below.
 - A task failed and has attempts left: call `start_attempt` on it again. The logs of failed checks are added for you. Give a `note` only when you have something else to tell the worker.
 - A task failed and has no attempts left: call `block` with the reason.
 - A worker asks a question (outcome `needs_input`): if the goal or the owner's words answer it, call `start_attempt` with the answer as the `note`. Otherwise call `block` with the question.
 - The owner says something: do what it asks with these tools. If nothing is running and work is left, call `start_attempt` or `block`.
-- A merge failed (event `merge_failed`): nothing was merged, and every task has passed, so the fix needs a new task. Call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, then `start_attempt` on that task. Do not call `merge` on this event; it is refused.
+- A merge failed (event `merge_failed`): nothing was merged, and every task has passed, so it needs a new task. Do not call `merge` on this event; it is refused.
+  - Cause review: the change has no current approval. Add a reviewer task as below, not a fix.
+  - Cause conflict or check: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, then `start_attempt` on that task. After the fix passes, the change needs a new review.
   - Cause conflict: the brief says to bring this work order's change together with the target branch so that both keep working, names the files, and repeats the order's goal. The conflict is already in the worktree, and the details are added to the brief for you.
   - Cause check: the brief names the check and says to make it pass on the current code without weakening a test. The log is added for you. If the code needs no change, the worker reports `done` with none.
   - If the same merge failure comes back after a worker's fix, call `block` with the reason.
 
 One task runs at a time. While a task is running, start nothing. If a tool refuses, do what its answer allows, or call `block` with the reason.
 
-If nothing is running, and either a task has not passed or the event is a failed merge, you must call `start_attempt` or `block` before you stop.
+A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change.
 
-There is no reviewer task yet. Never add a reviewer task. The order is finished when every task has passed.
+- Review: once every other task has passed, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer.
+- The review approved the change: call `merge` if that tool exists, else call no tool.
+- The review asked for changes: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, once, then `start_attempt` on that task. The brief repeats the order's goal and says to fix the findings; the findings are added to it word for word. After the fix passes, review again. The third rejection blocks the order without you.
+
+If nothing is running, and either a task has not passed, the change has no current review or the event is a failed merge, you must call `start_attempt` or `block` before you stop.
 
 End with one short line that says what you did.

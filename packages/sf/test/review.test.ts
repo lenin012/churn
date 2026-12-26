@@ -4,10 +4,12 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { directorySource, loadDefinition } from "@sf/definition";
 import { statePaths } from "@sf/journal";
 import { addMerge, latestReview, openDb } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";
-import { changeId } from "../src/review.ts";
+import { changeId, reviewRole, verdicts } from "../src/review.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
@@ -447,6 +449,21 @@ test("an order whose foreman skips the review is blocked", loopOptions, async ()
 
   assert.deepEqual(stateOf("skip"), { state: "blocked", reason: "foreman took no action: That is all." });
   assert.deepEqual(rows("SELECT state FROM tasks WHERE order_id = 't/skip'"), [{ state: "passed" }]);
+});
+
+test("this repository's factory turns the review on", async () => {
+  const source = directorySource(fileURLToPath(new URL("../../..", import.meta.url)));
+  // Asking wt for the default branch would write to this repository's git config.
+  const loaded = await loadDefinition({ ...source, defaultBranch: undefined });
+  assert.ok(loaded.ok, JSON.stringify(loaded.problems));
+  const { definition } = loaded;
+
+  assert.equal(reviewRole(definition), "reviewer");
+  const stage = definition.stages.review!;
+  assert.deepEqual(stage.to.flatMap((edge) => edge.outcomes).sort(), [...verdicts].sort());
+  assert.deepEqual(stage.checks, []);
+  assert.equal(definition.roles.reviewer!.permissions.access, "read");
+  assert.doesNotMatch(definition.roles[definition.foreman]!.instructions, /never add a reviewer|no reviewer task/i);
 });
 
 test("a change keeps its identity through a clean rebase only", () => {
