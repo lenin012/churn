@@ -1,6 +1,6 @@
 // `sf merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
 import { lock } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
-import { finished, git, hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
+import { cli, finished, git,hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -553,16 +553,38 @@ const autoMerge = (slug: string) => rosterOrder(slug)?.autoMerge;
 const doing = (slug: string, what: string) =>
   until(() => autoMerge(slug)?.doing === what && autoMerge(slug), `the merge of ${slug} to be ${what}`);
 
+/** Holds the merges until the function it returns is first called. */
+function heldMerges() {
+  let unlock: (() => void) | undefined = holdMerges();
+  return () => {
+    unlock?.();
+    unlock = undefined;
+  };
+}
+
+const waits = (slug: string) => mergeLog(slug).match(/waiting for the merges of /g)?.length ?? 0;
+
+function underWayForForeman(slug: string) {
+  const shown = rosterOrder(slug);
+  assert.deepEqual([shown.merge.by, shown.mergeable], ["foreman", false]);
+  refused(slug, /a merge is already under way/);
+}
+
+/** Kills the order's merge process, and checks that the order may be merged again. */
+async function killMerge(slug: string) {
+  const row = () => sql("SELECT pid FROM merges WHERE order_id = ?", `t/${slug}`)[0];
+  process.kill(row().pid, "SIGKILL");
+  await until(() => rosterOrder(slug).merge === null, `the killed merge of ${slug} to leave the roster`);
+  assert.equal(rosterOrder(slug).mergeable, true);
+  assert.ok(row());
+}
+
 /** Runs `run` under policy auto, with the repository's merges held until it calls the function it is given. */
 async function heldAuto(run: (release: () => void) => Promise<void>) {
   const factory = join(repo, ".factory/factory.yaml");
   const manual = readFileSync(factory, "utf8");
   writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
-  let unlock: (() => void) | undefined = holdMerges();
-  const release = () => {
-    unlock?.();
-    unlock = undefined;
-  };
+  const release = heldMerges();
   try {
     await run(release);
   } finally {
@@ -577,11 +599,13 @@ test("the roster shows a foreman's merge as waiting, then checking, until it end
     script("shown");
     const waiting = await doing("shown", "waiting");
     assert.ok(Date.parse(waiting.askedAt));
+    underWayForForeman("shown");
     // The rebased commit needs a check run of its own.
     commitOnMain("before-shown", "x\n");
     writeFileSync(hold, "");
     release();
     assert.deepEqual(await doing("shown", "checking"), { askedAt: waiting.askedAt, doing: "checking" });
+    underWayForForeman("shown");
     rmSync(hold);
     await until(() => order("shown").state === "merged" && idle("shown"), "shown to merge");
     assert.equal(autoMerge("shown"), null);
@@ -610,28 +634,101 @@ test("a foreman's merge that failed is no longer on the roster", withPi, async (
 });
 
 test("a foreman's merge that was killed is no longer on the roster", withPi, async () => {
-  await heldAuto(async () => {
+  await heldAuto(async (release) => {
     script("slain");
     await doing("slain", "waiting");
-    const [{ pid }] = sql("SELECT pid FROM foreman_merges WHERE order_id = 't/slain'");
-    process.kill(pid, "SIGKILL");
-    await until(() => autoMerge("slain") === null, "the killed merge to leave the roster");
+    await killMerge("slain");
+    assert.equal(autoMerge("slain"), null);
     assert.equal(order("slain").state, "open");
+    accepted("slain");
+    release();
+    await until(() => order("slain").state === "merged" && idle("slain"), "slain to merge");
   });
 });
 
-test("the owner's merge is not on the roster as a foreman's", options, async () => {
+test("the owner's merge is on the roster as the owner's, and a second one is refused", options, async () => {
   await task("mine", "mine-a");
-  commitOnMain("before-mine", "x\n");
-  writeFileSync(hold, "");
+  const release = heldMerges();
   try {
     accepted("mine");
+    const waiting = rosterOrder("mine");
+    assert.deepEqual([waiting.merge.doing, waiting.merge.by], ["waiting", "owner"]);
+    assert.deepEqual([waiting.mergeable, waiting.autoMerge], [false, null]);
+    refused("mine", /a merge is already under way/);
+    // The rebased commit needs a check run of its own.
+    commitOnMain("before-mine", "x\n");
+    writeFileSync(hold, "");
+    release();
     const log = join(PROJECT_STATE_DIR, "orders/mine/merge.log");
     await until(() => existsSync(log) && mergeLog("mine").includes("running fixed"), "the check of mine");
-    assert.equal(autoMerge("mine"), null);
+    const checking = rosterOrder("mine");
+    assert.deepEqual(checking.merge, { askedAt: waiting.merge.askedAt, doing: "checking", by: "owner" });
+    assert.deepEqual([checking.mergeable, checking.autoMerge], [false, null]);
+    refused("mine", /a merge is already under way/);
   } finally {
     rmSync(hold, { force: true });
+    release();
   }
   await until(() => !running("merge-run", "mine"), "the merge of mine");
   assert.equal(order("mine").state, "merged", mergeLog("mine"));
+  assert.equal(rosterOrder("mine").merge, null);
+  assert.equal(waits("mine"), 1, mergeLog("mine"));
+});
+
+test("an owner's merge that was killed leaves the order to be merged again", options, async () => {
+  await task("felled", "felled-a");
+  const release = heldMerges();
+  try {
+    accepted("felled");
+    await killMerge("felled");
+    accepted("felled");
+    release();
+    await until(() => !running("merge-run", "felled"), "the merge of felled");
+    assert.equal(order("felled").state, "merged", mergeLog("felled"));
+  } finally {
+    release();
+  }
+});
+
+test("of two sf merge at once for one order, only one is accepted", options, async () => {
+  await task("twice", "twice-a");
+  const ask = () =>
+    new Promise<{ status: unknown; stderr: string }>((resolve) => {
+      execFile(process.execPath, [cli, "merge", "t/twice"], { cwd: repo }, (error, _, stderr) =>
+        resolve({ status: error ? error.code : 0, stderr }),
+      );
+    });
+  const release = heldMerges();
+  try {
+    const results = await Promise.all([ask(), ask()]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [0, 1], results.map((r) => r.stderr).join(""));
+    assert.match(results.find((r) => r.status === 1)!.stderr, /a merge is already under way/);
+  } finally {
+    release();
+  }
+  await until(() => !running("merge-run", "twice"), "the merge of twice");
+  assert.equal(order("twice").state, "merged", mergeLog("twice"));
+  assert.equal(waits("twice"), 1, mergeLog("twice"));
+});
+
+test("the foreman is refused a merge during the owner's merge", withPi, async () => {
+  await passed("crossed");
+  await heldAuto(async (release) => {
+    accepted("crossed");
+    model.scripts.crossed = (): Call[] => [["merge", {}]];
+    const text = join(root, "crossed.say");
+    writeFileSync(text, "Merge it.\n");
+    const said = sf(["say", "t/crossed", "--text-file", text]);
+    assert.equal(said.status, 0, said.stderr);
+    const decision = () =>
+      sql("SELECT d.result FROM decisions d JOIN events e USING (event_id) WHERE e.order_id = 't/crossed' AND d.tool = 'merge'")[0];
+    await until(() => decision() && !running("wake-run", "crossed"), "the wake of crossed");
+
+    assert.match(decision().result, /^refused: a merge is already under way/);
+    assert.equal(rosterOrder("crossed").merge.by, "owner");
+    assert.equal(order("crossed").state, "open");
+    assert.equal(waits("crossed"), 1, mergeLog("crossed"));
+    release();
+    await until(() => order("crossed").state === "merged" && idle("crossed"), "crossed to merge");
+  });
 });

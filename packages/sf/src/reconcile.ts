@@ -1,16 +1,7 @@
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
-import { type Db, foremanOrder, leadRuns, settleLost, unfinishedAttempts } from "./db.ts";
+import { alive, type Db, foremanOrder, leadRuns, settleLost, unfinishedAttempts } from "./db.ts";
 import { wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
-
-export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge

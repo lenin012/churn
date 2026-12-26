@@ -7,8 +7,8 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided, type MergeFailure,
-  mergeRefusal, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
+  addMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided, type MergeFailure,
+  nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
   unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
@@ -188,9 +188,9 @@ export async function wakeRun(orderId: string): Promise<void> {
       }
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
-      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId, "foreman")) {
-        const pid = mergeDetached(paths, order, "foreman");
-        if (pid) addForemanMerge(db, orderId, pid);
+      if (mergeDecided(db, event.eventId)) {
+        const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"));
+        if (refusal) log(`no merge: ${refusal}`);
       }
       settleEvent(db, event.eventId);
     }

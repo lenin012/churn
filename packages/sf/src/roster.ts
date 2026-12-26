@@ -1,6 +1,5 @@
 import { basename } from "node:path";
 import { type Db, rosterRows } from "./db.ts";
-import { alive } from "./reconcile.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
 
@@ -11,7 +10,7 @@ export function roster(db: Db) {
     let repo = repos.get(order.repo);
     if (!repo) repos.set(order.repo, (repo = { repo: order.repo, name: basename(order.repo), running: 0, orders: [] }));
     repo.running += order.tasks.filter((task: any) => task.state === "running").length;
-    const merge = order.foremanMerges.find((row: any) => alive(row.pid));
+    const { merge } = order;
     repo.orders.push({
       order: order.order_id,
       slug: order.slug,
@@ -22,7 +21,8 @@ export function roster(db: Db) {
       mergeable: order.mergeable,
       queued: order.queued,
       waitsFor: order.waitsFor,
-      autoMerge: merge ? { askedAt: merge.asked_at, doing: merge.doing } : null,
+      merge,
+      autoMerge: merge?.by === "foreman" ? { askedAt: merge.askedAt, doing: merge.doing } : null,
       mergedCommit: short(order.merged_commit),
       updatedAt: order.updated_at,
       tasks: order.tasks.map((task: any) => ({

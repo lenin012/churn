@@ -84,11 +84,12 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0031](0031-a-work-order-waits-for-a-free-worker.md) | A work order waits for a free worker | accepted |
 | [0032](0032-the-curator-turns-a-request-into-work-orders.md) | The curator turns a request into work orders | accepted |
 | [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `sf check`, and a pass on the same files is the proof | accepted |
-| [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | accepted |
+| [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | superseded by 0039 |
 | [0035](0035-one-long-lived-driver-per-project.md) | One long-lived driver may run for each project, with its own state | accepted |
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
 | [0037](0037-a-lead-orders-the-queue.md) | A lead orders the queue of work orders | accepted |
 | [0038](0038-a-new-order-waits-for-the-leads-run.md) | A new order waits for the lead's run | accepted |
+| [0039](0039-the-roster-shows-every-merge.md) | The roster shows every merge, and a second one is refused | accepted |
 | [0041](0041-an-unchecked-order-is-proved-by-every-check.md) | An order whose tasks name no check is proved by every check before the foreman merges it | accepted |
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |
 | [0044](0044-a-key-makes-a-command-run-once.md) | A key makes a command run once | accepted |

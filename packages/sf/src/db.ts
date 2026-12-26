@@ -190,6 +190,17 @@ export const migrations = [
      at TEXT NOT NULL,
      PRIMARY KEY (command, key)
    );`,
+  // The newest merge process of each order, for either asker. foreman_merges stays: a merge that the previous code
+  // started may still wait in line, and it writes to that table.
+  `CREATE TABLE merges (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     pid INTEGER NOT NULL,
+     asked_at TEXT NOT NULL,
+     doing TEXT NOT NULL CHECK (doing IN ('waiting', 'checking')),
+     asked_by TEXT NOT NULL CHECK (asked_by IN ('owner', 'foreman'))
+   );
+   INSERT OR REPLACE INTO merges (order_id, pid, asked_at, doing, asked_by)
+     SELECT order_id, pid, asked_at, doing, 'foreman' FROM foreman_merges ORDER BY asked_at;`,
 ];
 
 export type Db = DatabaseSync;
@@ -571,7 +582,6 @@ export function rosterRows(db: Db) {
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
   const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
-  const merges = db.prepare("SELECT pid, asked_at, doing FROM foreman_merges WHERE order_id = ? ORDER BY asked_at");
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
@@ -579,7 +589,7 @@ export function rosterRows(db: Db) {
       mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
       queued: Boolean(queued.get(order.order_id!)),
       waitsFor: waitsFor(db, order.order_id as string),
-      foremanMerges: merges.all(order.order_id!),
+      merge: mergeUnderWay(db, order.order_id as string) ?? null,
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -1037,9 +1047,30 @@ export type MergeFailure =
 const newestKind = (db: Db, orderId: string) =>
   db.prepare("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.kind;
 
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The live merge process of the order. This process is left out, so that a merge does not refuse itself. */
+export function mergeUnderWay(
+  db: Db,
+  orderId: string,
+): { askedAt: string; doing: "waiting" | "checking"; by: Merger } | undefined {
+  const row = db.prepare("SELECT pid, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
+  if (!row || row.pid === process.pid || !alive(row.pid as number)) return undefined;
+  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
+}
+
 /** Why the order may not be merged, or nothing if it may. */
 export function mergeRefusal(db: Db, orderId: string, by: Merger): string | undefined {
   const { state } = orderById(db, orderId);
+  // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
+  if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
   if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
   if (by === "foreman" && newestKind(db, orderId) === "merge_failed") {
     return "the merge failed, and only a later event allows another";
@@ -1083,18 +1114,40 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
   });
 }
 
-/** A killed merge leaves its row, and its pid can come back. */
-export function addForemanMerge(db: Db, orderId: string, pid: number) {
-  db.prepare("INSERT OR REPLACE INTO foreman_merges (pid, order_id, asked_at, doing) VALUES (?, ?, ?, 'waiting')").run(
-    pid, orderId, now());
+/**
+ * Starts a merge process and records it, or returns why not. With `leftover`, a merged order is not refused. A killed
+ * merge leaves its row, which the next one replaces.
+ */
+export function addMerge(
+  db: Db,
+  orderId: string,
+  by: Merger,
+  start: () => number | undefined,
+  { leftover = false } = {},
+): string | undefined {
+  // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
+  // callers at once wait for each other in the same way.
+  return transaction(db, () => {
+    const refusal = mergeRefusal(db, orderId, by);
+    if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
+    const pid = start();
+    if (pid === undefined) throw new Error("the merge process did not start");
+    db.prepare("INSERT OR REPLACE INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, ?, 'waiting', ?)").run(
+      orderId, pid, now(), by);
+    return undefined;
+  });
 }
 
-export function setForemanMergeChecking(db: Db, pid: number) {
-  db.prepare("UPDATE foreman_merges SET doing = 'checking' WHERE pid = ?").run(pid);
+export function hasMerge(db: Db, orderId: string, pid: number): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid));
 }
 
-export function removeForemanMerge(db: Db, pid: number) {
-  db.prepare("DELETE FROM foreman_merges WHERE pid = ?").run(pid);
+export function setMergeChecking(db: Db, orderId: string, pid: number) {
+  db.prepare("UPDATE merges SET doing = 'checking' WHERE order_id = ? AND pid = ?").run(orderId, pid);
+}
+
+export function removeMerge(db: Db, orderId: string, pid: number) {
+  db.prepare("DELETE FROM merges WHERE order_id = ? AND pid = ?").run(orderId, pid);
 }
 
 /** Every check named by a task of the order. */

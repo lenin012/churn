@@ -154,7 +154,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
     order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
-    mergeable: true, queued: false, waitsFor: [], autoMerge: null, mergedCommit: null,
+    mergeable: true, queued: false, waitsFor: [], merge: null, autoMerge: null, mergedCommit: null,
   });
   assert.ok(Date.parse(updatedAt));
   assert.deepEqual(tasks.map((t: any) => [t.n, t.role, t.state]), [[1, "implementer", "passed"], [2, "implementer", "passed"]]);
@@ -443,7 +443,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 13 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 14 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
@@ -480,6 +480,24 @@ test("a file at schema version 3 keeps its events and decisions, and takes a fai
   assert.throws(() => insert.run("d", "other"), /CHECK constraint failed/);
   assert.throws(() => db.exec("INSERT INTO decisions VALUES ('none', NULL, 't', '{}', '', 0, 'at', 0)"), /FOREIGN KEY/);
   assert.deepEqual(all("PRAGMA foreign_key_check"), []);
+  db.close();
+});
+
+test("a file at schema version 13 keeps the newest foreman's merge of an order", () => {
+  const path = join(root, "thirteen.sqlite");
+  const old = new DatabaseSync(path);
+  for (const migration of migrations.slice(0, 13)) old.exec(migration);
+  old.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (13);
+    INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+      VALUES ('t/o', 't', '/repo', 'o', 'o', 'g', 'open', 'sf/o', 'h', 'at', 'at');
+    INSERT INTO foreman_merges (pid, order_id, asked_at, doing)
+      VALUES (1, 't/o', '2026-01-02', 'checking'), (2, 't/o', '2026-01-01', 'waiting');`);
+  old.close();
+
+  const db = openDb(path);
+  assert.deepEqual(db.prepare("SELECT * FROM merges").all().map((row) => ({ ...row })), [
+    { order_id: "t/o", pid: 1, asked_at: "2026-01-02", doing: "checking", asked_by: "foreman" },
+  ]);
   db.close();
 });
 

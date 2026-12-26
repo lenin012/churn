@@ -1,12 +1,14 @@
 // Each tool's rule, on the extension itself, with no pi and no model.
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, nextEvent, openDb, orderById,
-  queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
+  addInput, addMerge, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, nextEvent, openDb,
+  orderById, queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -103,7 +105,44 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
   assert.equal(await merge({}), "refused: the work order is blocked");
 });
 
-const queuedRows = (order: string) =>
+test("a second merge is refused while the first lives, and a killed one leaves its row", async () => {
+  const order = orderFor("twice");
+  await tools(order, "e").add_task({ role: "implementer", brief: "b" });
+  set("UPDATE tasks SET state = 'passed' WHERE order_id = ?", order);
+
+  let child!: ChildProcess;
+  let starts = 0;
+  const start = () => {
+    starts++;
+    child = spawn("sleep", ["30"]);
+    return child.pid;
+  };
+  const row = () => db.prepare("SELECT pid, asked_by FROM merges WHERE order_id = ?").get(order);
+
+  try {
+    assert.equal(addMerge(db, order, "owner", start), undefined);
+    assert.equal(addMerge(db, order, "owner", start), "a merge is already under way");
+    assert.equal(addMerge(db, order, "foreman", start), "a merge is already under way. Stop now.");
+    set("UPDATE orders SET state = 'merged' WHERE order_id = ?", order);
+    assert.equal(addMerge(db, order, "owner", start, { leftover: true }), "a merge is already under way");
+    assert.equal(starts, 1);
+    set("UPDATE orders SET state = 'open' WHERE order_id = ?", order);
+
+    const first = child.pid!;
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+    assert.deepEqual({ ...row() }, { pid: first, asked_by: "owner" });
+    assert.equal(mergeRefusal(db, order, "owner"), undefined);
+    assert.equal(addMerge(db, order, "foreman", start), undefined);
+    assert.equal(starts, 2);
+    assert.deepEqual({ ...row() }, { pid: child.pid, asked_by: "foreman" });
+  } finally {
+    child?.kill("SIGKILL");
+  }
+});
+
+const queuedRows =(order: string) =>
   db.prepare("SELECT n, note, event_id FROM queued_starts WHERE order_id = ?").all(order).map((row) => ({ ...row }));
 
 test("every other refusal wins over queueing", async () => {

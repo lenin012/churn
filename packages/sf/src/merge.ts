@@ -6,9 +6,9 @@ import { type StatePaths, statePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  blockOrder, type Db, failedChecks, foremanOrder,hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
-  openDb, type Order, orderById, recordMergeFailure, recordProof, removeForemanMerge, requiredChecks, setForemanMergeChecking,
-  setMerged,
+  addMerge, blockOrder, type Db, failedChecks, foremanOrder, hasMerge, hasPassingProof, lock, type Merger, type MergeFailure,
+  mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure, recordProof, removeMerge, requiredChecks,
+  setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -27,12 +27,11 @@ export async function merge(orderId: string): Promise<void> {
   const db = openDb(paths.db);
   try {
     const order = orderById(db, orderId);
-    const refusal = mergeRefusal(db, orderId, "owner");
     // A merge killed before it removed the branch is finished by running it again.
-    const leftover = order.state === "merged" && (await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
-    if (refusal && !leftover) throw new Error(refusal);
+    const leftover = order.state === "merged" && Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
+    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover });
+    if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
-    mergeDetached(paths, order, "owner");
   } finally {
     db.close();
   }
@@ -127,13 +126,15 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const unlocks: (() => void)[] = [];
   try {
     const { repo, slug } = orderById(db, orderId);
+    // openDb waited for the asker's transaction, so a missing row means that the asker was killed before it committed.
+    if (!hasMerge(db, orderId, process.pid)) return log(`not merged: the merge of ${orderId} was never recorded`);
     // One merge at a time for a repository. Always this lock before the order's.
     log(`waiting for the merges of ${repo}`);
     const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
     const asked = Date.now();
     unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
-    if (by === "foreman") setForemanMergeChecking(db, process.pid);
+    setMergeChecking(db, orderId, process.pid);
     const waited = Math.floor((Date.now() - asked) / 1000);
     const order = orderById(db, orderId);
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
@@ -172,7 +173,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     process.exitCode = 1;
     if (blocked) await askLeadAgain(db, paths, orderById(db, orderId).repo);
   } finally {
-    removeForemanMerge(db, process.pid);
+    removeMerge(db, orderId, process.pid);
     db.close();
     for (const unlock of unlocks.reverse()) unlock();
   }

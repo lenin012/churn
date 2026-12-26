@@ -4,13 +4,12 @@ import { basename, join } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, once, openDb,
+  addAnswer, alive, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, once, openDb,
   requestById, requestEntries, type RequestRow, requestRows, setRunner,
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
-import { alive } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
 function log(text: string) {

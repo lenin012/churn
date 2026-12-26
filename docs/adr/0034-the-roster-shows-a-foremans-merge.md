@@ -1,6 +1,6 @@
 # 0034: The roster shows a foreman's merge from when it is asked for until it ends
 
-- Status: accepted
+- Status: superseded by [0039](0039-the-roster-shows-every-merge.md)
 - Date: 2026-12-25
 - Supersedes: nothing
 
