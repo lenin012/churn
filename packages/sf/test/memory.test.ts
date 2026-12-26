@@ -82,7 +82,7 @@ test("a merged order's page is written from the order's repository", { ...option
   const handedIn = sf(["order", "--title", "Tried twice", "--goal-file", goal, "--direct"]);
   assert.equal(handedIn.status, 0, handedIn.stderr);
   await until(
-    () => !running("wake", "tried-twice") && sql("SELECT 1 FROM tasks WHERE order_id = 't/tried-twice' AND state = 'passed'").length === 1,
+    () => !running("wake-run", "tried-twice") && sql("SELECT 1 FROM tasks WHERE order_id = 't/tried-twice' AND state = 'passed'").length === 1,
     "the task to pass",
   );
   await merge("tried-twice");

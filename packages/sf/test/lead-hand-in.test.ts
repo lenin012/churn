@@ -73,7 +73,7 @@ const processes = (pattern: string) =>
   spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
 const leadRuns = () => processes(`main.ts lead-run ${repo}$`);
 // Every slug here starts with "led-", which keeps the wakes of other test files out.
-const wakes = () => processes("main.ts wake t/led-");
+const wakes = () => processes("main.ts wake-run t/led-");
 const idle = () => until(() => leadRuns().length === 0 && wakes().length === 0, "the lead's runs and the wakes to end");
 const starts = (...slugs: string[]) => until(() => slugs.every(started), `${slugs.join(" and ")} to start`);
 

@@ -83,6 +83,9 @@ async function main() {
     release(first);
   } else if (command === "wake" && first) {
     await wake(first);
+  } else if (command === "wake-run" && first) {
+    // What `sf` starts in the background.
+    await wake(first);
   } else if (command === "merge" && first) {
     await merge(first);
   } else if (command === "merge-run" && first) {

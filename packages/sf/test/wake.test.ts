@@ -42,7 +42,7 @@ const tasks = (slug: string) => rows("SELECT role, state FROM tasks WHERE order_
 const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const wakes = (slug: string) =>
-  spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+  spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
 const wakeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"), "utf8");
 
 function file(name: string, text: string) {
@@ -68,7 +68,7 @@ const settled = (slug: string) =>
   }, `${slug} to settle`);
 
 async function wake(slug: string) {
-  const child = spawn(process.execPath, [cli, "wake", `t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [cli, "wake-run",`t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
   const [code] = await once(child, "close");

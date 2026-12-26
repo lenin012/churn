@@ -57,13 +57,13 @@ const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = 
 const running = (slug: string) => rows("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`).length;
 
 const processes = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
-const waking = (slug: string) => processes(`main.ts wake t/${slug}$`);
+const waking = (slug: string) => processes(`main.ts wake-run t/${slug}$`);
 const merging = (slug: string) => processes(`main.ts merge-run t/${slug}$`);
 // Every slug here starts with "rr-", which keeps the processes of other test files out.
 const idle = () =>
   until(
     () =>
-      !processes("main.ts wake t/rr-") &&
+      !processes("main.ts wake-run t/rr-") &&
       !processes("main.ts merge-run t/rr-") &&
       !processes(`main.ts lead-run --again ${repo}$`),
     "the wakes, merges and lead runs to end",
@@ -84,9 +84,9 @@ const leadWaits = (...waits: [order: string, waitsFor: string][]) =>
     setLeadWaits(db, repo, waits.map(([order, on]) => ({ order, waitsFor: [on], reason: "A test." }))),
   );
 
-/** `sf wake`, without blocking this process, which serves the model. */
+/** `sf wake-run`, without blocking this process, which serves the model. */
 async function wake(slug: string): Promise<string> {
-  const child = spawn(process.execPath, [cli, "wake", `t/${slug}`], { cwd: repo });
+  const child = spawn(process.execPath, [cli, "wake-run",`t/${slug}`], { cwd: repo });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => (output += text));
   const status = await new Promise((done) => child.on("close", done));

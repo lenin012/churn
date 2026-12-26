@@ -21,7 +21,7 @@ function detach(paths: StatePaths, dir: string, command: string[], logName: stri
 }
 
 export const wakeDetached = (paths: StatePaths, order: DetachedOrder) =>
-  detach(paths, paths.order(order.slug), ["wake", order.orderId], "wake.log");
+  detach(paths, paths.order(order.slug), ["wake-run", order.orderId], "wake.log");
 export const curateDetached = (paths: StatePaths, requestId: string) =>
   detach(paths, paths.request(requestId), ["curate-run", requestId], "curate.log");
 /** Starts the run of the lead for the orders that this process holds, and hands them to it. */

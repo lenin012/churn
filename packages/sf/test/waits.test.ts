@@ -43,7 +43,7 @@ const order = (slug: string) => rows("SELECT state, reason FROM orders WHERE slu
 const attempts = (slug: string) => rows("SELECT attempt_id FROM attempts WHERE order_id = ?", `t/${slug}`);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const running = (slug: string) => rows("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`).length;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`]).status === 0;
+const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 
 /** An order whose foreman would start a worker, if it were asked. */
 function create(slug: string, dependsOn?: string[]) {
@@ -55,9 +55,9 @@ function create(slug: string, dependsOn?: string[]) {
   ).orderId;
 }
 
-/** `sf wake`, without blocking this process, which serves the model. */
+/** `sf wake-run`, without blocking this process, which serves the model. */
 async function wake(slug: string): Promise<string> {
-  const child = spawn(process.execPath, [cli, "wake", `t/${slug}`], { cwd: repo });
+  const child = spawn(process.execPath, [cli, "wake-run",`t/${slug}`], { cwd: repo });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => (output += text));
   const status = await new Promise((done) => child.on("close", done));
@@ -217,7 +217,7 @@ test("sf reconcile does not wake an order that a wake is at work on", options, a
     assert.equal(sf(["reconcile"]).status, 0);
     await until(() => model.prompts.slow, "the foreman to be asked");
     for (let n = 0; n < 3; n++) assert.equal(sf(["reconcile"]).status, 0);
-    const wakes = spawnSync("pgrep", ["-f", "main.ts wake t/slow$"], { encoding: "utf8" }).stdout.trim().split("\n");
+    const wakes = spawnSync("pgrep", ["-f", "main.ts wake-run t/slow$"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
     assert.equal(wakes.length, 1);
   } finally {
     answer();

@@ -412,7 +412,7 @@ const blocked = (slug: string) =>
   until(
     () =>
       rows("SELECT state FROM orders WHERE slug = ?", slug)[0].state === "blocked" &&
-      spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`]).status !== 0,
+      spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status !== 0,
     `${slug} to be blocked`,
   );
 const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));

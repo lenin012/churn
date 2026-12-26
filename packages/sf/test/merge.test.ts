@@ -231,7 +231,7 @@ function handIn(slug: string) {
   assert.equal(sf(["order", "--title", slug, "--goal-file", goal, "--direct"]).status, 0);
 }
 
-const idle = (slug: string) => !running("wake", slug) && !running("merge-run", slug);
+const idle = (slug: string) => !running("wake-run", slug) && !running("merge-run", slug);
 
 test("with policy manual the foreman is given no merge tool", withPi, async () => {
   script("manual");

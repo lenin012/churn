@@ -93,7 +93,7 @@ test("nothing planted where pi looks reaches the foreman's model", { skip: witho
   };
   assert.equal(await run(process.execPath, [cli, "order", "--title", "canary", "--goal-file", goal], repo), 0);
   // The detached wake, then a second one, which waits for it.
-  assert.equal(await run(process.execPath, [cli, "wake", "t/canary"], repo), 0);
+  assert.equal(await run(process.execPath, [cli, "wake-run","t/canary"], repo), 0);
   assert.ok(model.bodies.length > 0, "the foreman did not reach the model");
   assert.deepEqual(found(), []);
 

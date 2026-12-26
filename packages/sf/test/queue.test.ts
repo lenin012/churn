@@ -39,7 +39,7 @@ const tasks = (slug: string) => rows("SELECT state FROM tasks WHERE order_id = ?
 const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const queued = (slug: string) => rows("SELECT 1 FROM queued_starts WHERE order_id = ?", `t/${slug}`).length;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`]).status === 0;
+const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const rosterQueued = (slug: string) =>
   JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug).queued;
 

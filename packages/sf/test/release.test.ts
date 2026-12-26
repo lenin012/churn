@@ -39,7 +39,7 @@ const dependencies = (orderId: string) =>
   withDb((db) => db.prepare("SELECT depends_on, reason FROM order_dependencies WHERE order_id = ?").all(orderId));
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
-const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake ${orderId}$`]).status === 0;
+const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
 /** `sf release` makes the file before it exits, if it starts a wake. */
 const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
 

@@ -44,7 +44,7 @@ after(async () => {
 });
 
 /**
- * A detached `sf wake`, `merge-run`, `curate-run`, or `lead-run` outlives whatever started it, and would make the
+ * A detached `sf wake-run`, `merge-run`, `curate-run`, or `lead-run` outlives whatever started it, and would make the
  * database again while the root is removed. Each process of a test works inside the root, so one that does is stopped.
  */
 async function stopStragglers() {

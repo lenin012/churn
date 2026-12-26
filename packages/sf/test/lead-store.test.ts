@@ -40,11 +40,11 @@ const create = (slug: string, dependsOn?: string[]) =>
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
 const queuedOf = (orderId: string) => count("SELECT 1 FROM queued_starts WHERE order_id = ?", orderId);
-const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake ${orderId}$`]).status === 0;
+const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
 
-/** `sf wake`, without blocking this process, which serves the model. */
+/** `sf wake-run`, without blocking this process, which serves the model. */
 async function wake(orderId: string) {
-  const child = spawn(process.execPath, [cli, "wake", orderId], { cwd: repo });
+  const child = spawn(process.execPath, [cli, "wake-run",orderId], { cwd: repo });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => (output += text));
   const status = await new Promise((done) => child.on("close", done));
@@ -441,7 +441,7 @@ test("a held order is not released when its dependency has merged", () => {
   assert.equal(released(waiter), true);
 });
 
-test("sf wake leaves a held order alone", { skip: withoutPi, timeout: 120_000 }, async () => {
+test("sf wake-run leaves a held order alone", { skip: withoutPi, timeout: 120_000 }, async () => {
   const orderId = make(repo, "held-wake", { leadPid: process.pid });
   await wake(orderId);
   assert.equal(model.prompts["held-wake"], undefined);

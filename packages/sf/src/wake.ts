@@ -1,4 +1,4 @@
-// `sf wake`: handles the events of one work order, then exits (ADR 0026).
+// `sf wake` and `sf wake-run`: handles the events of one work order, then exits (ADR 0026).
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
