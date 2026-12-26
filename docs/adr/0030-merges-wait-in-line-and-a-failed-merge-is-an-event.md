@@ -4,6 +4,7 @@
 - Date: 2026-12-25
 - Supersedes: nothing. It replaces three parts of earlier ADRs and leaves the rest. Of [0028](0028-a-merge-lands-the-proved-commit.md): "any failure blocks the order", "only an open order merges", and "one commit per attempt" for an order that met a conflict. Of [0026](0026-the-foreman-is-pi-run-per-event.md): an event now has three kinds.
 - Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
+- Related: [0054](0054-the-roster-groups-a-features-orders.md) (proposed) shows the place in line.
 
 ## Context
 

@@ -54,7 +54,10 @@ Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, a
 
 ## Landing
 
+These rules say how the runtime behaves now. ADRs 0049, 0050, 0052 and 0053, linked below, are still proposed, and some of their text predates the code; only the owner accepts them.
+
 - A review reads each ordinary order ([ADR 0049](docs/adr/0049-a-review-approves-each-change.md)). Findings go back at most twice; the third `changes_requested` since the owner's last input blocks the order.
+- A standalone order, one that is not part of a feature, goes from review through the project's test line to the default branch. A tester-fixer joins it only after a check fails at that merge, to fix it.
 - A newly handed-in feature lands its reviewed slices on its feature branch, with no check run ([ADR 0052](docs/adr/0052-slices-land-on-a-feature-branch.md)). A tester-fixer then finishes it, and the whole feature passes the full gate into the default branch ([ADR 0053](docs/adr/0053-a-tester-fixer-finishes-a-feature.md)).
 - Features handed in before this, and the slices of the rollout that built it, keep landing on the default branch through the gate of [ADR 0048](docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md).
 - Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `sf check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.

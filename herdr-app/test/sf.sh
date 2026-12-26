@@ -151,7 +151,7 @@ cat <<EOF
  {"order":"sf/pause-flag","slug":"pause-flag","title":"Record that a factory is paused","state":"merged","mergeable":false,"mergedCommit":"a1b2c3d","reason":null,"branch":"sf/pause-flag","updatedAt":"$start",
   "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]},
    {"n":2,"role":"reviewer","state":"passed","attempts":[],"proofs":[]}]},
- {"order":"sf/logs","slug":"logs","title":"Finish keeping the logs","state":"open","mergeable":false,"queued":true,"linePlace":2,"mergedCommit":null,"reason":null,"branch":"sf/logs","updatedAt":"$start",
+ {"order":"sf/logs","slug":"logs","title":"Finish keeping the logs","state":"open","mergeable":false,"queued":true,"linePlace":2,"mergedCommit":null,"reason":null,"branch":"sf/logs","updatedAt":"$start","merge":{"askedAt":"$minute","doing":"waiting","by":"foreman"},
   "tasks":[{"n":1,"role":"tester-fixer","state":"passed","attempts":[],"proofs":[]}]},
  {"order":"sf/logs-write","slug":"logs-write","title":"Write check logs to the state directory","state":"merged","mergeable":false,"mergedCommit":"b2c3d4e","reason":null,"branch":"sf/logs-write","updatedAt":"2026-12-18T12:00:00Z","tasks":[]},
  {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","foreman":{"askedAt":"$minute"},"tasks":[]},

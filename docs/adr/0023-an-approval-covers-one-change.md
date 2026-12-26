@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: [0021](0021-wt-hooks-and-the-merge-rule.md)
+- Affected by [0052](0052-slices-land-on-a-feature-branch.md) (proposed).
 
 ## Context
 
