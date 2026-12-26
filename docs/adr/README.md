@@ -31,6 +31,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined. |
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
@@ -103,3 +104,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |
 | [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |
 | [0049](0049-a-review-approves-each-change.md) | A change lands only after a review approves it | proposed |
+| [0050](0050-each-project-has-one-test-line.md) | Each project has one test line | proposed |
