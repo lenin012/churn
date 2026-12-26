@@ -19,7 +19,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
 - **A merge that dies while it waits in line is not started again**, for example at a reboot. Its decision is settled and no event is left. The owner gives the command.
-- **An implementer cannot delete a file**, so it cannot resolve a conflict between a change and a deletion by deleting.
 - **The roster marks an order "Merging" until it is `merged` or `blocked`.** After a `merge_failed` event the order is `open`, so the mark stays until the roster is opened again. The mods of the `factory-carbon` layout are not in this repository.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
 - **A merge can be asked for twice.** An order stays `mergeable` while its merge runs, and a reopened roster forgets that it asked, so it shows Merge again. The second run waits for the first and then does nothing.

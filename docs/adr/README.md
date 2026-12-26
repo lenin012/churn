@@ -92,3 +92,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0041](0041-an-unchecked-order-is-proved-by-every-check.md) | An order whose tasks name no check is proved by every check before the foreman merges it | accepted |
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |
 | [0044](0044-a-key-makes-a-command-run-once.md) | A key makes a command run once | accepted |
+| [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `sf rm` | accepted |

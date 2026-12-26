@@ -47,7 +47,7 @@ test("renders guidance, MCP servers, and skills", async () => {
 
   assert.equal(
     read("instructions.md"),
-    `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.`,
+    `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.\n\nDelete a file with \`sf rm <path>\`, one file at a time. Run it exactly as written, with no prefix such as \`cd ...\`.`,
   );
   assert.deepEqual(JSON.parse(read("mcp.json")).mcpServers, {
     docs: { type: "http", url: "https://example.com/mcp" },
@@ -61,13 +61,15 @@ test("warns only a dontAsk role not to write files through the shell", async () 
   const base = `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}`;
   const warning =
     "Do not write files through the shell: redirects to a file, heredocs, `tee`, `sed -i`, and the like are refused.";
+  const remove =
+    "Delete a file with `sf rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`.";
   for (const [access, unlisted, expected] of [
-    ["write", "deny", `${base}\n\n${warning} Use the Edit and Write tools from the start.`],
+    ["write", "deny", `${base}\n\n${warning} Use the Edit and Write tools from the start.\n\n${remove}`],
     ["read", "deny", `${base}\n\n${warning}`],
     ["read", "auto", base],
-    ["write", "auto", base],
+    ["write", "auto", `${base}\n\n${remove}`],
     ["read", "ask", base],
-    ["write", "ask", base],
+    ["write", "ask", `${base}\n\n${remove}`],
   ] as const) {
     const { request, adapter } = sandbox({ ...full, permissions: { access, unlisted, allow: [], deny: [] } });
     await adapter.prepare(request);
@@ -105,7 +107,7 @@ test("denies .env files by name and leaves .env.example readable", async () => {
   assert.ok(!denied(".env.example"));
 });
 
-test("lets a worker run sf check and no other sf command", async () => {
+test("lets a worker run sf check, a write role sf rm, and no other sf command", async () => {
   for (const name of ["implementer", "reviewer"]) {
     const { request, adapter } = sandbox(roles[name]!);
     await adapter.prepare(request);
@@ -124,6 +126,8 @@ test("lets a worker run sf check and no other sf command", async () => {
     for (const command of ["sf", "sf merge x", "sf start implementer", "sf checkout", `${request.sfPath} merge x`]) {
       assert.ok(!permitted(command), `${name}: ${command}`);
     }
+    assert.equal(permitted("sf rm a.txt"), name === "implementer", `${name}: sf rm`);
+    assert.equal(matches(deny, "sf rm a.txt"), name === "reviewer", `${name}: sf rm denied`);
   }
 });
 

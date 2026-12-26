@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Supersedes: nothing. For the role `spiker` only, it replaces two rules of [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md), listed under "What changes in ADR 0033". The rest of 0033 stands, for the spiker too.
+- Changed in part by [0045](0045-a-worker-deletes-a-file-with-sf-rm.md).
 
 ## Context
 

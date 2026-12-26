@@ -11,6 +11,7 @@ import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
+import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
 import { wake, wakeRun } from "./wake.ts";
@@ -29,6 +30,7 @@ const usage = `usage:
   sf curate list --json
   sf attempt <run directory>
   sf check [name]
+  sf rm <path>
   sf reconcile
   sf roster --json
   sf outbox --json [--after <seq>]`;
@@ -79,8 +81,10 @@ async function main() {
     },
   });
   const [command, first, second] = positionals;
-  // A worker reports in its last message, so it has no reason to run any other command (ADR 0033).
-  if (process.env.SF_WORKER && command !== "check") throw new Error("a worker may run no sf command but `sf check`");
+  // A worker reports in its last message, so it needs only its checks and a way to delete a file (ADRs 0033, 0045).
+  if (process.env.SF_WORKER && command !== "check" && command !== "rm") {
+    throw new Error("a worker may run no sf command but `sf check` and `sf rm`");
+  }
   if (values.key === "") throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
@@ -127,6 +131,8 @@ async function main() {
     await attempt(resolve(first));
   } else if (command === "check" && !second) {
     await check(first);
+  } else if (command === "rm" && first && !second) {
+    rm(first);
   } else if (command === "reconcile") {
     await reconciled(false);
   } else if (command === "roster" && values.json) {

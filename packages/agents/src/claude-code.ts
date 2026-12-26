@@ -45,9 +45,10 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
   return {
     allow: [
       ...role.permissions.allow,
-      // ADR 0033: the only `sf` command a worker may run. The CLI refuses the others.
+      // ADR 0033 and ADR 0045: the only `sf` commands a worker may run, `sf rm` for write roles. The CLI refuses the others.
       "Bash(sf check)",
       "Bash(sf check *)",
+      ...(write ? ["Bash(sf rm *)"] : []),
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
       `Read(${rulePath(runDir)}/plugin/**)`,
@@ -56,7 +57,8 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       ...role.permissions.deny,
       ...alwaysDenied,
       `Bash(${sfPath} *)`,
-      ...(write ? [] : ["Edit", "Write", "NotebookEdit"]),
+      // Denied by name, so that the classifier under `unlisted: auto` cannot allow `sf rm`.
+      ...(write ? [] : ["Edit", "Write", "NotebookEdit", "Bash(sf rm *)"]),
       // Not all of the state directory: the brief and the skills are read from it.
       `Read(${state}/token)`,
       `Read(${state}/sf.sqlite*)`,
@@ -114,6 +116,9 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
       ...role.guidance.map((g) => `# ${g.path}\n\n${g.text}`),
       role.instructions,
       ...shellWriteWarning(role.permissions),
+      ...(role.permissions.access === "write"
+        ? ["Delete a file with `sf rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`."]
+        : []),
     ].join("\n\n"),
   );
   const plugin = join(runDir, "plugin");
