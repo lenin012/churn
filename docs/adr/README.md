@@ -41,6 +41,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | conflict commit | The one unsigned commit, `sf: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
 | queued start | A task that `start_attempt` could not start because every worker was busy. It starts when an attempt ends. |
 | curator | The role in `workers/curator`. pi runs it on a request. It reads the repository, then proposes a draft or asks the owner. It is never a worker. |
+| lead | The role in `workers/lead`. pi runs it when the queue of work orders changes. From a digest of the open orders, it decides which unstarted orders wait for which. It is never a worker. |
 | request | What the owner types in rough words for the curator, with the questions, answers, and drafts that follow from it. |
 | draft | What the curator proposes for a request: one work order, or a feature whose slices each become a work order. It is not a work order until it is handed in. |
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
@@ -85,3 +86,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | accepted |
 | [0035](0035-one-long-lived-driver-per-project.md) | One long-lived driver may run for each project, with its own state | accepted |
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
+| [0037](0037-a-lead-orders-the-queue.md) | A lead orders the queue of work orders | accepted |
