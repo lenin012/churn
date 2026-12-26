@@ -22,7 +22,7 @@ const iso = (v) => text(v, /^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/);
 
 // The only variables a child gets, so no key, base URL or provider switch reaches it.
 const env = Object.fromEntries(["HOME", "PATH", "USER", "LOGNAME", "TERM", "TMPDIR"].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : [])));
-const claude = (...argv) => { try { return execFileSync("claude", argv, { env, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+const claude = (...argv) => { try { return execFileSync("claude", argv, { env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
 
 function preflight() {
   const metered = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CONFIG_DIR$|AWS_BEARER_TOKEN_BEDROCK$)/;
@@ -97,7 +97,7 @@ function live() {
   const cwd = mkdtempSync(join(tmpdir(), "usage-probe-"));
   const start = Date.now();
   const run = spawnSync("claude", ["-p", "/usage", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"],
-    { cwd, env, encoding: "utf8", timeout: 60_000, maxBuffer: 8 << 20, stdio: ["ignore", "pipe", "ignore"] });
+    { cwd, env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 8 << 20, stdio: ["ignore", "pipe", "ignore"] });
   const seconds = (Date.now() - start) / 1000;
   rmSync(cwd, { recursive: true, force: true });
   const types = [];

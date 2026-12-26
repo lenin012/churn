@@ -76,22 +76,22 @@ process: {"exit":0,"timedOut":false,"seconds":1.814}
 
 "Docs" means `code.claude.com/docs/en/<page>` as read on 2026-12-26. A gap is unknown, not zero.
 
-| Surface | Source and field | Observed | Used / remaining, reset | In a factory worker | Stability |
-|---|---|---|---|---|---|
-| `/usage` under `-p`, stream JSON | `usage_report.rate_limits.limits[]` | as above, 1.8 s, 0 USD | used %, reset, model scope | not needed: the factory runs it outside the worker | documented, experimental |
-| `/usage` interactive | terminal screen | not run | docs: plan bars and resets | would need screen reading | docs `costs`, `commands` |
-| Status line | stdin `rate_limits.five_hour` / `seven_day` `.used_percentage`, `.resets_at` | not run | docs: used %, epoch reset; no model-scoped row | see below | docs `statusline` |
-| Stream JSON of a model turn | `rate_limit_event.rate_limit_info` | **no event** in the `/usage` run; no model turn was run | SDK docs: `status`, `utilization?`, `resetsAt?` | none: workers are interactive | docs `agent-sdk/typescript`: "when the session encounters a rate limit" |
-| Headless `--output-format json` | result `usage`, `total_cost_usd` | not run separately; the stream's `result` showed 0 tokens | tokens of that run; no allowance field found in the docs | none: workers are interactive | documented |
-| Hooks | `StopFailure` with `error: "rate_limit"`, `error_details` | not run | no percentage or reset field documented; signals a stop | a role hook, passed in the rendered settings | docs `hooks` |
-| Response headers `anthropic-ratelimit-*` | HTTP headers | **not observed**; the CLI output had none | docs `api/rate-limits` (platform.claude.com) lists API per-minute limits; docs `errors` mentions `anthropic-ratelimit-unified-*` names | would need a proxy or debug logs; neither tested | the unified names are not in the header table |
-| Transcripts, on rejection | `quotaLimits` and `apiErrorParams.rate_limit_info`: `status`, `rateLimitType`, `resetsAt`, `overageStatus` | latest `five_hour`, `rejected`, `resetsAt` 1795819200, record of 2026-11-27 | exhaustion and epoch reset only | already written at the attempt's `transcriptPath` | undocumented |
-| Transcripts, every turn | `message.usage.service_tier`, `.speed` | present (field count only) | token usage, no allowance field seen | same | undocumented |
-| `~/.claude/stats-cache.json` | `dailyModelTokens`, `modelUsage` | `lastComputedDate` 2026-04-15: stale | local token activity, no limit or reset | none | undocumented |
-| `~/.claude.json` | `cachedExtraUsageDisabledReason` | key present; no cached meter found among top-level usage-like keys | none | none | undocumented |
-| `claude auth status --json` | `subscriptionType`, `authMethod` | `max`, `claude.ai` | plan only | factory can run it | has `--json` |
-| `claude usage` / `claude status` subcommand | `claude --help` | **absent** | | | |
-| OpenTelemetry | docs `monitoring-usage` | not run; a search for `rate_limit`, `quota`, `utilization` found no allowance metric | | | |
+| Surface | Source and field | Observed | Used / remaining, reset | In a factory worker | Stability | Elapsed, allowance cost |
+|---|---|---|---|---|---|---|
+| `/usage` under `-p`, stream JSON | `usage_report.rate_limits.limits[]` | as above, 1.8 s, 0 USD | used %, reset, model scope | not needed: the factory runs it outside the worker | documented, experimental | 1.8 s; 0 tokens reported, change unknown |
+| `/usage` interactive | terminal screen | not run | docs: plan bars and resets | would need screen reading | docs `costs`, `commands` | unknown; unknown |
+| Status line | stdin `rate_limits.five_hour` / `seven_day` `.used_percentage`, `.resets_at` | not run | docs: used %, epoch reset; no model-scoped row | see below | docs `statusline` | unknown; docs: no tokens, change unknown |
+| Stream JSON of a model turn | `rate_limit_event.rate_limit_info` | **no event** in the `/usage` run; no model turn was run | SDK docs: `status`, `utilization?`, `resetsAt?` | none: workers are interactive | docs `agent-sdk/typescript`: "when the session encounters a rate limit" | unknown; needs a model turn, cost unknown |
+| Headless `--output-format json` | result `usage`, `total_cost_usd` | not run separately; the stream's `result` showed 0 tokens | tokens of that run; no allowance field found in the docs | none: workers are interactive | documented | unknown; a model turn, cost unknown |
+| Hooks | `StopFailure` with `error: "rate_limit"`, `error_details` | not run | no percentage or reset field documented; signals a stop | a role hook, passed in the rendered settings | docs `hooks` | unknown; unknown |
+| Response headers `anthropic-ratelimit-*` | HTTP headers | **not observed**; the CLI output had none | docs `api/rate-limits` (platform.claude.com) lists API per-minute limits; docs `errors` mentions `anthropic-ratelimit-unified-*` names | would need a proxy or debug logs; neither tested | the unified names are not in the header table | unknown; unknown |
+| Transcripts, on rejection | `quotaLimits` and `apiErrorParams.rate_limit_info`: `status`, `rateLimitType`, `resetsAt`, `overageStatus` | latest `five_hour`, `rejected`, `resetsAt` 1795819200, record of 2026-11-27 | exhaustion and epoch reset only | already written at the attempt's `transcriptPath` | undocumented | 5.5 s scan of all transcripts; no model turn |
+| Transcripts, every turn | `message.usage.service_tier`, `.speed` | present (field count only) | token usage, no allowance field seen | same | undocumented | not timed alone; no model turn |
+| `~/.claude/stats-cache.json` | `dailyModelTokens`, `modelUsage` | `lastComputedDate` 2026-04-15: stale | local token activity, no limit or reset | none | undocumented | not timed; no model turn |
+| `~/.claude.json` | `cachedExtraUsageDisabledReason` | key present; no cached meter found among top-level usage-like keys | none | none | undocumented | not timed; no model turn |
+| `claude auth status --json` | `subscriptionType`, `authMethod` | `max`, `claude.ai` | plan only | factory can run it | has `--json` | not timed; no model turn, change unknown |
+| `claude usage` / `claude status` subcommand | `claude --help` | **absent** | none | none | not applicable | not timed; no model turn |
+| OpenTelemetry | docs `monitoring-usage` | not run; a search for `rate_limit`, `quota`, `utilization` found no allowance metric | unknown | unknown | documented; contents beyond that search unknown | unknown; unknown |
 
 Transcript command: `measure.sh` (passive). It scanned 1583 transcript files in 5.5 s and printed only these fields. A first, throwaway field-name scan also saw `error.rateLimits`, with no leaf field printed.
 
@@ -342,7 +342,7 @@ Also from source:
 
 ### Slices
 
-Each is one work order and merges without the later ones. Order: 1, then 1B and 2; after 2, any of 4, 5 and 6; 3 after 1B and 2. Test files marked "new" do not exist.
+Each is one work order and merges without the later ones. Order: 1, then 1B and 2; 5 any time after 2; 3 after 1B and 2; 4 and 6 after 3. So the timed resume of Claude work waits for the Codex slices, because slice 4's checks cover deferred runs. Test files marked "new" do not exist.
 
 #### 1. Readings and policy, with the Claude reader
 
@@ -356,12 +356,16 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
   {"version":1,
    "meters":{"claude/<account name>":{"readAt":"ISO","source":"claude-usage","windows":[
      {"window":"weekly_scoped","model":"Fable","windowMinutes":null,"usedPercent":30,"resetsAt":"ISO"}]}},
-   "holds":{"claude/<account name>":{"window":"session","model":null,"cause":"threshold","since":"ISO","until":"ISO or null","tries":0}}}
+   "holds":{"claude/<account name>":[
+     {"window":"session","model":null,"cause":"threshold","since":"ISO","until":"ISO or null","tries":0},
+     {"window":"weekly_scoped","model":"Fable","cause":"threshold","since":"ISO","until":"ISO or null","tries":0}]}}
   ```
 
+  An account has at most one hold for each pair of `window` and `model`, so a new hold replaces only its own pair. A role is held while any hold of its account applies to its model. A hold that names no window, such as `limit_error`, has `window: null`.
+
   Codex meters use the key `openai-codex/pi` and keep the header plan word.
-- **Policy:** the worst applicable window decides. A model-scoped row applies only to roles whose model matches its label, ignoring case; the match of a config alias such as `opus` to a label is untested. A reading older than its freshness limit, or past its `resetsAt`, is `unknown`, never 0%. A failed or malformed read keeps the last reading and its age. A recorded hold does not lapse with a stale reading: only a fresh open reading (Claude) or the one admitted run (Codex) clears it.
-- **Acceptance:** tests show each level from a fixed reading; a scoped row holds only its model; an expired, missing or malformed reading is `unknown`; the file holds only the fields above; two writers lose no hold; a hold survives its reading going stale; an account that may not run in the repository is not read.
+- **Policy:** the worst applicable window decides. A model-scoped row applies only to roles whose model matches its label, ignoring case; the match of a config alias such as `opus` to a label is untested. A reading older than its freshness limit, or past its `resetsAt`, is `unknown`, never 0%. A failed or malformed read keeps the last reading and its age. A recorded hold does not lapse with a stale reading. **One rule clears a Claude hold:** a fresh reading, taken after the hold's `since` and after its `until` if known, that puts the hold's window below the `hold` threshold (`slow` or `open`). A reading without that window's row is `unknown` and keeps the hold. Only the one admitted run clears a Codex hold (slice 4).
+- **Acceptance:** tests show each level from a fixed reading; a scoped row holds only its model; an expired, missing or malformed reading is `unknown`; the file holds only the fields above; two writers lose no hold; a session hold and a model's weekly hold of one account are both kept, and clearing one leaves the other; a hold survives its reading going stale; a reading after `until` that says `slow` clears it, and one taken before `since` does not; an account that may not run in the repository is not read.
 
 #### 1B. Codex readings from the factory's own turns
 
@@ -409,7 +413,7 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 - **Purpose:** held work restarts while the app is closed.
 - **Source:** `allowance-wake.ts` (new; `sf allowance-wake <key>`), `main.ts`, `detach.ts`, `reconcile.ts`, `allowance.ts`.
 - **Tests:** `packages/sf/test/allowance-wake.test.ts` (new, short injected times), `wake.test.ts`.
-- **Depends on:** 2; also covers 3's deferred runs once that has merged.
+- **Depends on:** 2, 3.
 
 | Trigger | Closed app | After reboot | Judgment |
 |---|---|---|---|
@@ -417,8 +421,8 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 | Roster or other `reconcile` | no | at the next command | existing, and the source of truth: keep it |
 | One-shot delayed wake | yes (detached like a wake; not tested) | lost | **add**: the smallest thing that acts with no event |
 
-- **How:** a new hold arms one detached process per key, guarded by a lock. It compares the wall clock at most every 60 s, without asking the provider, rechecks once at `until`, reconciles every database, arms the next hold if one remains, and exits. `reconcile` re-arms a missing timer and resumes an overdue hold. Only wakes and owner commands arm it: the foreman's extension does not have the state and config directories.
-  - **Claude:** resume only on a fresh `/usage` reading that says `open` or `slow`. A failed read extends the backoff.
+- **How:** a new hold arms one detached process per account key, guarded by a lock. At most every 60 s, without asking the provider, it rereads the key's holds and compares the wall clock with the earliest `until`, so a hold added later is seen. At that time it rechecks once, reconciles every database, arms itself for the next hold if one remains, and exits. `reconcile` re-arms a missing timer and resumes an overdue hold. Only wakes and owner commands arm it: the foreman's extension does not have the state and config directories.
+  - **Claude:** clear a hold and resume by slice 1's rule: a fresh `/usage` reading with its window below the `hold` threshold (`slow` or `open`). A failed read keeps the hold and extends the backoff.
   - **Codex:** after the reset or the backoff, admit **one** waiting control run, real work and not a synthetic probe. Its headers or success clear the hold; a limit error extends it.
 - **Why an exception:** existing wakes need an event or a command, and neither happens when all work is held. This is a sleeping process of ours, possibly for days, so it needs an ADR.
 - **What it does not cover:** after a reboot, nothing moves until `sf` runs or the app opens. Closing that needs a kept hc terminal or launchd (owner choice).
@@ -434,7 +438,7 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 - **Stored:** `ALTER TABLE attempts ADD COLUMN allowance TEXT` (JSON `{window, resetsAt}`), and the same field in `attempt-result.json`. `result` keeps its value (`no_report`, `over_minutes` or `lost`), because a new one would rebuild `attempts` and `proofs`. The two counts of used attempts (`db.ts`, `claimTask` and `orderHistory`) skip rows that have it.
 - **How:**
   - Write the column with the result, and have `settleLost` read the transcript first, so reconcile cannot charge a confirmed one.
-  - Before anything is woken, record a hold for the account (`until` = the rejection's `resetsAt`). Without it, a cached `open` reading would restart the task into the same window.
+  - Before anything is woken, record a hold for the account and the rejection's window (`five_hour` is stored as `session`; `until` = the rejection's `resetsAt`). Other holds of the account stay. Without it, a cached `open` reading would restart the task into the same window.
   - Nothing new ends a waiting session. The wrapper ends it as today (hc's status, or the time limit), then classifies.
   - In the transaction that ends it, insert `ended:<id>` already settled, and a queued start under that event id. No foreman run, so no loop; the existing queue and `startClaimed` restart it.
   - A direct attempt, with no foreman, is recorded only.
@@ -447,7 +451,7 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 
 - **Source:** `db.ts` (`rosterRows`), `packages/sf/src/roster.ts`, `curate.ts` (`curate list`), `main.ts`, `herdr-app/mods/sf-roster/main.js` and `rows.js`, `herdr-app/test/sf.sh`.
 - **Tests:** `packages/sf/test/sf.test.ts`, `queue.test.ts`, `curate.test.ts`; the mod by hand with the stand-in `herdr-app/test/sf.sh`.
-- **Depends on:** 2; 3 and 4 for control roles.
+- **Depends on:** 2, 3.
 - **Shape:** each held order and request gets `hold: {role, provider, window, usedPercent, until, readAt}`, with `null` for what is unknown.
 - **How:** one line such as `Waits for Claude allowance · weekly 96% · resets Jan 1 09:00`, or `reset unknown`. The mod does not show `queued` today. Its timer refreshes each minute only while a task runs (`main.js`), so it must also refresh while something is held, or an open roster never reconciles.
 - **Acceptance:** the JSON holds the field for a held worker, foreman and curator; the stand-in shows both texts; with only held work the mod reads again within 60 s. Whether `sf-carbon-desk` needs the line was not checked.
@@ -476,8 +480,8 @@ The defaults are proposals. None rests on a measurement of how fast the factory 
 | `hold` threshold | 95% used | running attempts still spend after it |
 | Interactive headroom | the 5% above `hold`; no separate reserve | a higher reserve leaves more for your own sessions |
 | Missing or stale reading | treat as `slow` | a broken reader must not stop the factory; `hold` is safer and can strand work |
-| After a confirmed rejection | hold until a fresh open reading (Claude) or one successful run (Codex) | a reset time alone is not trusted |
-| Codex control reserve | lead holds at 90%, foreman and curator at 97% | the lead is the one that orders can start without |
+| After a confirmed rejection | hold until a fresh reading after the reset is below `hold` (Claude) or one run succeeds (Codex) | a reset time alone is not trusted |
+| Codex control reserve | lead, foreman and curator hold at 97% | a held lead keeps its orders (slice 3), so holding it earlier would stop every newly handed-in order while the foreman may still run |
 | Freshness | Claude 5 min, at most one read a minute; Codex 30 min | no safe request rate was tested |
 | Codex limit text | defer 3 times, then block | or block at once, as today |
 | Waiting Claude session | the wrapper ends it as today, then queue | it may hold a worker until the time limit; or end it on seeing a rejection, which needs the wrapper to poll the transcript |
@@ -499,9 +503,14 @@ Step 4 ran no probe.
 ## Checks
 
 - `sh -n` on the script and `node --check` on its embedded program: passed. The passive run made no model call. `--live-claude` was not run again: the ledger's `<!-- turn:claude -->` line makes the script refuse.
-- First attempt: `sf check` **failed** in the typecheck with `TS2688: Cannot find type definition file for 'node'`, because the worktree had no `node_modules`.
-- Second attempt: `npm ci --offline --ignore-scripts --no-audit --no-fund` added 21 cached packages and changed no tracked file. `npm run typecheck` then exited 0 in all seven workspaces. `sf check typecheck` was not used: it reads the run's database in the owner's state, which the brief forbids. No tests ran.
+- **`sf check`: not met.** This report records no passing `sf check`. Four things differ:
+  - The planner's proposed steps each say to run no `sf` command except `sf check`, and that `sf check` passes.
+  - The operative spiker instructions say to run `sf check` before reporting. The second attempt's brief allowed a typecheck-only `sf check` with throwaway directories; the briefs of the later attempts, including the review fix, said not to run it. An earlier version of this section said only that the brief forbade it, which was wrong for the second attempt.
+  - Observed: in the first attempt `sf check` **failed** in the typecheck with `TS2688: Cannot find type definition file for 'node'`, because the worktree had no `node_modules`.
+  - Second attempt: `npm ci --offline --ignore-scripts --no-audit --no-fund` added 21 cached packages and changed no tracked file. `npm run typecheck` then exited 0 in all seven workspaces. That is not the required check. No tests ran.
 - `git status --porcelain -uall`: nothing outside this directory.
+- Review fix: `sh -n` and `node --check` passed. The passive run exited 0 and left `git status` unchanged. `npm run typecheck` exited 0. No live flag, app-server probe, test suite, install or `sf` command ran. API credit spent: 0 USD, no model turn; the ledger is unchanged.
+- Review fix, time limit: in copies with the probe's limit cut to 2 s, an empty `HOME`, an empty report and a stand-in `claude` that ignores SIGTERM and sleeps 20 s, `--live-claude` ended after 2.002 s with `killSignal: "SIGKILL"` and after 20.013 s without it. Both printed `timedOut: true`.
 
 - Step 2: `sh -n` and `node --check` on the extended script: passed. `npm run typecheck` exited 0 in all seven workspaces. No test suite, `sf` command or install ran, and no `sf.sqlite` was opened.
 - Step 2 API credit spent: 0 USD. One Codex turn on the subscription.
