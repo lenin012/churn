@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { HcDriver } from "@sf/contracts";
+import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
 import {
@@ -16,7 +16,7 @@ import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
-import { type Factory, launchAttempt, loadFactory, terminalName } from "./start.ts";
+import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 
 const CLOSING_MS = 30_000;
@@ -63,10 +63,12 @@ const tail = (path: string) => readFileSync(path, "utf8").replace(/\n$/, "").spl
 
 const failedCheck = (what: string, logPath: string) => `## ${what}. The end of its log:\n\n~~~~\n${tail(logPath)}\n~~~~`;
 
-/** The terminal of an earlier attempt may still be closing, and holds the name. */
-async function freeName(hc: HcDriver, name: string) {
+/** The terminal of an earlier attempt may still be closing, and holds the plain or the suffixed name. */
+async function freeName(hc: HcDriver, order: string, role: string, state: string) {
+  const names = [terminalName(order, role), terminalName(order, role, state)];
+  const closing = (t: HcTerminal) => t.state !== "finished" && names.includes(t.name!) && !ofAnotherProject(t, state);
   for (const deadline = Date.now() + CLOSING_MS; Date.now() < deadline; await sleep(100)) {
-    if (!(await hc.list({})).some((t) => t.name === name && t.state !== "finished")) return;
+    if (!(await hc.list({})).some(closing)) return;
   }
 }
 
@@ -92,7 +94,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
         failedCheck(`The merge failed the check \`${check.name}\` on the commit rebased onto ${target}`, check.logPath),
       ),
     ].join("\n\n");
-    await freeName(hc, terminalName(order.slug, role));
+    await freeName(hc, order.slug, role, paths.root);
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     log(`started ${id} on terminal ${terminal}`);

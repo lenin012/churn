@@ -91,6 +91,20 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
   await until(() => processes(runDir).length === 0, "the agent to end");
 });
 
+test("another project's live terminal of the same name gives the attempt a suffixed name", async () => {
+  const blocker = await hc.run({
+    name: "twin-implementer",
+    cwd: root,
+    labels: { "sf.state": join(root, "other") },
+    command: { argv: ["sleep", "600"] },
+    env: {},
+  });
+  const { terminal } = started("implementer", "twin", "sleep 60");
+  assert.match((await hc.get(terminal))!.name!, /^twin-[0-9a-f]{6}-implementer$/);
+  await hc.kill(terminal);
+  await hc.kill(blocker.address);
+});
+
 for (const outcome of ["done", "failed", "needs_input"]) {
   test(`an agent that stops working after saying OUTCOME: ${outcome} is ended as reported`, async () => {
     const script = `status working\nsay All good.\\nOUTCOME: ${outcome}\nstatus done\nsleep 60`;

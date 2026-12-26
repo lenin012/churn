@@ -34,6 +34,14 @@ test("two long slugs that start alike have different names", () => {
   assert.ok(one.length <= 32 && two.length <= 32);
 });
 
+test("with a state directory every slug ends in a hash of both", () => {
+  const suffix = (state: string, order: string) => hashOf(`${state}\0${order}`);
+  assert.equal(terminalName("first", "implementer", "/one"), `first-${suffix("/one", "first")}-implementer`);
+  assert.equal(terminalName(long, "implementer", "/one"), `a-very-long-w-${suffix("/one", long)}-implementer`);
+  assert.notEqual(terminalName("first", "implementer", "/one"), terminalName("first", "implementer", "/two"));
+  assert.ok(terminalName("a".repeat(20), "implementer", "/one").length <= 32);
+});
+
 test("a role that leaves no room for a slug stands alone", () => {
   assert.equal(terminalName(long, "x".repeat(31)), "x".repeat(31));
 });

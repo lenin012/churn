@@ -4,7 +4,10 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
-import type { FactoryDefinition, HcDriver, Limits, Unresolved, UserConfig } from "@sf/contracts";
+import {
+  type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
+  type UserConfig,
+} from "@sf/contracts";
 import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
@@ -66,16 +69,24 @@ function writeShim(path: string) {
   renameSync(temporary, path);
 }
 
-/** hc takes at most 32 characters. The slug gives way, so that the roles of one order keep different names. */
-export function terminalName(order: string, role: string): string {
+/** A terminal without the label is not taken for another project's. */
+export const ofAnotherProject = ({ labels }: HcTerminal, state: string) => !!labels["sf.state"] && labels["sf.state"] !== state;
+
+/**
+ * hc takes at most 32 characters. The slug gives way, so that the roles of one order keep different names.
+ * `state` is given when another project's terminal holds the plain name.
+ */
+export function terminalName(order: string, role: string, state?: string): string {
   const safe = (text: string) => text.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
   const kept = safe(role);
   const whole = safe(order);
   const room = Math.max(0, 31 - kept.length);
-  const cut = whole.length > room;
-  // A cut slug ends in "-" and 6 characters of its hash, so that two orders keep different names.
-  let slug = whole.slice(0, cut ? Math.max(0, room - 7) : room).replace(/-+$/, "");
-  if (cut && slug) slug += `-${createHash("sha256").update(order).digest("hex").slice(0, 6)}`;
+  const hashed = state !== undefined || whole.length > room;
+  // A cut slug ends in "-" and 6 characters of its hash, so that two orders keep different names. With `state` every
+  // slug does, and the hash covers both, so that two projects with one slug keep different names.
+  let slug = whole.slice(0, hashed ? Math.max(0, room - 7) : room).replace(/-+$/, "");
+  const source = state === undefined ? order : `${state}\0${order}`;
+  if (hashed && slug) slug += `-${createHash("sha256").update(source).digest("hex").slice(0, 6)}`;
   // A role too long to leave room for any slug stands alone.
   return (slug ? `${slug}-${kept}` : kept).slice(0, 32);
 }
@@ -217,7 +228,7 @@ export async function launchAttempt(
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
     writeShim(paths.sf);
 
-    const terminal = await hc.run({
+    const request: HcRunRequest = {
       // hc refuses a second live terminal of this name, which also stops two starts at once.
       name: terminalName(order, role.name),
       cwd: worktree.path,
@@ -236,6 +247,13 @@ export async function launchAttempt(
         "sf.minutes": String(role.limits.minutes),
         "sf.result": "running",
       },
+    };
+    // Tried before looking, so that no gap is left between a look and the start. name_taken means hc started nothing.
+    const terminal = await hc.run(request).catch(async (error) => {
+      if (!(error instanceof HcError && error.kind === "name_taken")) throw error;
+      const holder = (await hc.list({})).find((t) => t.name === request.name && t.state === "live");
+      if (!holder || !ofAnotherProject(holder, paths.root)) throw error;
+      return hc.run({ ...request, name: terminalName(order, role.name, paths.root) });
     });
     setTerminal(db, id, terminal.address);
     return terminal.address;
