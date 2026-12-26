@@ -24,7 +24,7 @@ function log(text: string) {
 }
 
 const workerRoles = ({ roles, foreman }: Factory["definition"]) =>
-  Object.values(roles).filter((role) => role.name !== foreman && role.kind !== "curator");
+  Object.values(roles).filter((role) => role.name !== foreman && role.kind !== "curator" && role.kind !== "lead");
 
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {

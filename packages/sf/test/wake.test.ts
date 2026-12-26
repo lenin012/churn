@@ -21,6 +21,14 @@ harness:
 ---
 You are the curator of the test factory.
 `,
+  ".factory/workers/lead/worker.md": `---
+description: The lead of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the lead of the test factory.
+`,
 });
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: 120_000 };
@@ -262,6 +270,10 @@ test("sf start refuses the foreman, and sf factories lists the user config", () 
   const curated = sf(["start", "curator", "--brief", file("c.md", "x"), "--order", "c"]);
   assert.equal(curated.status, 1);
   assert.match(curated.stderr, /"curator" is the curator/);
+
+  const led = sf(["start", "lead", "--brief", file("l.md", "x"), "--order", "l"]);
+  assert.equal(led.status, 1);
+  assert.match(led.stderr, /"lead" is the lead/);
 
   configure(`factories:\n  - path: ${repo}\n`);
   const listed = sf(["factories", "--json"]);

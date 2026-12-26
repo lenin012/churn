@@ -111,6 +111,7 @@ async function trustedAdapter({ definition, config }: Factory, roleName: string,
     throw new Error(`"${roleName}" is the foreman: it is not started as a worker. Hand it work with \`sf order\` or \`sf say\`.`);
   }
   if (role.kind === "curator") throw new Error(`"${roleName}" is the curator: it is never started as a worker.`);
+  if (role.kind === "lead") throw new Error(`"${roleName}" is the lead: it is never started as a worker.`);
   const account = config.accounts[definition.account]!;
   const adapter = [createClaudeCodeAdapter(), stubAdapter].find((a) => a.harness === role.harness.type)!;
   if ((await adapter.isTrusted(repo, account)) === false) {

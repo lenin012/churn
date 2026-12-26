@@ -136,6 +136,9 @@ const withFlag = (flag: string) => withSource(source.replace(" }", `, ${flag} }`
 const curator = ".factory/workers/curator/worker.md";
 const addCurator = add(curator, "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nCurate.\n");
 const withCurator = (from: string, to: string) => (files: Files) => edit(curator, from, to)(addCurator(files));
+const lead = ".factory/workers/lead/worker.md";
+const addLead = add(lead, "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nLead.\n");
+const withLead = (from: string, to: string) => (files: Files) => edit(lead, from, to)(addLead(files));
 
 type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
 
@@ -187,6 +190,12 @@ const cases: Case[] = [
   ["a curator with a workerRole", withCurator("harness:", "workerRole: triage\nharness:"), "workers/curator/worker.md", "/workerRole"],
   ["the curator in a work stage", (files) => inFactory("worker: planner", "worker: curator")(addCurator(files)), "factory.yaml", `${stage}/plan/worker`],
   ["the curator in a merge stage", (files) => inFactory("worker: foreman\n      prompt:", "worker: curator\n      prompt:")(addCurator(files)), "factory.yaml", `${stage}/merge/worker`],
+  // The lead (ADR 0037).
+  ["a lead on claude-code", withLead("type: pi", "type: claude-code"), "workers/lead/worker.md", "/harness/type"],
+  ["a lead that inherits claude-code", withLead("  type: pi\n", ""), "workers/lead/worker.md", "/harness/type"],
+  ["a lead with a workerRole", withLead("harness:", "workerRole: triage\nharness:"), "workers/lead/worker.md", "/workerRole"],
+  ["the lead in a work stage", (files) => inFactory("worker: planner", "worker: lead")(addLead(files)), "factory.yaml", `${stage}/plan/worker`],
+  ["the lead in a merge stage", (files) => inFactory("worker: foreman\n      prompt:", "worker: lead\n      prompt:")(addLead(files)), "factory.yaml", `${stage}/merge/worker`],
   // The spec's own rules.
   ["two foremen", edit(planner, "workerRole: spec", "workerRole: foreman"), "factory.yaml", ""],
   ["a blueprint worker that is not the foreman", inFactory("  worker: foreman\n  start:", "  worker: planner\n  start:"), "factory.yaml", "/blueprint/worker"],
@@ -362,6 +371,12 @@ test("the curator's rules load, and each has its own default", async () => {
 test("a curator on pi loads", async () => {
   const role = (await definitionOf(addCurator(example))).roles.curator!;
   assert.equal(role.kind, "curator");
+  assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });
+});
+
+test("a lead on pi loads", async () => {
+  const role = (await definitionOf(addLead(example))).roles.lead!;
+  assert.equal(role.kind, "lead");
   assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });
 });
 
