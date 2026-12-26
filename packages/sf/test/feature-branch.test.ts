@@ -1,13 +1,16 @@
 // Feature enrollment at hand-in: the real pi against a fake model, which only answers the foreman.
-import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, worker } from "./env.ts";
+import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../src/curate.ts";
-import { addAnswer, createRequest, finishRequest, openDb } from "../src/db.ts";
+import { addAnswer, createRequest, finishRequest, openDb, setMerged } from "../src/db.ts";
+import { wakeDetached } from "../src/detach.ts";
 import type { FeatureDraft } from "../src/draft.ts";
 import { pathsOfRequest } from "../src/state.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 // The typecheck waits while this file exists, and the test check leaves a mark and fails.
@@ -67,7 +70,7 @@ blueprint:
   ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/reviewer/worker.md": worker("review"),
 });
-await fakeModel(SF_STATE_DIR!, HOME!);
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
 const database = join(PROJECT_STATE_DIR, "sf.sqlite");
 
@@ -151,6 +154,82 @@ test("an enrolled hand-in stores the feature once, with its slices and brief", o
 
   assert.deepEqual(await handIn(), []);
   assert.deepEqual(stored(), [features, members]);
+});
+
+/** A foreman that starts an implementer on a new work order, and then does nothing more. */
+const implement = (slug: string) => (prompt: string): Call[] => {
+  const brief = `Do it.\n\nstub:\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+  return prompt.includes("a new work order")
+    ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
+    : [];
+};
+
+const enroll = async (requestId: string) => {
+  const db = openDb(database);
+  try {
+    return await handInDraft(pathsOfRequest(requestId), db, requestId, { enroll: true });
+  } finally {
+    db.close();
+  }
+};
+
+const attemptsOf = (slug: string) =>
+  rows(`SELECT result, base_commit FROM attempts WHERE order_id = 't/${slug}' ORDER BY rowid`);
+const orderOf = (slug: string) => rows(`SELECT state, reason FROM orders WHERE order_id = 't/${slug}'`)[0]!;
+
+test("independent slices run together from one base on the feature branch", options, async () => {
+  const slugs = ["pair-one", "pair-two", "pair-three"];
+  for (const slug of slugs) model.scripts[slug] = implement(slug);
+  const feature = featureOf("A paired feature", "pair-one", "pair-two");
+  feature.slices = [slice("s1", "pair-one", []), slice("s2", "pair-two", []), slice("s3", "pair-three", ["s1"])];
+  const requestId = drafted(feature);
+  const target = `sf-feature/a-paired-feature-${requestId.slice(0, 8)}`;
+  const main = git(repo, "rev-parse", "main");
+  writeFileSync(hold, "");
+  try {
+    await enroll(requestId);
+    await until(
+      () => ["pair-one", "pair-two"].every((slug) => attemptsOf(slug)[0]?.base_commit),
+      "both independent slices to start",
+    );
+    for (const slug of ["pair-one", "pair-two"]) {
+      assert.deepEqual(attemptsOf(slug), [{ result: "running", base_commit: main }]);
+    }
+    assert.deepEqual(attemptsOf("pair-three"), []);
+    assert.deepEqual(rows(`SELECT base_commit FROM features WHERE request_id = '${requestId}'`), [{ base_commit: main }]);
+    assert.equal(git(repo, "rev-parse", target), main);
+    assert.equal(git(repo, "rev-parse", "main"), main);
+  } finally {
+    rmSync(hold);
+  }
+  for (const slug of ["pair-one", "pair-two"]) {
+    await until(() => orderOf(slug).state === "blocked", `${slug} to settle`);
+  }
+
+  // As if the first slice had landed, and its branch had then been lost.
+  git(repo, "update-ref", "-d", `refs/heads/${target}`);
+  const db = openDb(database);
+  try {
+    setMerged(db, "t/pair-one", main);
+  } finally {
+    db.close();
+  }
+  wakeDetached(pathsOfRequest(requestId), { orderId: "t/pair-three", slug: "pair-three" });
+  await until(() => orderOf("pair-three").state === "blocked", "the dependent to be refused");
+  assert.match(orderOf("pair-three").reason as string, /is missing after a slice landed/);
+  assert.equal(spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${target}`]).status, 1);
+});
+
+test("a feature branch that does not hold its base starts no slice", options, async () => {
+  model.scripts["astray-one"] = implement("astray-one");
+  const requestId = drafted(featureOf("An astray feature", "astray-one", "astray-two"));
+  const target = `sf-feature/an-astray-feature-${requestId.slice(0, 8)}`;
+  const unrelated = git(repo, "commit-tree", "main^{tree}", "-m", "unrelated");
+  git(repo, "update-ref", `refs/heads/${target}`, unrelated);
+  await enroll(requestId);
+  await until(() => orderOf("astray-one").state === "blocked", "the slice to be refused");
+  assert.match(orderOf("astray-one").reason as string, /does not hold its base commit/);
+  assert.equal(git(repo, "rev-parse", target), unrelated);
 });
 
 test("the live hand-in stores no feature", options, () => {

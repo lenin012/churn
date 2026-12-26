@@ -14,8 +14,8 @@ import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/jo
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
-  attemptByEvent, claimAttempt, type Db, newestPassedReport, openDb, orderOfAttempt, setBaseCommit, setNotStarted,
-  setTerminal,
+  attemptByEvent, claimAttempt, type Db, featureOf, newestPassedReport, openDb, orderOfAttempt, setBaseCommit,
+  setFeatureBase, setNotStarted, setTerminal,
 } from "./db.ts";
 import { reconcile } from "./reconcile.ts";
 import { changeId, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
@@ -169,6 +169,30 @@ Do not empty the file or leave it half done.
 ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subject) => `- ${subject}`).join("\n")}\n` : ""}`;
 
 /**
+ * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
+ * missing after a slice landed held that work, so it is not made again.
+ */
+async function featureTarget(db: Db, repo: string, feature: NonNullable<ReturnType<typeof featureOf>>, main: string) {
+  const { featureId, target, merged } = feature;
+  const base = setFeatureBase(db, featureId, (await wtDriver.resolve(repo, `refs/heads/${main}`))!);
+  const ref = `refs/heads/${target}`;
+  if (!(await wtDriver.resolve(repo, ref))) {
+    if (merged) throw new Error(`the feature branch ${target} is missing after a slice landed on it; restore it`);
+    try {
+      // The empty old value makes git refuse a ref that exists.
+      execFileSync("git", ["-C", repo, "update-ref", ref, base, ""], { stdio: "pipe" });
+    } catch (error) {
+      // Another start may have made it first.
+      if (!(await wtDriver.resolve(repo, ref))) throw error;
+    }
+  }
+  if (!(await wtDriver.isAncestor(repo, base, ref))) {
+    throw new Error(`the feature branch ${target} does not hold its base commit ${base}`);
+  }
+  return target;
+}
+
+/**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
  * `not_started` and is thrown.
  */
@@ -194,11 +218,13 @@ export async function launchAttempt(
       throw new Error(`an implementer runs only the check "typecheck", and this task has none of that name, only: ${names}`);
     }
     const branch = `sf/${order}`;
-    const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
+    const { orderId, goal } = orderOfAttempt(db, id);
+    const feature = featureOf(db, orderId);
+    const target = feature ? await featureTarget(db, repo, feature, definition.merge.target) : definition.merge.target;
+    const worktree = await wtDriver.ensure(repo, branch, target);
     assertAccount(worktree.path);
 
     // The attempt starts on the current target, unless that would take work out from under it.
-    const { target } = definition.merge;
     let conflict = await wtDriver.unresolved(worktree.path);
     if (reviewing && (conflict || worktree.dirty)) {
       const why = conflict ? "an unresolved conflict" : "uncommitted changes";
@@ -218,7 +244,6 @@ export async function launchAttempt(
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
     let review: AttemptRecord["review"];
     if (reviewing) {
-      const { orderId, goal } = orderOfAttempt(db, id);
       const planners = Object.values(definition.roles).filter((r) => r.kind === "spec").map((r) => r.name);
       const plan = newestPassedReport(db, orderId, planners);
       section = reviewSections({ goal, plan, target, diff: await wtDriver.diff(worktree.path, target) });
