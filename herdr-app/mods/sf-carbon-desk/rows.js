@@ -284,6 +284,9 @@ function inlineReplyBox(view, order, key, t) {
     .when(Boolean(view.replyError), (el) =>
       el.child(div().text_size(11.5).text_color(t.blocked).child(view.replyError)),
     )
+    .when(Boolean(view.replyNotice), (el) =>
+      el.child(div().text_size(11.5).whitespace_normal().text_color(t.working).child(view.replyNotice)),
+    )
     .child(
       h_flex()
         .gap(6)

@@ -8,11 +8,12 @@ const SF = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"; sf="
 const CALL = `${SF}; "$sf" "$@"`;
 // $1 goes into a new file, whose path follows the last argument.
 const CALL_WITH_FILE = `${SF}; mkdir -p "$state/intake" && file=$(mktemp "$state/intake/XXXXXX") && printf %s "$1" >"$file" || exit; shift; "$sf" "$@" "$file"`;
+const MERGE_WARNING = "A merge is running: this reply may not be read";
 
 async function sf(script, args) {
   const r = await exec("sh", ["-c", script, "sf", ...args]);
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").at(-1) || `sf exited ${r.code}`);
-  return r.stdout;
+  return r;
 }
 
 export default class FactoryIntake extends View {
@@ -39,7 +40,7 @@ export default class FactoryIntake extends View {
   load(cx) {
     cx.spawn(async (cx) => {
       try {
-        this.factories = JSON.parse(await sf(CALL, ["factories", "--json"])).factories;
+        this.factories = JSON.parse((await sf(CALL, ["factories", "--json"])).stdout).factories;
         if (this.factories.length === 1) this.repo = this.factories[0].repo;
       } catch (e) {
         this.error = `Cannot list the repositories: ${e.message ?? e}`;
@@ -66,11 +67,14 @@ export default class FactoryIntake extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await sf(CALL_WITH_FILE, args);
+        const { stderr } = await sf(CALL_WITH_FILE, args);
         const sent = Date.now();
         // The roster reads again when this changes.
         setShared("sf.sent", sent);
-        if (this.order) return closeOverlay(props().overlay);
+        if (this.order) {
+          if (stderr.split("\n").includes(MERGE_WARNING)) notify({ title: MERGE_WARNING, level: "warning" });
+          return closeOverlay(props().overlay);
+        }
         notify({ title: `Handed in: ${title}`, level: "success" });
         cx.timer.after(300, () => {
           // mod.open closes an open roster, so only call it if none answered.

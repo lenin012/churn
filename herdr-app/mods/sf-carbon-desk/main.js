@@ -42,6 +42,7 @@ const FACTORIES = `${SF}; "$sf" factories --json`;
 const REQUESTS = `${SF}; "$sf" curate list --json`;
 const MERGE = `${SF}; "$sf" merge "$1"`;
 const CALL_WITH_FILE = `${SF}; mkdir -p "$state/intake" && file=$(mktemp "$state/intake/XXXXXX") && printf %s "$1" >"$file" || exit; shift; "$sf" "$@" "$file"`;
+const MERGE_WARNING = "A merge is running: this reply may not be read";
 
 function errorLine({ code, stderr }) {
   const lines = (stderr ?? "").trim().split("\n");
@@ -102,6 +103,7 @@ export default class FactoryDesk extends View {
     this.replyingKey = null;
     this.replyBusy = false;
     this.replyError = "";
+    this.replyNotice = "";
 
     this.focusHandle = cx.focus_handle();
     this.titleInput = InputState.new({ placeholder: "One-line title" });
@@ -258,6 +260,7 @@ export default class FactoryDesk extends View {
     }
     this.replyingKey = key;
     this.replyError = "";
+    this.replyNotice = "";
     this.replyInput.set_value("");
     cx.notify();
     cx.timer.after(40, () => this.replyInput.focus());
@@ -266,6 +269,7 @@ export default class FactoryDesk extends View {
   closeReply(cx) {
     this.replyingKey = null;
     this.replyError = "";
+    this.replyNotice = "";
     this.replyInput.blur();
     cx.notify();
   }
@@ -280,7 +284,9 @@ export default class FactoryDesk extends View {
     }
     this.replyBusy = true;
     this.replyError = "";
+    this.replyNotice = "";
     cx.notify();
+    const key = this.replyingKey;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("sh", ["-c", CALL_WITH_FILE, "sf", text, "say", order.order, "--text-file"]);
@@ -291,7 +297,10 @@ export default class FactoryDesk extends View {
         setShared("sf.sent", sent);
         this.replyInput.set_value("");
         this.replyBusy = false;
-        this.replyingKey = null;
+        // The owner may have closed this box, or opened another order's, while the reply was sent.
+        const warned = (r.stderr ?? "").split("\n").includes(MERGE_WARNING);
+        if (warned && this.replyingKey === key) this.replyNotice = MERGE_WARNING;
+        else this.replyingKey = null;
         this.stale = true;
         this.refresh(cx, false);
       } catch (e) {
@@ -331,6 +340,12 @@ export default class FactoryDesk extends View {
           this.announce(merged);
           this.settleMerges(merged);
           this.repos = merged;
+          // The reply box goes away with the order's card, so it must not keep the composer's keys.
+          const hasCard = (r, o) => !isSettled(o) && `${r.repo} ${o.order}` === this.replyingKey;
+          if (this.replyingKey && !merged.some((r) => r.orders.some((o) => hasCard(r, o)))) {
+            this.replyingKey = null;
+            this.replyNotice = "";
+          }
           if (!this.composeRepo && merged.length) this.composeRepo = this.pickSmartRepo(null);
           error = null;
         } catch (e) {

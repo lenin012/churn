@@ -12,7 +12,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 ## Known gaps
 
 - **A waiting draft can be revised only from the command line**, with `sf curate answer`.
-- **A reply sent while a merge runs is lost** if the merge succeeds: the wake settles the event without asking the model.
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
