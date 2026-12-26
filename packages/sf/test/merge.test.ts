@@ -243,7 +243,7 @@ test("with policy manual the foreman is given no merge tool", withPi, async () =
   for (const body of model.bodies) assert.deepEqual(toolNames(body).sort(), ["add_task", "block", "start_attempt"]);
   assert.equal(order("manual").state, "open");
   assert.ok(!existsSync(join(PROJECT_STATE_DIR, "orders/manual/merge.log")));
-  assert.equal(rosterOrder("manual").autoMerge, null);
+  assert.equal(rosterOrder("manual").merge, null);
 });
 
 test("with policy auto an order goes from sf order to merged with no other command", withPi, async () => {
@@ -329,7 +329,7 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
     assert.equal(order("guard").reason, "merge: changes protected paths guard-a; only the owner merges it", mergeLog("guard"));
     assert.equal(head("main"), main);
     assert.equal(rosterOrder("guard").mergeable, true);
-    assert.equal(rosterOrder("guard").autoMerge, null);
+    assert.equal(rosterOrder("guard").merge, null);
 
     await merge("guard");
     assert.equal(order("guard").state, "merged", mergeLog("guard"));
@@ -549,9 +549,9 @@ function holdMerges() {
   return lock(join(PROJECT_STATE_DIR, "merge", `${key}.lock`));
 }
 
-const autoMerge = (slug: string) => rosterOrder(slug)?.autoMerge;
+const underWay = (slug: string) => rosterOrder(slug)?.merge;
 const doing = (slug: string, what: string) =>
-  until(() => autoMerge(slug)?.doing === what && autoMerge(slug), `the merge of ${slug} to be ${what}`);
+  until(() => underWay(slug)?.doing === what && underWay(slug), `the merge of ${slug} to be ${what}`);
 
 /** Holds the merges until the function it returns is first called. */
 function heldMerges() {
@@ -604,11 +604,11 @@ test("the roster shows a foreman's merge as waiting, then checking, until it end
     commitOnMain("before-shown", "x\n");
     writeFileSync(hold, "");
     release();
-    assert.deepEqual(await doing("shown", "checking"), { askedAt: waiting.askedAt, doing: "checking" });
+    assert.deepEqual(await doing("shown", "checking"), { askedAt: waiting.askedAt, doing: "checking", by: "foreman" });
     underWayForForeman("shown");
     rmSync(hold);
     await until(() => order("shown").state === "merged" && idle("shown"), "shown to merge");
-    assert.equal(autoMerge("shown"), null);
+    assert.equal(underWay("shown"), null);
   });
 });
 
@@ -625,7 +625,7 @@ test("a foreman's merge that failed is no longer on the roster", withPi, async (
       release();
       await until(() => order("sunk").state === "blocked" && idle("sunk"), "sunk to be blocked");
       assert.equal(mergeFailures("sunk").length, 1, mergeLog("sunk"));
-      assert.equal(autoMerge("sunk"), null);
+      assert.equal(underWay("sunk"), null);
     } finally {
       git(repo, "rm", "-q", "broken");
       git(repo, "commit", "-q", "-m", "mended after sunk");
@@ -638,7 +638,7 @@ test("a foreman's merge that was killed is no longer on the roster", withPi, asy
     script("slain");
     await doing("slain", "waiting");
     await killMerge("slain");
-    assert.equal(autoMerge("slain"), null);
+    assert.equal(underWay("slain"), null);
     assert.equal(order("slain").state, "open");
     accepted("slain");
     release();
@@ -653,7 +653,7 @@ test("the owner's merge is on the roster as the owner's, and a second one is ref
     accepted("mine");
     const waiting = rosterOrder("mine");
     assert.deepEqual([waiting.merge.doing, waiting.merge.by], ["waiting", "owner"]);
-    assert.deepEqual([waiting.mergeable, waiting.autoMerge], [false, null]);
+    assert.equal(waiting.mergeable, false);
     refused("mine", /a merge is already under way/);
     // The rebased commit needs a check run of its own.
     commitOnMain("before-mine", "x\n");
@@ -663,7 +663,7 @@ test("the owner's merge is on the roster as the owner's, and a second one is ref
     await until(() => existsSync(log) && mergeLog("mine").includes("running fixed"), "the check of mine");
     const checking = rosterOrder("mine");
     assert.deepEqual(checking.merge, { askedAt: waiting.merge.askedAt, doing: "checking", by: "owner" });
-    assert.deepEqual([checking.mergeable, checking.autoMerge], [false, null]);
+    assert.equal(checking.mergeable, false);
     refused("mine", /a merge is already under way/);
   } finally {
     rmSync(hold, { force: true });

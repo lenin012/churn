@@ -10,7 +10,6 @@ export function roster(db: Db) {
     let repo = repos.get(order.repo);
     if (!repo) repos.set(order.repo, (repo = { repo: order.repo, name: basename(order.repo), running: 0, orders: [] }));
     repo.running += order.tasks.filter((task: any) => task.state === "running").length;
-    const { merge } = order;
     repo.orders.push({
       order: order.order_id,
       slug: order.slug,
@@ -21,8 +20,7 @@ export function roster(db: Db) {
       mergeable: order.mergeable,
       queued: order.queued,
       waitsFor: order.waitsFor,
-      merge,
-      autoMerge: merge?.by === "foreman" ? { askedAt: merge.askedAt, doing: merge.doing } : null,
+      merge: order.merge,
       foreman: order.foreman,
       mergedCommit: short(order.merged_commit),
       updatedAt: order.updated_at,

@@ -380,23 +380,12 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
     .when(Boolean(refused), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
-    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
+    .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .child(
       h_flex()
         .gap(6)
         .items_center()
-        .when(!blocked && view.merging.has(key), (el) =>
-          el.child(
-            h_flex()
-              .gap(5)
-              .items_center()
-              .text_size(11.5)
-              .text_color(t.working)
-              .child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900))
-              .child("Merging…"),
-          ),
-        )
-        .when(!blocked && !view.merging.has(key) && order.mergeable, (el) =>
+        .when(!blocked && order.mergeable, (el) =>
           el.child(
             actionButton(`merge-${sid}`, "Merge", t.done, t, true, (_e, cx) => view.merge(order, key, cx)),
           ),
@@ -428,6 +417,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const detailsKey = `order:${key}`;
   const open = view.openOrders.has(detailsKey);
   const replying = view.replyingKey === key;
+  const refused = view.refused.get(key);
   const seconds = secondsSince(order.updatedAt);
 
   const runningTask = order.tasks.find((task) => task.state === "running");
@@ -503,7 +493,10 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
           .child(`Foreman is deciding tasks · ${seconds}s`),
       ),
     )
-    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
+    .when(Boolean(refused), (el) =>
+      el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
+    )
+    .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .when(order.tasks.length > 0, (el) =>
       el.child(
         h_flex()
@@ -616,7 +609,7 @@ export function settledOrderRow(view, order, repo, t, liveTerminals) {
         )
         .child(div().flex_none().text_size(10.5).text_color(t.dim).child(open ? "▴" : "▾")),
     )
-    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
+    .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .when(open, (el) =>
       el
         .child(div().text_size(11).text_color(t.dim).child(`Branch: ${order.branch}`))

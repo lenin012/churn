@@ -154,7 +154,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
     order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
-    mergeable: true, queued: false, waitsFor: [], merge: null, autoMerge: null, foreman: null, mergedCommit: null,
+    mergeable: true, queued: false, waitsFor: [], merge: null, foreman: null, mergedCommit: null,
   });
   assert.ok(Date.parse(updatedAt));
   assert.deepEqual(tasks.map((t: any) => [t.n, t.role, t.state]), [[1, "implementer", "passed"], [2, "implementer", "passed"]]);

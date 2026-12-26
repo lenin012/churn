@@ -31,8 +31,7 @@ export default class FactoryRoster extends View {
     this.requestsError = null;
     // Attempt id or proof log -> its lines, for the rows that are open.
     this.expanded = new Map();
-    // By "<repo> <order id>": merges asked for and not yet over, and the lines of refused ones.
-    this.merging = new Set();
+    // By "<repo> <order id>": the lines of refused merges.
     this.refused = new Map();
     // Repositories whose older merged orders are shown.
     this.openMerged = new Set();
@@ -47,10 +46,10 @@ export default class FactoryRoster extends View {
     this.refresh(cx);
     this.watch(cx);
     // The only clock: no refresh comes sooner than 10 seconds after the one before,
-    // or 5 while the foreman has an order to answer, an order has an autoMerge, or the curator runs.
+    // or 5 while the foreman has an order to answer, a merge is under way, or the curator runs.
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
-      const counting = this.waiting() || this.autoMerging() || this.requests.length > 0;
+      const counting = this.waiting() || this.merging() || this.requests.length > 0;
       // The row counts the seconds. A killed merge or curator run changes no file, so only a re-read ends its count.
       if (counting) cx.notify();
       const due = counting || this.stale || !this.watching || (this.running() && age >= 59_000);
@@ -84,8 +83,8 @@ export default class FactoryRoster extends View {
     return this.repos?.some((repo) => repo.orders.some(undecided));
   }
 
-  autoMerging() {
-    return this.repos?.some((repo) => repo.orders.some((order) => order.autoMerge));
+  merging() {
+    return this.repos?.some((repo) => repo.orders.some((order) => order.merge));
   }
 
   refresh(cx) {
@@ -148,30 +147,33 @@ export default class FactoryRoster extends View {
     this.blocked = new Set(blocked.keys());
   }
 
+  // A refusal is over when the order merges, or when the merge that was under way ends.
   settle(repos) {
+    const underWay = new Set(
+      this.repos?.flatMap((repo) => repo.orders.filter((o) => o.merge).map((o) => `${repo.repo} ${o.order}`)),
+    );
     for (const repo of repos) {
       for (const o of repo.orders) {
-        if (o.state !== "merged" && o.state !== "blocked") continue;
-        this.merging.delete(`${repo.repo} ${o.order}`);
-        this.refused.delete(`${repo.repo} ${o.order}`);
+        const key = `${repo.repo} ${o.order}`;
+        if (o.state === "merged" || (underWay.has(key) && !o.merge)) this.refused.delete(key);
       }
     }
   }
 
   merge(order, key, cx) {
-    if (this.merging.has(key)) return;
-    this.merging.add(key);
     this.refused.delete(key);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const r = await exec("sh", ["-c", MERGE, "sf", order.order]);
         if (r.code !== 0) throw new Error(errorLine(r));
-        this.stale = true;
       } catch (e) {
-        this.merging.delete(key);
         this.refused.set(key, e.message ?? String(e));
       }
+      // If a read is already under way, it may predate the merge, so the timer reads again within a second.
+      this.stale = true;
+      this.readAt = 0;
+      this.refresh(cx);
       cx.notify();
     });
   }

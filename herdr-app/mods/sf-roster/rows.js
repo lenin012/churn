@@ -133,7 +133,7 @@ export function orderRow(view, order, repo, t) {
   // The roster gives no creation time. Before the foreman answers an order, only the merge of one that it waits for
   // changes its updatedAt, so this counts from that merge.
   const seconds = secondsSince(order.updatedAt);
-  const merge = order.autoMerge;
+  const merge = order.merge;
   const mergeLine = merge && `${merge.doing === "checking" ? "Running checks" : "Waiting in line"} · ${secondsSince(merge.askedAt)} s`;
   return v_flex()
     .gap(4)
@@ -145,8 +145,7 @@ export function orderRow(view, order, repo, t) {
         .child(div().text_color(t.dim).child(order.branch))
         .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
         .when(order.state === "merged" && !!order.mergedCommit, (el) => el.child(div().text_color(t.dim).child(order.mergedCommit)))
-        .when(view.merging.has(key), (el) => el.child(div().text_color(t.working).child("Merging")))
-        .when(!view.merging.has(key) && order.mergeable, (el) =>
+        .when(order.mergeable, (el) =>
           el.child(button(`merge-${key}`, "Merge", t.done, t, (_e, cx) => view.merge(order, key, cx))),
         )
         .child(

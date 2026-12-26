@@ -89,7 +89,6 @@ export default class FactoryDesk extends View {
     this.expanded = new Map();
     this.openOrders = new Set();
     this.openSettled = new Set();
-    this.merging = new Set();
     this.refused = new Map();
 
     this.composing = false;
@@ -132,7 +131,7 @@ export default class FactoryDesk extends View {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
       // A killed merge or curator run changes no file, so only a re-read ends its count.
-      const counting = this.waiting() || this.autoMerging() || this.requests.length > 0;
+      const counting = this.waiting() || this.merging() || this.requests.length > 0;
       if (counting && visible) cx.notify();
       const runningInterval = visible ? 30_000 : 60_000;
       const minGap = this.stale ? 2_500 : counting ? 5_000 : 12_000;
@@ -165,8 +164,8 @@ export default class FactoryDesk extends View {
     return Boolean(this.repos?.some((r) => r.orders.some(undecided)));
   }
 
-  autoMerging() {
-    return Boolean(this.repos?.some((r) => r.orders.some((o) => o.autoMerge)));
+  merging() {
+    return Boolean(this.repos?.some((r) => r.orders.some((o) => o.merge)));
   }
 
   pickSmartRepo(preferred) {
@@ -454,32 +453,33 @@ export default class FactoryDesk extends View {
     }
   }
 
+  // A refusal is over when the order merges or blocks, or when the merge that was under way ends.
   settleMerges(repos) {
+    const underWay = new Set(
+      this.repos?.flatMap((repo) => repo.orders.filter((o) => o.merge).map((o) => `${repo.repo} ${o.order}`)),
+    );
     for (const repo of repos) {
       for (const o of repo.orders) {
-        if (o.state !== "merged" && o.state !== "blocked") continue;
         const key = `${repo.repo} ${o.order}`;
-        this.merging.delete(key);
-        this.refused.delete(key);
+        if (o.state === "merged" || o.state === "blocked" || (underWay.has(key) && !o.merge)) this.refused.delete(key);
       }
     }
   }
 
   merge(order, key, cx) {
-    if (this.merging.has(key)) return;
-    this.merging.add(key);
     this.refused.delete(key);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const r = await exec("sh", ["-c", MERGE, "sf", order.order]);
         if (r.code !== 0) throw new Error(errorLine(r));
-        this.stale = true;
-        this.refresh(cx, false);
       } catch (e) {
-        this.merging.delete(key);
         this.refused.set(key, e.message ?? String(e));
       }
+      // If a read is already under way, it may predate the merge, so the timer reads again within a second.
+      this.stale = true;
+      this.readAt = 0;
+      this.refresh(cx, false);
       cx.notify();
     });
   }
