@@ -30,62 +30,58 @@
     {
       "id": "lead-orders-queue",
       "title": "A lead orders the queue by rework cost",
-      "stage": "running",
+      "stage": "done",
       "theme": "floor",
       "kind": "feature",
       "summary": "A third role beside the curator and the foreman. It sees every open work order and says what waits for what, with one sentence of reason for each wait.",
-      "detail": "Running is the default; an order waits only when running it now would likely be redone. The lead runs on Haiku on a digest from the database, reads no repository, and is not called when there is nothing to decide. Orders handed in together get one run. `sf release` starts an order the lead holds. The last of its nine slices adds this repository's role file and waits for your merge.",
-      "progress": { "done": 5, "of": 9 },
-      "needsOwner": true,
+      "detail": "Running is the default; an order waits only when running it now would likely be redone. The lead runs on Haiku on a digest from the database, reads no repository, and is not called when there is nothing to decide. Orders handed in together get one run. `sf release` starts an order the lead holds. All nine slices are merged and this repository declares the role. Its first real queue was 26 work orders.",
+      "progress": { "done": 9, "of": 9 },
       "sources": [{ "label": "ADR 0037", "path": "../adr/0037-a-lead-orders-the-queue.md" }]
     },
 
     {
       "id": "no-proof-merge",
       "title": "An order with no check does not merge by itself",
-      "stage": "next",
+      "stage": "running",
       "theme": "proof",
       "kind": "fix",
       "summary": "Under automatic merges, an order whose tasks ran no check can land on main with nothing proving it.",
-      "detail": "Request sent. The curator asks two questions: what happens to such an order, and whether one that lands no commit still finishes by itself. It needs a new ADR that changes 0028.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Decided: the foreman's merge runs every check the factory declares on such an order and merges it if all pass. A factory with no check blocks it. An order that lands no commit finishes as before. ADR 0041.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "reply-during-merge",
       "title": "A reply sent during a merge is not lost in silence",
-      "stage": "next",
+      "stage": "running",
       "theme": "recovery",
       "kind": "fix",
       "summary": "A reply sent with `sf say` while a merge runs is dropped if the merge succeeds, and nothing tells you.",
-      "detail": "Request sent. The curator recommends holding the merge until the reply is read. The smaller option lets the merge land and shows \"Reply not read\" in the roster. Suggested order, not decided: after the merge state is in the roster.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue", "merge-asked-twice"],
+      "detail": "Decided: the merge lands. `sf say` warns that a merge is running, and a merged order with a reply nobody read says so in both rosters.",
+      "progress": { "done": 0, "of": 3 },
+      "waitsFor": ["merge-asked-twice"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "merge-dies-in-line",
       "title": "A merge that dies in line starts again",
-      "stage": "next",
+      "stage": "running",
       "theme": "recovery",
       "kind": "fix",
       "summary": "If a merge's process dies while it waits its turn, for example at a reboot, the order stays open until you give the command by hand.",
-      "detail": "Request sent, three questions. It needs your own `sf merge` to be recorded, which the roster fix also adds. Suggested order, not decided: after that fix and after the killed-wrapper fix, since both extend the same reconcile.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue", "merge-asked-twice", "killed-wrapper"],
+      "detail": "Decided: a dead merge starts again by itself, as the one who asked. One that died during its checks restarts once, then blocks the order. ADR 0040.",
+      "waitsFor": ["merge-asked-twice", "killed-wrapper"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "merge-asked-twice",
       "title": "A merge cannot be asked for twice",
-      "stage": "next",
+      "stage": "running",
       "theme": "desk",
       "kind": "fix",
       "summary": "An order stays mergeable while its merge runs, so a reopened roster offers Merge again.",
-      "detail": "Request sent, three questions. The curator recommends renaming `autoMerge` to `merge` in `sf roster --json` and filling it for your merges too. Two other fixes copy that field's name, so these answers come first. Suggested, not decided: fold this with the failed-merge fix into one order.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Decided: every merge is recorded with who asked, `autoMerge` becomes `merge` in the roster JSON, and `sf merge` refuses while one is under way. ADR 0039.",
+      "progress": { "done": 0, "of": 2 },
+      "waitsFor": ["no-proof-merge"],
       "sources": [
         { "label": "Backlog", "path": "../plan/BACKLOG.md" },
         { "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }
@@ -94,93 +90,87 @@
     {
       "id": "merging-mark",
       "title": "The roster says when a merge failed",
-      "stage": "next",
+      "stage": "running",
       "theme": "desk",
       "kind": "fix",
       "summary": "After a failed merge the mark \"Merging\" stays, and nothing says the merge failed or why.",
-      "detail": "Request sent, three questions. It adds a field such as `mergeFailure` and changes both roster mods. It is the same piece of work as the fix above: the roster tells the truth about a merge.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue", "merge-asked-twice"],
+      "detail": "Decided: the roster carries `mergeFailure` with the cause, and the mods offer no Merge until the fix attempt starts.",
+      "waitsFor": ["merge-asked-twice"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "foreman-deciding",
       "title": "The roster shows a foreman at work",
-      "stage": "next",
+      "stage": "running",
       "theme": "desk",
       "kind": "fix",
       "summary": "Between the end of one task and the start of the next, a working order looks the same as a stuck one.",
-      "detail": "Request sent, three questions. It adds a field to `sf roster --json` and a line in both mods. Suggested order, not decided: after the two merge fixes, which edit the same files.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue", "merging-mark"],
+      "detail": "Decided: the roster carries `foreman` with the time it was asked, and both mods show the line only while a foreman really runs. ADR 0042.",
+      "progress": { "done": 0, "of": 2 },
+      "waitsFor": ["wake-returns"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "killed-wrapper",
       "title": "A killed wrapper does not leave an order idle",
-      "stage": "next",
+      "stage": "running",
       "theme": "recovery",
       "kind": "fix",
       "summary": "A wrapper ended with exit code 143 before it woke the foreman, and the order sat idle for almost six hours.",
-      "detail": "Request sent, two questions. The curator recommends waking the order when an attempt is settled as lost, letting the wrapper finish its work on SIGTERM, and having the reconcile wake any open order with an unhandled event.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Decided: a wrapper signalled after its agent has exited finishes its work, and `sf reconcile` wakes lost attempts and orders with an unhandled event. No timer.",
+      "progress": { "done": 0, "of": 2 },
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "flaky-tests",
       "title": "Three tests stop failing on a loaded machine",
-      "stage": "next",
+      "stage": "running",
       "theme": "proof",
       "kind": "fix",
       "summary": "Tests in `memory.test.ts`, `wake.test.ts` and `waits.test.ts` depend on timing and have cost real attempts.",
-      "detail": "Drafted with four guesses and no questions. It changes test files only and waits for your \"Hand in\". It lowers the rework of every other order, so it goes early.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Test code only: each wait ends when the thing it waits for happens, and the limits left only catch a hang.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "background-command",
       "title": "A worker waits for its own background command",
-      "stage": "next",
+      "stage": "running",
       "theme": "floor",
       "kind": "fix",
       "summary": "A worker that ends its turn while a command it started still runs is recorded as giving no report. The Bun spike lost two attempts and 50 minutes this way.",
-      "detail": "Request sent, one question. The curator found that a worker's foreground limit is already its role's time limit, so the worker never needs the background. It recommends only telling every worker so in its brief.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Decided: only tell them. Every brief says that ending your turn ends the attempt. The wrapper stays as it is.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "implementer-delete",
       "title": "An implementer can delete a file",
-      "stage": "next",
+      "stage": "running",
       "theme": "floor",
       "kind": "fix",
       "summary": "No rule lets an implementer remove a file, so it cannot drop dead code or resolve a conflict with a deletion.",
-      "detail": "Request sent, three questions: `git rm` or a new `sf rm`, which roles get it, and whether deleted lines count toward the diff limit. It needs a new ADR.",
-      "needsOwner": true,
-      "waitsFor": ["lead-orders-queue"],
+      "detail": "Decided: `sf rm <path>` deletes one file inside the worktree, tracked or not. No git command is allowed to a worker. ADR 0038.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "wake-returns",
       "title": "`sf wake` returns at once",
-      "stage": "next",
+      "stage": "running",
       "theme": "driver",
       "kind": "feature",
       "summary": "A wake blocks its caller until the foreman is done. A driver that calls it must not wait.",
-      "detail": "First of the follow-ups to the driver decision. Proposed, not yet sent.",
+      "detail": "`sf wake` starts a background `sf wake-run` and prints whether it started one.",
+      "progress": { "done": 0, "of": 2 },
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
     {
       "id": "repeat-key",
       "title": "A repeated command does not run twice",
-      "stage": "next",
+      "stage": "running",
       "theme": "driver",
       "kind": "feature",
       "summary": "In the driver spike, a model that repeated an interrupted call ran `sf curate new` twice. A repeat key on `curate new`, `curate answer` and `say` makes the second call a no-op.",
-      "detail": "Proposed, not yet sent.",
+      "detail": "An optional `--key` on `sf curate new`, `sf curate answer` and `sf say`. A repeat prints what the first call printed. ADR 0044.",
+      "waitsFor": ["outbox"],
       "sources": [
         { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
         { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
@@ -189,12 +179,11 @@
     {
       "id": "outbox",
       "title": "An outbox of outward events",
-      "stage": "next",
+      "stage": "running",
       "theme": "driver",
       "kind": "feature",
       "summary": "A table written in the same transaction as each state change. It replaces the driver's 15 second poll and is what MCP Events would serve.",
-      "detail": "Three events need your decision first: \"started\" fires once per attempt, \"blocked\" is written from four places without a transaction, and \"waits for owner\" has no stored state.",
-      "needsOwner": true,
+      "detail": "Decided: one `attempt.started` per attempt, blocking goes through one function, and \"waits for owner\" is left out as a known gap. `sf outbox --json --after <seq>` reads it. ADR 0043.",
       "sources": [
         { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
         { "label": "MCP Events spike", "path": "../../spikes/mcp-events/outbox.ts" }
@@ -203,11 +192,13 @@
     {
       "id": "per-project-state",
       "title": "Each project gets its own state",
-      "stage": "next",
+      "stage": "running",
       "theme": "driver",
       "kind": "feature",
       "summary": "Today one SQLite file holds every repository. Each project gets its own factory records and its own driver database.",
-      "detail": "The shim must honour per-project state, and the existing records must move. Proposed as the last follow-up, on its own.",
+      "detail": "State moves to `projects/<factory id>/` under the same root. No order moves your live records: `sf move-state` is yours to run when no order is open. The lead holds it behind the orders that touch the same files.",
+      "progress": { "done": 0, "of": 7 },
+      "waitsFor": ["flaky-tests", "implementer-delete", "wake-returns"],
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
 
@@ -268,8 +259,7 @@
       "stage": "later",
       "theme": "floor",
       "kind": "idea",
-      "summary": "The ten-request test showed that requests first disagree in their questions, before any order exists. The lead would order your answers too, and put orders that need you first.",
-      "waitsFor": ["lead-orders-queue"]
+      "summary": "The ten-request test showed that requests first disagree in their questions, before any order exists. The lead would order your answers too, and put orders that need you first."
     },
     {
       "id": "lead-reshapes",
@@ -277,8 +267,7 @@
       "stage": "later",
       "theme": "floor",
       "kind": "idea",
-      "summary": "Beyond sequencing: send two overlapping orders back to the curator as one, batch small fixes to one file into one check, and flag an order another has made moot.",
-      "waitsFor": ["lead-orders-queue"]
+      "summary": "Beyond sequencing: send two overlapping orders back to the curator as one, batch small fixes to one file into one check, and flag an order another has made moot."
     },
     {
       "id": "lead-history",
@@ -286,8 +275,7 @@
       "stage": "later",
       "theme": "floor",
       "kind": "idea",
-      "summary": "Every conflict, redo and stale plan is recorded, and the lead reads that history, so its ordering improves from what happened in this repository.",
-      "waitsFor": ["lead-orders-queue"]
+      "summary": "Every conflict, redo and stale plan is recorded, and the lead reads that history, so its ordering improves from what happened in this repository."
     },
     {
       "id": "parallel-steps",
