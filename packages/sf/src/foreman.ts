@@ -18,6 +18,8 @@ export interface ForemanContext {
   merge: boolean;
   /** The role of the factory's review stage, if it has one, so that a merge needs an approval. */
   review?: string;
+  /** The role of the factory's verify stage, the tester-fixer's, if it has one. */
+  verify?: string;
 }
 
 // The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
@@ -81,7 +83,11 @@ export default function foreman(pi: Pi) {
       }
       const task = { role, brief, checks: context.roles[role]!.checks };
       if (!context.review) return `added task ${addTask(db, context.order, task)} for the ${role}`;
-      const result = addReviewedTask(db, context.order, task, { reviewRole: context.review, eventId: context.event });
+      const result = addReviewedTask(db, context.order, task, {
+        reviewRole: context.review,
+        verifyRole: context.verify,
+        eventId: context.event,
+      });
       if ("refused" in result) return `refused: ${result.refused}`;
       return result.added
         ? `added task ${result.n} for the ${role}`

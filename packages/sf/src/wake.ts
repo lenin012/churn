@@ -17,7 +17,7 @@ import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
-import { reviewRole } from "./review.ts";
+import { reviewRole, verifyRole } from "./review.ts";
 import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 
@@ -52,6 +52,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     workers,
     merge: definition.merge.policy === "auto",
     review: reviewRole(definition),
+    verify: verifyRole(definition),
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, {
     roles: Object.keys(roles),

@@ -1683,17 +1683,40 @@ export function addTask(db: Db, orderId: string, task: { role: string; brief: st
 
 /**
  * `addTask` for the foreman of a factory with a review stage (ADR 0049), where one event may be asked again. A request
- * that was already met gives the task that met it.
+ * that was already met gives the task that met it. `verifyRole` is the tester-fixer's: it works on the order that lands
+ * a feature, and elsewhere only fixes a check that a merge failed.
  */
 export function addReviewedTask(
   db: Db,
   orderId: string,
   task: { role: string; brief: string; checks: string[] },
-  { reviewRole, eventId }: { reviewRole: string; eventId: string },
+  { reviewRole, verifyRole, eventId }: { reviewRole: string; verifyRole?: string; eventId: string },
 ): { n: number; role: string; added: boolean } | { refused: string } {
   return transaction(db, () => {
     const found = (row: Record<string, SQLOutputValue>) => ({ n: row.n as number, role: row.role as string, added: false });
     const add = () => ({ n: addTask(db, orderId, task), role: task.role, added: true });
+    const landing = isLanding(db, orderId);
+
+    if (task.role === verifyRole) {
+      const unfinished = db
+        .prepare("SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' ORDER BY n")
+        .get(orderId, task.role);
+      if (unfinished) return found(unfinished);
+      const kind = db.prepare("SELECT kind FROM events WHERE event_id = ?").get(eventId)?.kind;
+      if (landing) {
+        if (kind === "merge_failed" || kind === "input") return add();
+        return { refused: `another ${task.role} task needs a failed merge or the owner's word` };
+      }
+      const failure = db
+        .prepare(
+          `SELECT event_id, json_extract(payload, '$.cause') AS cause FROM events
+           WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
+        )
+        .get(orderId);
+      if (failure?.cause === "check" && (kind === "input" || failure.event_id === eventId)) return add();
+      return { refused: `the ${task.role} only fixes a check that the newest merge failed` };
+    }
+    if (landing) return { refused: `only the ${verifyRole ?? "verifier"} works on the order that lands a feature` };
 
     if (task.role !== reviewRole) {
       const fix = db

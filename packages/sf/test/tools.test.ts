@@ -217,6 +217,74 @@ test("with a review stage, asking an event again adds one review and one fix", a
   assert.equal(count(), 6);
 });
 
+/** The tools of a factory with a review stage and a verify stage, and what the tests of its tester-fixer share. */
+function verified(slug: string) {
+  const order = orderFor(slug);
+  const roles = Object.fromEntries(
+    ["implementer", "spiker", "reviewer", "verifier"].map((role) => [role, { minutes: 5, checks: [] }]),
+  );
+  const add = (event: string, role: string) =>
+    tools(order, event, { roles, review: "reviewer", verify: "verifier" }).add_task({ role, brief: "b" });
+  const failedMerge = (cause: string) => {
+    recordMergeFailure(db, order, { cause } as MergeFailure, 9);
+    return db.prepare("SELECT event_id FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(order)!
+      .event_id as string;
+  };
+  const pass = () => set("UPDATE tasks SET state = 'passed' WHERE order_id = ?", order);
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE order_id = ?").get(order)!.n;
+  return { order, add, failedMerge, pass, count };
+}
+
+const already = (n: number) => `task ${n} for the verifier was already added for this; none was added`;
+
+test("a tester-fixer fixes only a check that the newest merge failed", async () => {
+  const { order, add, failedMerge, pass, count } = verified("fixer");
+  const refused = "refused: the verifier only fixes a check that the newest merge failed";
+
+  assert.equal(await add(nextEvent(db, order)!.eventId, "verifier"), refused);
+  const older = failedMerge("check");
+  const failed = failedMerge("check");
+  assert.equal(await add(older, "verifier"), refused);
+  assert.equal(await add("ended:x", "verifier"), refused);
+  assert.equal(await add(failed, "verifier"), "added task 1 for the verifier");
+  assert.equal(await add(failed, "verifier"), already(1));
+  set("UPDATE tasks SET state = 'failed' WHERE order_id = ?", order);
+  assert.equal(await add("ended:x", "verifier"), already(1));
+  pass();
+  assert.equal(await add(addInput(db, order, "fix it again"), "verifier"), "added task 2 for the verifier");
+  pass();
+
+  const conflicted = failedMerge("conflict");
+  assert.equal(await add(conflicted, "verifier"), refused);
+  assert.equal(await add(addInput(db, order, "fix it"), "verifier"), refused);
+  // Conflict recovery is as before.
+  assert.equal(await add(conflicted, "implementer"), "added task 3 for the implementer");
+  assert.equal(count(), 3);
+});
+
+test("on the order that lands a feature, only the tester-fixer works", async () => {
+  const { order, add, failedMerge, pass, count } = verified("fixer-landing");
+  set(`INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
+    VALUES ('fixer', '/repo', 't', 'handed_in', 1, 'at', 'at')`);
+  set(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+    VALUES ('fixer', '/repo', 't', 'feature', '{}', 'at', ?)`, order);
+  addTask(db, order, { role: "verifier", brief: "b", checks: [] });
+
+  for (const role of ["implementer", "spiker", "reviewer"]) {
+    assert.equal(await add("e", role), "refused: only the verifier works on the order that lands a feature");
+  }
+  assert.equal(await add("e", "verifier"), already(1));
+  pass();
+  assert.equal(await add("ended:x", "verifier"), "refused: another verifier task needs a failed merge or the owner's word");
+
+  const failed = failedMerge("conflict");
+  assert.equal(await add(failed, "verifier"), "added task 2 for the verifier");
+  assert.equal(await add(failed, "verifier"), already(2));
+  pass();
+  assert.equal(await add(addInput(db, order, "again"), "verifier"), "added task 3 for the verifier");
+  assert.equal(count(), 3);
+});
+
 test("a second merge is refused while the first lives, and a killed one leaves its row", async () => {
   const order = orderFor("twice");
   await tools(order, "e").add_task({ role: "implementer", brief: "b" });
