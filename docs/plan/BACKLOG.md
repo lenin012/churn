@@ -18,7 +18,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
-- **`sf outbox` reads only the shared file**, so the outward events of a project directory are not printed. After `sf move-state`, a repository's earlier events are in its project directory and are not printed either.
+- **`sf outbox` reads one stream at a time.** With `--repo` it reads the project's, which has no shared records until `sf move-state`; without it, the shared one. A cursor does not carry across streams: start without `--after` when switching.
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.

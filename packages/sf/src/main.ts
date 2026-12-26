@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -14,7 +15,7 @@ import { factories, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
-import { start } from "./start.ts";
+import { loadFactory, mainCheckout, start } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { wake, wakeRun } from "./wake.ts";
 
@@ -36,7 +37,7 @@ const usage = `usage:
   sf reconcile
   sf move-state [--repo <path>]
   sf roster --json
-  sf outbox --json [--after <seq>]`;
+  sf outbox --json [--after <seq>] [--repo <path>]`;
 
 /** `sf reconcile` and `sf roster`, which first reconciles. */
 async function reconciled(print: boolean) {
@@ -58,12 +59,21 @@ async function reconciled(print: boolean) {
   }
 }
 
-function outbox(after = "0") {
+/** With `repoDir`, only the events in its project's database. Each database numbers its own, so a cursor is of one. */
+async function outbox(after = "0", repoDir?: string) {
   const seq = Number(after);
   if (!/^\d+$/.test(after) || !Number.isSafeInteger(seq)) throw new Error(`--after must be a whole number, not "${after}"`);
-  const db = openDb(statePaths(process.env).db);
+  let repo: string | undefined;
+  let path = statePaths(process.env).db;
+  if (repoDir !== undefined) {
+    repo = mainCheckout(repoDir);
+    path = statePaths(process.env, (await loadFactory(repo)).definition.id).db;
+    // `openDb` would create it.
+    if (!existsSync(path)) return console.log(JSON.stringify({ events: [], cursor: seq }));
+  }
+  const db = openDb(path);
   try {
-    console.log(JSON.stringify(outboxAfter(db, seq)));
+    console.log(JSON.stringify(outboxAfter(db, seq, repo)));
   } finally {
     db.close();
   }
@@ -155,7 +165,7 @@ async function main() {
   } else if (command === "roster" && values.json) {
     await reconciled(true);
   } else if (command === "outbox" && values.json) {
-    outbox(values.after);
+    await outbox(values.after, values.repo);
   } else {
     throw new Error(usage);
   }

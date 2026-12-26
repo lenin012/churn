@@ -1,5 +1,6 @@
 // The outbox of outward events.
 import assert from "node:assert/strict";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -9,7 +10,7 @@ import {
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
   setNotStarted, settleEvent, settleLost,
 } from "../src/db.ts";
-import { makeRepo, repo, root, sf } from "./env.ts";
+import { git, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo(foremanFactory());
@@ -35,8 +36,8 @@ const claim = (db: Db, slug: string, eventId?: string) => {
 const report = (db: Db, id: string) =>
   recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString() });
 
-const order = (db: Db, slug: string) =>
-  createOrder(db, { factory: "t", repo, slug, title: "a title", goal: "a goal", direct: true, definitionHash: "h" });
+const order = (db: Db, slug: string, of = repo) =>
+  createOrder(db, { factory: "t", repo: of, slug, title: "a title", goal: "a goal", direct: true, definitionHash: "h" });
 /** The outward events of one order or request, without the attempts'. */
 const eventsOf = (db: Db, id: string) => events(db).filter((event) => event.data.id === id);
 const event = (name: string, id: string, state: string) => ({ name, data: { repo, id, state } });
@@ -79,7 +80,81 @@ test("sf outbox refuses an --after that is not a whole number", () => {
     assert.equal(result.status, 1, after);
     assert.equal(result.stderr.trim(), `--after must be a whole number, not "${after}"`);
   }
-  assert.match(sf([]).stderr, /sf outbox --json \[--after <seq>\]/);
+  assert.match(sf([]).stderr, /sf outbox --json \[--after <seq>\] \[--repo <path>\]/);
+});
+
+const using = <T>(path: string, run: (db: Db) => T): T => {
+  const db = openDb(path);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+};
+const stored = (path: string) =>
+  using(path, (db) => rows(db, "SELECT seq, name, at, data FROM outbox ORDER BY seq"))
+    .map((row): Record<string, unknown> => ({ ...row, data: JSON.parse(row.data as string) }));
+const shared = () => statePaths(process.env).db;
+const project = () => statePaths(process.env, "t").db;
+const reset = () => rmSync(SF_STATE_DIR!, { recursive: true, force: true });
+const merged = (db: Db, slug: string, of = repo) => setMerged(db, order(db, slug, of).orderId, "commit");
+
+test("sf outbox --repo creates no project state", () => {
+  reset();
+  assert.deepEqual(outbox("--repo", repo), { events: [], cursor: 0 });
+  assert.deepEqual(outbox("--repo", repo, "--after", "7"), { events: [], cursor: 7 });
+  assert.equal(existsSync(SF_STATE_DIR!), false);
+
+  using(shared(), (db) => merged(db, "only-shared"));
+  assert.deepEqual(outbox("--repo", repo), { events: [], cursor: 0 });
+  assert.equal(existsSync(PROJECT_STATE_DIR), false);
+});
+
+test("sf outbox --repo reads only the repository's events in its project's database", () => {
+  reset();
+  using(shared(), (db) => merged(db, "shared"));
+  using(statePaths(process.env, "u").db, (db) => merged(db, "another-project"));
+  using(project(), (db) => {
+    merged(db, "first");
+    merged(db, "elsewhere", "/other");
+    merged(db, "second");
+  });
+
+  const [first, , second] = stored(project());
+  const cursor = second!.seq as number;
+  const all = { events: [first, second], cursor };
+  assert.deepEqual(outbox("--repo", repo), all);
+  assert.deepEqual(outbox(), { events: stored(shared()), cursor: 1 });
+  assert.deepEqual(outbox("--repo", repo, "--after", String(first!.seq)), { events: [second], cursor });
+  assert.deepEqual(outbox("--repo", repo, "--after", String(cursor)), { events: [], cursor });
+
+  const linked = join(root, "linked");
+  git(repo, "worktree", "add", "-q", "-b", "linked", linked);
+  assert.deepEqual(outbox("--repo", linked), all);
+
+  using(project(), (db) => merged(db, "third"));
+  const third = stored(project()).at(-1)!;
+  assert.deepEqual(outbox("--repo", repo, "--after", String(cursor)), { events: [third], cursor: third.seq });
+});
+
+test("sf outbox --repo reads the moved events above a saved cursor", () => {
+  reset();
+  using(project(), (db) => merged(db, "before"));
+  using(shared(), (db) => {
+    merged(db, "moved");
+    merged(db, "unrelated", "/other");
+    failRequest(db, createRequest(db, { repo, text: "a request" }), "a reason");
+  });
+  const saved = outbox("--repo", repo).cursor as number;
+  const [moved, unrelated, request] = stored(shared());
+
+  const result = sf(["move-state"]);
+  assert.equal(result.status, 0, result.stderr);
+
+  const after = outbox("--repo", repo, "--after", String(saved));
+  assert.deepEqual(after.events, [{ ...moved, seq: saved + 1 }, { ...request, seq: saved + 2 }]);
+  assert.equal(after.cursor, saved + 2);
+  assert.deepEqual(stored(shared()), [unrelated]);
 });
 
 test("an order is blocked once, whichever path blocks it", () => {

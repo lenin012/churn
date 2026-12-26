@@ -310,11 +310,15 @@ function addAttemptOutbox(db: Db, attemptId: string, name: "attempt.started" | "
   addOutbox(db, name, { repo: repo as string, id: attemptId, state: result as string, orderId: order_id as string });
 }
 
-/** The outward events after `after`, in order. `cursor` is the `after` of the next call. */
-export function outboxAfter(db: Db, after: number) {
+/**
+ * The outward events after `after`, in order, of one repository if `repo` is given: repositories with the same factory id
+ * share a database. `cursor` is the `after` of the next call.
+ */
+export function outboxAfter(db: Db, after: number, repo?: string) {
   const events = db
-    .prepare("SELECT seq, name, at, data FROM outbox WHERE seq > ? ORDER BY seq")
-    .all(after)
+    .prepare(`SELECT seq, name, at, data FROM outbox
+      WHERE seq > ?1 AND (?2 IS NULL OR json_extract(data, '$.repo') = ?2) ORDER BY seq`)
+    .all(after, repo ?? null)
     .map((row) => ({
       seq: row.seq as number,
       name: row.name as OutboxName,
