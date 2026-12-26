@@ -1,5 +1,6 @@
 // A review attempt reads a work order's whole change and changes nothing (ADR 0049).
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { FactoryDefinition } from "@sf/contracts";
 
 /** The outcomes that complete a review. */
@@ -21,19 +22,50 @@ export function reviewRole({ roles, stages }: FactoryDefinition): string | undef
   )?.role;
 }
 
-const git = (worktree: string, args: string[], input?: Buffer) =>
-  execFileSync("git", ["-C", worktree, ...args], { input, maxBuffer: Infinity });
+const git = (worktree: string, args: string[]) =>
+  execFileSync("git", ["-C", worktree, ...args], { maxBuffer: Infinity });
 
 /**
- * Identifies the whole change since `target`, or is empty for no change. It stays the same through a clean rebase, and
- * changes with any edit of the change, whitespace included.
+ * Identifies the whole change since `target`, or is empty for no change. It covers each file's paths, modes, added and
+ * removed lines, and binary contents, but no unchanged line or position. So it stays the same through a clean rebase,
+ * also one that changes neighboring lines, and changes with any edit of the change, whitespace included.
+ * The prefix keeps it apart from the `git patch-id` of earlier approvals, which therefore need a new review.
  */
 export function changeId(worktree: string, target: string): string {
+  // latin1 keeps every byte. Lines end at LF only, so that a CR is part of its line.
   const diff = git(worktree, [
-    "diff", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-    `${target}...HEAD`, "--",
-  ]);
-  return git(worktree, ["patch-id", "--verbatim"], diff).toString().split(" ")[0]!;
+    "diff", "--unified=0", "--inter-hunk-context=0", "--full-index", "--submodule=short", "--no-ext-diff",
+    "--no-textconv", "--no-color", "--no-renames", `${target}...HEAD`, "--",
+  ]).toString("latin1");
+  if (!diff) return "";
+
+  const files: { header: string[]; removed: string[]; added: string[] }[] = [];
+  let hunks = false;
+  let last: string[] | undefined;
+  for (const line of diff.split("\n")) {
+    const file = files.at(-1);
+    if (line.startsWith("diff --git ")) {
+      files.push({ header: [line], removed: [], added: [] });
+      hunks = false;
+    } else if (line.startsWith("@@")) {
+      hunks = true;
+    } else if (!hunks) {
+      if (line) file!.header.push(line);
+    } else if (line.startsWith("-") || line.startsWith("+")) {
+      last = line.startsWith("-") ? file!.removed : file!.added;
+      last.push(line.slice(1));
+    } else if (line.startsWith("\\")) {
+      // No newline at the end of the file. No line holds an LF, so this cannot be mistaken for content.
+      last![last!.length - 1] += "\n\\";
+    }
+  }
+  for (const { header } of files) {
+    // A text file's blob IDs change with its unchanged lines. A binary file has nothing else to show its contents.
+    if (header.some((line) => line.startsWith("Binary files "))) continue;
+    const index = header.findIndex((line) => line.startsWith("index "));
+    if (index >= 0) header[index] = header[index]!.replace(/ [0-9a-f]+\.\.[0-9a-f]+/, "");
+  }
+  return `edits:${createHash("sha256").update(JSON.stringify(files)).digest("hex")}`;
 }
 
 /** What a review brief adds to the task's brief. */

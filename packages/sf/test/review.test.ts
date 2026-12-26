@@ -1,6 +1,6 @@
 import { finished, git, HOME, json, makeRepo, repo, root, sf, SF_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -466,7 +466,16 @@ test("this repository's factory turns the review on", async () => {
   assert.doesNotMatch(definition.roles[definition.foreman]!.instructions, /never add a reviewer|no reviewer task/i);
 });
 
-test("a change keeps its identity through a clean rebase only", () => {
+/** The identity that approvals recorded before. */
+function legacyId(worktree: string, target: string): string {
+  const diff = execFileSync("git", [
+    "-C", worktree, "diff", "--full-index", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+    `${target}...HEAD`, "--",
+  ]);
+  return execFileSync("git", ["-C", worktree, "patch-id", "--verbatim"], { input: diff }).toString().split(" ")[0]!;
+}
+
+test("a change keeps its identity through a clean rebase, and loses it with any edit", () => {
   const dir = mkdtempSync(join(root, "id-"));
   const commit = (message: string) => {
     git(dir, "add", "-A");
@@ -474,42 +483,130 @@ test("a change keeps its identity through a clean rebase only", () => {
   };
   const write = (name: string, text: string | Buffer) => writeFileSync(join(dir, name), text);
   const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
+  const text = (all: string[]) => `${all.join("\n")}\n`;
+  const changed = lines.with(15, "changed").toSpliced(5, 0, "extra");
+  /** The whole change, the same on every target. */
+  const change = () => {
+    write("text", text(changed));
+    write("tail", "a\nc\n");
+    write("added", "x\n");
+    write("binary", Buffer.from([0, 1, 3]));
+  };
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "user.name", "test");
   git(dir, "config", "user.email", "test@example.invalid");
   git(dir, "config", "commit.gpgsign", "false");
-  write("text", `${lines.join("\n")}\n`);
+  write("text", text(lines));
+  write("tail", "a\nb\n");
   write("binary", Buffer.from([0, 1, 2]));
   commit("base");
   git(dir, "switch", "-q", "-c", "work");
   assert.equal(changeId(dir, "main"), "");
 
-  write("text", `${lines.with(15, "changed").join("\n")}\n`);
+  change();
   commit("change");
   const first = changeId(dir, "main");
-  assert.match(first, /^[0-9a-f]{40}$/);
+  assert.match(first, /^edits:[0-9a-f]{64}$/);
 
-  // The target adds lines far above the change, which moves its line numbers.
+  // Each mutation is compared with the approved change on its own.
+  const differs = (what: string, mutate: () => void) => {
+    git(dir, "switch", "-q", "-C", "mutated", "work");
+    mutate();
+    commit(what);
+    assert.notEqual(changeId(dir, "main"), first, what);
+  };
+  differs("a line added", () => write("text", text(changed.toSpliced(10, 0, "more"))));
+  differs("a line removed", () => write("text", text(changed.toSpliced(5, 1))));
+  differs("a line altered", () => write("text", text(changed.with(16, "altered"))));
+  differs("whitespace on an added line", () => write("text", text(changed.with(16, "changed "))));
+  differs("a CR on an added line", () => write("text", text(changed.with(16, "changed\r"))));
+  differs("a file added", () => write("second", "x\n"));
+  differs("a file dropped", () => git(dir, "rm", "-q", "added"));
+  differs("a path", () => git(dir, "mv", "added", "renamed"));
+  differs("a file mode", () => chmodSync(join(dir, "text"), 0o755));
+  differs("binary contents", () => write("binary", Buffer.from([0, 1, 4])));
+  differs("the newline at the end", () => write("tail", "a\nc"));
+
+  // The same final contents on a target that differs only in a line that the change removes.
+  const removedDiffers = (what: string, file: string, old: string) => {
+    git(dir, "switch", "-q", "-C", "alt", "main");
+    write(file, old);
+    commit(what);
+    git(dir, "switch", "-q", "-C", "mutated");
+    change();
+    commit("change");
+    assert.notEqual(changeId(dir, "alt"), first, what);
+  };
+  removedDiffers("whitespace on a removed line", "text", text(lines.with(15, "line 15 ")));
+  removedDiffers("the newline at the old end", "tail", "a\nb");
+
+  // The target moves the line numbers of the change, and alters a line of its old context.
   git(dir, "switch", "-q", "main");
-  write("text", `new\nnew\n${lines.join("\n")}\n`);
+  write("text", text(["new", "new", ...lines.with(13, "target")]));
   commit("target moves");
   git(dir, "switch", "-q", "work");
+  const legacy = legacyId(dir, "main");
   git(dir, "rebase", "-q", "main");
   assert.equal(changeId(dir, "main"), first);
+  assert.notEqual(legacyId(dir, "main"), legacy);
+});
 
-  const seen = new Set([first]);
-  const differs = (what: string) => {
-    commit(what);
-    const id = changeId(dir, "main");
-    assert.ok(!seen.has(id), what);
-    seen.add(id);
+test("an approval lands through a rebase onto changes of neighboring lines", { timeout: TEST_LIMIT_MS }, async () => {
+  const base = ["one", "two", "three", "four", "five"];
+  const text = (all: string[]) => `${all.join("\n")}\n`;
+  const ours = base.with(1, "mine");
+  const theirs = base.with(3, "theirs");
+
+  // Git conflicts on edits that touch, so one unchanged line between them is the closest clean rebase.
+  const dir = mkdtempSync(join(root, "near-"));
+  const mergeFile = (other: string[]) => {
+    for (const [name, all] of Object.entries({ base, ours, other })) writeFileSync(join(dir, name), text(all));
+    return spawnSync("git", ["merge-file", "-p", "ours", "base", "other"], { cwd: dir, encoding: "utf8" });
   };
-  write("text", readFileSync(join(dir, "text"), "utf8").replace("changed", "changed "));
-  differs("whitespace");
-  chmodSync(join(dir, "text"), 0o755);
-  differs("file mode");
-  write("binary", Buffer.from([0, 1, 3]));
-  differs("binary");
-  write("binary", Buffer.from([0, 1, 4]));
-  differs("binary again");
+  assert.equal(mergeFile(base.with(2, "theirs")).status, 1, "a substitution of the next line");
+  assert.equal(mergeFile(base.toSpliced(2, 0, "theirs")).status, 1, "an insertion next to the line");
+  assert.equal(mergeFile(theirs).status, 0, "one line between");
+
+  commitOnDev("near", text(base));
+  await implement("near", "near-file");
+  const worktree = worktreeOf("near");
+  writeFileSync(join(worktree, "near"), text(ours));
+  git(worktree, "commit", "-q", "-a", "-m", "by hand");
+  await approve("near");
+  const approved = git(worktree, "rev-parse", "HEAD");
+  commitOnDev("near", text(theirs));
+  await merge("near");
+
+  assert.equal(stateOf("near").state, "merged", mergeLog("near"));
+  assert.equal(git(repo, "show", "dev:near"), ours.with(3, "theirs").join("\n"));
+  assert.equal(git(repo, "show", "dev:near-file"), "mine");
+  assert.equal(rows("SELECT 1 FROM attempts WHERE order_id = 't/near' AND attempt_id LIKE 'near/reviewer/%'").length, 1);
+  const landed = git(repo, "rev-parse", "dev");
+  assert.notEqual(landed, approved);
+  const proof = rows(`SELECT passed, log_path FROM proofs
+    WHERE order_id = 't/near' AND name = 'typecheck' AND commit_sha = '${landed}'`)[0]!;
+  assert.equal(proof.passed, 1);
+  assert.ok(String(proof.log_path).endsWith(join("merge", landed.slice(0, 7), "typecheck.log")), String(proof.log_path));
+});
+
+test("an approval of the former identity needs one new review", { timeout: TEST_LIMIT_MS }, async () => {
+  await implement("legacy", "legacy-file");
+  await approve("legacy");
+  const legacy = legacyId(worktreeOf("legacy"), "dev");
+  const db = database();
+  try {
+    db.prepare("UPDATE attempts SET reviewed_change = ? WHERE order_id = 't/legacy' AND reviewed_change IS NOT NULL")
+      .run(legacy);
+  } finally {
+    db.close();
+  }
+  const target = git(repo, "rev-parse", "dev");
+  await merge("legacy");
+  assert.deepEqual(stateOf("legacy"), { state: "blocked", reason: "merge: the change needs a new review" }, mergeLog("legacy"));
+  assert.equal(git(repo, "rev-parse", "dev"), target);
+
+  await approve("legacy");
+  await merge("legacy");
+  assert.equal(stateOf("legacy").state, "merged", mergeLog("legacy"));
+  assert.equal(git(repo, "show", "dev:legacy-file"), "mine");
 });
