@@ -33,13 +33,14 @@ export async function passOrRun(
   db: Db,
   attemptId: string,
   check: Check,
-  { worktree, runDir, tree, logDir, env, files }: {
+  { worktree, runDir, tree, logDir, env, files, quiet }: {
     worktree: string;
     runDir: string;
     tree: string;
     logDir: string;
     env: NodeJS.ProcessEnv;
     files?: string[];
+    quiet?: boolean;
   },
 ) {
   // Without a file, the command of `runFiles` would run everything.
@@ -58,7 +59,8 @@ export async function passOrRun(
     const logPath = join(logDir, `${check.name}${suffix}.log`);
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
-    run = { ...(await runCheck(check, worktree, logPath, env, named)), logPath, ranAt: new Date().toISOString() };
+    const ran = await runCheck(check, worktree, logPath, env, { files: named, quiet });
+    run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = heldBefore && filesTree(worktree, runDir) === tree;
   }
   return found.map(({ name, earlier }) => {
@@ -73,10 +75,16 @@ export async function passOrRun(
 }
 
 /**
- * Runs one check in its own process group, showing its output here and keeping it in `logPath`. With `files`, it runs
- * the command of `runFiles` on them.
+ * Runs one check in its own process group, keeping its output in `logPath` and, unless `quiet`, showing it here. With
+ * `files`, it runs the command of `runFiles` on them.
  */
-export async function runCheck(check: Check, worktree: string, logPath: string, env = process.env, files?: string[]) {
+export async function runCheck(
+  check: Check,
+  worktree: string,
+  logPath: string,
+  env = process.env,
+  { files, quiet }: { files?: string[]; quiet?: boolean } = {},
+) {
   const command = files ? check.runFiles!.run : check.run;
   // The files are arguments of the shell and never part of its source. A trailing newline would end the command early.
   const args = files ? ["-c", `${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", command];
@@ -89,7 +97,7 @@ export async function runCheck(check: Check, worktree: string, logPath: string, 
   for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
     from.on("data", (chunk: Buffer) => {
       writeSync(log, chunk);
-      to.write(chunk);
+      if (!quiet) to.write(chunk);
     });
   }
 

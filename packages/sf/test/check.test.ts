@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { claimAttempt, type Claimed, fileProof, hasPassingProof, openDb, recordProof, unstartedAttempt } from "../src/db.ts";
 import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, started, worker } from "./env.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
@@ -111,17 +112,77 @@ test("`sf check` runs the named check, fails with it, and leaves the index alone
 
   const passing = check(runDir, "counted");
   assert.equal(passing.status, 0, passing.stderr);
-  assert.match(passing.stdout, /^counted ok\ncounted passed, log .*counted\.log\n$/);
+  assert.match(passing.stdout, /^counted passed, log .*counted\.log\n$/);
   assert.equal(runs("failing", "direct"), 1);
   assert.equal(git(worktree, "diff", "--cached"), "");
 
   const all = check(runDir);
   assert.equal(all.status, 1);
-  assert.match(all.stdout, /failing failed, log .*\ncounted already passed on these files/);
+  assert.match(all.stdout, /^failing failed, log .*failing\.log\nnot run: counted\n$/);
 
   const unknown = check(runDir, "x");
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /unknown check "x"; the checks of this task are: failing, counted/);
+});
+
+test("`sf check` runs in order, stops at a failure or timeout, and shows the end of its log", async () => {
+  const { runDir } = await run("implementer", "fast", "write a.txt a");
+  const record = json(runDir, "attempt.json");
+  const withChecks = (...checks: [string, string, number?][]) => {
+    const of = checks.map(([name, run, timeoutMinutes = 1]) => ({ name, run, timeoutMinutes }));
+    writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks: of }));
+    return check(runDir);
+  };
+
+  // 25 lines, the last of 300 characters.
+  const long = "seq 1 24; printf '%0300d\\n' 0; exit 1";
+  const failed = withChecks(["first", "echo quiet"], ["long", long], ["third", "true"], ["fourth", "true"]);
+  assert.equal(failed.status, 1, failed.stderr);
+  const lines = failed.stdout.split("\n");
+  assert.match(lines[0]!, /^first passed, log .*first\.log$/);
+  assert.match(lines[1]!, /^long failed, log .*long\.log$/);
+  const tail = [...Array.from({ length: 19 }, (_, i) => String(i + 6)), "0".repeat(200)];
+  assert.deepEqual(lines.slice(2), [...tail, "not run: third, fourth", ""]);
+  const log = readFileSync(lines[1]!.split(", log ")[1]!, "utf8");
+  assert.equal(log, `${Array.from({ length: 24 }, (_, i) => i + 1).join("\n")}\n${"0".repeat(300)}\n`);
+
+  const slow = withChecks(["slow", "sleep 30", 0.01], ["after", "true"]);
+  assert.equal(slow.status, 1, slow.stderr);
+  assert.match(slow.stdout, /^slow timed out, log .*slow\.log\nnot run: after\n$/);
+});
+
+test("a merge needs a proof of its own, and failed files of one run are named together", () => {
+  const db = openDb(join(root, "proofs.sqlite"));
+  const claim = (eventId?: string) =>
+    claimAttempt(db, {
+      factory: "t", repo, slug: "scope", title: "Scope", goal: "Scope.", definitionHash: "h", role: "implementer",
+      checks: ["unit"], eventId, minutes: 1, lastRunDir: 0, runDir: (id) => join(root, "runs", id),
+    }) as Claimed;
+  const first = claim();
+  const prove = (name: string, commit: string, logPath: string, passed = true) =>
+    recordProof(db, first.attemptId, {
+      name, commit, logPath, passed, command: "true", exitCode: passed ? 0 : 1, timedOut: false, outputSha256: "s",
+    });
+
+  prove("unit", "own", join(first.runDir, "checks/unit.log"));
+  // Beside the run directory, whose name it starts with.
+  prove("unit", "merged", `${first.runDir}0/unit.log`);
+  prove(fileProof("unit", "a"), "file", join(root, "merge/unit.log"));
+  assert.ok(hasPassingProof(db, "t/scope", "unit", "own"));
+  assert.ok(!hasPassingProof(db, "t/scope", "unit", "own", "merge"));
+  assert.ok(hasPassingProof(db, "t/scope", "unit", "merged", "merge"));
+  assert.ok(!hasPassingProof(db, "t/scope", "unit", "file"));
+
+  const batch = join(first.runDir, "checks/unit.files.log");
+  prove(fileProof("unit", "a"), "head", batch, false);
+  prove(fileProof("unit", "b"), "head", batch, false);
+  prove("lint", "head", join(first.runDir, "checks/lint.log"), false);
+  claim("e");
+  assert.deepEqual(unstartedAttempt(db, "e")!.failedChecks, [
+    { name: "unit -- a, unit -- b", logPath: batch },
+    { name: "lint", logPath: join(first.runDir, "checks/lint.log") },
+  ]);
+  db.close();
 });
 
 test("`sf check` works only inside an attempt, and a worker may run nothing else", () => {

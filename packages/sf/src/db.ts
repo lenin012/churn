@@ -1281,9 +1281,19 @@ export function failedChecks(db: Db, orderId: string): string[] {
     .map((row) => row.name as string);
 }
 
-export function hasPassingProof(db: Db, orderId: string, name: string, commit: string): boolean {
+/**
+ * With `scope` "merge", a proof whose log is in a run directory of one of the order's attempts does not count. The log
+ * tells it apart, because a proof of a merge names an attempt too.
+ */
+export function hasPassingProof(db: Db, orderId: string, name: string, commit: string, scope?: "merge"): boolean {
+  const notOfAttempt = `AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = proofs.order_id
+    AND substr(proofs.log_path, 1, length(run_dir) + 1) = run_dir || '/')`;
   return Boolean(
-    db.prepare("SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed").get(orderId, name, commit),
+    db
+      .prepare(
+        `SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed ${scope ? notOfAttempt : ""}`,
+      )
+      .get(orderId, name, commit),
   );
 }
 
@@ -1494,8 +1504,12 @@ export function unstartedAttempt(db: Db, eventId: string) {
        ORDER BY rowid DESC LIMIT 1`,
     )
     .get(row.task_id!, row.attempt_id!);
+  // The files of one run share its log, which the brief shows once.
   const failedChecks = db
-    .prepare("SELECT name, log_path FROM proofs WHERE attempt_id = ? AND NOT passed ORDER BY rowid")
+    .prepare(
+      `SELECT group_concat(name, ', ' ORDER BY rowid) AS name, log_path FROM proofs WHERE attempt_id = ? AND NOT passed
+       GROUP BY log_path ORDER BY MIN(rowid)`,
+    )
     .all(previous?.attempt_id ?? "")
     .map((proof) => ({ name: proof.name as string, logPath: proof.log_path as string }));
   return {
