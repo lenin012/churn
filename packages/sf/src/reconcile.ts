@@ -1,19 +1,24 @@
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
-import { alive, type Db, foremanOrder, leadRuns, settleLost, unfinishedAttempts } from "./db.ts";
-import { wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
+import { alive, type Db, deadMerges, foremanOrder, leadRuns, restartMerge, settleLost, unfinishedAttempts } from "./db.ts";
+import { mergeDetached, wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
+import { askLeadAgain } from "./lead-run.ts";
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
- * was lost, and releases those held for a run of the lead that has ended. With `unhandled`, it also wakes the other
- * open orders with an unhandled event. Only the owner's commands pass it: orders whose wakes keep failing could
- * otherwise wake each other without end.
+ * was lost, and releases those held for a run of the lead that has ended. A merge that was killed is started once more,
+ * and its order is blocked if that one was killed too. With `unhandled`, it also wakes the other open orders with an
+ * unhandled event. Only the owner's commands pass it: orders whose wakes keep failing could otherwise wake each other
+ * without end.
  */
 export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths, { unhandled = false } = {}): Promise<void> {
   // Skipping locked orders keeps wakes from piling up while a foreman decides, and a wake from waking its own order.
   const woken = wakeReleased(db, paths, { skipLocked: true });
   for (const { repo, pid } of leadRuns(db)) {
     if (!alive(pid)) woken.push(...wakeAfterLead(db, paths, repo, pid, { failed: true }));
+  }
+  for (const { orderId, slug, repo } of deadMerges(db)) {
+    if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
   woken.push(...(await settleGone(db, hc, paths)));
   if (unhandled) wakeUnhandled(db, paths, woken);

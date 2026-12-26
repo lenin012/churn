@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
-import { lock } from "../src/db.ts";
+import { lock, openDb, setMerged } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
 import { cli, finished, git,hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
@@ -570,13 +570,47 @@ function underWayForForeman(slug: string) {
   refused(slug, /a merge is already under way/);
 }
 
-/** Kills the order's merge process, and checks that the order may be merged again. */
+const mergeRow = (slug: string) => sql("SELECT pid, restarted FROM merges WHERE order_id = ?", `t/${slug}`)[0];
+const mergePids = (slug: string) =>
+  spawnSync("pgrep", ["-f", `main.ts merge-run (--foreman )?t/${slug}$`], { encoding: "utf8" })
+    .stdout.split("\n").filter(Boolean).map(Number);
+
+/** Kills the order's merge process. It does not read the roster, which would start the merge again. */
 async function killMerge(slug: string) {
-  const row = () => sql("SELECT pid FROM merges WHERE order_id = ?", `t/${slug}`)[0];
-  process.kill(row().pid, "SIGKILL");
-  await until(() => rosterOrder(slug).merge === null, `the killed merge of ${slug} to leave the roster`);
-  assert.equal(rosterOrder(slug).mergeable, true);
-  assert.ok(row());
+  process.kill(mergeRow(slug).pid, "SIGKILL");
+  await until(() => !running("merge-run", slug), `the killed merge of ${slug} to end`);
+}
+
+function reconciled() {
+  const result = sf(["reconcile"]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+/** Waits for the n-th process of the order's merge to stand in line. */
+const inLine = (slug: string, n: number) =>
+  until(() => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log")) && waits(slug) === n, `${slug} to wait in line`);
+
+/** Kills the waiting merge twice. Each time, reconciles that run at once and one after start one new process. */
+async function killTwice(slug: string) {
+  const reconcile = () =>
+    new Promise<void>((resolve, reject) => {
+      execFile(process.execPath, [cli, "reconcile"], { cwd: repo }, (error, _, stderr) =>
+        error ? reject(new Error(stderr)) : resolve(),
+      );
+    });
+  const shown = rosterOrder(slug).merge;
+  for (const n of [1, 2]) {
+    await inLine(slug, n);
+    const { pid } = mergeRow(slug);
+    await killMerge(slug);
+    await Promise.all([reconcile(), reconcile()]);
+    await reconcile();
+    const pids = mergePids(slug);
+    assert.deepEqual(pids, [mergeRow(slug).pid]);
+    assert.notEqual(pids[0], pid);
+    assert.deepEqual(rosterOrder(slug).merge, shown);
+  }
+  await inLine(slug, 3);
 }
 
 /** Runs `run` under policy auto, with the repository's merges held until it calls the function it is given. */
@@ -633,17 +667,42 @@ test("a foreman's merge that failed is no longer on the roster", withPi, async (
   });
 });
 
-test("a foreman's merge that was killed is no longer on the roster", withPi, async () => {
+test("a foreman's merge that was killed while it waited is started again", withPi, async () => {
   await heldAuto(async (release) => {
     script("slain");
     await doing("slain", "waiting");
-    await killMerge("slain");
-    assert.equal(underWay("slain"), null);
-    assert.equal(order("slain").state, "open");
-    accepted("slain");
+    await until(() => !running("wake-run", "slain"), "the wake of slain");
+    await killTwice("slain");
     release();
     await until(() => order("slain").state === "merged" && idle("slain"), "slain to merge");
+    assert.match(mergeLog("slain"), / merge t\/slain after waiting \d+ s, asked by the foreman$/m);
+    assert.equal(waits("slain"), 3, mergeLog("slain"));
   });
+});
+
+test("a foreman's merge that is started again still may not change a protected path", withPi, async () => {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, manual.replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n'));
+  try {
+    await heldAuto(async (release) => {
+      script("guard-back");
+      await doing("guard-back", "waiting");
+      await until(() => !running("wake-run", "guard-back"), "the wake of guard-back");
+      await inLine("guard-back", 1);
+      await killMerge("guard-back");
+      reconciled();
+      release();
+      await until(() => order("guard-back").state === "blocked" && idle("guard-back"), "guard-back to be blocked");
+      assert.equal(
+        order("guard-back").reason,
+        "merge: changes protected paths guard-back-a; only the owner merges it",
+        mergeLog("guard-back"),
+      );
+    });
+  } finally {
+    writeFileSync(factory, manual);
+  }
 });
 
 test("the owner's merge is on the roster as the owner's, and a second one is refused", options, async () => {
@@ -675,18 +734,98 @@ test("the owner's merge is on the roster as the owner's, and a second one is ref
   assert.equal(waits("mine"), 1, mergeLog("mine"));
 });
 
-test("an owner's merge that was killed leaves the order to be merged again", options, async () => {
+test("an owner's merge that was killed while it waited is started again", options, async () => {
   await task("felled", "felled-a");
   const release = heldMerges();
   try {
     accepted("felled");
-    await killMerge("felled");
-    accepted("felled");
+    await killTwice("felled");
     release();
     await until(() => !running("merge-run", "felled"), "the merge of felled");
     assert.equal(order("felled").state, "merged", mergeLog("felled"));
+    assert.match(mergeLog("felled"), / merge t\/felled after waiting \d+ s, asked by the owner$/m);
+    assert.equal(waits("felled"), 3, mergeLog("felled"));
   } finally {
     release();
+  }
+});
+
+test("a killed merge whose pid another process has got is started again", options, async () => {
+  await task("reused", "reused-a");
+  const release = heldMerges();
+  try {
+    accepted("reused");
+    await inLine("reused", 1);
+    await killMerge("reused");
+    sql("UPDATE merges SET pid = ? WHERE order_id = 't/reused'", String(process.pid));
+    reconciled();
+    release();
+    await until(() => !running("merge-run", "reused"), "the merge of reused");
+    assert.equal(order("reused").state, "merged", mergeLog("reused"));
+  } finally {
+    release();
+  }
+});
+
+test("a merge that dies during its checks is started once more, and then blocks the order", options, async () => {
+  const slug = "doomed";
+  await task(slug, "doomed-a");
+  commitOnMain("before-doomed", "x\n");
+  const log = join(PROJECT_STATE_DIR, "orders", slug, "merge.log");
+  const checking = (n: number) =>
+    until(() => existsSync(log) && mergeLog(slug).match(/running fixed/g)?.length === n, `check ${n} of ${slug}`);
+  writeFileSync(hold, "");
+  try {
+    accepted(slug);
+    await checking(1);
+    await killMerge(slug);
+    reconciled();
+    await checking(2);
+    await killMerge(slug);
+    reconciled();
+    const reason = "merge: the merge process died, and so did the one started in its place";
+    assert.deepEqual([order(slug).state, order(slug).reason], ["blocked", reason]);
+    reconciled();
+    assert.deepEqual([mergeRow(slug), mergePids(slug)], [undefined, []]);
+
+    accepted(slug);
+    await checking(3);
+    await killMerge(slug);
+    reconciled();
+    await checking(4);
+    assert.equal(mergeRow(slug).restarted, 1);
+  } finally {
+    rmSync(hold, { force: true });
+  }
+  await until(() => !running("merge-run", slug), `the merge of ${slug}`);
+  assert.equal(order(slug).state, "merged", mergeLog(slug));
+});
+
+test("a killed merge of a merged order is started once more to remove the branch", options, async () => {
+  for (const [slug, again] of [["buried", true], ["entombed", false]] as const) {
+    await task(slug, `${slug}-a`);
+    git(repo, "merge", "-q", "--ff-only", `sf/${slug}`);
+    sql("UPDATE orders SET state = 'merged', merged_commit = ? WHERE slug = ?", head("main"), slug);
+    const release = heldMerges();
+    try {
+      accepted(slug);
+      await inLine(slug, 1);
+      // Marking the order merged gives its merge a new restart.
+      sql("UPDATE merges SET restarted = 1 WHERE order_id = ?", `t/${slug}`);
+      const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+      setMerged(db, `t/${slug}`, head("main"));
+      db.close();
+      assert.equal(mergeRow(slug).restarted, 0);
+      await killMerge(slug);
+      if (!again) sql("UPDATE merges SET restarted = 1 WHERE order_id = ?", `t/${slug}`);
+      reconciled();
+      if (!again) assert.deepEqual([mergeRow(slug), mergePids(slug)], [undefined, []]);
+    } finally {
+      release();
+    }
+    await until(() => !running("merge-run", slug), `the merge of ${slug}`);
+    assert.equal(order(slug).state, "merged", mergeLog(slug));
+    assert.deepEqual([existsSync(worktree(slug)), hasBranch(slug)], [!again, !again], mergeLog(slug));
   }
 });
 

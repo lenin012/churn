@@ -443,7 +443,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 15 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 16 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
@@ -496,7 +496,7 @@ test("a file at schema version 13 keeps the newest foreman's merge of an order",
 
   const db = openDb(path);
   assert.deepEqual(db.prepare("SELECT * FROM merges").all().map((row) => ({ ...row })), [
-    { order_id: "t/o", pid: 1, asked_at: "2026-01-02", doing: "checking", asked_by: "foreman" },
+    { order_id: "t/o", pid: 1, asked_at: "2026-01-02", doing: "checking", asked_by: "foreman", started: null, restarted: 0 },
   ]);
   db.close();
 });

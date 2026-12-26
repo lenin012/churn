@@ -1,4 +1,5 @@
 // Every statement that reads or writes `<state>/sf.sqlite` is here.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -206,6 +207,9 @@ export const migrations = [
      pid INTEGER NOT NULL,
      asked_at TEXT NOT NULL
    );`,
+  // started tells the merge process from another that got its pid later.
+  `ALTER TABLE merges ADD COLUMN started TEXT;
+   ALTER TABLE merges ADD COLUMN restarted INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1062,13 +1066,30 @@ export function alive(pid: number): boolean {
   }
 }
 
+/** When the process started, to the second, or nothing if there is no such process. */
+function startTime(pid: number): string | undefined {
+  try {
+    // The text depends on the time zone and the locale, and two callers may not share them.
+    return execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { TZ: "UTC", LC_ALL: "C" },
+    }).trim();
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return undefined;
+    throw error;
+  }
+}
+
+/** A row without a start time was written by the earlier code. */
+const mergeLives = (pid: number, started: string | null) => (started === null ? alive(pid) : startTime(pid) === started);
+
 /** The live merge process of the order. This process is left out, so that a merge does not refuse itself. */
 export function mergeUnderWay(
   db: Db,
   orderId: string,
 ): { askedAt: string; doing: "waiting" | "checking"; by: Merger } | undefined {
-  const row = db.prepare("SELECT pid, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
-  if (!row || row.pid === process.pid || !alive(row.pid as number)) return undefined;
+  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
+  if (!row || row.pid === process.pid || !mergeLives(row.pid as number, row.started as string | null)) return undefined;
   return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
 }
 
@@ -1138,9 +1159,40 @@ export function addMerge(
     if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
     const pid = start();
     if (pid === undefined) throw new Error("the merge process did not start");
-    db.prepare("INSERT OR REPLACE INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, ?, 'waiting', ?)").run(
-      orderId, pid, now(), by);
+    db.prepare(
+      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
+    ).run(orderId, pid, startTime(pid) ?? null, now(), by);
     return undefined;
+  });
+}
+
+/** The orders whose merge was killed: its process is dead, and it did not remove its row. */
+export function deadMerges(db: Db): { orderId: string; slug: string; repo: string }[] {
+  return db
+    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id)")
+    .all()
+    .filter((row) => !mergeLives(row.pid as number, row.started as string | null))
+    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, repo: row.repo as string }));
+}
+
+/**
+ * Starts a dead merge once more, for the same asker, and blocks the order when that one has died too. A merge that died
+ * before its checks does not count. Says whether it blocked an open order.
+ */
+export function restartMerge(db: Db, orderId: string, start: (by: Merger) => number | undefined): boolean {
+  // Read again under the write lock, so that of two callers only one starts a process.
+  return transaction(db, () => {
+    const row = db.prepare("SELECT pid, started, doing, asked_by, restarted FROM merges WHERE order_id = ?").get(orderId);
+    if (!row || mergeLives(row.pid as number, row.started as string | null)) return false;
+    if (row.restarted) {
+      db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
+      return block(db, orderId, "merge: the merge process died, and so did the one started in its place");
+    }
+    const pid = start(row.asked_by as Merger);
+    if (pid === undefined) throw new Error("the merge process did not start");
+    db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
+      .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
+    return false;
   });
 }
 
@@ -1209,6 +1261,8 @@ export function setMerged(db: Db, orderId: string, commit: string) {
     db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
       .run(commit, at, orderId);
     if (state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
+    // A merge that dies during the clean-up is started once more too.
+    db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
     // The roster counts how long the foreman has been deciding from this, which must not include the wait.
     db.prepare("UPDATE orders SET updated_at = ? WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?)")
       .run(at, orderId);

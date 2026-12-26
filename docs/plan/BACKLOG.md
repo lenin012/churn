@@ -18,7 +18,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
-- **A merge that dies while it waits in line is not started again**, for example at a reboot. Its decision is settled and no event is left. The owner gives the command.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
 - **The roster shows nothing while the foreman decides what follows an ended task.** Only an order with no tasks says "The foreman is deciding".
 - **Nothing holds a worker to the files an order names.** On fastify a worker changed `lib/reply.js`, outside the order's scope. The foreman said so and merged. No test needs the change.

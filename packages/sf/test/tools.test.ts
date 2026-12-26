@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, addMerge, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, nextEvent, openDb,
-  orderById, queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
+  addInput, addMerge, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent,
+  openDb, orderById, queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -139,6 +139,25 @@ test("a second merge is refused while the first lives, and a killed one leaves i
     assert.deepEqual({ ...row() }, { pid: child.pid, asked_by: "foreman" });
   } finally {
     child?.kill("SIGKILL");
+  }
+});
+
+test("a merge whose pid now has another start time is not under way", async () => {
+  const order = orderFor("reused");
+  await tools(order, "e").add_task({ role: "implementer", brief: "b" });
+  set("UPDATE tasks SET state = 'passed' WHERE order_id = ?", order);
+  const child = spawn("sleep", ["30"]);
+
+  try {
+    assert.equal(addMerge(db, order, "owner", () => child.pid), undefined);
+    assert.equal(mergeUnderWay(db, order)?.by, "owner");
+    set("UPDATE merges SET started = 'Thu Jan  1 00:00:00 1970' WHERE order_id = ?", order);
+    assert.equal(mergeUnderWay(db, order), undefined);
+    assert.equal(mergeRefusal(db, order, "owner"), undefined);
+    set("UPDATE merges SET started = NULL WHERE order_id = ?", order);
+    assert.equal(mergeUnderWay(db, order)?.by, "owner");
+  } finally {
+    child.kill("SIGKILL");
   }
 });
 
