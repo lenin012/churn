@@ -485,6 +485,12 @@ export interface Proof {
   ranAt?: string;
 }
 
+/**
+ * The name under which `check_passes` and `proofs` keep a pass of one file. It is never the name of the whole check, so
+ * a run of named files is no proof of the check, and no merge run is taken for one of named files.
+ */
+export const fileProof = (check: string, file: string) => `${check} -- ${file}`;
+
 export function recordProof(db: Db, attemptId: string, proof: Proof) {
   db.prepare(
     `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
@@ -624,7 +630,11 @@ export function rosterRows(db: Db) {
         return {
           ...task,
           attempts: own,
-          proofs: names.flatMap((name) => current.filter((proof) => proof.name === name)),
+          proofs: names.flatMap((name) =>
+            current.filter((proof) =>
+              proof.name === name || (String(proof.name).startsWith(fileProof(name, "")) && !names.includes(String(proof.name))),
+            ),
+          ),
         };
       }),
     })),
@@ -1256,14 +1266,16 @@ export function requiredChecks(db: Db, orderId: string): string[] {
   return [...new Set(tasks.flatMap((task) => JSON.parse(task.checks as string) as string[]))];
 }
 
-/** Every check that has failed for the order. */
+/** Every check that has failed for the order. A failure of named files does not count. */
 export function failedChecks(db: Db, orderId: string): string[] {
   // Both sources: past the cap a failed merge writes no event, and a later pass on the commit overwrites the proof.
   return db
     .prepare(
       `SELECT json_extract(value, '$.name') AS name FROM events, json_each(payload, '$.checks')
        WHERE order_id = ?1 AND kind = 'merge_failed'
-       UNION SELECT name FROM proofs WHERE order_id = ?1 AND NOT passed`,
+       UNION SELECT name FROM proofs WHERE order_id = ?1 AND NOT passed
+         -- The log tells a proof of one file from a check whose own name holds the separator.
+         AND NOT (name LIKE '% -- %' AND log_path LIKE '%.files.%.log')`,
     )
     .all(orderId)
     .map((row) => row.name as string);

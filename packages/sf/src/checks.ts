@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { CheckSpec } from "@sf/contracts";
-import { type Db, findPass, recordPass } from "./db.ts";
+import { type Db, fileProof, findPass, recordPass } from "./db.ts";
 
 const KILL_GRACE_MS = 5_000;
 
@@ -25,42 +25,67 @@ export function filesTree(worktree: string, runDir: string): string {
   }
 }
 
-/** The order's earlier pass of this check on the files of `tree`, or else a run of it (ADR 0033). */
+/**
+ * The order's earlier pass of this check on the files of `tree`, or else a run of it (ADR 0033). With `files`, each one
+ * has a result and a pass of its own, and one run takes all that have no pass.
+ */
 export async function passOrRun(
   db: Db,
   attemptId: string,
   check: Check,
-  { worktree, runDir, tree, logPath, env }: {
+  { worktree, runDir, tree, logDir, env, files }: {
     worktree: string;
     runDir: string;
     tree: string;
-    logPath: string;
+    logDir: string;
     env: NodeJS.ProcessEnv;
+    files?: string[];
   },
 ) {
-  const earlier = findPass(db, attemptId, check.name, tree, check.run);
-  if (earlier) {
-    console.log(`${check.name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
-    return { ...earlier, ran: false };
+  // Without a file, the command of `runFiles` would run everything.
+  if (files && (!check.runFiles || !files.length)) throw new Error(`${check.name} takes no run of these files`);
+  const command = files ? check.runFiles!.run : check.run;
+  const found = [...new Set(files ?? [undefined])].map((file) => {
+    const name = file === undefined ? check.name : fileProof(check.name, file);
+    return { file, name, earlier: findPass(db, attemptId, name, tree, command) };
+  });
+  const missing = found.filter(({ earlier }) => !earlier);
+  let run: (Awaited<ReturnType<typeof runCheck>> & { logPath: string; ranAt: string }) | undefined;
+  let held = false;
+  if (missing.length) {
+    const named = files && missing.map(({ file }) => file!);
+    const suffix = named ? `.files.${createHash("sha256").update(JSON.stringify(named)).digest("hex").slice(0, 12)}` : "";
+    const logPath = join(logDir, `${check.name}${suffix}.log`);
+    // An earlier check may have changed the files.
+    const heldBefore = filesTree(worktree, runDir) === tree;
+    run = { ...(await runCheck(check, worktree, logPath, env, named)), logPath, ranAt: new Date().toISOString() };
+    held = heldBefore && filesTree(worktree, runDir) === tree;
   }
-  // An earlier check may have changed the files.
-  const heldBefore = filesTree(worktree, runDir) === tree;
-  const run = await runCheck(check, worktree, logPath, env);
-  const result = { ...run, logPath, ranAt: new Date().toISOString(), ran: true };
-  if (result.passed && heldBefore && filesTree(worktree, runDir) === tree) {
-    recordPass(db, attemptId, tree, { name: check.name, ...result });
-  }
-  return result;
+  return found.map(({ name, earlier }) => {
+    if (earlier) {
+      console.log(`${name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
+      return { name, ...earlier, ran: false };
+    }
+    const result = { name, ...run!, ran: true };
+    if (result.passed && held) recordPass(db, attemptId, tree, result);
+    return result;
+  });
 }
 
-/** Runs one check in its own process group, showing its output here and keeping it in `logPath`. */
-export async function runCheck(check: Check, worktree: string, logPath: string, env = process.env) {
+/**
+ * Runs one check in its own process group, showing its output here and keeping it in `logPath`. With `files`, it runs
+ * the command of `runFiles` on them.
+ */
+export async function runCheck(check: Check, worktree: string, logPath: string, env = process.env, files?: string[]) {
+  const command = files ? check.runFiles!.run : check.run;
+  // The files are arguments of the shell and never part of its source. A trailing newline would end the command early.
+  const args = files ? ["-c", `${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", command];
   mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
   const log = openSync(logPath, "w", 0o600);
   // `env` is the wrapper's environment, never the agent's.
   const { SF_WORKER: _, ...unmarked } = env;
   // Nobody watches the terminal, so a check that asks something gets no answer.
-  const child = spawn("sh", ["-c", check.run], { cwd: worktree, env: unmarked, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const child = spawn("sh", args, { cwd: worktree, env: unmarked, stdio: ["ignore", "pipe", "pipe"], detached: true });
   for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
     from.on("data", (chunk: Buffer) => {
       writeSync(log, chunk);
@@ -107,7 +132,7 @@ export async function runCheck(check: Check, worktree: string, logPath: string, 
     });
     const [exitCode] = (await closed) as [number | null];
     return {
-      command: check.run,
+      command,
       exitCode,
       passed: exitCode === 0 && !timedOut,
       timedOut,

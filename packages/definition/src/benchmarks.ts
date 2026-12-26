@@ -5,7 +5,14 @@ import { pointer } from "./schemas.ts";
 
 export function toChecks(raw: Record<string, any> = {}): Record<string, CheckSpec> {
   return Object.fromEntries(
-    Object.entries(raw).map(([name, c]) => [name, { run: c.run, timeoutMinutes: c.timeoutMinutes ?? 15, required: c.required ?? true }]),
+    Object.entries(raw).map(([name, c]) => [name, {
+      run: c.run,
+      timeoutMinutes: c.timeoutMinutes ?? 15,
+      required: c.required ?? true,
+      // Only when declared, so that the hash of a definition without them does not change.
+      ...(c.workerDefault !== undefined && { workerDefault: c.workerDefault }),
+      ...(c.runFiles !== undefined && { runFiles: c.runFiles }),
+    }]),
   );
 }
 

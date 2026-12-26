@@ -374,6 +374,41 @@ test("the hash ignores key order and comments, and follows guidance", async () =
   assert.notEqual(await hash({ ...files, "AGENTS.md": "two" }), before);
 });
 
+const addCheck = (name: string, keys: string) =>
+  replace(example, factory, "  checks:\n", `  checks:\n    "${name}": { run: "true", required: false${keys} }\n`);
+const runFiles = ", runFiles: { run: node --test, files: 'test/*.ts' }";
+
+test("a check may declare workerDefault and runFiles, and one without them gains no keys", async () => {
+  const d = await definitionOf(addCheck("unit", `, workerDefault: false${runFiles}`));
+  assert.deepEqual(d.checks.unit, {
+    run: "true",
+    timeoutMinutes: 15,
+    required: false,
+    workerDefault: false,
+    runFiles: { run: "node --test", files: "test/*.ts" },
+  });
+  assert.deepEqual(Object.keys(d.checks.test!), ["run", "timeoutMinutes", "required"]);
+  // The separator is reserved only for a check that records passes of files.
+  await definitionOf(addCheck("a -- b", ""));
+});
+
+test("a bad workerDefault or runFiles is rejected", async () => {
+  for (const [name, keys] of [
+    ["unit", ", workerDefault: 'yes'"],
+    ["unit", ", runFiles: node --test"],
+    ["unit", ", runFiles: { files: a }"],
+    ["unit", ", runFiles: { run: a }"],
+    ["unit", ", runFiles: { run: ' ', files: a }"],
+    ["unit", ", runFiles: { run: a, files: ' ' }"],
+    ["unit", ", runFiles: { run: a, files: b, cwd: c }"],
+    ["a -- b", runFiles],
+  ] as const) {
+    const result = await load(addCheck(name, keys));
+    assert.equal(result.ok, false, keys);
+    assert.ok(result.problems.every((p) => p.path.startsWith(`/x-sf/checks/${name}`)), JSON.stringify(result.problems));
+  }
+});
+
 test("a check named like a setup command is rejected", async () => {
   const result = await load(replace(example, factory, "  checks:\n", "  checks:\n    setup-1: { run: \"true\", required: false }\n"));
   assert.equal(result.ok, false);

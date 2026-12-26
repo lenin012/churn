@@ -151,10 +151,11 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   try {
     const env = checkEnvironment(await loadUserConfig(process.env.SF_CONFIG_DIR!), record);
     for (const check of record.checks) {
-      const logPath = join(runDir, "checks", `${check.name}.log`);
-      const result = await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logPath, env });
-      recordProof(db, record.id, { name: check.name, commit: head, ...result });
-      passed.push(result.passed);
+      const logDir = join(runDir, "checks");
+      for (const result of await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logDir, env })) {
+        recordProof(db, record.id, { commit: head, ...result });
+        passed.push(result.passed);
+      }
     }
   } finally {
     unlock();

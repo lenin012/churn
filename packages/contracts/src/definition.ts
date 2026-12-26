@@ -32,6 +32,11 @@ export interface CheckSpec {
   run: string; // shell line, run in the worktree
   timeoutMinutes: number;
   required: boolean;
+  workerDefault?: boolean;
+  runFiles?: {
+    run: string; // shell command; each file is added after it as one literal argument
+    files: string; // glob, from the repository root, of the files it takes
+  };
 }
 
 export interface Role {

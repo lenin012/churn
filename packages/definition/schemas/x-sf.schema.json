@@ -102,14 +102,25 @@
     },
     "checks": {
       "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "required": ["run"],
-        "additionalProperties": false,
-        "properties": {
-          "run": { "$ref": "#/$defs/text" },
-          "timeoutMinutes": { "type": "number", "exclusiveMinimum": 0 },
-          "required": { "type": "boolean" }
+      "patternProperties": {
+        " -- ": { "allOf": [{ "$ref": "#/$defs/check" }, { "not": { "required": ["runFiles"] } }] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/check" }
+    },
+    "check": {
+      "type": "object",
+      "required": ["run"],
+      "additionalProperties": false,
+      "properties": {
+        "run": { "$ref": "#/$defs/text" },
+        "timeoutMinutes": { "type": "number", "exclusiveMinimum": 0 },
+        "required": { "type": "boolean" },
+        "workerDefault": { "type": "boolean" },
+        "runFiles": {
+          "type": "object",
+          "required": ["run", "files"],
+          "additionalProperties": false,
+          "properties": { "run": { "$ref": "#/$defs/text" }, "files": { "$ref": "#/$defs/text" } }
         }
       }
     },

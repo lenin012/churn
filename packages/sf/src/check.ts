@@ -24,13 +24,14 @@ export async function check(name?: string): Promise<void> {
     for (const check of checks) {
       const tree = filesTree(record.worktree, runDir);
       // By tree, so that a run on other files leaves the log of a recorded pass.
-      const logPath = join(runDir, "checks", tree.slice(0, 7), `${check.name}.log`);
-      const result = await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logPath, env });
-      if (result.ran) {
-        const verdict = result.timedOut ? "timed out" : result.passed ? "passed" : "failed";
-        console.log(`${check.name} ${verdict}, log ${logPath}`);
+      const logDir = join(runDir, "checks", tree.slice(0, 7));
+      for (const result of await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logDir, env })) {
+        if (result.ran) {
+          const verdict = result.timedOut ? "timed out" : result.passed ? "passed" : "failed";
+          console.log(`${result.name} ${verdict}, log ${result.logPath}`);
+        }
+        if (!result.passed) process.exitCode = 1;
       }
-      if (!result.passed) process.exitCode = 1;
     }
   } finally {
     unlock();
