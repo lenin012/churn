@@ -11,6 +11,7 @@ import { wtDriver } from "@sf/wt";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import { type Db, findPass, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
+import { changedSinceRead, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 
@@ -182,7 +183,7 @@ export async function attempt(runDir: string): Promise<void> {
   });
 
   const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
-  const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage);
+  const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
   let result = ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
@@ -205,7 +206,15 @@ export async function attempt(runDir: string): Promise<void> {
   recordResult(db, record.id, summary);
   let checked: boolean[] | undefined;
   let failure: string | undefined;
-  if (result === "reported" && summary.outcome === "done") {
+  let reviewed: string | undefined;
+  if (record.review) {
+    // A review is never committed or proved: its verdict is a passed reading of exactly what it was given.
+    if (result === "reported" && verdicts.includes(summary.outcome!)) {
+      failure = changedSinceRead(record.worktree, record.base);
+      if (failure) console.error(failure);
+      else reviewed = record.review.change;
+    }
+  } else if (result === "reported" && summary.outcome === "done") {
     try {
       checked = await prove(db, record, runDir, commit);
     } catch (error) {
@@ -214,7 +223,7 @@ export async function attempt(runDir: string): Promise<void> {
       console.error(failure);
     }
   }
-  finishAttempt(db, record.id, checked?.every(Boolean) ?? false, failure);
+  finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
   const order = foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
   wakeQueued(db, paths);

@@ -445,7 +445,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 16 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: migrations.length });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
@@ -523,6 +523,7 @@ test("a file at schema version 4 keeps its rows", () => {
   const before = rowsOf(old);
   old.close();
   Object.assign(before[0]![0]!, { owner_released: 0, kind: null, need: null, files: null, lead_pid: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);

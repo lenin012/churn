@@ -15,6 +15,17 @@ test("the brief holds the owner's text and asks for an outcome line", async (t) 
   assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\. Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work\.\n$/);
 });
 
+test("a brief and a report may have outcomes of their own, and then no commit subject is asked for", async (t) => {
+  const runDir = (await temporaryState(t)).attempt("health/reviewer/1");
+  const outcomes = { approve: "Fine.", failed: "No." };
+  const brief = await readFile(await writeBrief(runDir, { attemptId: "health/reviewer/1", brief: "Review.", outcomes }), "utf8");
+  assert.match(brief, /## Outcomes\n\n- `approve`: Fine\.\n- `failed`: No\.\n/);
+  assert.match(brief, /Put the outcome alone on its last line, as `OUTCOME: approve`, `OUTCOME: failed`\.\n$/);
+  assert.doesNotMatch(brief, /COMMIT/);
+  assert.deepEqual(readReport("Good.\nOUTCOME: approve", outcomes), { outcome: "approve", summary: "Good." });
+  assert.deepEqual(readReport("OUTCOME: done", outcomes), { summary: "OUTCOME: done" });
+});
+
 test("the report is the last OUTCOME line and the rest of the message", () => {
   assert.deepEqual(readReport("I did it.\n\nOUTCOME: done\n"), { outcome: "done", summary: "I did it." });
   assert.deepEqual(readReport("OUTCOME: done\nThen it broke.\n  OUTCOME: failed  "), { outcome: "failed", summary: "OUTCOME: done\nThen it broke." });

@@ -13,8 +13,12 @@ import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
-import { attemptByEvent, claimAttempt, type Db, openDb, setBaseCommit, setNotStarted, setTerminal } from "./db.ts";
+import {
+  attemptByEvent, claimAttempt, type Db, newestPassedReport, openDb, orderOfAttempt, setBaseCommit, setNotStarted,
+  setTerminal,
+} from "./db.ts";
 import { reconcile } from "./reconcile.ts";
+import { changeId, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
 import { pathsForNew } from "./state.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
@@ -34,6 +38,8 @@ export interface AttemptRecord {
   env: Record<string, string>;
   transcriptPath?: string;
   startedAt: string;
+  /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
+  review?: { outcomes: Record<string, string>; change: string };
 }
 
 export interface StartOptions {
@@ -174,7 +180,9 @@ export async function launchAttempt(
   const { id, order, repo, runDir, title, startedAt } = attempt;
   try {
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
-    const checks = attempt.checks.map((name): Check => {
+    const reviewing = role.name === reviewRole(definition);
+    // A review runs no check.
+    const checks = (reviewing ? [] : attempt.checks).map((name): Check => {
       if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
       return { name, ...definition.checks[name]! };
     });
@@ -185,6 +193,10 @@ export async function launchAttempt(
     // The attempt starts on the current target, unless that would take work out from under it.
     const { target } = definition.merge;
     let conflict = await wtDriver.unresolved(worktree.path);
+    if (reviewing && (conflict || worktree.dirty)) {
+      const why = conflict ? "an unresolved conflict" : "uncommitted changes";
+      throw new Error(`cannot review ${branch}: its worktree has ${why}`);
+    }
     if (checks.length && !conflict && !worktree.dirty) {
       // Tests set this, so that they need not wait the 2 minutes.
       const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
@@ -196,8 +208,16 @@ export async function launchAttempt(
 
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
-    const section = conflict?.files.length ? conflictSection(conflict, target) : "";
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section });
+    let section = conflict?.files.length ? conflictSection(conflict, target) : "";
+    let review: AttemptRecord["review"];
+    if (reviewing) {
+      const { orderId, goal } = orderOfAttempt(db, id);
+      const planners = Object.values(definition.roles).filter((r) => r.kind === "spec").map((r) => r.name);
+      const plan = newestPassedReport(db, orderId, planners);
+      section = reviewSections({ goal, plan, target, diff: await wtDriver.diff(worktree.path, target) });
+      review = { outcomes: reviewOutcomes, change: changeId(worktree.path, target) };
+    }
+    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
 
     const launch = await adapter.prepare({
       runId: id,
@@ -226,6 +246,7 @@ export async function launchAttempt(
       env: launch.env,
       transcriptPath: launch.transcriptPath,
       startedAt,
+      review,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
     writeShim(paths.sf);

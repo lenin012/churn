@@ -210,6 +210,8 @@ export const migrations = [
   // started tells the merge process from another that got its pid later.
   `ALTER TABLE merges ADD COLUMN started TEXT;
    ALTER TABLE merges ADD COLUMN restarted INTEGER NOT NULL DEFAULT 0;`,
+  // The identity of the change that a completed review read (ADR 0049); NULL for every other attempt.
+  `ALTER TABLE attempts ADD COLUMN reviewed_change TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -550,8 +552,42 @@ function end(db: Db, attemptId: string, passed: boolean, error?: string) {
   ).run(`ended:${attemptId}`, attempt.order_id!, JSON.stringify(payload), now());
 }
 
-export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?: string) {
-  transaction(db, () => end(db, attemptId, passed, error));
+/** `reviewedChange` is given for a completed review, and is stored with its end. */
+export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?: string, reviewedChange?: string) {
+  transaction(db, () => {
+    if (reviewedChange !== undefined) {
+      db.prepare("UPDATE attempts SET reviewed_change = ? WHERE attempt_id = ?").run(reviewedChange, attemptId);
+    }
+    end(db, attemptId, passed, error);
+  });
+}
+
+/** The newest completed review of the order. */
+export function latestReview(db: Db, orderId: string): { attemptId: string; outcome: string; change: string } | undefined {
+  const row = db
+    .prepare(
+      `SELECT attempt_id AS attemptId, outcome, reviewed_change AS change FROM attempts
+       WHERE order_id = ? AND reviewed_change IS NOT NULL ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(orderId);
+  return row && { attemptId: row.attemptId as string, outcome: row.outcome as string, change: row.change as string };
+}
+
+/** The report of the order's newest passed attempt by one of these roles. */
+export function newestPassedReport(db: Db, orderId: string, roles: string[]): string | undefined {
+  const row = db
+    .prepare(
+      `SELECT summary FROM attempts JOIN tasks USING (task_id, order_id)
+       WHERE order_id = ? AND role IN (SELECT value FROM json_each(?)) AND tasks.state = 'passed'
+       AND result = 'reported' AND outcome = 'done' ORDER BY attempts.rowid DESC LIMIT 1`,
+    )
+    .get(orderId, JSON.stringify(roles));
+  return (row?.summary as string | null) ?? undefined;
+}
+
+export function orderOfAttempt(db: Db, attemptId: string): Order {
+  const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
+  return orderById(db, row.order_id as string);
 }
 
 const unfinished = `result != 'not_started'

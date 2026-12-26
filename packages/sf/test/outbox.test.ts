@@ -286,6 +286,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   const rowsOf = (from: Db) => ["orders", "tasks", "attempts", "requests"].map((table) => rows(from, `SELECT * FROM ${table}`));
   const before = rowsOf(old);
   old.close();
+  Object.assign(before[2]![0]!, { reviewed_change: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);
