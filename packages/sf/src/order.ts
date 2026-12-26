@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
-import { addInput, createOrder, openDb, orderById, releaseFromLead } from "./db.ts";
+import { addInput, createOrder, once, openDb, orderById, releaseFromLead } from "./db.ts";
 import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
@@ -41,15 +41,17 @@ export async function order(options: {
   db.close();
 }
 
-export function say(orderId: string, textFile: string): void {
+export function say(orderId: string, textFile: string, key?: string): void {
   const text = readFileSync(textFile, "utf8");
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
-  const event = addInput(db, orderId, text);
-  const { slug } = orderById(db, orderId);
+  const { result, repeated } = once(db, "say", key, () => {
+    const event = addInput(db, orderId, text);
+    return { order: orderId, slug: orderById(db, orderId).slug, event };
+  });
   db.close();
-  console.log(JSON.stringify({ order: orderId, slug, event }));
-  wakeDetached(paths, { orderId, slug });
+  console.log(JSON.stringify(result));
+  if (!repeated) wakeDetached(paths, { orderId, slug: result.slug });
 }
 
 export function release(orderId: string): void {

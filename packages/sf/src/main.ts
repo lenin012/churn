@@ -18,7 +18,7 @@ import { wake } from "./wake.ts";
 const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
   sf order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
-  sf say <order id> --text-file <file>
+  sf say <order id> --text-file <file> [--key <key>]
   sf release <order id>
   sf wake <order id>
   sf merge <order id>
@@ -75,11 +75,13 @@ async function main() {
       foreman: { type: "boolean" },
       again: { type: "boolean" },
       after: { type: "string" },
+      key: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
   // A worker reports in its last message, so it has no reason to run any other command (ADR 0033).
   if (process.env.SF_WORKER && command !== "check") throw new Error("a worker may run no sf command but `sf check`");
+  if (values.key === "") throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -91,7 +93,7 @@ async function main() {
     const { title, repo, slug, direct = false } = values;
     await order({ title, goalFile: values["goal-file"], repo, slug, direct });
   } else if (command === "say" && first && values["text-file"]) {
-    say(first, values["text-file"]);
+    say(first, values["text-file"], values.key);
   } else if (command === "release" && first) {
     release(first);
   } else if (command === "wake" && first) {

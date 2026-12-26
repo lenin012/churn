@@ -536,6 +536,110 @@ test("a request with no draft, or an unknown one, is not handed in", async () =>
   assert.equal(listed(id).state, "asked");
 });
 
+/** A handed in order that its wake has left blocked. */
+async function blockedOrder(): Promise<{ order: string; slug: string }> {
+  const id = submit(proposing(draft));
+  await ended(id);
+  const [made] = handIn(id);
+  await blocked(made!.slug);
+  return made!;
+}
+
+function say(orderId: string, text: string, ...args: string[]) {
+  const file = join(root, "say.txt");
+  writeFileSync(file, text);
+  return sf(["say", orderId, "--text-file", file, ...args]);
+}
+
+const inputs = (orderId: string, text: string) =>
+  rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'input'", orderId)
+    .filter((event) => JSON.parse(event.payload).text === text).length;
+const reopened = (orderId: string) =>
+  rows("SELECT 1 FROM outbox WHERE name = 'order.reopened' AND json_extract(data, '$.id') = ?", orderId).length;
+
+/** How often the order has been woken, once no wake of it is left. */
+async function wakes({ order, slug }: { order: string; slug: string }) {
+  await until(() => spawnSync("pgrep", ["-f", `main.ts wake-run ${order}$`]).status !== 0, `the wakes of ${slug} to end`);
+  const log = readFileSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"), "utf8");
+  return log.split("\n").filter((line) => line.endsWith(` wake ${order}`)).length;
+}
+
+const setOrderState = (orderId: string, state: string) => rows("UPDATE orders SET state = ? WHERE order_id = ?", state, orderId);
+
+test("a repeated say with the same key prints the first line and does nothing", async () => {
+  const made = await blockedOrder();
+  const first = say(made.order, "once", "--key", "repeat");
+  assert.equal(first.status, 0, first.stderr);
+  await blocked(made.slug);
+  const woke = await wakes(made);
+
+  for (const [orderId, text] of [[made.order, "once"], ["t/nope", "other"]] as const) {
+    const again = say(orderId, text, "--key", "repeat");
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, first.stdout);
+  }
+
+  assert.equal(inputs(made.order, "once"), 1);
+  assert.equal(inputs(made.order, "other"), 0);
+  assert.equal(rows("SELECT state FROM orders WHERE order_id = ?", made.order)[0].state, "blocked");
+  assert.equal(reopened(made.order), 1);
+  assert.equal(await wakes(made), woke);
+  await blocked(made.slug);
+});
+
+test("a repeated say still prints the first line after the order has ended", async () => {
+  const made = await blockedOrder();
+  const first = say(made.order, "before the end", "--key", "ended");
+  assert.equal(first.status, 0, first.stderr);
+  await blocked(made.slug);
+  const woke = await wakes(made);
+
+  for (const state of ["merged", "cancelled"]) {
+    setOrderState(made.order, state);
+    const again = say(made.order, "before the end", "--key", "ended");
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, first.stdout);
+    const unkeyed = say(made.order, "before the end");
+    assert.equal(unkeyed.status, 1);
+    assert.equal(unkeyed.stderr.trim(), `work order ${made.order} is ${state}`);
+  }
+
+  assert.equal(inputs(made.order, "before the end"), 1);
+  assert.equal(await wakes(made), woke);
+  setOrderState(made.order, "blocked");
+  await blocked(made.slug);
+});
+
+test("a refused say stores no key", async () => {
+  const made = await blockedOrder();
+  setOrderState(made.order, "cancelled");
+  const refused = say(made.order, "later", "--key", "refused");
+  assert.equal(refused.status, 1);
+  assert.deepEqual(rows("SELECT 1 FROM command_keys WHERE key = 'refused'"), []);
+
+  setOrderState(made.order, "blocked");
+  const result = say(made.order, "later", "--key", "refused");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(inputs(made.order, "later"), 1);
+  await blocked(made.slug);
+});
+
+test("two says with no key add two events, and an empty key is refused", async () => {
+  const made = await blockedOrder();
+  for (let n = 0; n < 2; n++) {
+    const result = say(made.order, "twice");
+    assert.equal(result.status, 0, result.stderr);
+    await blocked(made.slug);
+  }
+  assert.equal(inputs(made.order, "twice"), 2);
+
+  const empty = say(made.order, "empty", "--key", "");
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /^usage:/);
+  assert.equal(inputs(made.order, "empty"), 0);
+  await blocked(made.slug);
+});
+
 test("a factory with no curator refuses a request and stores nothing", () => {
   const before = list().length;
   rmSync(join(repo, ".factory/workers/curator"), { recursive: true });

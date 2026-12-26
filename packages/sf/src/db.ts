@@ -182,14 +182,26 @@ export const migrations = [
    );
    CREATE UNIQUE INDEX outbox_attempt ON outbox (name, json_extract(data, '$.id'))
      WHERE name IN ('attempt.started', 'attempt.ended');`,
+  // result is what the first call printed.
+  `CREATE TABLE command_keys (
+     command TEXT NOT NULL,
+     key TEXT NOT NULL,
+     result TEXT NOT NULL,
+     at TEXT NOT NULL,
+     PRIMARY KEY (command, key)
+   );`,
 ];
 
 export type Db = DatabaseSync;
 
 const now = () => new Date().toISOString();
 
-/** Takes the write lock at once: a transaction that reads first and then writes fails without waiting. */
+/**
+ * Takes the write lock at once: a transaction that reads first and then writes fails without waiting. Inside an open
+ * transaction it only runs, and the outer one commits or rolls back everything.
+ */
 function transaction<T>(db: Db, run: () => T): T {
+  if (db.isTransaction) return run();
   db.exec("BEGIN IMMEDIATE");
   try {
     const value = run();
@@ -234,6 +246,30 @@ function useWal(db: Db) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
+}
+
+/**
+ * Runs `work` once for a command and key, and returns the first result to a repeat (ADR 0044). The key is stored in the
+ * transaction of the work, so a call that is killed or refused leaves neither.
+ */
+export function once<T>(
+  db: Db,
+  command: "say" | "curate new" | "curate answer",
+  key: string | undefined,
+  work: () => T,
+): { result: T; repeated: boolean } {
+  return transaction(db, () => {
+    if (key !== undefined) {
+      const row = db.prepare("SELECT result FROM command_keys WHERE command = ? AND key = ?").get(command, key);
+      if (row) return { result: JSON.parse(row.result as string) as T, repeated: true };
+    }
+    const result = work();
+    if (key !== undefined) {
+      db.prepare("INSERT INTO command_keys (command, key, result, at) VALUES (?, ?, ?, ?)").run(
+        command, key, JSON.stringify(result), now());
+    }
+    return { result, repeated: false };
+  });
 }
 
 type OutboxName =
