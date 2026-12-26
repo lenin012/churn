@@ -1,0 +1,619 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/start.test.ts:
+(pass) a short slug is unchanged in the terminal name [1.41ms]
+(pass) a long slug is cut and the role is whole [0.08ms]
+(pass) two roles on the same long slug have different names [0.04ms]
+(pass) a slug is cut only when it does not fit [0.03ms]
+(pass) two long slugs that start alike have different names [0.04ms]
+(pass) a role that leaves no room for a slug stands alone
+
+test/check.test.ts:
+51 | );
+52 | 
+53 | function proofs(order: string): any[] {
+54 |   const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+55 |   try {
+56 |     return db.prepare("SELECT * FROM proofs WHERE order_id = ? ORDER BY rowid").all(`t/${order}`).map((row) => ({ ...row }));
+                   ^
+error: unable to open database file
+ errcode: 14,
+  errstr: "unable to open database file",
+    code: "ERR_SQLITE_ERROR"
+
+      at proofs (<repo>/packages/sf/test/check.test.ts:56:15)
+      at <anonymous> (<repo>/packages/sf/test/check.test.ts:85:20)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) a worker's pass is the proof, and no check runs twice [2050.96ms]
+51 | );
+52 | 
+53 | function proofs(order: string): any[] {
+54 |   const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+55 |   try {
+56 |     return db.prepare("SELECT * FROM proofs WHERE order_id = ? ORDER BY rowid").all(`t/${order}`).map((row) => ({ ...row }));
+                   ^
+error: unable to open database file
+ errcode: 14,
+  errstr: "unable to open database file",
+    code: "ERR_SQLITE_ERROR"
+
+      at proofs (<repo>/packages/sf/test/check.test.ts:56:15)
+      at <anonymous> (<repo>/packages/sf/test/check.test.ts:97:19)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) changed files are checked again, and each pass keeps its log [1727.36ms]
+(pass) a failing check runs again each time [1621.93ms]
+(pass) `sf check` runs the named check, fails with it, and leaves the index alone [1778.47ms]
+(pass) `sf check` works only inside an attempt, and a worker may run nothing else [98.43ms]
+
+test/memory-page.test.ts:
+(pass) the page of an order with replies, attempts, and failed merges [2.94ms]
+(pass) an order with no replies and no failed merges has no sections for them [0.24ms]
+
+test/sf.test.ts:
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/sf.test.ts:53:43)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) start makes the worktree, the run directory, and one labelled terminal [782.89ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that stops working after saying OUTCOME: done is ended as reported [544.36ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that stops working after saying OUTCOME: failed is ended as reported [512.84ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that stops working after saying OUTCOME: needs_input is ended as reported [519.06ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that stops with no OUTCOME line is ended at once as no_report [511.64ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) a permission prompt, or work taken up again, does not end the attempt [556.67ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) a refused tool call is listed, and the next attempt gets the next number [536.98ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that exits without a report ends as no_report [548.81ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that cannot be started ends as no_report [560.49ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent past its minutes is ended [599.86ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) committed, changed, and untracked lines count toward diffLines [581.54ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) the agent has the terminal: its status, input, and size changes reach it [660.27ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:42:22)
+      at async <anonymous> (<repo>/packages/sf/test/env.ts:101:31)
+      at async until (<repo>/packages/sf/test/env.ts:93:25)
+(fail) an agent that ignores SIGTERM is killed, with what it started [633.34ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:39:14)
+      at async <anonymous> (<repo>/packages/sf/test/sf.test.ts:247:25)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) an unknown role, a forbidden account, and an untrusted checkout start nothing [0.17ms]
+117 | 
+118 |   closed.addEventListener("abort", () => connection?.child.stdin.end());
+119 | 
+120 |   return async <T>(method: string, params: object): Promise<T> => {
+121 |     await restartDelay;
+122 |     if (closed.aborted) throw new HcError("disconnected", "the hc driver is closed");
+                                    ^
+error: the hc driver is closed
+ kind: "disconnected",
+
+      at <anonymous> (<repo>/packages/hc/src/index.ts:122:31)
+      at async <anonymous> (<repo>/packages/hc/src/index.ts:39:14)
+      at async <anonymous> (<repo>/packages/sf/test/sf.test.ts:263:25)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) a worker may run no sf command [0.10ms]
+
+test/curate.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/curate.test.ts:19:1
+-------------------------------
+
+
+test/merge.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/merge.test.ts:24:1
+-------------------------------
+
+
+test/waits.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/waits.test.ts:18:1
+-------------------------------
+
+
+test/curator.test.ts:
+(pass) tracked and untracked files are listed and readable, and nothing else is [37.21ms]
+(pass) folders that hold a readable file resolve [22.84ms]
+(pass) an absolute path inside the repository works [23.36ms]
+(pass) a link to a readable file gives the real path [11.64ms]
+(pass) .env is refused [0.26ms]
+(pass) .ENV is refused [0.03ms]
+(pass) certs/server.pem is refused [0.02ms]
+(pass) deep/er/.env.local is refused
+(pass) private is refused [0.03ms]
+(pass) .git/config is refused [11.51ms]
+(pass) build/out.js is refused [11.41ms]
+(pass) build is refused [11.32ms]
+(pass) certs is refused [11.36ms]
+(pass) missing.ts is refused [0.05ms]
+(pass) ../x is refused [0.03ms]
+(pass) $T/tmp/sf-curator-h11bRw/outside/secret.txt is refused
+(pass) out-link is refused [0.02ms]
+(pass) pem-link is refused [0.01ms]
+(pass) moved is refused
+(pass) moved/a.txt is refused
+(pass) git still keeps ignored files out when no rule denies them [22.77ms]
+(pass) a bare Read denies everything [11.75ms]
+(pass) each pattern form [0.24ms]
+(pass) a pattern that cannot be applied throws and is named [0.10ms]
+(pass) the reading tools give nothing of an ignored or a denied file [56.48ms]
+(pass) the reading tools narrow their output and say what they cut [83.62ms]
+(pass) a refused draft writes no result [119.08ms]
+(pass) a hidden path is refused the same way whether or not it exists [407.89ms]
+(pass) a good order, feature and questions are written, one per run [86.16ms]
+(pass) pi gets what the role declares, and nothing of the caller's [194.01ms]
+(pass) accepted drafts and questions are returned, and a refused draft is an error [453.95ms]
+(pass) an answer continues the session and reaches the draft check [210.74ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) a run that fails says why [1203.89ms]
+
+test/draft.test.ts:
+(pass) a grounded draft has no problem [0.24ms]
+(pass) a work order and a slice may be of kind spike [0.03ms]
+(pass) a draft that names 10 files has no problem [0.86ms]
+(pass) an evidence path that leaves [0.07ms]
+(pass) a changed path that leaves [0.08ms]
+(pass) an added path that is absolute [0.06ms]
+(pass) a left path that is absolute [0.07ms]
+(pass) a test path that leaves [0.07ms]
+(pass) an evidence file that is missing [0.05ms]
+(pass) a changed path that is missing [0.06ms]
+(pass) a changed path that is a directory [0.07ms]
+(pass) a quote that is not in the file [0.06ms]
+(pass) an empty quote [0.04ms]
+(pass) evidence from a superseded ADR [0.10ms]
+(pass) a followed ADR that is superseded [0.06ms]
+(pass) an ADR that is missing [0.05ms]
+(pass) an added path that exists [0.06ms]
+(pass) an acceptance of no outcome [0.07ms]
+(pass) an outcome with no acceptance [0.06ms]
+(pass) more files than the limit [0.08ms]
+(pass) an assumption of a kind the owner decides [0.09ms]
+(pass) an assumption of a kind the owner does not decide is accepted [0.07ms]
+(pass) a new public name is refused once [0.09ms]
+(pass) a new public name in the title [0.07ms]
+(pass) a new public name in an outcome [0.06ms]
+(pass) a new public name in where an acceptance is checked [0.06ms]
+(pass) a new public name in what an acceptance shows [0.06ms]
+(pass) a public name in the owner's answers is accepted [0.06ms]
+(pass) a public name that the repository has is accepted [0.06ms]
+(pass) a decided entry before any answer [0.06ms]
+(pass) a decided entry is accepted once the owner has answered [0.06ms]
+(pass) a grounded feature has no problem [0.12ms]
+(pass) a slice that names 10 files has no problem [0.14ms]
+(pass) an id used twice [0.09ms]
+(pass) an after that names a later slice [0.08ms]
+(pass) an after that names no slice [0.08ms]
+(pass) an after that names itself [0.10ms]
+(pass) an added path that leaves [0.08ms]
+(pass) a touched path that leaves [0.09ms]
+(pass) a slice's test path that leaves [0.13ms]
+(pass) a slice that adds a path that exists [0.10ms]
+(pass) a path that two slices add [0.08ms]
+(pass) a touched path that nothing before it adds [0.08ms]
+(pass) a slice over the file limit [0.10ms]
+(pass) a test that the slice neither touches nor adds [0.09ms]
+(pass) two slices on one file that do not wait [0.07ms]
+(pass) a feature's quote that is not in the file [0.07ms]
+(pass) a feature's assumption of a kind the owner decides [0.09ms]
+(pass) a new public name in a feature's title [0.09ms]
+(pass) a new public name in a slice's title [0.07ms]
+(pass) a new public name in a slice's change [0.08ms]
+(pass) a new public name in a slice's outcome [0.07ms]
+(pass) a new public name in where a slice is checked [0.07ms]
+(pass) a new public name in what a slice shows [0.07ms]
+
+test/queue.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/queue.test.ts:18:1
+-------------------------------
+
+
+test/wake.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/wake.test.ts:14:1
+-------------------------------
+
+
+test/tools.test.ts:
+(pass) add_task takes only a role that may have a task [0.72ms]
+(pass) start_attempt says why it refuses [3.13ms]
+(pass) merge exists only when the policy lets the foreman merge, and says why it refuses [0.80ms]
+(pass) every other refusal wins over queueing [0.41ms]
+(pass) a queued order is not idle, its event is decided, and blocking it drops the start [0.67ms]
+(pass) a queued start keeps its event, and one that can no longer start is dropped [2.63ms]
+(pass) after a failed merge the foreman may not merge until a later event [1.00ms]
+(pass) failed merges are events up to the cap, which the owner's input resets [0.60ms]
+(pass) block sets the reason, and no tool acts for a wake that has ended [0.55ms]
+(pass) a failed call does not count as a decision on the event [0.17ms]
+
+test/proofs.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/proofs.test.ts:25:1
+-------------------------------
+
+
+test/memory.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/memory.test.ts:31:1
+-------------------------------
+
+
+test/canary.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/canary.test.ts:73:1
+-------------------------------
+
+
+test/conflict.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+55 | export function makeRepo(files: Record<string, string>) {
+56 |   for (const [name, text] of Object.entries(files)) {
+57 |     mkdirSync(dirname(join(repo, name)), { recursive: true });
+58 |     writeFileSync(join(repo, name), text);
+59 |   }
+60 |   mkdirSync(HOME!);
+       ^
+EEXIST: file already exists, mkdir '/private/tmp/sfs-POvb4M/h'
+    path: "/private/tmp/sfs-POvb4M/h",
+ syscall: "mkdir",
+   errno: -17,
+    code: "EEXIST"
+
+      at makeRepo (<repo>/packages/sf/test/env.ts:60:3)
+      at <repo>/packages/sf/test/conflict.test.ts:9:1
+-------------------------------
+
+
+26 tests failed:
+(fail) a worker's pass is the proof, and no check runs twice [2050.96ms]
+(fail) changed files are checked again, and each pass keeps its log [1727.36ms]
+(fail) start makes the worktree, the run directory, and one labelled terminal [782.89ms]
+(fail) an agent that stops working after saying OUTCOME: done is ended as reported [544.36ms]
+(fail) an agent that stops working after saying OUTCOME: failed is ended as reported [512.84ms]
+(fail) an agent that stops working after saying OUTCOME: needs_input is ended as reported [519.06ms]
+(fail) an agent that stops with no OUTCOME line is ended at once as no_report [511.64ms]
+(fail) a permission prompt, or work taken up again, does not end the attempt [556.67ms]
+(fail) a refused tool call is listed, and the next attempt gets the next number [536.98ms]
+(fail) an agent that exits without a report ends as no_report [548.81ms]
+(fail) an agent that cannot be started ends as no_report [560.49ms]
+(fail) an agent past its minutes is ended [599.86ms]
+(fail) committed, changed, and untracked lines count toward diffLines [581.54ms]
+(fail) the agent has the terminal: its status, input, and size changes reach it [660.27ms]
+(fail) an agent that ignores SIGTERM is killed, with what it started [633.34ms]
+(fail) an unknown role, a forbidden account, and an untrusted checkout start nothing [0.17ms]
+(fail) a worker may run no sf command [0.10ms]
+(fail) test/curate.test.ts
+(fail) test/merge.test.ts
+(fail) test/waits.test.ts
+(fail) test/queue.test.ts
+(fail) test/wake.test.ts
+(fail) test/proofs.test.ts
+(fail) test/memory.test.ts
+(fail) test/canary.test.ts
+(fail) test/conflict.test.ts
+
+ 108 pass
+ 26 fail
+ 9 errors
+Ran 134 tests across 16 files. [18.49s]
+[exit 1]

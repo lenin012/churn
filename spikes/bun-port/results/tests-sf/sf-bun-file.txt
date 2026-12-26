@@ -1,0 +1,239 @@
+$ bun test/canary.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/check.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/conflict.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/curate.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/curator.test.ts
+10 | import curator, { type CuratorContext } from "../src/curator.ts";
+11 | import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
+12 | import { glob, reader } from "../src/reader.ts";
+13 | 
+14 | const temp = mkdtempSync(join(tmpdir(), "sf-curator-"));
+15 | after(() => rmSync(temp, { recursive: true }));
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/curator.test.ts:15:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/draft.test.ts
+4 | import { join } from "node:path";
+5 | import { after, test } from "node:test";
+6 | import { featureDraft, groundFeature, groundOrder, orderDraft, type FeatureDraft, type OrderDraft, type Rules } from "../src/draft.ts";
+7 | 
+8 | const repo = mkdtempSync(join(tmpdir(), "sf-draft-"));
+9 | after(() => rmSync(repo, { recursive: true }));
+    ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/draft.test.ts:9:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/memory-page.test.ts
+10 |   setHeadCommit, setMerged, settleLost,
+11 | } from "../src/db.ts";
+12 | import { page } from "../src/memory.ts";
+13 | 
+14 | const state = mkdtempSync(join(tmpdir(), "sf-memory-"));
+15 | after(() => rmSync(state, { recursive: true, force: true }));
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/memory-page.test.ts:15:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/memory.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/merge.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/proofs.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/queue.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/sf.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/start.test.ts
+ 5 | 
+ 6 | const long = "a-very-long-work-order-slug-that-goes-on";
+ 7 | const hashOf = (order: string) => createHash("sha256").update(order).digest("hex").slice(0, 6);
+ 8 | const hash = hashOf(long);
+ 9 | 
+10 | test("a short slug is unchanged in the terminal name", () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/sf/test/start.test.ts:10:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/tools.test.ts
+ 9 |   queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
+10 | } from "../src/db.ts";
+11 | import foreman, { type ForemanContext } from "../src/foreman.ts";
+12 | 
+13 | const state = mkdtempSync(join(tmpdir(), "sf-tools-"));
+14 | after(() => rmSync(state, { recursive: true, force: true }));
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/tools.test.ts:14:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/waits.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/wake.test.ts
+26 | });
+27 | export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
+28 | export const repo = join(root, "repo");
+29 | export const hc = createHcDriver();
+30 | 
+31 | after(async () => {
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/sf/test/env.ts:31:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

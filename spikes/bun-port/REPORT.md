@@ -2,6 +2,31 @@
 
 Evidence only. Nothing is ported.
 
+## Status
+
+The owner stopped this spike on 2026-12-26 after two of its six steps.
+
+- Measured: the start of one `sf` command, and the tests of the six small packages.
+- Partly measured: the tests of `packages/sf`.
+- Not measured: the install, the typecheck, the places that name Node, the pi packages under Bun, and a partial port.
+
+## Recommendation
+
+Stay on Node. Port nothing now.
+
+- **The gain is about 65 ms for each `sf` command.** One command starts in about 113 ms on Node and 49 ms on Bun, and the gap is the same in every case measured. A second run of 5 on `main` gave 116 ms and 51 ms.
+- **That gain does not shorten a check.** The tests of `packages/sf` alone take about 102 s on Node.
+- **Tests that pass on both are no faster.** `definition` takes 1000 ms on Node and 1043 ms under `bun test`; `wt` takes 26.3 s and 26.0 s. Only `contracts` and `journal` gain, and each takes under 100 ms on Node.
+- **The cost seen so far is 32 failing tests and one source fault.** Under `bun test`, 5 tests fail in `agents` (snapshots), 1 in `hc`, and 26 in `packages/sf`, with 9 more errors there. With no `hc` program, a call of the hc driver never settles on Bun.
+- **A port of only the `sf` runtime gains the same 65 ms** and adds a second runtime to keep working. Only commands that read were run under Bun, so the writing commands are unknown.
+
+The install is the one step where a larger gain is still possible, and it is not measured. If the question comes back, measure `npm ci` against `bun install` first, with 5 runs and not 20.
+
+Two findings hold on Node, whatever the runtime:
+
+- `connect()` in `packages/hc/src/index.ts` ignores the child's `error`. With no `hc` program, `hc.events().next()` was still pending after 10 s on Node as well.
+- The tests of `packages/sf` take about 102 s, which is most of a check. One of 7 timed runs failed "an order whose attempts run out is blocked" at a load average of 10.9.
+
 ## Two differences from the brief
 
 - **Bun is 1.5.0, not 1.4.4.** `/Users/bpallam2/.bun/bin/bun --revision` prints `1.5.0+9749a871a`. Nothing was installed, so every Bun figure here is for 1.5.0.
@@ -29,6 +54,7 @@ sh spikes/bun-port/measure.sh tests-small   # about half an hour; PACKAGES="hc w
 | `synth.mjs` | a synthetic factory database of a given size |
 | `tests.mjs` | runs each package's tests three ways, times them, stops what each run leaves |
 | `children.mjs` | child process behaviour on each runtime |
+| `readonly.mjs` | a read-only open of a WAL database on each runtime |
 
 ## Safe environment
 
@@ -182,11 +208,26 @@ That run's rows were not kept in `results/`. The script also fails if the tests 
 
 `sf check` passed: install, typecheck and test. On Node, the six packages passed all their tests, and `@sf/sf` had 242 passed, 0 failed and 0 skipped.
 
+## Tests of `packages/sf`, not finished
+
+`sh spikes/bun-port/measure.sh tests-sf`, stopped after 3 warm-ups and 7 timed runs of each way. The sections `tests-sf` and `tests-sf-causes` of `measure.sh` are unfinished and unreviewed. The 1-minute load average was between 9.4 and 18.9, so these times are high.
+
+| Way | Passed / failed / errors | Median (min) ms |
+|---|---|---|
+| Node | 242 / 0 / 0 on six runs, 241 / 1 / 0 on one | 102574 (99795) |
+| `bun test` | 108 / 26 / 9 on every run | 18026 (17833) |
+| `bun <file>` | 0 / 0 / 0 | 399 (394) |
+
+The `bun test` time cannot be compared with Node's: a test that fails ends early, and 134 of 242 tests ran to a result. The causes were not examined. The first output, `results/tests-sf/sf-bun-test.txt`, shows two kinds of error:
+
+- `the hc driver is closed`, on 15 lines.
+- `unable to open database file`, on 2 lines. `readonly.mjs` shows one cause: after the writer of a WAL database has closed, a read-only open reads the row on Node and fails with `errcode=14` on Bun. A rerun on `main` printed the same.
+
 ## Not verified
 
 - Bun 1.4.4.
 - The owner's database: its size, its row mix and any data in it that the synthetic rows do not resemble.
-- Anything beyond these commands: writing commands, detached wakes, the curator, the foreman, the tests of `sf`, install and typecheck.
+- Anything beyond these commands: writing commands, detached wakes, the curator, the foreman, the causes of the failures in the tests of `sf`, install and typecheck.
 - A first run with an empty Bun cache, and timings on an idle machine.
 - Why the start times differ. Nothing was profiled.
 - Any fix. No test or source file was changed, so the file and place counts are read from the code, not tried. Other failures may sit behind the ones seen.

@@ -8,7 +8,7 @@ NODE_DIR=/Users/bpallam2/.nvm/versions/node/v24.20.0/bin
 NODE="$NODE_DIR/node"
 BUN=/Users/bpallam2/.bun/bin/bun
 SF="$repo/packages/sf/src/main.ts"
-sections="start tests-small"
+sections="start tests-small tests-sf tests-sf-causes"
 
 T=$(mktemp -d /tmp/bp.XXXXXX)
 trap 'rm -rf "$T"' EXIT
@@ -31,7 +31,7 @@ safe() {
   [ -f "$T/$name/config/config.yaml" ] || printf 'factories:\n  - path: %s\n' "$T/factory" > "$T/$name/config/config.yaml"
   (cd "$T" && env -i USER="$USER" LANG="${LANG:-en_US.UTF-8}" HOME="$T/h" SF_STATE_DIR="$T/$name/state" \
     SF_CONFIG_DIR="$T/$name/config" HC_SESSION="$HC_TEST" PATH="$SAFE_PATH" \
-    ${WARMUP:+WARMUP="$WARMUP"} ${RUNS:+RUNS="$RUNS"} "$@")
+    ${WARMUP:+WARMUP="$WARMUP"} ${RUNS:+RUNS="$RUNS"} ${OUT:+OUT="$OUT"} "$@")
 }
 
 # time_sf <section> <state> <set> [sf arguments...]
@@ -90,6 +90,31 @@ section_tests_small() {
     exit 1
   fi
   assert_isolated
+}
+
+# The tests of sf also need the real pi, which talks only to the tests' fake model on this machine.
+# A shorter check writes to a throwaway directory, unless OUT names one, so it never mixes into the full results.
+section_tests_sf() {
+  echo "node $("$NODE" --version), bun $("$BUN" --version)"
+  rm "$T/bin/hc" "$T/bin/pi"
+  ln -s "$(command -v hc)" "$(command -v wt)" "$(sh -c 'command -v pi')" "$T/bin/"
+  mkdir -p "$T/tmp"
+  if [ -z "${OUT:-}" ] && { [ "${RUNS:-20}" -lt 20 ] || [ "${WARMUP:-3}" -lt 3 ]; }; then OUT="$T/out"; fi
+  [ -z "${OUT:-}" ] || mkdir -p "$OUT"
+  outside=$(git -C "$repo" status --porcelain -- . ':!spikes/bun-port')
+  safe tests env TMPDIR="$T/tmp" T="$T" SUITE="${1:-tests-sf}" "$NODE" "$here/tests.mjs" "$NODE" "$BUN" sf
+  if [ "$(git -C "$repo" status --porcelain -- . ':!spikes/bun-port')" != "$outside" ]; then
+    echo "FAIL: the tests changed files outside spikes/bun-port"
+    git -C "$repo" status --porcelain
+    exit 1
+  fi
+  assert_isolated
+}
+
+# Each test file of sf on its own, once on Node and once on Bun. Not a timing.
+section_tests_sf_causes() {
+  WARMUP=0 RUNS=1 OUT="${OUT:-$here/results}"
+  section_tests_sf tests-sf-causes
 }
 
 assert_isolated() {
