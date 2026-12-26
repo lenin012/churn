@@ -176,7 +176,7 @@ function merge(
   { type, terminal: address, data }: { type: string; terminal: string; data: any },
 ): HcEvent | "resubscribe" | undefined {
   // These change nothing in HcTerminal.
-  if (["title", "foreground", "size", "keep"].includes(type)) return;
+  if (["title", "foreground", "size"].includes(type)) return;
   if (type === "removed") {
     terminals.delete(address);
     return { type: "removed", address };
@@ -190,6 +190,7 @@ function merge(
   // `data.state` here is the status word, not the terminal's live or finished state.
   else if (type === "turn") terminal = { ...known, turn: data.turn };
   else if (type === "labels") terminal = { ...known, labels: data.labels };
+  else if (type === "keep") terminal = { ...known, keep: data.keep };
   else if (type === "finished") terminal = { ...known, ...data, state: "finished", status: null };
   else return "resubscribe";
 
