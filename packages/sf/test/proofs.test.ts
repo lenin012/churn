@@ -53,7 +53,7 @@ blueprint:
   stages:
 ${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}${stage("count", "counter", "counted")}${stage("retry", "retrier", "counted, failing")}${stage("edit", "editor", "rewrite, counted")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
-  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/sleeper/worker.md": worker("custom"),
   ".factory/workers/quick/worker.md": worker("custom", "x-sf:\n  limits: { minutes: 0.03 }\n"),
   ".factory/workers/small/worker.md": worker("custom", "x-sf:\n  limits: { diffLines: 1 }\n"),

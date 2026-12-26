@@ -182,10 +182,12 @@ export async function launchAttempt(
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
     const reviewing = role.name === reviewRole(definition);
     // A review runs no check.
-    const checks = (reviewing ? [] : attempt.checks).map((name): Check => {
+    const declared = (role.kind === "review" ? [] : attempt.checks).map((name): Check => {
       if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
       return { name, ...definition.checks[name]! };
     });
+    // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test.
+    const checks = role.kind === "implement" ? declared.filter((check) => check.name === "typecheck") : declared;
     const branch = `sf/${order}`;
     const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
     assertAccount(worktree.path);
@@ -197,7 +199,7 @@ export async function launchAttempt(
       const why = conflict ? "an unresolved conflict" : "uncommitted changes";
       throw new Error(`cannot review ${branch}: its worktree has ${why}`);
     }
-    if (checks.length && !conflict && !worktree.dirty) {
+    if (declared.length && !conflict && !worktree.dirty) {
       // Tests set this, so that they need not wait the 2 minutes.
       const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
       const rebased = await wtDriver.rebase(worktree.path, target, limitMs);

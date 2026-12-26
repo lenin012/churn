@@ -48,5 +48,5 @@ blueprint:
 `,
   ".factory/workers/foreman/worker.md": foremanWorker,
   ".factory/workers/planner/worker.md": worker("spec"),
-  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/implementer/worker.md": worker("custom"),
 });

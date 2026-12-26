@@ -37,7 +37,7 @@ blueprint:
       to: end
 `,
   ".factory/workers/foreman/worker.md": worker("foreman"),
-  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/unchecked/worker.md": worker("custom"),
 });
 

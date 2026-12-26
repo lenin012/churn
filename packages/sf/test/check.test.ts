@@ -35,6 +35,8 @@ x-sf:
     counted: { run: "echo counted $(git branch --show-current) >> ${root}/ran && echo counted ok" }
     seen: { run: "echo key=\${AGENT_KEY-unset} worker=\${SF_WORKER-unset} attempt=\${SF_ATTEMPT-unset}" }
     failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; test -e ${root}/mended" }
+    typecheck: { run: "echo typecheck >> ${root}/full; test ! -e ill-typed" }
+    test: { run: "echo test >> ${root}/full" }
     install: { run: "echo install >> ${root}/full", workerDefault: false }
     lint: { run: "echo lint ok" }
     unit: { run: "echo unit >> ${root}/full", runFiles: { run: "printf 'ran %s\\\\n'", files: "test/**/*.t" } }
@@ -47,11 +49,14 @@ blueprint:
   start:
     to: work
   stages:
-${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}${stage("pick", "picker", "install, lint, unit, extra")}`,
+${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}${stage("pick", "picker", "install, lint, unit, extra")}${stage("code", "coder", "install, typecheck, test, lint, unit, extra")}${stage("untyped", "tester", "test, unit")}${stage("read", "critic", "typecheck, test")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
-  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/retrier/worker.md": worker("custom"),
   ".factory/workers/picker/worker.md": worker("custom"),
+  ".factory/workers/coder/worker.md": worker("implement"),
+  ".factory/workers/tester/worker.md": worker("implement"),
+  ".factory/workers/critic/worker.md": worker("review"),
   ".gitignore": "test/ignored.t\n",
   "test/old.t": "old\n",
   "test/thing.t": "thing\n",
@@ -236,9 +241,9 @@ test("a worker's picked files are proved step by step, and the merge runs the wh
   const log = readFileSync(join(PROJECT_STATE_DIR, "orders/steps/merge.log"), "utf8");
   assert.deepEqual(
     [...log.matchAll(/ running (\S+) on /g)].map((match) => match[1]),
-    ["counted", "seen", "failing", "install", "lint", "unit", "extra"],
+    ["counted", "seen", "failing", "typecheck", "test", "install", "lint", "unit", "extra"],
   );
-  assert.equal(full(), "install\nunit\nextra\n");
+  assert.equal(full(), "typecheck\ntest\ninstall\nunit\nextra\n");
 });
 
 test("the pick is what the branch and the worktree add or change", async () => {
@@ -324,6 +329,60 @@ test("only regular files that the glob takes are run, each as it is written", as
   for (const args of [["unit"], ["unit", "test/[x].t"]]) {
     assert.match(check(runDir, ...args).stderr, /unit cannot run "test\/\[x\]\.t"/);
   }
+});
+
+test("an implementer runs and proves only the typecheck, and the merge still runs every check", async () => {
+  const before = full();
+  const script = "write test/coded.t c\nsf check\nsf check test\nsf check unit test/coded.t\nsf check extra";
+  const { done, runDir } = await run("coder", "coded", script);
+  assert.equal(done.labels["sf.proofs"], "passed");
+  assert.deepEqual(proofs("coded").map((p) => p.name), ["typecheck"]);
+
+  // The stage gave the task every check, as a task stored before this rule has them.
+  for (const args of [["test"], ["test", "test/coded.t"], ["unit"], ["unit", "test/coded.t"], ["extra"], ["install"]]) {
+    const refused = check(runDir, ...args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.match(refused.stderr, new RegExp(`unknown check "${args[0]}"; the checks of this task are: typecheck\n`));
+    assert.equal(refused.stdout, "");
+  }
+  assert.match(check(runDir, "typecheck", "test/coded.t").stderr, /typecheck takes no files/);
+  assert.ok(!existsSync(join(runDir, "selected-files.json")));
+  assert.equal(full(), `${before}typecheck\n`);
+
+  const ill = await run("coder", "illtyped", "write ill-typed x");
+  assert.equal(ill.done.labels["sf.proofs"], "failed");
+  assert.deepEqual(proofs("illtyped").map((p) => [p.name, p.passed]), [["typecheck", 0]]);
+
+  const atMerge = full();
+  writeFileSync(join(root, "mended"), "");
+  try {
+    assert.equal(sf(["merge", "t/coded"]).status, 0);
+    await until(() => git(repo, "log", "--format=%B", "main").includes("attempt coded/coder/1"), "the merge");
+  } finally {
+    rmSync(join(root, "mended"));
+  }
+  assert.equal(full(), `${atMerge}typecheck\ntest\ninstall\nunit\nextra\n`);
+});
+
+test("an implementer left with no check is still rebased, and a reviewer has no check to run", async () => {
+  const before = full();
+  await run("tester", "untyped", "write a.txt a");
+  writeFileSync(join(repo, "moved.txt"), "moved\n");
+  git(repo, "add", "moved.txt");
+  git(repo, "commit", "-q", "-m", "moved");
+
+  const coder = await run("tester", "untyped", "write b.txt b\nsf check");
+  git(repo, "merge-base", "--is-ancestor", "main", "sf/untyped");
+  const critic = await run("critic", "read", "sf check\nsf check test");
+
+  for (const { runDir } of [coder, critic]) {
+    assert.deepEqual(json(runDir, "attempt.json").checks, []);
+    for (const args of [[], ["test"], ["unit", "test/thing.t"]]) {
+      assert.match(check(runDir, ...args).stderr, /the task of this attempt has no checks/);
+    }
+  }
+  assert.deepEqual([...proofs("untyped"), ...proofs("read")], []);
+  assert.equal(full(), before);
 });
 
 test("`sf check` works only inside an attempt, and a worker may run nothing else", () => {
