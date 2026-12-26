@@ -1,0 +1,714 @@
+{
+  "title": "Software factories roadmap",
+  "updated": "2026-12-26",
+  "listOrder": ["running", "next", "later", "evaluate", "done"],
+  "intro": "Everything wanted for the factory, from ideas still being weighed to work that has merged. Work enters on the left of the line and leaves on the right.",
+  "stages": [
+    { "id": "evaluate", "name": "To evaluate", "note": "Measure or try before deciding." },
+    { "id": "later", "name": "Later", "note": "Wanted, with no work order yet." },
+    { "id": "next", "name": "Next", "note": "Sent to the curator or proposed. Not started." },
+    { "id": "running", "name": "Running", "note": "In the factory now." },
+    { "id": "done", "name": "Done", "note": "Merged and in use." }
+  ],
+  "themes": [
+    { "id": "floor", "name": "The floor", "note": "Curator, lead, foreman and workers." },
+    { "id": "driver", "name": "Driver and intake", "note": "How work arrives and who drives the factory." },
+    { "id": "desk", "name": "The desk", "note": "What you see and do in herdr-app." },
+    { "id": "proof", "name": "Proof and review", "note": "What lets the factory sign off on work." },
+    { "id": "recovery", "name": "Recovery", "note": "What happens when a process dies or stalls." },
+    { "id": "memory", "name": "Memory", "note": "What the factory remembers about a project." },
+    { "id": "speed", "name": "Speed and cost", "note": "Time and tokens." },
+    { "id": "setup", "name": "Setup and upkeep", "note": "Onboarding, profiles and cleanup." }
+  ],
+  "kinds": [
+    { "id": "feature", "name": "Feature" },
+    { "id": "fix", "name": "Fix" },
+    { "id": "evaluation", "name": "Evaluation" },
+    { "id": "idea", "name": "Idea" }
+  ],
+  "items": [
+    {
+      "id": "lead-orders-queue",
+      "title": "A lead orders the queue by rework cost",
+      "stage": "running",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "A third role beside the curator and the foreman. It sees every open work order and says what waits for what, with one sentence of reason for each wait.",
+      "detail": "Running is the default; an order waits only when running it now would likely be redone. The lead runs on Haiku on a digest from the database, reads no repository, and is not called when there is nothing to decide. Orders handed in together get one run. `sf release` starts an order the lead holds. The last of its nine slices adds this repository's role file and waits for your merge.",
+      "progress": { "done": 4, "of": 9 },
+      "needsOwner": true,
+      "sources": [{ "label": "ADR 0037", "path": "../adr/0037-a-lead-orders-the-queue.md" }]
+    },
+
+    {
+      "id": "no-proof-merge",
+      "title": "An order with no check does not merge by itself",
+      "stage": "next",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "Under automatic merges, an order whose tasks ran no check can land on main with nothing proving it.",
+      "detail": "Request sent. The curator asks two questions: what happens to such an order, and whether one that lands no commit still finishes by itself. It needs a new ADR that changes 0028.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "reply-during-merge",
+      "title": "A reply sent during a merge is not lost in silence",
+      "stage": "next",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "A reply sent with `sf say` while a merge runs is dropped if the merge succeeds, and nothing tells you.",
+      "detail": "Request sent. The curator recommends holding the merge until the reply is read. The smaller option lets the merge land and shows \"Reply not read\" in the roster. Suggested order, not decided: after the merge state is in the roster.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue", "merge-asked-twice"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "merge-dies-in-line",
+      "title": "A merge that dies in line starts again",
+      "stage": "next",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "If a merge's process dies while it waits its turn, for example at a reboot, the order stays open until you give the command by hand.",
+      "detail": "Request sent, three questions. It needs your own `sf merge` to be recorded, which the roster fix also adds. Suggested order, not decided: after that fix and after the killed-wrapper fix, since both extend the same reconcile.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue", "merge-asked-twice", "killed-wrapper"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "merge-asked-twice",
+      "title": "A merge cannot be asked for twice",
+      "stage": "next",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "An order stays mergeable while its merge runs, so a reopened roster offers Merge again.",
+      "detail": "Request sent, three questions. The curator recommends renaming `autoMerge` to `merge` in `sf roster --json` and filling it for your merges too. Two other fixes copy that field's name, so these answers come first. Suggested, not decided: fold this with the failed-merge fix into one order.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }
+      ]
+    },
+    {
+      "id": "merging-mark",
+      "title": "The roster says when a merge failed",
+      "stage": "next",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "After a failed merge the mark \"Merging\" stays, and nothing says the merge failed or why.",
+      "detail": "Request sent, three questions. It adds a field such as `mergeFailure` and changes both roster mods. It is the same piece of work as the fix above: the roster tells the truth about a merge.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue", "merge-asked-twice"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "foreman-deciding",
+      "title": "The roster shows a foreman at work",
+      "stage": "next",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "Between the end of one task and the start of the next, a working order looks the same as a stuck one.",
+      "detail": "Request sent, three questions. It adds a field to `sf roster --json` and a line in both mods. Suggested order, not decided: after the two merge fixes, which edit the same files.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue", "merging-mark"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "killed-wrapper",
+      "title": "A killed wrapper does not leave an order idle",
+      "stage": "next",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "A wrapper ended with exit code 143 before it woke the foreman, and the order sat idle for almost six hours.",
+      "detail": "Request sent, two questions. The curator recommends waking the order when an attempt is settled as lost, letting the wrapper finish its work on SIGTERM, and having the reconcile wake any open order with an unhandled event.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "flaky-tests",
+      "title": "Three tests stop failing on a loaded machine",
+      "stage": "next",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "Tests in `memory.test.ts`, `wake.test.ts` and `waits.test.ts` depend on timing and have cost real attempts.",
+      "detail": "Drafted with four guesses and no questions. It changes test files only and waits for your \"Hand in\". It lowers the rework of every other order, so it goes early.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "background-command",
+      "title": "A worker waits for its own background command",
+      "stage": "next",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "A worker that ends its turn while a command it started still runs is recorded as giving no report. The Bun spike lost two attempts and 50 minutes this way.",
+      "detail": "Request sent, one question. The curator found that a worker's foreground limit is already its role's time limit, so the worker never needs the background. It recommends only telling every worker so in its brief.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "implementer-delete",
+      "title": "An implementer can delete a file",
+      "stage": "next",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "No rule lets an implementer remove a file, so it cannot drop dead code or resolve a conflict with a deletion.",
+      "detail": "Request sent, three questions: `git rm` or a new `sf rm`, which roles get it, and whether deleted lines count toward the diff limit. It needs a new ADR.",
+      "needsOwner": true,
+      "waitsFor": ["lead-orders-queue"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "wake-returns",
+      "title": "`sf wake` returns at once",
+      "stage": "next",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "A wake blocks its caller until the foreman is done. A driver that calls it must not wait.",
+      "detail": "First of the follow-ups to the driver decision. Proposed, not yet sent.",
+      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
+    },
+    {
+      "id": "repeat-key",
+      "title": "A repeated command does not run twice",
+      "stage": "next",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "In the driver spike, a model that repeated an interrupted call ran `sf curate new` twice. A repeat key on `curate new`, `curate answer` and `say` makes the second call a no-op.",
+      "detail": "Proposed, not yet sent.",
+      "sources": [
+        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
+        { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
+      ]
+    },
+    {
+      "id": "outbox",
+      "title": "An outbox of outward events",
+      "stage": "next",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "A table written in the same transaction as each state change. It replaces the driver's 15 second poll and is what MCP Events would serve.",
+      "detail": "Three events need your decision first: \"started\" fires once per attempt, \"blocked\" is written from four places without a transaction, and \"waits for owner\" has no stored state.",
+      "needsOwner": true,
+      "sources": [
+        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
+        { "label": "MCP Events spike", "path": "../../spikes/mcp-events/outbox.ts" }
+      ]
+    },
+    {
+      "id": "per-project-state",
+      "title": "Each project gets its own state",
+      "stage": "next",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Today one SQLite file holds every repository. Each project gets its own factory records and its own driver database.",
+      "detail": "The shim must honour per-project state, and the existing records must move. Proposed as the last follow-up, on its own.",
+      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
+    },
+
+    {
+      "id": "driver-chat",
+      "title": "A driver you talk to in the desk",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "One long-lived pi durable session per project, behind a chat in the carbon desk. It takes in work, hands it to the curator, and relays questions and answers word for word.",
+      "detail": "The driver is not the records and does no heavy lifting. It never answers for you and never merges, and the floor works without it. Its model is set per project, Sonnet or Haiku. Something must keep it running: an hc terminal, a launchd agent, or a short run per event.",
+      "waitsFor": ["wake-returns", "repeat-key", "outbox", "per-project-state"],
+      "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
+    },
+    {
+      "id": "auto-answers",
+      "title": "The driver answers some questions alone",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "idea",
+      "summary": "At the start every question is relayed to you. As trust grows, the driver answers some from what it has learned and from your earlier decisions.",
+      "detail": "Ten small requests produced 23 questions on 2026-12-26, so you are the queue. This is the idea that addresses it.",
+      "waitsFor": ["driver-chat"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "mcp-events",
+      "title": "Factory events wake a Claude Code session",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "A spike showed a Claude Code session starting a turn about 20 seconds after the factory emitted a blocked event, over one stream with no polling.",
+      "detail": "The MCP Events extension is experimental. Per its documentation it needs a subscription sign-in and an interactive session, and stops after 20 responses without a message from you.",
+      "waitsFor": ["outbox"],
+      "sources": [{ "label": "MCP Events spike", "path": "../../spikes/mcp-events/server.ts" }]
+    },
+    {
+      "id": "other-sources",
+      "title": "Work from a backlog file, GitHub issues and Jira",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Today each piece of work is handed in by hand. The factory picks work up from a backlog file in the repository first, then from issue trackers.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "watch-service",
+      "title": "A service that watches for issues and runs sanitizers",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "idea",
+      "summary": "The rule against running processes was relaxed. A service above the floor could watch issue trackers and run routine checks on a repository.",
+      "waitsFor": ["driver-chat"]
+    },
+    {
+      "id": "lead-question-stage",
+      "title": "The lead looks at requests while they are still questions",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "idea",
+      "summary": "The ten-request test showed that requests first disagree in their questions, before any order exists. The lead would order your answers too, and put orders that need you first.",
+      "waitsFor": ["lead-orders-queue"]
+    },
+    {
+      "id": "lead-reshapes",
+      "title": "The lead folds, batches and drops work",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "idea",
+      "summary": "Beyond sequencing: send two overlapping orders back to the curator as one, batch small fixes to one file into one check, and flag an order another has made moot.",
+      "waitsFor": ["lead-orders-queue"]
+    },
+    {
+      "id": "lead-history",
+      "title": "The lead learns from recorded conflicts and redos",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "idea",
+      "summary": "Every conflict, redo and stale plan is recorded, and the lead reads that history, so its ordering improves from what happened in this repository.",
+      "waitsFor": ["lead-orders-queue"]
+    },
+    {
+      "id": "parallel-steps",
+      "title": "Steps of one order run side by side",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "idea",
+      "summary": "The limit moves from workers to work orders in parallel. A planner marks steps that touch separate files, and the foreman starts them together.",
+      "detail": "Each writer needs its own worktree, so this is the largest piece of the queue work. Today an order runs one task at a time, so the two limits are the same number."
+    },
+    {
+      "id": "cancel-order",
+      "title": "A command stops a work order",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "Stopping the Bun spike took a reply telling the foreman to block it, ending a terminal by hand, and a change to one database row.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "allowed-commands",
+      "title": "Workers know which shell commands they may run",
+      "stage": "later",
+      "theme": "floor",
+      "kind": "fix",
+      "summary": "A worker's allow list refuses harmless read-only commands, and the worker finds out by trying.",
+      "detail": "Allow a few read-only git commands, and tell each worker at its start what runs for its role. Open: whether `tr` and `wc` join the list.",
+      "needsOwner": true,
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "reviewer",
+      "title": "A reviewer from a second model family",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "A second model reads the change and returns one checked verdict. Until then the checks are the only sign-off of an automatic merge.",
+      "detail": "On the fastify trial the checks passed a fix that fails one case of the maintainers' test, and a change that no test needs.",
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "ADR 0026", "path": "../adr/0026-the-foreman-is-pi-run-per-event.md" }
+      ]
+    },
+    {
+      "id": "hold-to-files",
+      "title": "A worker is held to the files its order names",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "On fastify a worker changed a file outside its order's scope. The foreman said so and merged.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "checks-environment",
+      "title": "Checks run inside the worker's limits",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "A check runs the worker's code with your environment, outside the worker's permission rules.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "git-hooks",
+      "title": "A worker cannot edit what runs at the commit",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "Git's own hooks run at the wrapper's commit. If `core.hooksPath` points into the worktree, the worker can change them.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "check-edits-files",
+      "title": "A proof names the tree it checked",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "fix",
+      "summary": "A check that edits tracked files changes the tree for the checks after it, while their proofs still name the commit.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "push-gate",
+      "title": "The push is your gate",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "Merges to main need no one. `sf push` is the only command that pushes, and the roster shows how far main is ahead of the remote and which orders those commits are.",
+      "detail": "It needs a remote first.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "hc-failed-start",
+      "title": "The hc driver reports a failed start of hc",
+      "stage": "later",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "With no `hc` program, a call of the driver waits for ever. Found by the Bun spike, and true on Node for the event path.",
+      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+    },
+    {
+      "id": "signing-key",
+      "title": "A signing key that asks for a touch does not stall a merge",
+      "stage": "later",
+      "theme": "recovery",
+      "kind": "fix",
+      "summary": "A key that asks for a passphrase or a touch stops a merge or an attempt's start at the 2 minute limit.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "run-metrics",
+      "title": "Time, tokens, skills and check runs for each task",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "feature",
+      "summary": "A view of what each task cost: how long it took, the tokens used, the skills called, and how many times the checks ran."
+    },
+    {
+      "id": "roster-request-states",
+      "title": "The desk keeps a request visible until you act",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "feature",
+      "summary": "A request shows while the curator runs. It should stay as \"Has questions\" or \"Draft waits for hand-in\" once the curator is done."
+    },
+    {
+      "id": "blocked-notice",
+      "title": "You hear of a blocked order with the roster closed",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "The roster is an overlay, so nothing tells you about a blocked order after it closes.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "draft-revise-ui",
+      "title": "Revise a waiting draft from the desk",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "A waiting draft can be revised only from the command line, with `sf curate answer`.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "worker-space",
+      "title": "Factory workers show under their space",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "A worker's terminal starts with no parent and no space label, so it does not appear under its space in herdr-app.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "layout-choice",
+      "title": "Choose between the carbon and opus layouts",
+      "stage": "later",
+      "theme": "desk",
+      "kind": "idea",
+      "summary": "Two agents each designed a layout. Carbon is in main and in use. Opus sits uncommitted in its worktree until you decide.",
+      "needsOwner": true
+    },
+    {
+      "id": "sf-tests-102",
+      "title": "The sf tests take 102 seconds of every check",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "fix",
+      "summary": "The tests of `packages/sf` are most of every check, in the worker's `sf check` and again at the merge. Nobody has looked at why.",
+      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+    },
+    {
+      "id": "spike-checks",
+      "title": "A spike step does not run the full check",
+      "stage": "later",
+      "theme": "speed",
+      "kind": "fix",
+      "summary": "The Bun spike was cut into six sessions, each ending with the install, the typecheck and all tests, though a spike only adds files under `spikes/`.",
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "ADR 0036", "path": "../adr/0036-a-spiker-runs-spikes.md" }
+      ]
+    },
+    {
+      "id": "profiles",
+      "title": "Work and personal profiles",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "One machine holds both. The factories share one memory server, one state directory and the model sign-ins.",
+      "detail": "You deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker. Work uses API credit and personal uses the subscription, which also bears on which model drives.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "register-factory",
+      "title": "A command registers a factory",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "fix",
+      "summary": "The second repository was added to the user config by hand, and folder trust is checked only at an order's first start.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "slug-collision",
+      "title": "Two repositories cannot collide on an order id",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "fix",
+      "summary": "Two repositories with the same factory id and order slug collide today. Per-project state removes the cause.",
+      "waitsFor": ["per-project-state"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "fold-journal",
+      "title": "Fold `packages/journal` into `packages/sf`",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "fix",
+      "summary": "The journal package is now three small functions.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+
+    {
+      "id": "bun-install",
+      "title": "`bun install` in place of `npm ci`",
+      "stage": "evaluate",
+      "theme": "speed",
+      "kind": "evaluation",
+      "summary": "The Bun spike was stopped before it measured the install, the one step where a larger gain is still possible. Measure that first, with 5 runs.",
+      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+    },
+    {
+      "id": "pstack",
+      "title": "pstack playbooks for workers",
+      "stage": "evaluate",
+      "theme": "floor",
+      "kind": "evaluation",
+      "summary": "A plugin of 22 playbooks and skills such as `tdd`, `blast-radius` and `interrogate`. Find out which improve a worker's result on real orders, and at what cost.",
+      "detail": "Also: whether an order's kind can choose the playbook, and whether `interrogate` can be the reviewer.",
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "pstack", "path": "https://github.com/cursor/plugins/blob/main/pstack/README.md" }
+      ]
+    },
+    {
+      "id": "proof-driven",
+      "title": "Proof-driven work",
+      "stage": "evaluate",
+      "theme": "proof",
+      "kind": "evaluation",
+      "summary": "Write the proof first: an order's acceptance becomes a command that fails before the change and passes after it.",
+      "detail": "The repository's constitution and conventions drive which proofs an order gets.",
+      "waitsFor": ["constitution"],
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "constitution",
+      "title": "Conventions and a constitution at onboarding",
+      "stage": "evaluate",
+      "theme": "setup",
+      "kind": "evaluation",
+      "summary": "An onboarding step drafts a repository's rules by reading it, and the curator asks you the rest: principles, what the factory may decide alone, and what only you decide.",
+      "detail": "Each rule must be stated in a way a proof can test, because the curator writes an order's proofs from it.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "arch-reviews",
+      "title": "Architecture and reliability: reviews, evals and checks",
+      "stage": "evaluate",
+      "theme": "proof",
+      "kind": "evaluation",
+      "summary": "The checks prove that tests pass. Nothing judges structure or how a change fails. Sort the rules into checks a command decides, questions for a reviewer, and evals of the agents themselves.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "jsonl-parquet",
+      "title": "JSONL records with a strict schema in place of ai-memory",
+      "stage": "evaluate",
+      "theme": "memory",
+      "kind": "evaluation",
+      "summary": "The factory writes its own records as JSONL, checked against a schema, and converts them to Parquet for queries.",
+      "detail": "Reasons to look: in nine real orders no worker asked ai-memory anything, a search for a fixed bug returned nothing, and it needs a server running. Transcripts are among the records to keep.",
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "ADR 0029", "path": "../adr/0029-workers-get-project-memory-through-hooks.md" }
+      ]
+    },
+
+    {
+      "id": "declarative-roles",
+      "title": "Roles declared in `.factory/` render to isolated launches",
+      "stage": "done",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "A role file holds a worker's model, instructions, permissions, hooks and MCP servers. Its launch loads nothing else and denies what is not listed.",
+      "sources": [
+        { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" },
+        { "label": "ADR 0019", "path": "../adr/0019-roles-render-to-isolated-launches.md" }
+      ]
+    },
+    {
+      "id": "ledger",
+      "title": "Plain SQLite tables and events, with no daemon",
+      "stage": "done",
+      "theme": "recovery",
+      "kind": "feature",
+      "summary": "Work order, task, attempt, proof and event live in SQLite. A dispatcher runs when an event arrives and nothing stays running.",
+      "sources": [{ "label": "ADR 0025", "path": "../adr/0025-no-daemon-tables-events-herdr-app.md" }]
+    },
+    {
+      "id": "foreman",
+      "title": "A foreman on pi, run once per event",
+      "stage": "done",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "The brain behind the dispatches. It acts only through three tools: start an attempt, block, merge.",
+      "sources": [
+        { "label": "ADR 0026", "path": "../adr/0026-the-foreman-is-pi-run-per-event.md" },
+        { "label": "ADR 0027", "path": "../adr/0027-intake-wakes-and-the-foremans-three-tools.md" }
+      ]
+    },
+    {
+      "id": "worker-queue",
+      "title": "An order waits for a free worker",
+      "stage": "done",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "When every worker is busy the start is queued, and the end of an attempt starts what has waited longest.",
+      "sources": [{ "label": "ADR 0031", "path": "../adr/0031-a-work-order-waits-for-a-free-worker.md" }]
+    },
+    {
+      "id": "curator",
+      "title": "A curator turns a request into work orders",
+      "stage": "done",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "It grounds a rough request in the repository, asks what the repository cannot answer, and cuts large work into slices that wait for one another.",
+      "sources": [{ "label": "ADR 0032", "path": "../adr/0032-the-curator-turns-a-request-into-work-orders.md" }]
+    },
+    {
+      "id": "spiker",
+      "title": "A spiker runs spikes as work orders",
+      "stage": "done",
+      "theme": "floor",
+      "kind": "feature",
+      "summary": "Spikes and evaluations go through the factory. The spiker works only under `spikes/` and writes a report and a rerun script.",
+      "sources": [{ "label": "ADR 0036", "path": "../adr/0036-a-spiker-runs-spikes.md" }]
+    },
+    {
+      "id": "proved-merge",
+      "title": "A merge lands the proved commit",
+      "stage": "done",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "Merges to main need no one unless they touch a protected path. Only the push is yours.",
+      "sources": [{ "label": "ADR 0028", "path": "../adr/0028-a-merge-lands-the-proved-commit.md" }]
+    },
+    {
+      "id": "merge-line",
+      "title": "Merges wait in line, and a conflict goes back to a worker",
+      "stage": "done",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "One merge at a time for each repository. A merge that a worker can fix becomes an event, not a dead end.",
+      "sources": [{ "label": "ADR 0030", "path": "../adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md" }]
+    },
+    {
+      "id": "sf-check",
+      "title": "A worker's passing check is the proof",
+      "stage": "done",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "Workers run checks only through `sf check`, and a pass on the same files is not run again.",
+      "sources": [{ "label": "ADR 0033", "path": "../adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md" }]
+    },
+    {
+      "id": "fastify-trial",
+      "title": "The factory tried on fastify",
+      "stage": "done",
+      "theme": "proof",
+      "kind": "evaluation",
+      "summary": "A repository with real contributors and requirements, with nothing pushed. It showed what the checks miss and led to the curator's must-ask rule.",
+      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "memory-hooks",
+      "title": "Workers get project memory through hooks",
+      "stage": "done",
+      "theme": "memory",
+      "kind": "feature",
+      "summary": "ai-memory is wired for the factory's workers only, and never in your global config. Whether workers use it is still open.",
+      "sources": [{ "label": "ADR 0029", "path": "../adr/0029-workers-get-project-memory-through-hooks.md" }]
+    },
+    {
+      "id": "desk-mods",
+      "title": "The roster, the composer and the carbon desk in herdr-app",
+      "stage": "done",
+      "theme": "desk",
+      "kind": "feature",
+      "summary": "What is being worked on in which repository, what is next, and work intake. The desk shows a foreman's merge with a timer and a running curator.",
+      "detail": "The installed copies are older than main. Run `sh herdr-app/install.sh` to see the merge timer and the curator line. Nobody has seen either on screen yet.",
+      "needsOwner": true,
+      "sources": [{ "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }]
+    },
+    {
+      "id": "driver-decision",
+      "title": "One long-lived driver per project: decided and spiked",
+      "stage": "done",
+      "theme": "driver",
+      "kind": "evaluation",
+      "summary": "Two spikes ran: a pi durable conversation driving the real `sf curate`, and the factory's events served through MCP Events. A driver turn cost $0.0003 to $0.0079.",
+      "sources": [
+        { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
+        { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
+      ]
+    },
+    {
+      "id": "bun-spike",
+      "title": "Bun measured: stay on Node",
+      "stage": "done",
+      "theme": "speed",
+      "kind": "evaluation",
+      "summary": "One `sf` command starts about 65 ms sooner on Bun. Tests that pass on both are no faster, and 32 fail under `bun test`.",
+      "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
+    }
+  ]
+}
