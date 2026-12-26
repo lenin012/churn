@@ -75,6 +75,16 @@ blueprint:
         checks: [install, typecheck, test]
       to: review
 
+    # No edge leads here: the foreman gives an order of kind spike to this worker.
+    spike:
+      worker: spiker
+      inputs: The plan or the goal, and any failed check.
+      outputs: A summary of the findings and the path of the report.
+      prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
+      x-sf:
+        checks: [install, typecheck, test]
+      to: review
+
     review:
       worker: reviewer
       inputs: The plan and the implementer's summary.

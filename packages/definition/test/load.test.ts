@@ -59,6 +59,37 @@ test("this repository's definition declares the curator", async () => {
   assert.ok(Object.values(result.definition.stages).every((s) => s.role !== "curator"));
 });
 
+test("this repository's definition declares the spiker", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const { roles, stages } = result.definition;
+  const { access, unlisted, deny } = roles.spiker!.permissions;
+  assert.equal(access, "write");
+  assert.equal(unlisted, "auto");
+  assert.deepEqual(deny, [
+    "Bash(git push)",
+    "Bash(git push *)",
+    "Bash(git * push)",
+    "Bash(git * push *)",
+    "Edit(~/.local/state/software-factories/**)",
+    "Edit(~/.config/**)",
+    "Edit(~/.claude/**)",
+    "Edit(~/.claude.json)",
+    "Read(.env*)",
+    "Read(**/*.pem)",
+    "Read(**/*.key)",
+    "Read(**/*secret*)",
+    "Read(**/*credential*)",
+  ]);
+  assert.deepEqual(roles.spiker!.limits, { minutes: 120 });
+  assert.deepEqual(
+    Object.values(stages).filter((s) => s.role === "spiker").map((s) => s.checks),
+    [["install", "typecheck", "test"]],
+  );
+  assert.equal(roles.implementer!.permissions.unlisted, "deny");
+});
+
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]
