@@ -1,14 +1,16 @@
-// Factory work orders, tasks, proofs, and attempts by repository, from `sf roster --json`.
+// Factory work orders, tasks, proofs, and attempts by repository, from `sf roster --json`, and the
+// requests the curator is working on, from `sf curate list --json`.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared, setShared } from "herdr";
-import { button, orderRow, undecided } from "./rows.js";
+import { button, orderRow, requestRow, undecided } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
 const PRINT_STATE = `${STATE}; printf %s "$state"`;
 const SF = `${STATE}; "\${SF_COMMAND:-$state/bin/sf}"`;
 const ROSTER = `${SF} roster --json`;
+const REQUESTS = `${SF} curate list --json`;
 const MERGE = `${SF} merge "$1"`;
 
 const DAY = 24 * 60 * 60_000;
@@ -23,6 +25,10 @@ export default class FactoryRoster extends View {
     this.repos = null;
     this.error = null;
     this.output = null;
+    // The requests with a curator run under way.
+    this.requests = [];
+    this.requestsOutput = null;
+    this.requestsError = null;
     // Attempt id or proof log -> its lines, for the rows that are open.
     this.expanded = new Map();
     // By "<repo> <order id>": merges asked for and not yet over, and the lines of refused ones.
@@ -41,11 +47,11 @@ export default class FactoryRoster extends View {
     this.refresh(cx);
     this.watch(cx);
     // The only clock: no refresh comes sooner than 10 seconds after the one before,
-    // or 5 while the foreman has an order to answer or an order has an autoMerge.
+    // or 5 while the foreman has an order to answer, an order has an autoMerge, or the curator runs.
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
-      const counting = this.waiting() || this.autoMerging();
-      // The row counts the seconds. A killed merge changes no file, so only a re-read ends its count.
+      const counting = this.waiting() || this.autoMerging() || this.requests.length > 0;
+      // The row counts the seconds. A killed merge or curator run changes no file, so only a re-read ends its count.
       if (counting) cx.notify();
       const due = counting || this.stale || !this.watching || (this.running() && age >= 59_000);
       if (due && age >= (counting ? 5_000 : 10_000)) this.refresh(cx);
@@ -88,22 +94,42 @@ export default class FactoryRoster extends View {
     this.stale = false;
     this.readAt = Date.now();
     cx.spawn(async (cx) => {
-      let { repos, output, error } = this;
-      try {
-        const r = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
-        if (r.code !== 0) throw new Error(errorLine(r));
-        if (r.stdout !== output) {
-          repos = JSON.parse(r.stdout).repos;
-          this.announce(repos);
-          this.settle(repos);
+      let { repos, output, error, requests, requestsOutput, requestsError } = this;
+      const readRoster = async () => {
+        try {
+          const r = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
+          if (r.code !== 0) throw new Error(errorLine(r));
+          if (r.stdout !== output) {
+            repos = JSON.parse(r.stdout).repos;
+            this.announce(repos);
+            this.settle(repos);
+          }
+          output = r.stdout;
+          error = null;
+        } catch (e) {
+          error = `Cannot read the roster: ${e.message ?? e}`;
         }
-        output = r.stdout;
-        error = null;
-      } catch (e) {
-        error = `Cannot read the roster: ${e.message ?? e}`;
-      }
-      const changed = output !== this.output || error !== this.error;
-      Object.assign(this, { repos, output, error, loading: false });
+      };
+      const readRequests = async () => {
+        try {
+          const r = await exec("sh", ["-c", REQUESTS], { timeout: 9000 });
+          if (r.code !== 0) throw new Error(errorLine(r));
+          if (r.stdout !== requestsOutput) {
+            requests = JSON.parse(r.stdout).requests.filter((request) => request.state === "running");
+          }
+          requestsOutput = r.stdout;
+          requestsError = null;
+        } catch (e) {
+          requestsError = `Cannot read the requests: ${e.message ?? e}`;
+        }
+      };
+      await Promise.all([readRoster(), readRequests()]);
+      const changed =
+        output !== this.output ||
+        error !== this.error ||
+        requestsOutput !== this.requestsOutput ||
+        requestsError !== this.requestsError;
+      Object.assign(this, { repos, output, error, requests, requestsOutput, requestsError, loading: false });
       // Elapsed minutes move on even when the roster does not.
       if (changed || this.running()) cx.notify();
     });
@@ -217,6 +243,9 @@ export default class FactoryRoster extends View {
     }
     const t = theme();
     const repos = (this.repos ?? []).filter((repo) => repo.orders.length);
+    for (const { repo, name } of this.requests) {
+      if (!repos.some((r) => r.repo === repo)) repos.push({ repo, name, running: 0, orders: [] });
+    }
     let note = null;
     if (!this.repos) note = this.error ? null : "Loading...";
     else if (!repos.length) note = "No factory work yet. Hand some in with New work order.";
@@ -234,6 +263,7 @@ export default class FactoryRoster extends View {
           .child(button("new-order", "New work order", t.foreground, t, () => this.newOrder())),
       )
       .when(!!this.error, (el) => el.child(div().truncate().text_color(t.blocked).child(this.error)))
+      .when(!!this.requestsError, (el) => el.child(div().truncate().text_color(t.blocked).child(this.requestsError)))
       .child(
         v_flex()
           .flex_1()
@@ -251,6 +281,7 @@ export default class FactoryRoster extends View {
                     .child(div().text_size(13).font_semibold().text_color(t.foreground).child(repo.name))
                     .child(div().text_color(t.dim).child(`${repo.running} running`)),
                 )
+                .children(this.requests.filter((r) => r.repo === repo.repo).map((r) => requestRow(r, t)))
                 .children(this.repoRows(repo, t)),
             ),
           ),

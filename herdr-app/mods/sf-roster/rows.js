@@ -112,6 +112,13 @@ function taskRows(view, task, repo, order, t) {
     .children(attempts.map((a) => attemptRow(view, a, repo, t)));
 }
 
+export function requestRow(request, t) {
+  return v_flex()
+    .gap(4)
+    .child(div().px(8).truncate().text_color(t.foreground).font_medium().child(request.text.trim().split("\n")[0]))
+    .child(div().px(8).text_color(t.working).child(`The curator is working · ${secondsSince(request.updatedAt)} s`));
+}
+
 export function orderRow(view, order, repo, t) {
   const open = order.state === "open";
   const color = t[ORDER_COLOR[order.state]] ?? t.muted;

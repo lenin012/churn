@@ -7,6 +7,9 @@
 dir="$(cd "$(dirname "$0")" && pwd)"
 log="${TMPDIR:-/tmp}/sf-stand-in.log"
 { printf 'sf'; printf " '%s'" "$@"; echo; } >>"$log"
+start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# The start of this minute, so that the count of seconds moves between reads.
+minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
 case "$1" in
   factories)
     echo '{"factories":[{"repo":"/tmp/demo/software-factories","name":"software-factories"},{"repo":"/tmp/demo/other","name":"other"}]}'
@@ -38,8 +41,9 @@ case "$1" in
         printf '{"request":"%s","orders":[{"order":"sf/demo","slug":"demo"}]}\n' "$3"
         exit ;;
       list)
-        cat <<'EOF'
+        cat <<EOF
 {"requests":[
+{"request":"00000000-0000-0000-0000-000000000008","repo":"/tmp/demo/no-orders","name":"no-orders","text":"Let me see, for each repository, which checks fail most often, how long each one takes, and whether a failure was fixed by the next attempt or needed me.\nA table is enough.","state":"running","reason":null,"createdAt":"$minute","updatedAt":"$minute","entries":[]},
 {"request":"00000000-0000-0000-0000-000000000006","repo":"/tmp/demo/software-factories","name":"software-factories","text":"Let me pause a factory and resume it later.","state":"drafted","reason":null,"createdAt":"2026-01-08T12:00:00.000Z","updatedAt":"2026-01-08T12:15:00.000Z","entries":[
  {"kind":"feature","feature":{
    "title":"Pause and resume a factory",
@@ -86,7 +90,7 @@ case "$1" in
    ]
   },"at":"2026-01-06T12:20:00.000Z"}
 ]},
-{"request":"00000000-0000-0000-0000-000000000005","repo":"/tmp/demo/software-factories","name":"software-factories","text":"Show how long each attempt took.","state":"running","reason":null,"createdAt":"2026-01-05T12:00:00.000Z","updatedAt":"2026-01-05T12:00:00.000Z","entries":[]},
+{"request":"00000000-0000-0000-0000-000000000005","repo":"/tmp/demo/software-factories","name":"software-factories","text":"Show how long each attempt took.","state":"running","reason":null,"createdAt":"2026-01-05T12:00:00.000Z","updatedAt":"$minute","entries":[]},
 {"request":"00000000-0000-0000-0000-000000000004","repo":"/tmp/demo/other","name":"other","text":"Add a way to export the roster.\nI want to open it in a spreadsheet.\nKeep it small.","state":"asked","reason":null,"createdAt":"2026-01-04T12:00:00.000Z","updatedAt":"2026-01-04T12:05:00.000Z","entries":[
  {"kind":"questions","questions":[
   {"field":"public_name","question":"What should the command be called?","options":["sf export","sf roster --csv","A flag on the command that already prints the roster, so that there is no new command to learn or to document"],"default":"sf export","blocks":true},
@@ -125,9 +129,6 @@ EOF
         exit 1 ;;
     esac ;;
 esac
-start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# The start of this minute, so that the count of seconds moves between reads.
-minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
 cat <<EOF
 {"repos":[
 {"repo":"/tmp/demo/software-factories","name":"software-factories","running":2,"orders":[
