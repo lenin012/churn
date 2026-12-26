@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addTask, createOrder, createRequest, finishRequest, openDb } from "../src/db.ts";
+import { addTask, createOrder, createRequest, finishRequest, openDb, settleEvent } from "../src/db.ts";
 import type { FeatureDraft } from "../src/draft.ts";
 import { HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
@@ -32,9 +32,11 @@ const database = join(SF_STATE_DIR!, "sf.sqlite");
 // Holds the only worker without a terminal, with a running task of an order in another repository.
 {
   const db = openDb(database);
-  const { orderId } = createOrder(db, {
+  const { orderId, eventId } = createOrder(db, {
     factory: "t", repo: join(root, "busy"), slug: "busy", title: "busy", goal: "g", direct: true, definitionHash: "h",
   });
+  // So that `sf roster` and `sf reconcile` do not wake it.
+  settleEvent(db, eventId);
   addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
   db.prepare("UPDATE tasks SET state = 'running' WHERE order_id = ?").run(orderId);
   db.close();

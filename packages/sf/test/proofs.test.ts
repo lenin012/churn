@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -371,6 +371,8 @@ test("reconcile ends an attempt whose wrapper was killed, once", async () => {
   }
   assert.deepEqual(taskStates("killed"), ["failed"]);
   assert.deepEqual(events("killed").map((e) => e.payload.result), ["lost"]);
+  // `sf start` made the order, so no foreman is woken for it.
+  assert.equal(existsSync(join(PROJECT_STATE_DIR, "orders/killed/wake.log")), false);
 });
 
 test("reconcile fails the task of a reported attempt whose wrapper died, once", async () => {

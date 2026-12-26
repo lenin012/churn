@@ -824,6 +824,19 @@ export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: st
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
 }
 
+/** The open orders handed to the foreman that have an event to handle and wait for nothing. */
+export function unhandledOrders(db: Db): { orderId: string; slug: string }[] {
+  return db
+    .prepare(
+      // A held order is woken when the lead's run ends.
+      `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open' AND lead_pid IS NULL AND NOT ${isWaiting}
+       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input')
+       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)`,
+    )
+    .all()
+    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
+}
+
 /** Whether the order waits for a run of the lead. */
 export function heldForLead(db: Db, orderId: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM orders WHERE order_id = ? AND lead_pid IS NOT NULL").get(orderId));

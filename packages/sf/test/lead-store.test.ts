@@ -37,6 +37,8 @@ const create = (slug: string, dependsOn?: string[]) =>
     createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn }),
   ).orderId;
 
+const settleAll = () => withDb((db) => db.exec("UPDATE events SET settled_at = created_at WHERE settled_at IS NULL"));
+
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
 const queuedOf = (orderId: string) => count("SELECT 1 FROM queued_starts WHERE order_id = ?", orderId);
@@ -108,6 +110,8 @@ test("sf roster shows the reason of a wait", () => {
     return waiter.waitsFor.map((wait: { reason: string | null }) => wait.reason);
   };
 
+  // `sf roster` wakes orders with an unhandled event, and these wakes would outlive the test.
+  settleAll();
   assert.deepEqual(reasons(), [null]);
   withDb((db) => db.prepare("UPDATE order_dependencies SET reason = 'Both change the roster.'").run());
   assert.deepEqual(reasons(), ["Both change the roster."]);
@@ -237,6 +241,8 @@ test("sf roster shows the reason the lead gave", () => {
   const a = create("lead-a");
   const b = create("lead-b");
   setWaits(repo, [[b, [a], "Both change one file."]]);
+  // `sf roster` wakes orders with an unhandled event, and these wakes would outlive the test.
+  settleAll();
   const result = sf(["roster", "--json"]);
   assert.equal(result.status, 0, result.stderr);
   const order = JSON.parse(result.stdout).repos[0].orders.find((o: { order: string }) => o.order === b);

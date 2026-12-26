@@ -55,6 +55,13 @@ function create(slug: string, dependsOn?: string[]) {
   ).orderId;
 }
 
+/** An order with no unhandled event, which `sf reconcile` and `sf roster` leave alone. */
+function createSettled(slug: string) {
+  const orderId = create(slug);
+  withDb((db) => db.prepare("UPDATE events SET settled_at = created_at WHERE order_id = ?").run(orderId));
+  return orderId;
+}
+
 /** `sf wake-run`, without blocking this process, which serves the model. */
 async function wake(slug: string): Promise<string> {
   const child = spawn(process.execPath, [cli, "wake-run",`t/${slug}`], { cwd: repo });
@@ -102,7 +109,7 @@ test("an order waits until every dependency has merged", options, async () => {
 });
 
 test("a reply to a waiting order starts nothing", options, async () => {
-  create("told", [create("unmerged")]);
+  create("told", [createSettled("unmerged")]);
   writeFileSync(join(root, "go"), "Go on.");
   const said = sf(["say", "t/told", "--text-file", join(root, "go")]);
   assert.equal(said.status, 0, said.stderr);
@@ -190,7 +197,7 @@ test("an order with two dependencies starts once, after the second merge", optio
 });
 
 test("sf reconcile starts an order whose wake after the merge was lost", options, async () => {
-  const gone = create("gone");
+  const gone = createSettled("gone");
   create("stranded", [gone]);
 
   assert.equal(sf(["reconcile"]).status, 0);
@@ -228,7 +235,7 @@ test("sf reconcile does not wake an order that a wake is at work on", options, a
 });
 
 test("sf roster names what each order still waits for", () => {
-  const open = create("roster-open");
+  const open = createSettled("roster-open");
   const stuck = create("roster-stuck");
   create("roster-waiter", [open, stuck]);
   withDb((db) => blockOrder(db, stuck, "stuck"));

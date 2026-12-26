@@ -41,7 +41,7 @@ async function reconciled(print: boolean) {
   const db = openDb(paths.db);
   const hc = createHcDriver();
   try {
-    await reconcile(db, hc, paths);
+    await reconcile(db, hc, paths, { unhandled: true });
     if (print) console.log(JSON.stringify(roster(db)));
   } finally {
     await hc.close();

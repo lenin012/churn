@@ -1,11 +1,14 @@
 // Queued starts: the real pi against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { agentRunning, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { createOrder, lock, openDb } from "../src/db.ts";
+import {
+  agentRunning, finished, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until,
+} from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -169,11 +172,13 @@ test("an attempt settled as lost starts what is queued", options, async () => {
       return attempts("orphan")[0].result === "lost";
     }, "the attempt to be lost");
     await settled("heir");
+    await settled("orphan");
   } finally {
     // The agent has a group of its own, so it outlives a wrapper that is killed this way.
     for (const pid of agents) spawnSync("kill", ["-9", pid]);
   }
   assert.deepEqual(tasks("heir"), ["passed"]);
+  assert.match(model.prompts.orphan!.at(-1)!, /attempt orphan\/implementer\/1 of task 1 \(implementer\) ended\. Result: lost\./);
 });
 
 test("a queued start that fails does not keep the place from the next one", options, async () => {
@@ -196,4 +201,38 @@ test("a queued start that fails does not keep the place from the next one", opti
   assert.equal(order("in-the-way").reason, attempts("in-the-way")[0].summary);
   assert.deepEqual([queued("roleless"), queued("in-the-way")], [0, 0]);
   assert.deepEqual(tasks("last"), ["passed"]);
+});
+
+// Last, because a later `sf reconcile` or `sf roster` would wake the orders that this leaves unhandled.
+test("sf reconcile wakes an open order with an unhandled event, unless it is locked, waits, or was made by hand", options, async () => {
+  model.scripts.missed = startsOne;
+  handIn("missed");
+  await settled("missed");
+  // As if the wrapper had died before its wake.
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  let release: (() => void) | undefined;
+  try {
+    db.exec("UPDATE events SET settled_at = NULL WHERE event_id = 'ended:missed/implementer/1'");
+    const create = (slug: string, dependsOn?: string[]) =>
+      createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn });
+    const guarded = create("guarded");
+    release = lock(join(PROJECT_STATE_DIR, "orders/guarded/wake.lock"));
+    create("after-guarded", [guarded.orderId]);
+    const { terminal } = started("implementer", "by-hand", "write fixed yes\nsay Did it.\\nOUTCOME: done");
+    await finished(terminal);
+
+    const result = sf(["reconcile"]);
+    assert.equal(result.status, 0, result.stderr);
+    await settled("missed");
+    assert.equal(model.prompts.missed!.length, 3);
+    assert.match(model.prompts.missed![2]!, /attempt missed\/implementer\/1 of task 1 \(implementer\) ended\./);
+    for (const slug of ["guarded", "after-guarded", "by-hand"]) {
+      assert.equal(unsettled(slug), 1, slug);
+      assert.equal(model.prompts[slug], undefined, slug);
+      assert.equal(existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log")), false, slug);
+    }
+  } finally {
+    release?.();
+    db.close();
+  }
 });
