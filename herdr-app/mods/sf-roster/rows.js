@@ -164,6 +164,15 @@ export function orderRow(view, order, repo, t) {
   const doing = merge?.doing === "checking" ? "Running checks" : (place ?? "Waiting in line");
   const mergeLine = merge ? `${doing} · ${secondsSince(merge.askedAt)} s` : place;
   const failure = !merge && order.mergeFailure;
+  const blocked = order.state === "blocked";
+  const ownerMerge = blocked && order.ownerAction?.kind === "merge";
+  const protectedPaths = ownerMerge ? order.ownerAction.protectedPaths : [];
+  const mergeButton =
+    order.mergeable && !awaitingFix(order)
+      ? button(`merge-${key}`, "Merge", t.done, t, (_e, cx) => view.merge(order, key, cx))
+      : null;
+  const replyButton = button(`reply-${repo}-${order.order}`, "Reply", blocked && !ownerMerge ? color : t.dim, t, () => view.reply(order));
+  const buttons = blocked && order.ownerAction?.kind === "reply" ? [replyButton, mergeButton] : [mergeButton, replyButton];
   return v_flex()
     .gap(4)
     .child(
@@ -174,14 +183,12 @@ export function orderRow(view, order, repo, t) {
         .child(div().text_color(t.dim).child(order.branch))
         .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
         .when(order.state === "merged" && !!order.mergedCommit, (el) => el.child(div().text_color(t.dim).child(order.mergedCommit)))
-        .when(order.mergeable && !awaitingFix(order), (el) =>
-          el.child(button(`merge-${key}`, "Merge", t.done, t, (_e, cx) => view.merge(order, key, cx))),
-        )
-        .child(
-          button(`reply-${repo}-${order.order}`, "Reply", order.state === "blocked" ? color : t.dim, t, () => view.reply(order)),
-        ),
+        .children(buttons.filter(Boolean)),
     )
-    .when(order.state === "blocked" && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
+    .when(blocked && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
+    .when(!!protectedPaths.length, (el) =>
+      el.child(v_flex().px(8).text_color(t.muted).children(protectedPaths.map((path) => div().child(path)))),
+    )
     .when(!!refused, (el) => el.child(div().px(8).text_color(t.blocked).child(refused)))
     .when(open && !!order.waitsFor?.length, (el) => el.child(div().px(8).text_color(t.muted).child(waitLine(order.waitsFor))))
     .when(!!order.foreman, (el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${secondsSince(order.foreman.askedAt)} s`)))
