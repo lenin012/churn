@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StatePaths } from "@sf/journal";
 import {
-  alive, type Db, isLeader, joinLine, lineRepos, lineTickets, lock, removeTicket, runnerLives, setTicketGroup,
-  type Ticket,
+  type Db, groupState, joinLine, lineRepos, lineTickets, lock, removeTicket, runnerLives, setTicketGroup, type Ticket,
 } from "./db.ts";
 
 const POLL_MS = 200;
@@ -19,10 +18,11 @@ const ticketOf = (db: Db, repo: string, seq: number) => lineTickets(db, repo).fi
 
 /** Whether the ticket's group may still run (EPERM too). It is signalled only while its leader is the recorded one. */
 function groupRuns(ticket: Ticket): boolean {
-  if (ticket.group === null || !alive(-ticket.group)) return false;
-  if (isLeader(ticket)) {
+  const state = groupState(ticket);
+  if (state === "ended") return false;
+  if (state === "led") {
     try {
-      process.kill(-ticket.group, "SIGKILL");
+      process.kill(-ticket.group!, "SIGKILL");
     } catch (error) {
       if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
     }

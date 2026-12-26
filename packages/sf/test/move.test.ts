@@ -336,7 +336,7 @@ const refusals: [name: string, add: (db: Db) => void | (() => void), reason: str
     (db) => void joinLine(db, { orderId: "t/done", repo, pid: process.pid }),
     "work order t/done is in the test line",
   ],
-  ["a held wake.lock", () =>lock(inShared("orders", "done", "wake.lock")), "work order t/done has a wake or a merge at work"],
+  ["a held wake.lock", () => lock(inShared("orders", "done", "wake.lock")), "work order t/done has a wake or a merge at work"],
   [
     "an order of another factory id",
     (db) => void db.prepare("UPDATE orders SET factory = 'u' WHERE order_id = 't/done'").run(),

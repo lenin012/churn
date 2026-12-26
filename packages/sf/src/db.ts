@@ -1186,11 +1186,20 @@ export interface Ticket {
 
 export const runnerLives = ({ pid, started }: Ticket) => started !== null && startTime(pid) === started;
 
-/** Whether the ticket is still in the line: its runner lives, or something of its check may still run. */
-const occupies = (ticket: Ticket) => runnerLives(ticket) || (ticket.group !== null && alive(-ticket.group));
+/**
+ * What is left of the ticket's group: `led` if its recorded leader is there, `unled` if it may run without that proof,
+ * and `ended` if nothing of it runs. No process gets the id of a group that exists, so a process of that id with
+ * another start time proves that the recorded group has ended.
+ */
+export function groupState({ group, groupStarted }: Ticket): "led" | "unled" | "ended" {
+  if (group === null || !alive(-group)) return "ended";
+  const started = groupStarted === null ? undefined : startTime(group);
+  if (started === undefined) return "unled";
+  return started === groupStarted ? "led" : "ended";
+}
 
-/** Whether the process of this id is the recorded leader of the ticket's group. */
-export const isLeader = ({ group, groupStarted }: Ticket) => groupStarted !== null && startTime(group!) === groupStarted;
+/** Whether the ticket is still in the line: its runner lives, or something of its check may still run. */
+const occupies = (ticket: Ticket) => runnerLives(ticket) || groupState(ticket) !== "ended";
 
 /** The tickets of the repository, the one that has the turn first. */
 export function lineTickets(db: Db, repo: string): Ticket[] {

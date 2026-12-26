@@ -12,13 +12,13 @@ The full suite runs at merge (ADR 0048), and runs that overlap compete for one m
 
 ## Decision
 
-This is the planned line. The runtime does not enforce it yet.
+The runtime enforces the line for final landings. Tester-fixer runs do not join it yet.
 
 **Final landings take turns, first in, first out.** A final landing is the owner's or the foreman's merge into the merge target. A queue in the project's own database (ADR 0035) gives the turns, and the merge that has the turn also takes the repository lock of ADR 0030. Separate projects never wait on each other.
 
 **Tester-fixer runs will share the line.** A worker's `sf check`, the spiker's runs, and a landing only on a branch stay out of it.
 
-**A dead runner keeps its turn until its check's process group has stopped.** The line records the start time of the group's leader. It signals the group only if the leader with that id has the recorded start time. Otherwise it signals nothing, and waits if the group may still exist.
+**A dead runner keeps its turn until its check's process group has stopped.** The line records the start time of the group's leader. It signals the group only if the leader with that id has the recorded start time. A live leader with another start time proves that the group has ended, because the system does not reuse the id of a group that exists: the line signals nothing and frees the turn. With no leader to compare, it signals nothing and waits while the group may still exist.
 
 **A restarted merge joins the back of the line** (ADR 0040).
 

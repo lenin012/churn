@@ -154,10 +154,11 @@ async function processGroup(dir: string) {
   return {
     pid: leader.pid!,
     member,
+    /** Returns the signal that ended the leader, which is null if it was left to exit. */
     async exitLeader() {
       const exited = once(leader, "exit");
       leader.stdin.end();
-      await exited;
+      return (await exited)[1];
     },
     kill: () => process.kill(member, "SIGKILL"),
   };
@@ -268,6 +269,22 @@ test("a group whose leader has exited keeps its turn, unsignalled", { timeout: T
   assert.deepEqual(lines, [`waiting for the process group ${group.pid} of ${orders[0]!.orderId} to end`]);
   group.kill();
   await (await taken).release();
+});
+
+test("a group id that another process has now holds no turn, and that process is left alone", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("reused", ["/a", "/a"]);
+  const group = await deadTicket(db, orders[0]!, dir);
+  db.prepare("UPDATE test_line SET group_started = 'another time'").run();
+
+  const places = new Map(rosterRows(db).map((row: any) => [row.order_id, row.linePlace]));
+  assert.equal(places.get(orders[0]!.orderId), null);
+  const turn = await takeTurn(db, paths, orders[1]!);
+  assert.deepEqual(lineTickets(db, "/a").map((ticket) => ticket.orderId), [orders[1]!.orderId]);
+  await turn.release();
+  assert.equal(await group.exitLeader(), null);
+  // Throws if it was killed.
+  process.kill(group.member, 0);
+  group.kill();
 });
 
 test("a turn keeps its group until it has ended, between checks and at release", { timeout: TEST_LIMIT_MS }, async () => {
