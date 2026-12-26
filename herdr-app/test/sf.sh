@@ -131,7 +131,24 @@ EOF
 esac
 cat <<EOF
 {"repos":[
-{"repo":"/tmp/demo/software-factories","name":"software-factories","running":2,"orders":[
+{"repo":"/tmp/demo/software-factories","name":"software-factories","running":3,"features":[
+ {"feature":"00000000-0000-0000-0000-00000000000a","title":"Pause and resume a factory","order":"sf/pause","linePlace":null,"landed":null,"task":{"n":1,"role":"tester-fixer","state":"waiting"},
+  "slices":[{"order":"sf/pause-flag","landed":"a1b2c3d"},{"order":"sf/pause-start","landed":null}]},
+ {"feature":"00000000-0000-0000-0000-00000000000b","title":"Keep the logs of failed checks","order":"sf/logs","linePlace":2,"landed":null,"task":{"n":1,"role":"tester-fixer","state":"passed"},
+  "slices":[{"order":"sf/logs-write","landed":"b2c3d4e"}]}],
+"orders":[
+ {"order":"sf/pause","slug":"pause","title":"Finish pause and resume","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/pause","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"tester-fixer","state":"waiting","attempts":[],"proofs":[]}]},
+ {"order":"sf/pause-start","slug":"pause-start","title":"Start no attempts while paused","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/pause-start","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"running",
+    "attempts":[{"attempt":"pause-start/implementer/1","terminal":"t15","result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"$start","endedAt":null,"headCommit":null}],
+    "proofs":[]}]},
+ {"order":"sf/pause-flag","slug":"pause-flag","title":"Record that a factory is paused","state":"merged","mergeable":false,"mergedCommit":"a1b2c3d","reason":null,"branch":"sf/pause-flag","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]},
+   {"n":2,"role":"reviewer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/logs","slug":"logs","title":"Finish keeping the logs","state":"open","mergeable":false,"queued":true,"linePlace":2,"mergedCommit":null,"reason":null,"branch":"sf/logs","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"tester-fixer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/logs-write","slug":"logs-write","title":"Write check logs to the state directory","state":"merged","mergeable":false,"mergedCommit":"b2c3d4e","reason":null,"branch":"sf/logs-write","updatedAt":"2026-12-18T12:00:00Z","tasks":[]},
  {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","foreman":{"askedAt":"$minute"},"tasks":[]},
  {"order":"sf/waiting","slug":"waiting","title":"Waits for two others","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/waiting","updatedAt":"$start","tasks":[],
   "waitsFor":[{"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","reason":"Both change how a report is parsed."},

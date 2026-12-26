@@ -3,7 +3,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared, setShared } from "herdr";
-import { button, orderRow, requestRow } from "./rows.js";
+import { button, featureGroup, orderRow, requestRow } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
@@ -214,8 +214,20 @@ export default class FactoryRoster extends View {
   }
 
   repoRows(repo, t) {
-    const old = repo.orders.filter((o) => o.state === "merged" && Date.now() - Date.parse(o.updatedAt) > DAY);
-    const rows = repo.orders.filter((o) => !old.includes(o)).map((o) => orderRow(this, o, repo.repo, t));
+    // A feature shows as one group, where the order that lands it would be. Its slices show only inside it.
+    const features = repo.features ?? [];
+    const byId = new Map(repo.orders.map((o) => [o.order, o]));
+    const groups = new Map(features.map((f) => [f.order, f]));
+    const slices = new Set(features.flatMap((f) => f.slices.map((s) => s.order)));
+    const row = (o) => {
+      const feature = groups.get(o.order);
+      if (!feature) return orderRow(this, o, repo.repo, t);
+      const nested = [...feature.slices.map((s) => byId.get(s.order)), o].filter(Boolean);
+      return featureGroup(feature, nested.map((n) => orderRow(this, n, repo.repo, t)), t);
+    };
+    const top = repo.orders.filter((o) => !slices.has(o.order));
+    const old = top.filter((o) => o.state === "merged" && Date.now() - Date.parse(o.updatedAt) > DAY);
+    const rows = top.filter((o) => !old.includes(o)).map(row);
     if (!old.length) return rows;
     const open = this.openMerged.has(repo.repo);
     const fold = div()
@@ -230,7 +242,7 @@ export default class FactoryRoster extends View {
         cx.notify();
       })
       .child(`${old.length} merged`);
-    return [...rows, fold, ...(open ? old.map((o) => orderRow(this, o, repo.repo, t)) : [])];
+    return [...rows, fold, ...(open ? old.map(row) : [])];
   }
 
   render(cx) {

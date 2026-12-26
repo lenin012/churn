@@ -35,6 +35,8 @@ const awaitingFix = ({ mergeFailure, tasks }) =>
 
 const secondsSince =(iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
+const placeLine = (place) => `Waiting in line, place ${place}`;
+
 function ended(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -123,6 +125,27 @@ function taskRows(view, task, repo, order, t) {
     .children(attempts.map((a) => attemptRow(view, a, repo, t)));
 }
 
+// `rows` are those of the feature's slices and of the order that lands it.
+export function featureGroup(feature, rows, t) {
+  const { task } = feature;
+  const landed = feature.slices.filter((slice) => slice.landed).length;
+  return v_flex()
+    .gap(4)
+    .child(
+      h_flex()
+        .gap(10)
+        .px(8)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_semibold().child(feature.title))
+        .child(div().text_color(t.dim).child(`${landed} of ${feature.slices.length} slices landed`))
+        .when(!!feature.landed, (el) => el.child(div().text_color(t.done).child(feature.landed))),
+    )
+    .when(task?.role === "tester-fixer", (el) =>
+      el.child(div().px(8).text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(`${task.role} ${task.state}`)),
+    )
+    .when(!!feature.linePlace, (el) => el.child(div().px(8).text_color(t.working).child(placeLine(feature.linePlace))))
+    .child(v_flex().pl(16).gap(12).children(rows));
+}
+
 export function requestRow(request, t) {
   return v_flex()
     .gap(4)
@@ -136,7 +159,9 @@ export function orderRow(view, order, repo, t) {
   const key = `${repo} ${order.order}`;
   const refused = view.refused.get(key);
   const merge = order.merge;
-  const mergeLine = merge && `${merge.doing === "checking" ? "Running checks" : "Waiting in line"} · ${secondsSince(merge.askedAt)} s`;
+  const place = merge?.doing !== "checking" && order.linePlace ? placeLine(order.linePlace) : null;
+  const doing = merge?.doing === "checking" ? "Running checks" : (place ?? "Waiting in line");
+  const mergeLine = merge ? `${doing} · ${secondsSince(merge.askedAt)} s` : place;
   const failure = !merge && order.mergeFailure;
   return v_flex()
     .gap(4)
@@ -159,7 +184,7 @@ export function orderRow(view, order, repo, t) {
     .when(!!refused, (el) => el.child(div().px(8).text_color(t.blocked).child(refused)))
     .when(open && !!order.waitsFor?.length, (el) => el.child(div().px(8).text_color(t.muted).child(waitLine(order.waitsFor))))
     .when(!!order.foreman, (el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${secondsSince(order.foreman.askedAt)} s`)))
-    .when(!!merge, (el) => el.child(div().px(8).text_color(t.working).child(mergeLine)))
+    .when(!!mergeLine, (el) => el.child(div().px(8).text_color(t.working).child(mergeLine)))
     .when(!!failure, (el) => el.child(div().px(8).text_color(t.blocked).child(`The merge failed: ${FAILURE_LINE[failure.cause]}`)))
     .when(order.unreadReply, (el) => el.child(div().px(8).text_color(t.blocked).child("Reply not read: the order had already merged")))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
