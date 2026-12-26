@@ -453,11 +453,11 @@
     {
       "id": "sf-tests-102",
       "title": "Speed up the sf test suite",
-      "stage": "running",
+      "stage": "next",
       "theme": "speed",
       "kind": "fix",
       "summary": "The tests of `packages/sf` are most of every check. Each order runs them twice, in the worker's `sf check` and again at the merge, and merges wait in line behind each other's run.",
-      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. A spike that profiles one typical 10 s test waits behind the move of the full suite to the merge; the fixes follow as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened.",
+      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. The profiling spike was stopped on 26 Dec before it wrote a report, because the full suite now runs only at the merge and the task cache is being measured first; its unfinished script is in the worktree of `sf/profile-the-slow-sf-sf-test-suite`. Still open: profile one typical 10 s test to find the shared cost, list the tests that assert on wall-clock time, and send the fixes as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened.",
       "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
     },
     {
