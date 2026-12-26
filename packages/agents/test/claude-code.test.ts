@@ -70,8 +70,21 @@ test("lets the live implementer run setup and the bare check, and no named check
   for (const command of ["npm ci --force", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
 
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
-  for (const said of ["`npm ci`", "`sf check install`", "`sf check test <file>`", "The full suite runs once, at merge"]) {
+  for (const said of [
+    "without running any test: tests run at landing", "exactly `npm ci`", "exactly `sf check`, which for you runs only the typecheck",
+    "the typecheck passes, hand off", "applies to other roles, not to you",
+  ]) {
     assert.ok(instructions.includes(said), said);
+  }
+});
+
+test("gives the live implement stage only the typecheck, and the spike every check", () => {
+  const stage = (name: string) => Object.values(live.definition.stages).find((s) => s.name === name)!;
+  assert.deepEqual(stage("implement").checks, ["typecheck"]);
+  assert.deepEqual(stage("spike").checks, ["install", "typecheck", "test"]);
+  assert.equal(live.definition.limits.workers, 4);
+  for (const said of ["without running any test", "exactly `npm ci`", "exactly `sf check`", "Tests run at landing"]) {
+    assert.ok(stage("implement").prompt.includes(said), said);
   }
 });
 

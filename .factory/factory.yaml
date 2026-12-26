@@ -30,7 +30,7 @@ x-sf:
     policy: auto
     target: main
   limits:
-    workers: 3
+    workers: 4
     attempts: 3
   protectedPaths:
     - .factory/**
@@ -93,7 +93,7 @@ blueprint:
       prompt:
         file: stages/implement.md
       x-sf:
-        checks: [install, typecheck, test]
+        checks: [typecheck]
       to: review
 
     # No edge leads here: the foreman gives an order of kind spike to this worker.
