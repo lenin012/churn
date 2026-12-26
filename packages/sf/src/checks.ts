@@ -5,6 +5,7 @@ import {
   closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { Writable } from "node:stream";
 import type { CheckSpec } from "@sf/contracts";
 import { directorySource, loadDefinition } from "@sf/definition";
 import { writeFileAtomic } from "@sf/journal";
@@ -117,7 +118,7 @@ export async function passOrRun(
   db: Db,
   attemptId: string,
   check: Check,
-  { worktree, runDir, tree, logDir, env, files, quiet }: {
+  { worktree, runDir, tree, logDir, env, files, quiet, onStart }: {
     worktree: string;
     runDir: string;
     tree: string;
@@ -125,6 +126,7 @@ export async function passOrRun(
     env: NodeJS.ProcessEnv;
     files?: string[];
     quiet?: boolean;
+    onStart?: (pid: number) => void;
   },
 ) {
   // A worker never runs the whole command of a `runFiles` check.
@@ -149,7 +151,7 @@ export async function passOrRun(
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
-    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet });
+    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet, onStart });
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = heldBefore && filesTree(worktree, runDir) === tree;
   }
@@ -168,26 +170,43 @@ export async function passOrRun(
 
 /**
  * Runs one check in its own process group, keeping its output in `logPath` and, unless `quiet`, showing it here. With
- * `files`, it runs the command of `runFiles` on them.
+ * `files`, it runs the command of `runFiles` on them. The command begins only after `onStart` has returned with the
+ * ID of its process group.
  */
 export async function runCheck(
   check: Check,
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, header, quiet }: { files?: string[]; header?: string; quiet?: boolean } = {},
+  { files, header, quiet, onStart }: {
+    files?: string[];
+    header?: string;
+    quiet?: boolean;
+    onStart?: (pid: number) => void;
+  } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
+  // The shell waits for a line on fd 3. If this process dies first, it reads the end of the pipe and runs nothing. The
+  // gate is on the first line of the command, so that the shell's messages keep their line numbers.
+  const gate = onStart ? "read -r _ <&3 || exit 1; exec 3<&-; " : "";
   // The files are arguments of the shell and never part of its source. A trailing newline would end the command early.
-  const args = files ? ["-c", `${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", command];
+  const args = files ? ["-c", `${gate}${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", `${gate}${command}`];
   mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
   const log = openSync(logPath, "w", 0o600);
   if (header) writeSync(log, header);
   // `env` is the wrapper's environment, never the agent's.
   const { SF_WORKER: _, ...unmarked } = env;
   // Nobody watches the terminal, so a check that asks something gets no answer.
-  const child = spawn("sh", args, { cwd: worktree, env: unmarked, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+  const child = spawn("sh", args, {
+    cwd: worktree,
+    env: unmarked,
+    stdio: ["ignore", "pipe", "pipe", ...(onStart ? ["pipe" as const] : [])],
+    detached: true,
+  });
+  // A shell that has ended breaks the pipe. Its exit status tells that.
+  const release = child.stdio[3] as Writable | null | undefined;
+  release?.on("error", () => {});
+  for (const [from, to] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
     from.on("data", (chunk: Buffer) => {
       writeSync(log, chunk);
       if (!quiet) to.write(chunk);
@@ -227,10 +246,21 @@ export async function runCheck(
       signalGroup("SIGKILL");
       // A process that left the group may still hold the pipes.
       drain = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout!.destroy();
+        child.stderr!.destroy();
       }, KILL_GRACE_MS);
     });
+    // Without a pid the spawn failed, and `closed` rejects with the reason.
+    if (onStart && child.pid !== undefined) {
+      try {
+        onStart(child.pid);
+      } catch (error) {
+        signalGroup("SIGKILL");
+        await closed;
+        throw error;
+      }
+      release!.end("\n");
+    }
     const [exitCode] = (await closed) as [number | null];
     return {
       command,
