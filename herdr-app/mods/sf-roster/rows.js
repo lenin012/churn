@@ -35,7 +35,8 @@ const awaitingFix = ({ mergeFailure, tasks }) =>
 
 const secondsSince =(iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
-const placeLine = (place) => `Waiting in line, place ${place}`;
+// Place 1 has the turn, and the roster does not always say what it runs.
+const placeLine = (place) => (place > 1 ? `Waiting in line, place ${place}` : "Place 1 in the test line");
 
 function ended(iso) {
   if (!iso) return "";
