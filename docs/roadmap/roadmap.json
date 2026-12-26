@@ -193,12 +193,12 @@
     {
       "id": "driver-chat",
       "title": "A driver you talk to in the desk",
-      "stage": "later",
+      "stage": "running",
       "theme": "driver",
       "kind": "feature",
       "summary": "One long-lived pi durable session per project, behind a chat in the carbon desk. It takes in work, hands it to the curator, and relays questions and answers word for word.",
-      "detail": "The driver is not the records and does no heavy lifting. It never answers for you and never merges, and the floor works without it. Its model is set per project, Sonnet or Haiku. Something must keep it running: an hc terminal, a launchd agent, or a short run per event.",
-      "waitsFor": ["wake-returns", "repeat-key", "outbox", "per-project-state"],
+      "detail": "The driver is not the records and does no heavy lifting. It never answers for you and never merges, and the floor works without it. Decided: `sf driver start`, `stop` and `status` run it in an hc terminal that hc restores. Each project's role file names its model, and this one names `openai-codex/gpt-6.3-astra`. The model runs only on your words and on blocked or stuck work; all other news is relayed as plain text. Outside requests are sent with `--external` and always wait for your Hand in. Before it can start here, `sf move-state` must have moved this repository's records.",
+      "progress": { "done": 0, "of": 14 },
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
     {
@@ -486,12 +486,11 @@
     {
       "id": "pi-codex-login",
       "title": "pi signs in with Codex in place of the Anthropic API key",
-      "stage": "next",
+      "stage": "done",
       "theme": "setup",
       "kind": "feature",
       "summary": "The foreman, the curator and the lead run on pi with an Anthropic API key, paid per token. A Codex login would put them on a subscription.",
-      "detail": "The three role files name Anthropic models (`anthropic/claude-sonnet-5-6` for the foreman and the curator, `anthropic/claude-haiku-5-5` for the lead), so each needs a model that the Codex login serves, and `.factory/` is yours to merge. Not checked yet: which models pi offers under that login, and whether the foreman's and the lead's tool calls behave the same on them. The sign-in itself is yours to do. This is the personal half of telling work from personal.",
-      "needsOwner": true
+      "detail": "The foreman and the curator run on `openai-codex/gpt-6.2-sol` and the lead on `openai-codex/gpt-6-luna`. Two small orders went from request to merge on them in 17 minutes. The lead had nothing to rank in that test, so its first real run comes with the driver slices. This is the personal half of telling work from personal."
     },
     {
       "id": "rebrand-churn",
