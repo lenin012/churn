@@ -562,6 +562,19 @@
       "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
     },
     {
+      "id": "open-factory-spec-check",
+      "title": "Check the factory against the Open Factory Spec",
+      "stage": "evaluate",
+      "theme": "setup",
+      "kind": "evaluation",
+      "summary": "Read the spec's repository again and compare it with what this runtime does: which parts of the spec it uses, which it leaves out, and which of its `x-sf` settings the spec now has a field for.",
+      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle.",
+      "sources": [
+        { "label": "Open Factory Spec", "path": "https://github.com/warpdotdev/open-factory-spec" },
+        { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" }
+      ]
+    },
+    {
       "id": "pstack",
       "title": "pstack playbooks for workers",
       "stage": "evaluate",
