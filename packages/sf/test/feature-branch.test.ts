@@ -2,7 +2,7 @@
 import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../src/curate.ts";
@@ -230,6 +230,48 @@ test("a feature branch that does not hold its base starts no slice", options, as
   await until(() => orderOf("astray-one").state === "blocked", "the slice to be refused");
   assert.match(orderOf("astray-one").reason as string, /does not hold its base commit/);
   assert.equal(git(repo, "rev-parse", target), unrelated);
+});
+
+/** A foreman that has a slice implemented, reviewed, and merged. */
+const deliver = (slug: string) => (prompt: string): Call[] => {
+  if (prompt.includes("The review approved the change.")) return [["merge", {}]];
+  if (!prompt.includes("(implementer) ended.")) return implement(slug)(prompt);
+  const brief = "Review it.\n\nstub:\nsay OUTCOME: approve";
+  return [["add_task", { role: "reviewer", brief }], ["start_attempt", { task: 2 }]];
+};
+
+test("reviewed slices land on the feature branch, and a dependent builds on them", options, async () => {
+  const slugs = ["land-a", "land-b", "land-c"];
+  for (const slug of slugs) model.scripts[slug] = deliver(slug);
+  const feature = featureOf("A landed feature", "land-a", "land-b");
+  feature.slices = [slice("s1", "land-a", []), slice("s2", "land-b", []), slice("s3", "land-c", ["s1", "s2"])];
+  const requestId = drafted(feature);
+  const target = `sf-feature/a-landed-feature-${requestId.slice(0, 8)}`;
+  const main = git(repo, "rev-parse", "main");
+  await enroll(requestId);
+  for (const slug of slugs) {
+    await until(() => orderOf(slug).state !== "open", `${slug} to settle`);
+    assert.deepEqual(orderOf(slug), { state: "merged", reason: null });
+  }
+  await until(() => !rows("SELECT * FROM merges").length, "the clean-up of the last landing");
+
+  const attempts = rows("SELECT attempt_id, base_commit FROM attempts WHERE order_id = 't/land-c' ORDER BY rowid");
+  const [implemented, reviewed] = attempts.map((row) => ({ id: row.attempt_id as string, base: row.base_commit as string }));
+  for (const file of ["land-a", "land-b"]) assert.equal(git(repo, "show", `${implemented!.base}:${file}`), "yes");
+
+  const brief = readFileSync(join(pathsOfRequest(requestId).attempt(reviewed!.id), "brief.md"), "utf8");
+  assert.ok(brief.includes(`against \`${target}\``), brief);
+  assert.deepEqual(brief.match(/^diff --git .*$/gm), ["diff --git a/land-c b/land-c"]);
+
+  const [{ merged_commit }] = rows("SELECT merged_commit FROM orders WHERE order_id = 't/land-c'") as [{ merged_commit: string }];
+  assert.equal(git(repo, "rev-parse", target), merged_commit);
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(rows("SELECT * FROM sqlite_sequence WHERE name = 'test_line'"), []);
+  for (const slug of slugs) {
+    assert.equal(existsSync(`${repo}.sf-${slug}`), false, slug);
+    assert.equal(git(repo, "for-each-ref", `refs/heads/sf/${slug}`), "", slug);
+  }
 });
 
 test("the live hand-in stores no feature", options, () => {

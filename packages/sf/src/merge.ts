@@ -5,9 +5,9 @@ import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  addMerge, blockOrder, type Db, failedChecks, foremanOrder, hasMerge, hasPassingProof, latestReview, lock, type Merger,
-  type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure, recordProof,
-  removeMerge, requiredChecks, setMerged, setMergeChecking,
+  addMerge, blockOrder, type Db, failedChecks, featureOf, foremanOrder, hasMerge, hasPassingProof, latestReview, lock,
+  type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure,
+  recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -15,7 +15,7 @@ import { writeMemory } from "./memory.ts";
 import { changeId, reviewRole } from "./review.ts";
 import { loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
-import { takeTurn } from "./test-line.ts";
+import { repoLockPath, takeTurn } from "./test-line.ts";
 
 type OnStart = (group: number) => Promise<void>;
 
@@ -101,20 +101,32 @@ export async function protectedChanges(worktree: string, target: string, pattern
   return (await wtDriver.changedPaths(worktree, target)).filter((path) => matched.has(path));
 }
 
-/** Rebases, proves, and fast-forwards. Returns the commit that landed, or the failure that a worker can fix. */
+/**
+ * Rebases, proves, and fast-forwards. Returns the commit that landed, or the failure that a worker can fix. A slice,
+ * which has no `onStart`, lands on its feature branch with a review and no check.
+ */
 async function land(
   db: Db,
   paths: StatePaths,
   order: Order,
   by: Merger,
-  onStart: OnStart,
+  onStart: OnStart | undefined,
 ): Promise<{ commit: string } | { failure: MergeFailure }> {
   const { definition } = await loadFactory(order.repo);
-  const { target } = definition.merge;
+  const feature = featureOf(db, order.orderId);
+  const target = feature?.target ?? definition.merge.target;
+  if (feature && !reviewRole(definition)) throw new Error("a slice lands only in a factory with a review stage");
   const worktree = await wtDriver.find(order.repo, order.branch);
   if (!worktree) throw new Error(`no worktree for ${order.branch}`);
   if (worktree.dirty) throw new Error(`uncommitted changes in ${worktree.path}`);
   if (await wtDriver.unresolved(worktree.path)) throw new Error("the branch holds an unresolved conflict");
+  // A merge killed after its fast-forward. A rebase would move the branch past the commit that landed.
+  if (
+    feature?.landingCommit === worktree.head &&
+    (await wtDriver.isAncestor(order.repo, worktree.head, `refs/heads/${target}`))
+  ) {
+    return { commit: worktree.head };
+  }
 
   for (let tries = 0; tries <= RETRIES; tries++) {
     const rebased = await wtDriver.rebase(worktree.path, target);
@@ -132,11 +144,15 @@ async function land(
         return { failure: { cause: "review" } };
       }
     }
-    const checks = await prove(db, paths, order, by, { worktree: worktree.path, head, onStart });
-    if (checks.length) return { failure: { cause: "check", commit: head, checks } };
-    // Otherwise the checks may have run on something other than the commit.
-    const after = await wtDriver.find(order.repo, order.branch);
-    if (after?.head !== head || after.dirty) throw new Error(`the worktree changed while the checks ran: ${worktree.path}`);
+    if (onStart) {
+      const checks = await prove(db, paths, order, by, { worktree: worktree.path, head, onStart });
+      if (checks.length) return { failure: { cause: "check", commit: head, checks } };
+      // Otherwise the checks may have run on something other than the commit.
+      const after = await wtDriver.find(order.repo, order.branch);
+      if (after?.head !== head || after.dirty) throw new Error(`the worktree changed while the checks ran: ${worktree.path}`);
+    }
+    // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
+    if (feature) setLanding(db, order.orderId, head);
 
     const result = await wtDriver.fastForward(worktree.path, target);
     if (result.status === "failed") throw new Error(result.message);
@@ -149,6 +165,16 @@ async function land(
   throw new Error(`${target} moved during each of ${RETRIES + 1} tries`);
 }
 
+/** Deletes the order's branch if it is still at the commit that landed. */
+function deleteLanded({ repo, branch }: Order, commit: string): boolean {
+  try {
+    execFileSync("git", ["-C", repo, "update-ref", "-d", `refs/heads/${branch}`, commit], { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
@@ -158,13 +184,17 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     const { repo, slug } = orderById(db, orderId);
     // openDb waited for the asker's transaction, so a missing row means that the asker was killed before it committed.
     if (!hasMerge(db, orderId, process.pid)) return log(`not merged: the merge of ${orderId} was never recorded`);
+    const feature = featureOf(db, orderId);
     // One merge at a time for a repository, in the order they asked. Always this turn before the order's locks.
-    log(`waiting for the merges of ${repo}`);
+    // A slice runs no check, so it takes no turn: only the landings on its feature branch wait for each other.
+    log(`waiting for the merges of ${feature ? feature.target : repo}`);
     const asked = Date.now();
-    turn = await takeTurn(db, paths, { orderId, repo, log });
+    if (!feature) turn = await takeTurn(db, paths, { orderId, repo, log });
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
     // A wake holds wake.lock too, so `sf say` needs this one to tell that a merge is running.
     unlocks.push(lock(join(paths.order(slug), "merge.lock")));
+    // After the order's locks, which a wake of another order never holds together with this one.
+    if (feature) unlocks.push(lock(repoLockPath(paths, `${repo}\0${feature.target}`)));
     setMergeChecking(db, orderId, process.pid);
     const waited = Math.floor((Date.now() - asked) / 1000);
     const order = orderById(db, orderId);
@@ -174,12 +204,12 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       const { definition } = await loadFactory(order.repo);
       const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
       if (refusal) return log(`not merged: ${refusal}`);
-      const landed = await land(db, paths, order, by, turn.onStart);
+      const landed = await land(db, paths, order, by, turn?.onStart);
       if ("failure" in landed) {
         const { failure } = landed;
         const what =
           failure.cause === "conflict"
-            ? `conflict with ${definition.merge.target} in ${failure.files.join(", ")}`
+            ? `conflict with ${feature?.target ?? definition.merge.target} in ${failure.files.join(", ")}`
             : failure.cause === "review"
               ? "the change needs a new review"
               : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
@@ -195,9 +225,12 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       await askLeadAgain(db, paths, repo);
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
-    if (branchKept) log(`kept the branch ${order.branch}: it has commits that did not land`);
+    // wt deletes only what is in main, and a slice landed on its feature branch.
+    if (branchKept && !(feature && deleteLanded(order, featureOf(db, orderId)!.landingCommit!))) {
+      log(`kept the branch ${order.branch}: it has commits that did not land`);
+    }
     // Last, so that a slow memory server delays no clean-up, and a merge that is run again still writes the page.
-    writeMemory(db, paths, order, log);
+    if (!feature) writeMemory(db, paths, order, log);
   } catch (error) {
     const reason = `merge: ${(error as Error).message.trim().replace(/\s*\n\s*/g, " ")}`;
     // This leaves a merged order alone, so a failed removal is only logged.
