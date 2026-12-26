@@ -1,0 +1,98 @@
+#!/bin/sh
+# sh spikes/bun-port/measure.sh [section]. Run `npm ci` first. WARMUP and RUNS override time.mjs's counts.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+NODE_DIR=/Users/bpallam2/.nvm/versions/node/v24.20.0/bin
+NODE="$NODE_DIR/node"
+BUN=/Users/bpallam2/.bun/bin/bun
+SF="$repo/packages/sf/src/main.ts"
+sections="start"
+
+T=$(mktemp -d /tmp/bp.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+trap 'exit 1' INT TERM
+mkdir "$T/h" "$T/bin" "$T/factory"
+HC_TEST="bp-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
+SAFE_PATH="$T/bin:$NODE_DIR:${BUN%/*}:$(dirname "$(command -v git)"):/usr/bin:/bin"
+
+# Stand-ins: anything that reaches for a model or a terminal is logged and fails.
+for name in hc pi claude ai-memory; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/calls.log"\nexit 1\n' "$name" "$T" > "$T/bin/$name"
+  chmod +x "$T/bin/$name"
+done
+
+# Every child gets this environment and nothing else. $1 names the state: it has its own state and config.
+safe() {
+  name=$1
+  shift
+  mkdir -p "$T/$name/config"
+  [ -f "$T/$name/config/config.yaml" ] || printf 'factories:\n  - path: %s\n' "$T/factory" > "$T/$name/config/config.yaml"
+  (cd "$T" && env -i USER="$USER" LANG="${LANG:-en_US.UTF-8}" HOME="$T/h" SF_STATE_DIR="$T/$name/state" \
+    SF_CONFIG_DIR="$T/$name/config" HC_SESSION="$HC_TEST" PATH="$SAFE_PATH" \
+    ${WARMUP:+WARMUP="$WARMUP"} ${RUNS:+RUNS="$RUNS"} "$@")
+}
+
+# time_sf <section> <state> <set> [sf arguments...]
+time_sf() {
+  section=$1 state=$2 set=$3
+  shift 3
+  safe "$state" "$NODE" "$here/time.mjs" "$section" "$set" "$NODE" "$SF" "$@" :: "$BUN" "$SF" "$@"
+}
+
+section_start() {
+  echo "node $("$NODE" --version), bun $("$BUN" --version)"
+
+  # Makes the small database before anything is timed.
+  safe small "$NODE" "$SF" roster --json > /dev/null
+  time_sf start small small-usage
+  time_sf start small small-roster roster --json
+  time_sf start small small-factories factories --json
+  time_sf start small small-curate-list curate list --json
+
+  for runtime in "$NODE" "$BUN"; do
+    echo "== lock handling, ${runtime##*/}"
+    safe small "$runtime" "$here/lock.mjs" "$T/lock-${runtime##*/}"
+  done
+
+  # The owner's database is not read, so these stand in for a state of real size.
+  for mib in 1 10; do
+    echo "== synth-${mib}mb"
+    safe "synth$mib" sh -c 'mkdir -p "$SF_STATE_DIR"'
+    safe "synth$mib" "$NODE" "$here/synth.mjs" "$T/synth$mib/state/sf.sqlite" "$mib"
+    time_sf start "synth$mib" "synth-${mib}mb-roster" roster --json
+    time_sf start "synth$mib" "synth-${mib}mb-curate-list" curate list --json
+  done
+
+  assert_isolated
+}
+
+assert_isolated() {
+  echo "== isolation"
+  if [ -f "$T/calls.log" ]; then
+    echo "FAIL: a stand-in was called:"
+    cat "$T/calls.log"
+    exit 1
+  fi
+  echo "stand-ins: no call"
+  # A detached `sf wake` or `curate-run` would name main.ts and this worktree, and not $T, in its arguments.
+  if ps -axo pid=,command= | grep -F -e "$T" -e "$SF" | grep -v grep; then
+    echo "FAIL: a process is left"
+    exit 1
+  fi
+  echo "processes naming $T or this worktree's sf: none"
+  left=$(find "$T" -type d \( -name orders -o -name requests \))
+  if [ -n "$left" ]; then
+    echo "FAIL: $left"
+    exit 1
+  fi
+  echo "order or request directories: none"
+}
+
+for section in ${1:-$sections}; do
+  case " $sections " in
+    *" $section "*) "section_$section" ;;
+    *) echo "unknown section: $section (have: $sections)" >&2; exit 2 ;;
+  esac
+done
