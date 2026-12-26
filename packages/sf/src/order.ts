@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
-import { addInput, createOrder, once, openDb, orderById, releaseFromLead } from "./db.ts";
+import { addInput, createOrder, locked, once, openDb, orderById, releaseFromLead } from "./db.ts";
 import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
@@ -50,7 +50,9 @@ export function say(orderId: string, textFile: string, key?: string): void {
     return { order: orderId, slug: orderById(db, orderId).slug, event };
   });
   db.close();
+  const merging = locked(join(paths.order(result.slug), "merge.lock"));
   console.log(JSON.stringify(result));
+  if (merging) console.error("A merge is running: this reply may not be read");
   if (!repeated) wakeDetached(paths, { orderId, slug: result.slug });
 }
 

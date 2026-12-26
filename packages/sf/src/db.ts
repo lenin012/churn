@@ -595,6 +595,10 @@ export function rosterRows(db: Db) {
     `SELECT json_extract(payload, '$.cause') AS cause, created_at AS at FROM events
      WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
   );
+  // A merge holds wake.lock until it ends, so a reply settled after it landed was never put to the model.
+  const lateReplies = db.prepare(
+    "SELECT event_id FROM events WHERE order_id = ? AND kind = 'input' AND (settled_at IS NULL OR settled_at > ?)",
+  );
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
@@ -604,6 +608,9 @@ export function rosterRows(db: Db) {
       waitsFor: waitsFor(db, order.order_id as string),
       merge: mergeUnderWay(db, order.order_id as string) ?? null,
       mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,
+      unreadReply:
+        order.state === "merged" &&
+        lateReplies.all(order.order_id!, order.updated_at!).some((reply) => !wasDecided(db, reply.event_id as string)),
       foreman: foremanRun(db, order.order_id as string) ?? null,
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);

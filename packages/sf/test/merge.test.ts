@@ -654,6 +654,7 @@ test("the roster shows a foreman's merge as waiting, then checking, until it end
     rmSync(hold);
     await until(() => order("shown").state === "merged" && idle("shown"), "shown to merge");
     assert.equal(underWay("shown"), null);
+    assert.equal(rosterOrder("shown").unreadReply, false);
   });
 });
 
@@ -870,6 +871,8 @@ test("the foreman is refused a merge during the owner's merge", withPi, async ()
     writeFileSync(text, "Merge it.\n");
     const said = sf(["say", "t/crossed", "--text-file", text]);
     assert.equal(said.status, 0, said.stderr);
+    // The merge only waits in line.
+    assert.equal(said.stderr, "");
     const decision = () =>
       sql("SELECT d.result FROM decisions d JOIN events e USING (event_id) WHERE e.order_id = 't/crossed' AND d.tool = 'merge'")[0];
     await until(() => decision() && !running("wake-run", "crossed"), "the wake of crossed");
@@ -880,5 +883,96 @@ test("the foreman is refused a merge during the owner's merge", withPi, async ()
     assert.equal(waits("crossed"), 1, mergeLog("crossed"));
     release();
     await until(() => order("crossed").state === "merged" && idle("crossed"), "crossed to merge");
+    // The foreman acted on the reply.
+    assert.equal(rosterOrder("crossed").unreadReply, false);
   });
+});
+
+const warning = "A merge is running: this reply may not be read\n";
+
+/** Sends the owner's reply and returns what `sf say` wrote to stderr. */
+function say(slug: string, reply: string): string {
+  const text = join(root, `${slug}.say`);
+  writeFileSync(text, `${reply}\n`);
+  const said = sf(["say", `t/${slug}`, "--text-file", text]);
+  assert.equal(said.status, 0, said.stderr);
+  assert.deepEqual(Object.keys(JSON.parse(said.stdout)), ["order", "slug", "event"]);
+  return said.stderr;
+}
+
+const settled = (slug: string) =>
+  sql("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NOT NULL", `t/${slug}`).length;
+
+const checkingFixed = (slug: string) => {
+  const log = join(PROJECT_STATE_DIR, "orders", slug, "merge.log");
+  return until(() => existsSync(log) && mergeLog(slug).includes("running fixed"), `the check of ${slug}`);
+};
+
+const mergedIdle = (slug: string) => until(() => order(slug).state === "merged" && idle(slug), `${slug} to merge`);
+
+test("a reply during the owner's merge is warned of, and reported unread once it lands", withPi, async () => {
+  await passed("late");
+  assert.equal(say("late", "Read me."), "");
+  await until(() => settled("late") === 3 && idle("late"), "the first reply of late");
+  const prompts = model.prompts.late!.length;
+  // The rebased commit needs a check run of its own.
+  commitOnMain("before-late", "x\n");
+  writeFileSync(hold, "");
+  try {
+    accepted("late");
+    await checkingFixed("late");
+    assert.equal(say("late", "Too late."), warning);
+  } finally {
+    rmSync(hold, { force: true });
+  }
+  await mergedIdle("late");
+  assert.equal(rosterOrder("late").unreadReply, true);
+  assert.equal(model.prompts.late!.length, prompts);
+});
+
+test("a reply during the foreman's merge is warned of, and reported unread once it lands", withPi, async () => {
+  await heldAuto(async (release) => {
+    script("tardy");
+    await doing("tardy", "waiting");
+    commitOnMain("before-tardy", "x\n");
+    writeFileSync(hold, "");
+    release();
+    await checkingFixed("tardy");
+    const prompts = model.prompts.tardy!.length;
+    assert.equal(say("tardy", "Too late."), warning);
+    rmSync(hold);
+    await mergedIdle("tardy");
+    assert.equal(rosterOrder("tardy").unreadReply, true);
+    assert.equal(model.prompts.tardy!.length, prompts);
+  });
+});
+
+test("a reply during a merge that fails is read by the foreman", withPi, async () => {
+  await passed("heard");
+  commitOnMain("broken", "x\n");
+  try {
+    writeFileSync(hold, "");
+    try {
+      accepted("heard");
+      await checkingFixed("heard");
+      assert.equal(say("heard", "Still here."), warning);
+    } finally {
+      rmSync(hold, { force: true });
+    }
+    await until(() => order("heard").state === "blocked" && idle("heard"), "heard to be blocked");
+    assert.ok(model.prompts.heard!.some((prompt) => prompt.includes("the owner says:\nStill here.")));
+    assert.equal(rosterOrder("heard").unreadReply, false);
+  } finally {
+    git(repo, "rm", "-q", "broken");
+    git(repo, "commit", "-q", "-m", "mended after heard");
+  }
+});
+
+test("a reply that was read before the merge is not reported unread", withPi, async () => {
+  await passed("early");
+  assert.equal(say("early", "Read me."), "");
+  await until(() => settled("early") === 3 && idle("early"), "the reply of early");
+  await merge("early");
+  assert.equal(order("early").state, "merged", mergeLog("early"));
+  assert.equal(rosterOrder("early").unreadReply, false);
 });

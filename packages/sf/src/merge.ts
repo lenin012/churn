@@ -134,6 +134,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     const asked = Date.now();
     unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
+    // A wake holds wake.lock too, so `sf say` needs this one to tell that a merge is running.
+    unlocks.push(lock(join(paths.order(slug), "merge.lock")));
     setMergeChecking(db, orderId, process.pid);
     const waited = Math.floor((Date.now() - asked) / 1000);
     const order = orderById(db, orderId);

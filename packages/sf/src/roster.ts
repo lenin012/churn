@@ -22,6 +22,7 @@ export function roster(db: Db) {
       waitsFor: order.waitsFor,
       merge: order.merge,
       mergeFailure: order.mergeFailure,
+      unreadReply: order.unreadReply,
       foreman: order.foreman,
       mergedCommit: short(order.merged_commit),
       updatedAt: order.updated_at,
