@@ -357,6 +357,54 @@ test("a claimed lead run takes the held orders of every process in its repositor
   assert.equal(withDb((db) => claimLeadRun(db, "/claim-nothing", 4)), false);
 });
 
+test("a lead run that is started again also takes the unstarted orders that the lead made wait", () => {
+  const dependency = make("/again", "ag-dependency");
+  const merged = make("/again", "ag-merged");
+  const waiter = make("/again", "ag-waiter");
+  const slice = make("/again", "ag-slice", { dependsOn: [dependency] });
+  const free = make("/again", "ag-free");
+  const done = make("/again", "ag-done");
+  const otherDependency = make("/again-other", "ag-other-dependency");
+  const other = make("/again-other", "ag-other");
+  setWaits("/again", [[waiter, [dependency]], [done, [merged]]]);
+  setWaits("/again-other", [[other, [otherDependency]]]);
+  merge(merged);
+  const held = () =>
+    [dependency, waiter, slice, free, done, other].filter((id) => withDb((db) => heldForLead(db, id)));
+
+  assert.equal(withDb((db) => claimLeadRun(db, "/again", 4)), false);
+  assert.equal(withDb((db) => claimLeadRun(db, "/again", 4, { again: true })), true);
+  assert.deepEqual(held(), [waiter]);
+});
+
+test("the end of a failed lead run drops the lead's waits and returns the freed orders", () => {
+  const dependency = make("/failed", "fl-dependency");
+  const waiter = make("/failed", "fl-waiter", { leadPid: 1 });
+  const queuedOrder = makeTask("/failed", "fl-queued");
+  const slice = make("/failed", "fl-slice", { dependsOn: [dependency] });
+  setWaits("/failed", [[waiter, [dependency]], [queuedOrder, [dependency]], [slice, [waiter]]]);
+  assert.deepEqual(claim(queuedOrder), { queued: true });
+  settleEvents(queuedOrder);
+  const before = rows();
+
+  assert.deepEqual(withDb((db) => endLeadRun(db, "/failed", 2, { failed: true })), []);
+  assert.deepEqual(rows(), before);
+
+  const woken = withDb((db) => endLeadRun(db, "/failed", 1, { failed: true })).map((order) => order.orderId);
+  assert.deepEqual(woken.sort(), [dependency, waiter, queuedOrder].sort());
+  assert.deepEqual([waitsOf(waiter), waitsOf(queuedOrder), waitsOf(slice)], [[], [], [[dependency, null]]]);
+});
+
+test("blocking an order says whether it was open", () => {
+  const open = make("/block", "bl-open");
+  const merged = make("/block", "bl-merged");
+  merge(merged);
+
+  assert.equal(withDb((db) => blockOrder(db, open, "stuck")), true);
+  assert.equal(withDb((db) => blockOrder(db, open, "stuck")), false);
+  assert.equal(withDb((db) => blockOrder(db, merged, "stuck")), false);
+});
+
 test("passing a lead run leaves the orders that another process holds", () => {
   make("/pass", "ps-a", { leadPid: 1 });
   make("/pass", "ps-b", { leadPid: 2 });

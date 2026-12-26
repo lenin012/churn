@@ -109,7 +109,11 @@ test("no model is called when there is nothing to order", async () => {
   release(make("/released", "n-released"));
   start("/released", "n-running");
 
-  for (const repo of ["/single", "/started", "/released"]) {
+  make("/blocked", "n-started");
+  blockOrder(db, make("/blocked", "n-blocked"), "stuck");
+  start("/blocked", "n-started");
+
+  for (const repo of ["/single", "/started", "/released", "/blocked"]) {
     assert.equal(await runLead(db, role, { state, repo }, { command: join(temp, "missing") }), undefined, repo);
   }
 });

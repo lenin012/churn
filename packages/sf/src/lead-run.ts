@@ -1,17 +1,28 @@
 // `sf lead-run`: the lead orders the new work orders of a repository before they start (ADR 0038).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { statePaths } from "@sf/journal";
-import { claimLeadRun, lock, openDb } from "./db.ts";
-import { wakeAfterLead } from "./detach.ts";
-import { runLead } from "./lead-pi.ts";
+import { statePaths, type StatePaths } from "@sf/journal";
+import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
+import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
+import { hasWork, runLead } from "./lead-pi.ts";
 import { loadFactory } from "./start.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
 }
 
-export async function leadRun(repo: string): Promise<void> {
+/** Starts another run of the lead for a repository whose queue has changed, if the lead has something to order. */
+export async function askLeadAgain(db: Db, paths: StatePaths, repo: string): Promise<void> {
+  if (!hasWork(queueDigest(db, repo))) return;
+  try {
+    if (!(await loadFactory(repo)).definition.roles.lead) return;
+  } catch {
+    // The run logs why the factory does not load, and drops the waits.
+  }
+  leadAgainDetached(paths, repo);
+}
+
+export async function leadRun(repo: string, { again = false } = {}): Promise<void> {
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
   let unlock: (() => void) | undefined;
@@ -20,7 +31,10 @@ export async function leadRun(repo: string): Promise<void> {
     const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
     unlock = lock(join(paths.root, "lead", `${key}.lock`));
     // The hand-ins that arrive during a run are taken together by the next one.
-    if (!claimLeadRun(db, repo, process.pid)) return log(`an earlier run covered the orders of ${repo}`);
+    if (!claimLeadRun(db, repo, process.pid, { again }) && !again) {
+      return log(`an earlier run covered the orders of ${repo}`);
+    }
+    let failed = false;
     try {
       const { definition } = await loadFactory(repo);
       const role = definition.roles.lead;
@@ -30,9 +44,10 @@ export async function leadRun(repo: string): Promise<void> {
     } catch (error) {
       log((error as Error).message.replace(/\s*\n\s*/g, " "));
       process.exitCode = 1;
+      failed = true;
     }
     // A run that failed holds nothing back.
-    wakeAfterLead(db, paths, repo, process.pid);
+    wakeAfterLead(db, paths, repo, process.pid, { failed });
   } finally {
     db.close();
     unlock?.();

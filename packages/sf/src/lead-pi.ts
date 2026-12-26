@@ -13,6 +13,12 @@ const NEED_CHARS = 300;
 
 const extension = fileURLToPath(new URL("./lead.ts", import.meta.url));
 
+/** Whether the queue has something for the lead to order. */
+export function hasWork(digest: ReturnType<typeof queueDigest>): boolean {
+  // Blocked orders count toward the two, else an order held for a blocked one would never be looked at again.
+  return digest.length >= 2 && digest.some(({ state, started, released }) => state === "open" && !started && !released);
+}
+
 /** Runs the lead once on a repository's queue. Returns the waits it set, or undefined when it called no model. */
 export async function runLead(
   db: Db,
@@ -22,9 +28,8 @@ export async function runLead(
 ): Promise<LeadWait[] | undefined> {
   if (role.harness.type !== "pi") throw new Error(`the lead's harness must be pi, not ${role.harness.type}`);
   const digest = queueDigest(db, run.repo);
+  if (!hasWork(digest)) return;
   const orders = digest.filter(({ started, released }) => !started && !released).map(({ id }) => id);
-  // Blocked orders count, else an order held for a blocked one would never be looked at again.
-  if (digest.length < 2 || !orders.length) return;
 
   // Plain words first: pi reads a leading @ or - as a file or a flag.
   const prompt = [

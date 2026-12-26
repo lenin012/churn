@@ -668,18 +668,23 @@ export function queueDigest(db: Db, repo: string) {
   );
 }
 
+/** Removes the lead's waits of a repository's unstarted work orders. Call inside a transaction. */
+function dropLeadWaits(db: Db, repo: string) {
+  // A wait whose dependency has merged holds nothing, and releasedOrders needs its row to recover a lost wake.
+  db.prepare(
+    `DELETE FROM order_dependencies WHERE reason IS NOT NULL
+     AND order_id IN (SELECT order_id FROM orders WHERE repo = ? AND ${isUnfinished} AND NOT ${hasStarted})
+     AND depends_on IN (SELECT order_id FROM orders WHERE state != 'merged')`,
+  ).run(repo);
+}
+
 /**
  * Replaces the lead's waits of a repository's unstarted work orders. An empty `waitsFor` lets the order start now. An
  * order that the owner released is left alone, and so are the waits between slices. A refusal changes nothing.
  */
 export function setLeadWaits(db: Db, repo: string, waits: { order: string; waitsFor: string[]; reason: string }[]) {
   transaction(db, () => {
-    // A wait whose dependency has merged holds nothing, and releasedOrders needs its row to recover a lost wake.
-    db.prepare(
-      `DELETE FROM order_dependencies WHERE reason IS NOT NULL
-       AND order_id IN (SELECT order_id FROM orders WHERE repo = ? AND ${isUnfinished} AND NOT ${hasStarted})
-       AND depends_on IN (SELECT order_id FROM orders WHERE state != 'merged')`,
-    ).run(repo);
+    dropLeadWaits(db, repo);
     const find = db.prepare(
       `SELECT owner_released, ${hasStarted} AS started FROM orders WHERE order_id = ? AND repo = ? AND ${isUnfinished}`,
     );
@@ -748,9 +753,24 @@ export function passLeadRun(db: Db, repo: string, from: number, to: number) {
   db.prepare("UPDATE orders SET lead_pid = ? WHERE repo = ? AND lead_pid = ?").run(to, repo, from);
 }
 
-/** Gives every held order of the repository to `pid`. Says whether there were any. */
-export function claimLeadRun(db: Db, repo: string, pid: number): boolean {
-  return Number(db.prepare("UPDATE orders SET lead_pid = ? WHERE repo = ? AND lead_pid IS NOT NULL").run(pid, repo).changes) > 0;
+/** Whether the order in the row of `orders` has a wait that the lead gave and whose order has not merged. */
+const isWaitingForLead = `EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
+  WHERE order_dependencies.order_id = orders.order_id AND order_dependencies.reason IS NOT NULL
+  AND dependency.state != 'merged')`;
+
+/**
+ * Gives every held order of the repository to `pid`. Says whether there were any. With `again`, it also takes the
+ * unstarted orders that the lead made wait: such an order cannot start now anyway, and the hold gets it woken if the
+ * run frees it or is killed.
+ */
+export function claimLeadRun(db: Db, repo: string, pid: number, { again = false } = {}): boolean {
+  const { changes } = db
+    .prepare(
+      `UPDATE orders SET lead_pid = ? WHERE repo = ?
+       AND (lead_pid IS NOT NULL OR ? AND ${isUnfinished} AND NOT ${hasStarted} AND ${isWaitingForLead})`,
+    )
+    .run(pid, repo, Number(again));
+  return Number(changes) > 0;
 }
 
 export function leadRuns(db: Db): { repo: string; pid: number }[] {
@@ -763,15 +783,21 @@ export function leadRuns(db: Db): { repo: string; pid: number }[] {
 /**
  * Releases the orders that `pid` holds, and returns those to wake: none when it held none, so that of two callers only
  * one wakes them. Older orders are among them, because a run can drop an earlier wait and nothing else would wake that
- * order.
+ * order. With `failed`, the lead's earlier waits are dropped, so that the orders start as they would without a lead.
  */
-export function endLeadRun(db: Db, repo: string, pid: number): { orderId: string; slug: string }[] {
+export function endLeadRun(
+  db: Db,
+  repo: string,
+  pid: number,
+  { failed = false } = {},
+): { orderId: string; slug: string }[] {
   return transaction(db, () => {
     // The roster counts how long the foreman has been deciding from updated_at, which must not include the hold.
     const { changes } = db
       .prepare("UPDATE orders SET lead_pid = NULL, updated_at = ? WHERE repo = ? AND lead_pid = ?")
       .run(now(), repo, pid);
     if (!changes) return [];
+    if (failed) dropLeadWaits(db, repo);
     return db
       .prepare(
         `SELECT order_id AS orderId, slug FROM orders WHERE repo = ? AND state = 'open' AND lead_pid IS NULL
@@ -888,12 +914,14 @@ export function recordDecision(
     decision.eventId, decision.model, decision.tool, decision.args, decision.result, Number(decision.isError), now());
 }
 
-/** A merged order stays merged. */
-export function blockOrder(db: Db, orderId: string, reason: string) {
+/** A merged order stays merged. Says whether the order was open before. */
+export function blockOrder(db: Db, orderId: string, reason: string): boolean {
+  const open = Boolean(db.prepare("SELECT 1 FROM orders WHERE order_id = ? AND state = 'open'").get(orderId));
   // First, so that a kill between the two statements cannot leave a blocked order with a queued start.
   db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
   db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ? AND state != 'merged'")
     .run(reason, now(), orderId);
+  return open;
 }
 
 /** Who gives the command to merge. */

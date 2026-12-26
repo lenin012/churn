@@ -30,9 +30,12 @@ export function leadDetached(db: Db, paths: StatePaths, repo: string) {
   // The orders were created with this process's own pid, so that a kill before this line is noticed too.
   if (pid !== undefined) passLeadRun(db, repo, process.pid, pid);
 }
+/** Starts a run of the lead on the orders of a repository that have not started, after its queue has changed. */
+export const leadAgainDetached = (paths: StatePaths, repo: string) =>
+  detach(paths, join(paths.root, "lead"), ["lead-run", "--again", repo], "lead.log");
 /** Releases the orders that the run of `pid` holds, and wakes those that wait for nothing. */
-export function wakeAfterLead(db: Db, paths: StatePaths, repo: string, pid: number) {
-  for (const order of endLeadRun(db, repo, pid)) wakeDetached(paths, order);
+export function wakeAfterLead(db: Db, paths: StatePaths, repo: string, pid: number, { failed = false } = {}) {
+  for (const order of endLeadRun(db, repo, pid, { failed })) wakeDetached(paths, order);
 }
 /** Wakes the orders that have waited longest for a worker, one for each that is now free. */
 export function wakeQueued(db: Db, paths: StatePaths, freed = 1) {

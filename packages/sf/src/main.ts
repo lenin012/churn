@@ -61,6 +61,7 @@ async function main() {
       slug: { type: "string" },
       direct: { type: "boolean" },
       foreman: { type: "boolean" },
+      again: { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -101,8 +102,9 @@ async function main() {
     // What `sf curate new` and `sf curate answer` start in the background.
     await curateRun(first);
   } else if (command === "lead-run" && first) {
-    // What `sf order` and a hand-in start in the background, if the factory has a lead.
-    await leadRun(first);
+    // What `sf order` and a hand-in start in the background, if the factory has a lead. `--again` is for a queue that
+    // has changed since: it takes the orders that the lead made wait, too.
+    await leadRun(first, { again: values.again });
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
   } else if (command === "check" && !second) {
