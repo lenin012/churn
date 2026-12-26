@@ -458,12 +458,13 @@
     },
     {
       "id": "profiles",
-      "title": "Work and personal profiles",
-      "stage": "later",
+      "title": "The factory tells a work setup from a personal one",
+      "stage": "next",
       "theme": "setup",
       "kind": "feature",
-      "summary": "One machine holds both. The factories share one memory server, one state directory and the model sign-ins.",
-      "detail": "You deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker. Work uses API credit and personal uses the subscription, which also bears on which model drives.",
+      "summary": "One machine holds both. A personal factory runs on the subscriptions; a work factory runs through LiteLLM on API credits. Today nothing tells the two apart.",
+      "detail": "Each factory declares which setup it is, and that decides the sign-in and the models for its workers and for the pi roles. Personal: Claude Code on the subscription, and pi on the Codex login. Work: LiteLLM and API credits, where Fable is not offered. The factories also share one memory server and one state directory today, and a personal sign-in must never be used in a work tree. Until this lands, no work repository gets a factory or a memory marker. Yours to give: the LiteLLM address and which models it serves. Keys stay out of the repository.",
+      "needsOwner": true,
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
@@ -501,7 +502,7 @@
       "theme": "setup",
       "kind": "feature",
       "summary": "The foreman, the curator and the lead run on pi with an Anthropic API key, paid per token. A Codex login would put them on a subscription.",
-      "detail": "The three role files name Anthropic models (`anthropic/claude-sonnet-5-6` for the foreman and the curator, `anthropic/claude-haiku-5-5` for the lead), so each needs a model that the Codex login serves, and `.factory/` is yours to merge. Not checked yet: which models pi offers under that login, and whether the foreman's and the lead's tool calls behave the same on them. The sign-in itself is yours to do.",
+      "detail": "The three role files name Anthropic models (`anthropic/claude-sonnet-5-6` for the foreman and the curator, `anthropic/claude-haiku-5-5` for the lead), so each needs a model that the Codex login serves, and `.factory/` is yours to merge. Not checked yet: which models pi offers under that login, and whether the foreman's and the lead's tool calls behave the same on them. The sign-in itself is yours to do. This is the personal half of telling work from personal.",
       "needsOwner": true
     },
     {
