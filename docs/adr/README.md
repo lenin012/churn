@@ -31,6 +31,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
+| approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `sf`. |
@@ -100,3 +102,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted |
 | [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |
 | [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |
+| [0049](0049-a-review-approves-each-change.md) | A change lands only after a review approves it | proposed |
