@@ -151,6 +151,10 @@ const withCurator = (from: string, to: string) => (files: Files) => edit(curator
 const lead = ".factory/workers/lead/worker.md";
 const addLead = add(lead, "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nLead.\n");
 const withLead = (from: string, to: string) => (files: Files) => edit(lead, from, to)(addLead(files));
+const driver = ".factory/workers/driver/worker.md";
+const addDriver = add(driver, "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nDrive.\n");
+const withDriver = (from: string, to: string) => (files: Files) => edit(driver, from, to)(addDriver(files));
+const piDefaults = inFactory("    type: claude-code\n    model: sonnet\n", "    type: pi\n    model: c/d\n");
 
 type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
 
@@ -208,6 +212,15 @@ const cases: Case[] = [
   ["a lead with a workerRole", withLead("harness:", "workerRole: triage\nharness:"), "workers/lead/worker.md", "/workerRole"],
   ["the lead in a work stage", (files) => inFactory("worker: planner", "worker: lead")(addLead(files)), "factory.yaml", `${stage}/plan/worker`],
   ["the lead in a merge stage", (files) => inFactory("worker: foreman\n      prompt:", "worker: lead\n      prompt:")(addLead(files)), "factory.yaml", `${stage}/merge/worker`],
+  // The driver.
+  ["a driver with no model", withDriver("  model: a/b\n", ""), "workers/driver/worker.md", "/harness/model"],
+  ["a driver with a null model", withDriver("model: a/b", "model: null"), "workers/driver/worker.md", "/harness/model"],
+  ["a driver with an empty model", withDriver("model: a/b", "model: ''"), "workers/driver/worker.md", "/harness/model"],
+  ["a driver on claude-code", withDriver("type: pi", "type: claude-code"), "workers/driver/worker.md", "/harness/type"],
+  ["a driver that inherits claude-code", withDriver("  type: pi\n", ""), "workers/driver/worker.md", "/harness/type"],
+  ["a driver with a workerRole", withDriver("harness:", "workerRole: triage\nharness:"), "workers/driver/worker.md", "/workerRole"],
+  ["the driver in a work stage", (files) => inFactory("worker: planner", "worker: driver")(addDriver(files)), "factory.yaml", `${stage}/plan/worker`],
+  ["the driver in a merge stage", (files) => inFactory("worker: foreman\n      prompt:", "worker: driver\n      prompt:")(addDriver(files)), "factory.yaml", `${stage}/merge/worker`],
   // The spec's own rules.
   ["two foremen", edit(planner, "workerRole: spec", "workerRole: foreman"), "factory.yaml", ""],
   ["a blueprint worker that is not the foreman", inFactory("  worker: foreman\n  start:", "  worker: planner\n  start:"), "factory.yaml", "/blueprint/worker"],
@@ -390,6 +403,18 @@ test("a lead on pi loads", async () => {
   const role = (await definitionOf(addLead(example))).roles.lead!;
   assert.equal(role.kind, "lead");
   assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });
+});
+
+test("a driver on pi loads", async () => {
+  const role = (await definitionOf(addDriver(example))).roles.driver!;
+  assert.equal(role.kind, "driver");
+  assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });
+});
+
+test("a driver does not inherit a model from workerDefaults", async () => {
+  const result = await load(piDefaults(withDriver("  model: a/b\n", "")(example)));
+  const problem = result.problems.find((p) => p.file === "workers/driver/worker.md" && p.path === "/harness/model");
+  assert.match(problem?.message ?? "", /the driver's own worker\.md must name the model/);
 });
 
 const implementer = ".factory/workers/implementer/worker.md";

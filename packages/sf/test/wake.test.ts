@@ -22,6 +22,14 @@ harness:
 ---
 You are the curator of the test factory.
 `,
+  ".factory/workers/driver/worker.md": `---
+description: The driver of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the driver of the test factory.
+`,
 });
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
@@ -405,6 +413,10 @@ test("sf start refuses the foreman, and sf factories lists the user config", () 
   const curated = sf(["start", "curator", "--brief", file("c.md", "x"), "--order", "c"]);
   assert.equal(curated.status, 1);
   assert.match(curated.stderr, /"curator" is the curator/);
+
+  const driven = sf(["start", "driver", "--brief", file("d.md", "x"), "--order", "d"]);
+  assert.equal(driven.status, 1);
+  assert.match(driven.stderr, /"driver" is the driver/);
 
   // Only here, so that the tests above cover a factory without a lead.
   mkdirSync(join(repo, ".factory/workers/lead"));

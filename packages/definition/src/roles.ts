@@ -22,15 +22,16 @@ function inherit(base: any, layer: any): any {
 export function toHarness(
   raw: any,
   report: (key: string, message: string) => void,
-  piRole?: "foreman" | "curator" | "lead",
+  piRole?: "foreman" | "curator" | "lead" | "driver",
 ): Role["harness"] {
-  if (!raw?.model) report("model", "no model is named, here or in workerDefaults");
-  else if (raw.model.startsWith("router:")) report("model", "shared model routers are not supported");
+  if (!raw?.model) {
+    report("model", piRole === "driver" ? "the driver's own worker.md must name the model" : "no model is named, here or in workerDefaults");
+  } else if (raw.model.startsWith("router:")) report("model", "shared model routers are not supported");
   if (raw?.type === "pi") {
-    if (!piRole) report("type", 'harness type "pi" is only for the foreman, the curator and the lead');
+    if (!piRole) report("type", 'harness type "pi" is only for the foreman, the curator, the lead and the driver');
     else if (raw.reasoningLevel && !thinkingLevels.includes(raw.reasoningLevel))
       report("reasoningLevel", `pi's thinking levels are: ${thinkingLevels.join(", ")}`);
-  } else if (piRole === "curator" || piRole === "lead") report("type", `the ${piRole}'s harness type must be "pi"`);
+  } else if (piRole && piRole !== "foreman") report("type", `the ${piRole}'s harness type must be "pi"`);
   else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
   if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-sf.account");
   return {
@@ -88,14 +89,17 @@ export function buildRoles(
   const roles = documents
     .filter((d) => d.kind === "worker")
     .map(({ name, file, data, body }): [string, Role] => {
-      const marked = name === "curator" || name === "lead" ? name : undefined;
+      const marked = name === "curator" || name === "lead" || name === "driver" ? name : undefined;
       if (marked && data.workerRole !== undefined)
         report(file, "/workerRole", `the ${marked} is marked by its folder and has no workerRole`);
       const kind: Role["kind"] = marked ?? data.workerRole ?? "custom";
+      let inherited = inherit(undefined, defaults);
+      // The driver's model is never inherited.
+      if (kind === "driver" && inherited) inherited = { ...inherited, model: undefined };
       const harness = toHarness(
-        inherit(inherit(undefined, defaults), data),
+        inherit(inherited, data),
         (key, message) => report(file, data.model != null ? "/model" : pointer("harness", key), message),
-        kind === "foreman" || kind === "curator" || kind === "lead" ? kind : undefined,
+        kind === "foreman" || kind === "curator" || kind === "lead" || kind === "driver" ? kind : undefined,
       );
       const xsf = { ...defaults["x-sf"], ...data["x-sf"] };
       const permissions: Permissions = {
