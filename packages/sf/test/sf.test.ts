@@ -47,6 +47,16 @@ const files: Record<string, string> = {
 };
 makeRepo(files);
 
+// `started` writes the sf shim before it returns, so the override lasts only for this start.
+function startedWithShortGrace(...args: Parameters<typeof started>) {
+  process.env.SF_STOPPED_GRACE_MS = "1000";
+  try {
+    return started(...args);
+  } finally {
+    delete process.env.SF_STOPPED_GRACE_MS;
+  }
+}
+
 test("start makes the worktree, the run directory, and one labelled terminal", async () => {
   const { terminal, runDir } = started("implementer", "first", "sleep 60");
   assert.equal(runDir, join(PROJECT_STATE_DIR, "orders/first/attempts/implementer-1"));
@@ -108,7 +118,7 @@ test("another project's live terminal of the same name gives the attempt a suffi
 for (const outcome of ["done", "failed", "needs_input"]) {
   test(`an agent that stops working after saying OUTCOME: ${outcome} is ended as reported`, async () => {
     const script = `status working\nsay All good.\\nOUTCOME: ${outcome}\nstatus done\nsleep 60`;
-    const { terminal, runDir } = started("implementer", `stop-${outcome.replace("_", "-")}`, script);
+    const { terminal, runDir } = startedWithShortGrace("implementer", `stop-${outcome.replace("_", "-")}`, script);
     const done = await finished(terminal);
     assert.equal(done.exit_code, 0, await hc.read(terminal, 50));
     assert.equal(done.labels["sf.result"], "reported");
@@ -122,7 +132,8 @@ for (const outcome of ["done", "failed", "needs_input"]) {
 }
 
 test("an agent that stops with no OUTCOME line is ended at once as no_report", async () => {
-  const { terminal, runDir } = started("implementer", "unsaid", "status working\nsay I stopped.\nstatus idle\nsleep 60");
+  const { terminal, runDir } = startedWithShortGrace("implementer", "unsaid", "status working\nsay I stopped.\nstatus idle\nsleep 60");
+  assert.match(readFileSync(join(SF_STATE_DIR!, "bin/sf"), "utf8"), /^export SF_STOPPED_GRACE_MS='1000'$/m);
   assert.equal((await finished(terminal)).labels["sf.result"], "no_report");
   const result = json(runDir, "attempt-result.json");
   assert.deepEqual([result.result, result.outcome, result.summary], ["no_report", undefined, "I stopped."]);
