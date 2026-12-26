@@ -495,6 +495,16 @@
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
+      "id": "pi-codex-login",
+      "title": "pi signs in with Codex in place of the Anthropic API key",
+      "stage": "next",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "The foreman, the curator and the lead run on pi with an Anthropic API key, paid per token. A Codex login would put them on a subscription.",
+      "detail": "The three role files name Anthropic models (`anthropic/claude-sonnet-5-6` for the foreman and the curator, `anthropic/claude-haiku-5-5` for the lead), so each needs a model that the Codex login serves, and `.factory/` is yours to merge. Not checked yet: which models pi offers under that login, and whether the foreman's and the lead's tool calls behave the same on them. The sign-in itself is yours to do.",
+      "needsOwner": true
+    },
+    {
       "id": "rebrand-churn",
       "title": "Rebrand the software factory as Churn ±",
       "stage": "later",
