@@ -24,7 +24,7 @@ This is the planned gate. The runtime does not enforce it yet.
 
 **A merge, the owner's or the foreman's, needs an approval of exactly the current change.** Only the latest completed review counts, and only if it approved and its identity equals that of the whole change being landed. An approval needs every check to pass as before, and replaces none.
 
-**The identity is the whole diff relative to the target,** as `git patch-id --verbatim` computes it. It is meant to survive a clean rebase and to change with any edit of the change, whitespace and conflict resolutions included. An edit of the target next to the changed lines can change it too, and then the change is reviewed again.
+**The identity is the order's own committed edits relative to the target, file by file:** each file's path, its old and new modes and whether it exists on each side, the exact bytes of its removed and added lines, whitespace and the final newline state included, and for a binary file the identities of its old and new contents. It leaves out unchanged lines, positions, and hunk boundaries. So a clean rebase on which the target only edited nearby lines keeps the approval. Changed edits, conflict resolutions included, need a fresh review. The full merge checks of ADR 0048, run on the rebased commit, prove the approved edits against their new neighbors.
 
 **A stale or missing approval fails the merge** as a `merge_failed` event of cause `review`.
 
@@ -36,14 +36,18 @@ This is the planned gate. The runtime does not enforce it yet.
 
 - A wrong change that passes the checks can be caught before it lands.
 - Cost: each order takes at least one more worker run.
-- Cost: an edit of the target near a changed line can force another review, with no change of the order's own.
+- After a clean rebase, the approved edits in their new context are checked, not reviewed again.
+- Identical edit lines moved elsewhere in the same file can keep the approval.
+- Cost: if Git describes an edit with different lines after a rebase, for example around repeated text, it can need a review again.
 - Cost: an order already open when the gate turns on has no review, and may need `sf say` to get one.
+- Cost: an approval stored under the earlier `git patch-id` identity needs one fresh review. Nothing carries it over or migrates it.
 - A review is a model's judgment, not a proof. It can approve a wrong change.
 
 ## Alternatives considered
 
 - **Keep checks as the only sign-off.** They passed the two bad changes of the fastify trial.
 - **Tie the approval to a commit.** Every rebase gives a new commit, so a change would be reviewed again each time the target moved.
+- **`git patch-id --verbatim`.** Nearby unchanged context affected its identity, so an edit of the target next to the changed lines forced another review.
 - **`git patch-id --stable`,** as in [ADR 0023](0023-an-approval-covers-one-change.md). It ignores whitespace, so an edit after the approval could land unread.
 - **agy as the reviewer** (ADR 0026). It gives a second model family, but needs another launch path; the reviewer role and stage already exist.
 - **Let the foreman review.** It has no file tool (ADR 0026).
