@@ -62,6 +62,7 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       // Not all of the state directory: the brief and the skills are read from it.
       `Read(${state}/token)`,
       `Read(${state}/sf.sqlite*)`,
+      `Read(${state}/projects/*/sf.sqlite*)`,
       `Read(${state}/daemon.*)`,
       `Read(${state}/definitions/**)`,
       `Edit(${state}/**)`,

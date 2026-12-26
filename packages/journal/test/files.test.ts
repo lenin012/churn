@@ -14,6 +14,24 @@ test("paths follow the state directory layout", () => {
   assert.equal(statePaths({ HOME: "/h" }).root, "/h/.local/state/software-factories");
 });
 
+test("a project's paths are under projects/, with the shim at the top", () => {
+  const paths = statePaths({ SF_STATE_DIR: "/s" }, "sf");
+  assert.equal(paths.top, "/s");
+  assert.equal(paths.root, "/s/projects/sf");
+  assert.equal(paths.db, "/s/projects/sf/sf.sqlite");
+  assert.equal(paths.sf, "/s/bin/sf");
+  assert.equal(paths.order("health"), "/s/projects/sf/orders/health");
+  assert.equal(paths.request("r1"), "/s/projects/sf/requests/r1");
+  assert.equal(
+    paths.attempt("health/implementer/2"),
+    "/s/projects/sf/orders/health/attempts/implementer-2",
+  );
+  const shared = statePaths({ SF_STATE_DIR: "/s" });
+  assert.equal(shared.top, "/s");
+  assert.equal(shared.root, "/s");
+  assert.equal(shared.db, "/s/sf.sqlite");
+});
+
 test("a write replaces the file by rename, in 0700 directories", async (t) => {
   const paths = await temporaryState(t);
   const path = join(paths.root, "a", "file");
