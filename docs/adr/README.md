@@ -32,6 +32,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
 | feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
+| landing order | The work order that lands a whole feature target on the default branch, made with the feature's slices. |
+| tester-fixer | The role of the blueprint's verify stage. It tests a whole change and fixes what fails. |
 | test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined. |
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
@@ -108,3 +110,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0050](0050-each-project-has-one-test-line.md) | Each project has one test line | proposed |
 | [0051](0051-an-implementer-runs-only-the-typecheck.md) | An implementer runs only the typecheck, and a reviewer runs no check | accepted |
 | [0052](0052-slices-land-on-a-feature-branch.md) | A feature's slices land on a feature branch | proposed |
+| [0053](0053-a-tester-fixer-finishes-a-feature.md) | A tester-fixer finishes a feature | proposed |

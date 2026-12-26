@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It fills in [0025](0025-no-daemon-tables-events-herdr-app.md) and replaces the ids and labels of [0024](0024-terminals-are-found-by-labels.md).
+- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
 
 ## Context
 

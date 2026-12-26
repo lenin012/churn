@@ -6,6 +6,7 @@
   - Of [0022](0022-launch-sets-the-login-and-marks-the-worker.md): "A worker may only report", including the adapter's denial of `sf` by name, as far as they apply to `sf check`. The rest of 0022 stays.
   - Of [0028](0028-a-merge-lands-the-proved-commit.md): a required check with no passing proof for the head commit is run. Now it is run only if no earlier pass can be reused.
 - Changed in part by [0045](0045-a-worker-deletes-a-file-with-sf-rm.md), [0048](0048-named-tests-at-the-station-full-checks-at-merge.md), and [0051](0051-an-implementer-runs-only-the-typecheck.md).
+- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
 
 ## Context
 

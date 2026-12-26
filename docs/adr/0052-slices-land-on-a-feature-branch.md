@@ -8,6 +8,7 @@
   - Of [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md): one merge at a time for each repository.
   - Of [0032](0032-the-curator-turns-a-request-into-work-orders.md): the merge that a waiting order waits for is one into the default branch.
   - Of [0048](0048-named-tests-at-the-station-full-checks-at-merge.md): every declared check must have a proof that a merge made.
+- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
 
 ## Context
 
