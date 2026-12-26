@@ -56,7 +56,7 @@ export interface StartOptions {
 export const mainCheckout = (dir: string) =>
   execFileSync("git", ["-C", dir, "worktree", "list", "--porcelain"], { encoding: "utf8" }).split("\n")[0]!.slice("worktree ".length);
 
-export const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** `<state>/bin/sf`: finds these directories whatever environment it is called with (ADR 0022). */
 function writeShim(path: string) {

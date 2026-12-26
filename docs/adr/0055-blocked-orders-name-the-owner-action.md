@@ -13,7 +13,7 @@ A blocked order gave only a sentence. A reader could not tell an order that wait
 
 **A block stores the owner's step** in `orders.owner_action`, as JSON: `{ "action": ..., "next": "..." }`. The action is `{ "kind": "merge", "protectedPaths": [...] }` or `{ "kind": "reply" | "release" | "fix" }`. `protectedPaths` is empty when the merge is the owner's because no check could prove it. `release` is reserved: no block gives it, and a wait for the lead stays a wait.
 
-**An ordinary block is `reply`.** A failed merge is `fix`: the owner runs `sf merge` again, or replies when the foreman asked for the merge. Once the repairs of a failed merge are used up, it is `reply`.
+**An ordinary block is `reply`.** A failed merge is `fix`: the owner runs `sf merge` again, or replies when the foreman asked for the merge. Once the repairs of a failed merge are used up, it is still `fix`, and `next` asks for a reply, which allows more repairs.
 
 **The stored reason stays the diagnostic.** `sf roster --json` gives `ownerAction`, `null` unless the order is blocked, and appends `next` to the reason it shows. No consumer parses the reason. For the owner's merge, `next` is a read-only `git diff` of the merge's own target and the order's branch, then `sf merge <id>`.
 

@@ -13,7 +13,7 @@ import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { changeId, reviewRole } from "./review.ts";
-import { loadFactory, quoted } from "./start.ts";
+import { loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { repoLockPath, takeTurn } from "./test-line.ts";
 
@@ -25,6 +25,9 @@ const RETRIES = 3;
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
 }
+
+/** One word for the shell, whatever it holds: the owner pastes the command. */
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** A stop that leaves the owner a step of its own. */
 class OwnerStepError extends Error {
@@ -242,7 +245,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
         if (!recordMergeFailure(db, orderId, failure, definition.limits.attempts)) {
           // The owner's reply starts the count again, so it is the step even after the owner's own merge.
           throw new OwnerStepError(what, {
-            action: { kind: "reply" },
+            action: { kind: "fix" },
             next: `The repairs are used up: a reply allows more. Run \`sf say ${orderId} --text-file <file>\``,
           });
         }
