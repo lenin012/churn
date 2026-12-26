@@ -25,6 +25,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | worker | A live agent session in an hc terminal, started from a role. |
 | foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
 | event | An owner's input, the end of an attempt, or a failed merge that a worker can fix. Each has an id, and each starts one run of the foreman. |
+| outbox | The table of the factory's outward events, in order, which other programs read with `sf outbox`. An outward event tells what the factory did and starts no foreman, unlike an `event`. |
 | work order | What the owner asks for: the goal and how to know it is done. |
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
@@ -88,3 +89,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
 | [0037](0037-a-lead-orders-the-queue.md) | A lead orders the queue of work orders | accepted |
 | [0038](0038-a-new-order-waits-for-the-leads-run.md) | A new order waits for the lead's run | accepted |
+| [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |

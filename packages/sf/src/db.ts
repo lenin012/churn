@@ -254,6 +254,20 @@ function addAttemptOutbox(db: Db, attemptId: string, name: "attempt.started" | "
   addOutbox(db, name, { repo: repo as string, id: attemptId, state: result as string, orderId: order_id as string });
 }
 
+/** The outward events after `after`, in order. `cursor` is the `after` of the next call. */
+export function outboxAfter(db: Db, after: number) {
+  const events = db
+    .prepare("SELECT seq, name, at, data FROM outbox WHERE seq > ? ORDER BY seq")
+    .all(after)
+    .map((row) => ({
+      seq: row.seq as number,
+      name: row.name as OutboxName,
+      at: row.at as string,
+      data: JSON.parse(row.data as string),
+    }));
+  return { events, cursor: events.at(-1)?.seq ?? after };
+}
+
 export interface Claim {
   factory: string;
   repo: string;

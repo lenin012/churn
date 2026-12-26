@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { statePaths } from "@sf/journal";
 import {
   addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
   setNotStarted, settleEvent, settleLost,
 } from "../src/db.ts";
-import { makeRepo, repo, root } from "./env.ts";
+import { makeRepo, repo, root, sf } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo(foremanFactory());
@@ -40,6 +41,46 @@ const order = (db: Db, slug: string) =>
 const eventsOf = (db: Db, id: string) => events(db).filter((event) => event.data.id === id);
 const event = (name: string, id: string, state: string) => ({ name, data: { repo, id, state } });
 const failure = { cause: "conflict" as const, files: ["a"] };
+
+const outbox = (...args: string[]) => {
+  const result = sf(["outbox", "--json", ...args]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^[^\n]*\n$/);
+  return JSON.parse(result.stdout);
+};
+
+test("sf outbox prints the events after a cursor", () => {
+  assert.deepEqual(outbox(), { events: [], cursor: 0 });
+  assert.deepEqual(outbox("--after", "7"), { events: [], cursor: 7 });
+
+  const db = openDb(statePaths(process.env).db);
+  const { orderId } = order(db, "read");
+  blockOrder(db, orderId, "a reason");
+  const attemptId = claim(db, "read-attempt");
+  const requestId = createRequest(db, { repo, text: "a request" });
+  failRequest(db, requestId, "a reason");
+  const [first, second, third] = rows(db, "SELECT seq, at FROM outbox ORDER BY seq");
+  db.close();
+
+  const all = [
+    { ...first, name: "order.blocked", data: { repo, id: orderId, state: "blocked" } },
+    { ...second, name: "attempt.started", data: { repo, id: attemptId, state: "running", orderId: "t/read-attempt" } },
+    { ...third, name: "request.failed", data: { repo, id: requestId, state: "failed" } },
+  ];
+  const cursor = third!.seq as number;
+  assert.deepEqual(outbox(), { events: all, cursor });
+  assert.deepEqual(outbox("--after", String(first!.seq)), { events: all.slice(1), cursor });
+  assert.deepEqual(outbox("--after", String(cursor)), { events: [], cursor });
+});
+
+test("sf outbox refuses an --after that is not a whole number", () => {
+  for (const after of ["-1", "1.5", "x", "", "9007199254740993"]) {
+    const result = sf(["outbox", "--json", `--after=${after}`]);
+    assert.equal(result.status, 1, after);
+    assert.equal(result.stderr.trim(), `--after must be a whole number, not "${after}"`);
+  }
+  assert.match(sf([]).stderr, /sf outbox --json \[--after <seq>\]/);
+});
 
 test("an order is blocked once, whichever path blocks it", () => {
   const db = openDb(join(root, "blocked.sqlite"));

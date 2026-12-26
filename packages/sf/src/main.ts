@@ -6,7 +6,7 @@ import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
-import { openDb } from "./db.ts";
+import { openDb, outboxAfter } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, release, say } from "./order.ts";
@@ -30,7 +30,8 @@ const usage = `usage:
   sf attempt <run directory>
   sf check [name]
   sf reconcile
-  sf roster --json`;
+  sf roster --json
+  sf outbox --json [--after <seq>]`;
 
 /** `sf reconcile` and `sf roster`, which first reconciles. */
 async function reconciled(print: boolean) {
@@ -42,6 +43,17 @@ async function reconciled(print: boolean) {
     if (print) console.log(JSON.stringify(roster(db)));
   } finally {
     await hc.close();
+    db.close();
+  }
+}
+
+function outbox(after = "0") {
+  const seq = Number(after);
+  if (!/^\d+$/.test(after) || !Number.isSafeInteger(seq)) throw new Error(`--after must be a whole number, not "${after}"`);
+  const db = openDb(statePaths(process.env).db);
+  try {
+    console.log(JSON.stringify(outboxAfter(db, seq)));
+  } finally {
     db.close();
   }
 }
@@ -62,6 +74,7 @@ async function main() {
       direct: { type: "boolean" },
       foreman: { type: "boolean" },
       again: { type: "boolean" },
+      after: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
@@ -116,6 +129,8 @@ async function main() {
     await reconciled(false);
   } else if (command === "roster" && values.json) {
     await reconciled(true);
+  } else if (command === "outbox" && values.json) {
+    outbox(values.after);
   } else {
     throw new Error(usage);
   }
