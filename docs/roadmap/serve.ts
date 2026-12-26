@@ -1,4 +1,4 @@
-// node docs/roadmap/serve.ts [port]
+// npm run roadmap, or node docs/roadmap/serve.ts [port]
 // Serves docs/ and spikes/ on 127.0.0.1, so that the roadmap page can read its JSON and open the files it links to.
 import { createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";

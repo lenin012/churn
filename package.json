@@ -7,7 +7,8 @@
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "roadmap": "node docs/roadmap/serve.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

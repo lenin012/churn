@@ -364,7 +364,7 @@ fetch("roadmap.json", { cache: "no-store" })
   .catch((error) => {
     app.append(el("div", { class: "notice" },
       el("p", {}, ...rich("This page reads `roadmap.json` beside it, and that did not load. A browser will not read it from a file opened directly, so run this from the repository root and open the page from there.")),
-      el("pre", { text: "node docs/roadmap/serve.ts\nopen http://127.0.0.1:4173/docs/roadmap/" }),
+      el("pre", { text: "npm run roadmap\nopen http://127.0.0.1:4173/docs/roadmap/" }),
       el("p", { class: "updated", text: String(error.message ?? error) })));
   });
 </script>
