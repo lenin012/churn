@@ -30,7 +30,7 @@ x-sf:
     policy: auto
     target: main
   limits:
-    workers: 3
+    workers: 2
     attempts: 3
   protectedPaths:
     - .factory/**
