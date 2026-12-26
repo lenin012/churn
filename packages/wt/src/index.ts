@@ -59,7 +59,8 @@ function run(
       }, KILL_GRACE_MS);
     };
     if (limitMs !== undefined && child.pid !== undefined) {
-      for (const signal of signals) process.on(signal, abandon);
+      // A caller that already listens for a signal has its own answer to it, and goes on.
+      for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
       timer = setTimeout(expire, Math.min(limitMs, 2 ** 31 - 1));
     }
 

@@ -303,12 +303,18 @@ test("a commit that hangs is stopped, fails the task, and says why", async () =>
   });
 });
 
-test("a killed terminal takes its commit with it", async () => {
+test("a signalled wrapper still stops a commit that hangs", async () => {
   await withHungSigning(async () => {
-    const { terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nOUTCOME: done");
+    const { runDir, terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nOUTCOME: done");
     await until(signing, "the signing");
-    await hc.kill(terminal);
-    await until(() => !signing(), "the signing to stop");
+    const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+    // Without this, a wrapper that is not found would signal the test's own process group.
+    assert.ok(wrapper);
+    process.kill(Number(wrapper), "SIGHUP");
+    process.kill(Number(wrapper), "SIGTERM");
+    await finished(terminal);
+    assert.match(events("cut")[0].payload.error, /time limit/);
+    assert.equal(signing(), false);
   });
 });
 

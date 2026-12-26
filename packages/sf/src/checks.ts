@@ -75,13 +75,14 @@ export async function runCheck(check: Check, worktree: string, logPath: string, 
       if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
     }
   };
-  // A killed terminal ends the wrapper here; `sf reconcile` then ends the attempt.
+  // A signal ends `sf check` and `sf merge` here, with the check. A process that already listens for one, as the wrapper
+  // of an attempt does once its agent has exited, has its own answer to it and goes on.
   const abandon = () => {
     signalGroup("SIGKILL");
     process.exit(1);
   };
   const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
-  for (const signal of signals) process.on(signal, abandon);
+  for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
 
   let timedOut = false;
   let kill: NodeJS.Timeout | undefined;

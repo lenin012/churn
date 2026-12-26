@@ -93,8 +93,15 @@ async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Pr
     clearTimeout(stopped);
     clearTimeout(kill);
     watching.abort();
-    // The handlers end the agent, which is gone. From here a signal ends the wrapper.
-    for (const signal of ["SIGWINCH", "SIGINT", "SIGHUP", "SIGTERM"]) process.removeAllListeners(signal);
+    // The agent is gone, and its work is still to be recorded, so SIGHUP and SIGTERM no longer end anything. The new
+    // listener goes on before the old one comes off, so that no signal finds none.
+    for (const signal of ["SIGHUP", "SIGTERM"] as const) {
+      process.on(signal, () => {});
+      process.off(signal, end);
+    }
+    for (const signal of ["SIGWINCH", "SIGINT"]) process.removeAllListeners(signal);
+    // A closed terminal fails the writes of the checks' output, which must not end the wrapper either.
+    for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   }
 }
 
@@ -204,7 +211,11 @@ export async function attempt(runDir: string): Promise<void> {
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";
-  if (process.env.HC_TERMINAL_ID) await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result, "sf.proofs": proofs });
+  if (process.env.HC_TERMINAL_ID) {
+    // The terminal may be closed by now, and the foreman is woken all the same.
+    await hc.label(process.env.HC_TERMINAL_ID, { "sf.result": result, "sf.proofs": proofs })
+      .catch((error: Error) => console.error(error.message));
+  }
   await hc.close();
   process.exitCode = result === "reported" && !failure ? 0 : 1;
   if (order) wakeDetached(paths, order);
