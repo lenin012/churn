@@ -320,9 +320,10 @@ function handIn(slug: string) {
 const wakes = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const settled = (slug: string) =>
   until(() => {
+    // One statement, because an attempt that ends between two would show neither its running task nor its event.
     const still = () =>
-      !rows(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL`).length &&
-      !rows(`SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
+      !rows(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL
+        UNION ALL SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
     const done = ["blocked", "merged"].includes(String(stateOf(slug).state)) || still();
     return done && !wakes(slug) && !rows("SELECT 1 FROM merges").length;
   }, `${slug} to settle`);
