@@ -1,7 +1,7 @@
 // A whole feature from hand-in to the default branch: the real pi against a fake model, which only answers the foreman.
-import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, sf, SF_STATE_DIR, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { git, repo, root, sf, until } from "./env.ts";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../src/curate.ts";
@@ -11,148 +11,11 @@ import {
 import type { FeatureDraft } from "../src/draft.ts";
 import { roster } from "../src/roster.ts";
 import { pathsOfRequest } from "../src/state.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
-
-const ledger = join(root, "ledger");
-/** A check that records its start and end. It takes a while, so that two that overlap show it. */
-const logged = (name: string, extra = "", then = "") => {
-  const line = (edge: string) => `echo "${edge} ${name} $(git branch --show-current) $(git rev-parse HEAD)" >> ${ledger}`;
-  return `{ run: '${line("start")}; sleep 1; ${line("end")}${then}'${extra} }`;
-};
-// The test check fails while a file `need-X` has no `X` beside it, and once for the file `flaky` outside the repository.
-const flaky = join(root, "flaky");
-const failures =
-  `; for f in need-*; do test ! -e $f || test -e \${f#need-} || { echo MISSING-\${f#need-}; exit 1; }; done` +
-  `; test ! -e ${flaky} || { rm ${flaky}; echo FLAKY; exit 1; }`;
-
-makeRepo({
-  ".factory/factory.yaml": `schemaVersion: "0.2.0"
-name: test
-description: A factory for tests.
-codeForges: [github]
-repositories:
-  - owner: example
-    name: test
-workerDefaults:
-  harness:
-    type: stub
-    model: none
-x-sf:
-  id: t
-  account: personal
-  protectedPaths: ["guard-*"]
-  merge:
-    target: main
-    policy: auto
-  limits:
-    workers: 4
-    attempts: 2
-  checks:
-    install: ${logged("install", ", workerDefault: false")}
-    typecheck: ${logged("typecheck")}
-    test: ${logged("test", "", failures)}
-blueprint:
-  worker: foreman
-  start:
-    to: plan
-  stages:
-    plan:
-      worker: planner
-      prompt: Plan.
-      to: work
-    work:
-      worker: implementer
-      prompt: Do the work.
-      x-sf: { checks: [typecheck] }
-      to: review
-    review:
-      worker: reviewer
-      prompt: Review.
-      to:
-        - stage: work
-          when: Changes.
-          x-sf: { outcomes: [changes_requested] }
-        - stage: end
-          when: Approved.
-          x-sf: { outcomes: [approve] }
-    finish:
-      worker: tester-fixer
-      prompt: Verify.
-      x-sf: { checks: [install, typecheck, test] }
-      to: end
-`,
-  ".factory/workers/foreman/worker.md": foremanWorker,
-  ".factory/workers/planner/worker.md": worker("spec"),
-  ".factory/workers/implementer/worker.md": worker("implement"),
-  ".factory/workers/reviewer/worker.md": worker("review"),
-  ".factory/workers/tester-fixer/worker.md": worker("verify"),
-});
-const model = await fakeModel(SF_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
-const database = join(PROJECT_STATE_DIR, "sf.sqlite");
-
-function withDb<T>(use: (db: ReturnType<typeof openDb>) => T): T {
-  const db = openDb(database);
-  try {
-    return use(db);
-  } finally {
-    db.close();
-  }
-}
-const rows = (sql: string) => withDb((db) => db.prepare(sql).all().map((row) => ({ ...row }) as Record<string, string>));
-const orderOf = (slug: string) => rows(`SELECT state, reason, merged_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!;
-const attemptsOf = (slug: string) =>
-  rows(`SELECT attempt_id, role FROM attempts JOIN tasks USING (task_id) WHERE attempts.order_id = 't/${slug}'
-    ORDER BY attempts.rowid`);
-const rolesOf = (slug: string) => attemptsOf(slug).map(({ role }) => role);
-const briefOf = (attemptId: string) =>
-  readFileSync(join(rows(`SELECT run_dir FROM attempts WHERE attempt_id = '${attemptId}'`)[0]!.run_dir!, "brief.md"), "utf8");
-const mergeFailures = (slug: string) =>
-  rows(`SELECT payload FROM events WHERE order_id = 't/${slug}' AND kind = 'merge_failed' ORDER BY rowid`)
-    .map(({ payload }) => JSON.parse(payload!));
-const testProofs = (slug: string) =>
-  rows(`SELECT commit_sha, passed FROM proofs WHERE order_id = 't/${slug}' AND name = 'test'
-    AND instr(log_path, '/merge/') ORDER BY rowid`);
-const ledgerLines = () =>
-  readFileSync(ledger, "utf8").trim().split("\n").map((line) => {
-    const [edge, check, branch, commit] = line.split(" ") as [string, string, string, string];
-    return { edge, check, branch, commit };
-  });
-
-const mainHead = () => git(repo, "rev-parse", "main");
-
-function commitOnMain(file: string, text = "yes") {
-  writeFileSync(join(repo, file), `${text}\n`);
-  git(repo, "add", file);
-  git(repo, "commit", "-q", "-m", `main: ${file}`);
-  return mainHead();
-}
-
-/** Makes the test check fail on every commit of main that lacks `file`, while `run` runs. */
-async function needing(file: string, run: (main: string) => Promise<void>) {
-  try {
-    await run(commitOnMain(`need-${file}`));
-  } finally {
-    git(repo, "rm", "-q", `need-${file}`);
-    git(repo, "commit", "-q", "-m", `no need of ${file}`);
-  }
-}
-
-const inLine = () => withDb((db) => lineTickets(db, repo).length);
-
-/** Takes the first place in the repository's line, so that every merge and diagnostic waits until it is released. */
-function holdLine() {
-  return withDb((db) => {
-    // A ticket names a work order. A cancelled one is never woken.
-    const { orderId } = createOrder(db, {
-      factory: "t", repo, slug: "ahead", title: "Ahead", goal: "Hold the line.", direct: true, definitionHash: "",
-    });
-    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
-    const ticket = joinLine(db, { orderId, repo, pid: process.pid });
-    return () => withDb((db) => removeTicket(db, ticket));
-  });
-}
+import type { Call } from "./fake.ts";
+import {
+  attemptsOf, briefOf, commitOnMain, database, flaky, holdLine, inLine, ledger, ledgerLines, mainHead, mergeFailures,
+  model, needing, options, orderOf, rolesOf, rows, testProofs, withDb,
+} from "./feature-landing-env.ts";
 
 const slice = (id: string, title: string, after: string[]): FeatureDraft["slices"][number] => ({
   id, title, kind: "feat", change: `Change ${title}.`, outcome: `${title} holds.`,
