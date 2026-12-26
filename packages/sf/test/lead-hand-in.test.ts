@@ -1,18 +1,21 @@
-// New work orders and the lead: the real pi against a fake model. A foreman with no script takes no action, so no
-// worker is needed, and an order has started once the foreman has been asked about it.
+// New work orders and the lead: the real pi against a fake model. An order has started once the foreman has been asked
+// about it. Its foreman asks for a worker, but the only one is busy, so every start is queued and the order stays open
+// and unstarted. A blocked order would start further runs of the lead.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createRequest, finishRequest, openDb } from "../src/db.ts";
+import { addTask, createOrder, createRequest, finishRequest, openDb } from "../src/db.ts";
 import type { FeatureDraft } from "../src/draft.ts";
 import { HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+const files = foremanFactory();
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace("attempts: 2\n", "attempts: 2\n    workers: 1\n");
 makeRepo({
-  ...foremanFactory(),
+  ...files,
   ".factory/workers/lead/worker.md": `---
 description: The lead of the test factory.
 harness:
@@ -25,6 +28,25 @@ You are the lead of the test factory.
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: 120_000 };
 const database = join(SF_STATE_DIR!, "sf.sqlite");
+
+// Holds the only worker without a terminal, with a running task of an order in another repository.
+{
+  const db = openDb(database);
+  const { orderId } = createOrder(db, {
+    factory: "t", repo: join(root, "busy"), slug: "busy", title: "busy", goal: "g", direct: true, definitionHash: "h",
+  });
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  db.prepare("UPDATE tasks SET state = 'running' WHERE order_id = ?").run(orderId);
+  db.close();
+}
+
+/** Makes the foreman ask for a worker for a new order, which queues the start. */
+function queues(slug: string) {
+  model.scripts[slug] = (prompt) =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "implementer", brief: "Do it." }], ["start_attempt", { task: 1 }]]
+      : [];
+}
 
 /** How often the lead has been asked. Its prompts name no work order, so they are under the slug "". */
 const asked = () => model.prompts[""]?.length ?? 0;
@@ -66,11 +88,14 @@ function succeed(args: string[]) {
   assert.equal(result.status, 0, result.stderr);
 }
 
-const order = (slug: string) =>
+const order = (slug: string) => {
+  queues(slug);
   succeed(["order", "--title", slug, "--goal-file", file(`${slug}.goal`, `The goal of ${slug}.\n`)]);
+};
 
 /** Hands in a feature of independent slices, as if the curator had drafted it. */
 function handInFeature(...titles: string[]) {
+  titles.forEach(queues);
   const feature: FeatureDraft = {
     title: "A feature",
     need: "It is missing.",

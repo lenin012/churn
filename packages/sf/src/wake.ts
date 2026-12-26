@@ -11,6 +11,7 @@ import {
   unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeQueued } from "./detach.ts";
+import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
@@ -145,10 +146,11 @@ export async function wake(orderId: string): Promise<void> {
   const hc = createHcDriver();
   let unlock: (() => void) | undefined;
   try {
-    const { slug } = orderById(db, orderId);
+    const { repo, slug } = orderById(db, orderId);
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     await reconcile(db, hc, paths);
+    const { state } = orderById(db, orderId);
     if (heldForLead(db, orderId)) return log(`${orderId} waits for the lead`);
     // Its events stay unsettled, so that the wake after the last merge handles them.
     const waits = waitsFor(db, orderId);
@@ -169,7 +171,7 @@ export async function wake(orderId: string): Promise<void> {
           log(reason);
           // A claimed place may be free again, with no attempt end to say so.
           wakeQueued(db, paths);
-          return;
+          break;
         }
         log(`the foreman says: ${said}`);
       }
@@ -183,6 +185,8 @@ export async function wake(orderId: string): Promise<void> {
     }
     const reason = `foreman took no action: ${said}`;
     if (blockIfIdle(db, orderId, reason)) log(reason);
+    // Whatever blocked it during this wake, the orders that wait for it need the lead.
+    if (state === "open" && orderById(db, orderId).state === "blocked") await askLeadAgain(db, paths, repo);
   } catch (error) {
     log((error as Error).message);
     process.exitCode = 1;

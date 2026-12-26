@@ -11,6 +11,7 @@ import {
   setMerged,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
+import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { loadFactory } from "./start.ts";
 
@@ -143,6 +144,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       log(`merged ${landed.commit}`);
       // A locked order is woken too: its wake may have read "still waiting" just before the merge.
       wakeReleased(db, paths);
+      await askLeadAgain(db, paths, repo);
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
     if (branchKept) log(`kept the branch ${order.branch}: it has commits that did not land`);
@@ -151,9 +153,10 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   } catch (error) {
     const reason = `merge: ${(error as Error).message.trim().replace(/\s*\n\s*/g, " ")}`;
     // This leaves a merged order alone, so a failed removal is only logged.
-    blockOrder(db, orderId, reason);
+    const blocked = blockOrder(db, orderId, reason);
     log(reason);
     process.exitCode = 1;
+    if (blocked) await askLeadAgain(db, paths, orderById(db, orderId).repo);
   } finally {
     removeForemanMerge(db, process.pid);
     db.close();
