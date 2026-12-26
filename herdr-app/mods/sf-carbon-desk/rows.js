@@ -13,6 +13,7 @@ const RESULT_TONE = {
 };
 
 const two = (n) => String(n).padStart(2, "0");
+const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
 export const slugId = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, "_");
 export const undecided = (order) => order.state === "open" && !order.tasks.length;
@@ -45,6 +46,48 @@ export function actionButton(id, label, color, t, filled, onClick) {
     .hover((s) => s.bg(`${color}36`))
     .on_click(onClick)
     .child(label);
+}
+
+function mergeLine(merge, t) {
+  const doing = merge.doing === "checking" ? "Running checks" : "Waiting in line";
+  return div()
+    .text_size(11.5)
+    .text_color(t.working)
+    .child(`${doing} · ${secondsSince(merge.askedAt)} s`);
+}
+
+export function requestCard(request, t) {
+  const title = request.text.trim().split("\n")[0];
+  return v_flex()
+    .p(10)
+    .gap(6)
+    .rounded(8)
+    .bg(t.background)
+    .border(1)
+    .border_color(t.border)
+    .child(
+      h_flex()
+        .gap(7)
+        .items_center()
+        .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.working).spin(900))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12.5)
+            .font_medium()
+            .text_color(t.foreground)
+            .tooltip(title)
+            .child(title),
+        ),
+    )
+    .child(
+      div()
+        .text_size(11.5)
+        .text_color(t.working)
+        .child(`The curator is working · ${secondsSince(request.updatedAt)} s`),
+    );
 }
 
 function logBlock(lines, t, truncateLines) {
@@ -327,6 +370,7 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
     .when(Boolean(refused), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
+    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
     .child(
       h_flex()
         .gap(6)
@@ -374,7 +418,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const detailsKey = `order:${key}`;
   const open = view.openOrders.has(detailsKey);
   const replying = view.replyingKey === key;
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(order.updatedAt)) / 1000));
+  const seconds = secondsSince(order.updatedAt);
 
   const runningTask = order.tasks.find((task) => task.state === "running");
   const nextTasks = order.tasks.filter((task) => task.state === "waiting");
@@ -446,6 +490,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
           .child(`Foreman is deciding tasks · ${seconds}s`),
       ),
     )
+    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
     .when(order.tasks.length > 0, (el) =>
       el.child(
         h_flex()
@@ -558,6 +603,7 @@ export function settledOrderRow(view, order, repo, t, liveTerminals) {
         )
         .child(div().flex_none().text_size(10.5).text_color(t.dim).child(open ? "▴" : "▾")),
     )
+    .when(Boolean(order.autoMerge), (el) => el.child(mergeLine(order.autoMerge, t)))
     .when(open, (el) =>
       el
         .child(div().text_size(11).text_color(t.dim).child(`Branch: ${order.branch}`))

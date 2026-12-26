@@ -26,6 +26,7 @@ import {
   isSettled,
   needsOwner,
   needsYouCard,
+  requestCard,
   settledOrderRow,
   slugId,
   undecided,
@@ -36,6 +37,7 @@ const PRINT_STATE = `${STATE}; printf %s "$state"`;
 const SF = `${STATE}; sf="\${SF_COMMAND:-$state/bin/sf}"`;
 const ROSTER = `${SF}; "$sf" roster --json`;
 const FACTORIES = `${SF}; "$sf" factories --json`;
+const REQUESTS = `${SF}; "$sf" curate list --json`;
 const MERGE = `${SF}; "$sf" merge "$1"`;
 const CALL_WITH_FILE = `${SF}; mkdir -p "$state/intake" && file=$(mktemp "$state/intake/XXXXXX") && printf %s "$1" >"$file" || exit; shift; "$sf" "$@" "$file"`;
 
@@ -58,6 +60,14 @@ function mergeRepos(factories, rosterRepos) {
   return [...map.values()];
 }
 
+function withRequestRepos(repos, requests) {
+  const all = [...repos];
+  for (const { repo, name } of requests) {
+    if (!all.some((r) => r.repo === repo)) all.push({ repo, name, running: 0, orders: [] });
+  }
+  return all;
+}
+
 function pathMatchesRepo(cwd, repoPath) {
   if (!cwd || !repoPath) return false;
   return cwd === repoPath || cwd.startsWith(`${repoPath}/`) || cwd.startsWith(`${repoPath}.`);
@@ -71,6 +81,9 @@ export default class FactoryDesk extends View {
     this.error = null;
     this.output = null;
     this.factoriesOut = null;
+    this.requests = [];
+    this.requestsOutput = null;
+    this.requestsError = null;
 
     this.repoFilter = null;
     this.expanded = new Map();
@@ -118,11 +131,12 @@ export default class FactoryDesk extends View {
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
-      const waiting = this.waiting();
-      if (waiting && visible) cx.notify();
+      // A killed merge or curator run changes no file, so only a re-read ends its count.
+      const counting = this.waiting() || this.autoMerging() || this.requests.length > 0;
+      if (counting && visible) cx.notify();
       const runningInterval = visible ? 30_000 : 60_000;
-      const minGap = this.stale ? 2_500 : waiting ? 5_000 : 12_000;
-      const due = waiting || this.stale || !this.watching || (this.running() && age >= runningInterval);
+      const minGap = this.stale ? 2_500 : counting ? 5_000 : 12_000;
+      const due = counting || this.stale || !this.watching || (this.running() && age >= runningInterval);
       if (due && age >= minGap) this.refresh(cx, false);
     });
   }
@@ -151,8 +165,12 @@ export default class FactoryDesk extends View {
     return Boolean(this.repos?.some((r) => r.orders.some(undecided)));
   }
 
+  autoMerging() {
+    return Boolean(this.repos?.some((r) => r.orders.some((o) => o.autoMerge)));
+  }
+
   pickSmartRepo(preferred) {
-    const list = this.repos ?? this.factories ?? [];
+    const list = withRequestRepos(this.repos ?? this.factories ?? [], this.requests);
     if (!list.length) return null;
     if (preferred && list.some((r) => r.repo === preferred)) return preferred;
     if (this.repoFilter && list.some((r) => r.repo === this.repoFilter)) return this.repoFilter;
@@ -291,36 +309,71 @@ export default class FactoryDesk extends View {
     const readFactories = includeFactories || !this.factories || Date.now() - this.factoriesReadAt > 60_000;
 
     cx.spawn(async (cx) => {
-      let { factories, rosterRepos, output, factoriesOut, error } = this;
-      try {
-        if (readFactories) {
-          const fr = await exec("sh", ["-c", FACTORIES], { timeout: 9000 });
-          if (fr.code === 0 && fr.stdout !== factoriesOut) {
-            factories = JSON.parse(fr.stdout).factories ?? [];
-            factoriesOut = fr.stdout;
+      let { factories, rosterRepos, output, factoriesOut, error, requests, requestsOutput, requestsError } = this;
+      const readRoster = async () => {
+        try {
+          if (readFactories) {
+            const fr = await exec("sh", ["-c", FACTORIES], { timeout: 9000 });
+            if (fr.code === 0 && fr.stdout !== factoriesOut) {
+              factories = JSON.parse(fr.stdout).factories ?? [];
+              factoriesOut = fr.stdout;
+            }
+            this.factoriesReadAt = Date.now();
           }
-          this.factoriesReadAt = Date.now();
+          const rr = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
+          if (rr.code !== 0) throw new Error(errorLine(rr));
+          if (rr.stdout !== output) {
+            rosterRepos = JSON.parse(rr.stdout).repos ?? [];
+            output = rr.stdout;
+          }
+          const merged = mergeRepos(factories, rosterRepos);
+          this.announce(merged);
+          this.settleMerges(merged);
+          this.repos = merged;
+          if (!this.composeRepo && merged.length) this.composeRepo = this.pickSmartRepo(null);
+          error = null;
+        } catch (e) {
+          error = `Cannot read factory state: ${e.message ?? e}`;
         }
-        const rr = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
-        if (rr.code !== 0) throw new Error(errorLine(rr));
-        if (rr.stdout !== output) {
-          rosterRepos = JSON.parse(rr.stdout).repos ?? [];
-          output = rr.stdout;
+      };
+      const readRequests = async () => {
+        try {
+          const r = await exec("sh", ["-c", REQUESTS], { timeout: 9000 });
+          if (r.code !== 0) throw new Error(errorLine(r));
+          if (r.stdout !== requestsOutput) {
+            requests = JSON.parse(r.stdout).requests.filter((request) => request.state === "running");
+            requestsOutput = r.stdout;
+          }
+          requestsError = null;
+        } catch (e) {
+          requestsError = `Cannot read the requests: ${e.message ?? e}`;
         }
-        const merged = mergeRepos(factories, rosterRepos);
-        this.announce(merged);
-        this.settleMerges(merged);
-        this.repos = merged;
-        if (!this.composeRepo && merged.length) this.composeRepo = this.pickSmartRepo(null);
-        error = null;
-      } catch (e) {
-        error = `Cannot read factory state: ${e.message ?? e}`;
-      }
+      };
+      await Promise.all([readRoster(), readRequests()]);
       const prevOut = this.output;
       const prevFact = this.factoriesOut;
       const prevErr = this.error;
-      Object.assign(this, { factories, rosterRepos, output, factoriesOut, error, loading: false });
-      if (output !== prevOut || factoriesOut !== prevFact || error !== prevErr || this.running()) {
+      const prevRequestsOut = this.requestsOutput;
+      const prevRequestsErr = this.requestsError;
+      Object.assign(this, {
+        factories,
+        rosterRepos,
+        output,
+        factoriesOut,
+        error,
+        requests,
+        requestsOutput,
+        requestsError,
+        loading: false,
+      });
+      if (
+        output !== prevOut ||
+        factoriesOut !== prevFact ||
+        error !== prevErr ||
+        requestsOutput !== prevRequestsOut ||
+        requestsError !== prevRequestsErr ||
+        this.running()
+      ) {
         cx.notify();
       }
     });
@@ -821,6 +874,7 @@ export default class FactoryDesk extends View {
               .child(svg("mods/workspace-chrome/plus.svg").size(13)),
           ),
       )
+      .children(this.requests.filter((r) => r.repo === repoObj.repo).map((r) => requestCard(r, t)))
       .children(activeOrders.map((o) => activeOrderCard(this, o, repoObj.repo, t, liveTerminals)))
       .when(activeOrders.length === 0, (el) =>
         el.child(
@@ -891,7 +945,7 @@ export default class FactoryDesk extends View {
     }
 
     const t = theme();
-    const repos = this.repos ?? [];
+    const repos = withRequestRepos(this.repos ?? [], this.requests);
     const shownRepos =
       this.repoFilter && repos.some((r) => r.repo === this.repoFilter)
         ? repos.filter((r) => r.repo === this.repoFilter)
@@ -945,6 +999,19 @@ export default class FactoryDesk extends View {
                 .whitespace_normal()
                 .text_color(t.blocked)
                 .child(this.error),
+            ),
+          )
+          .when(Boolean(this.requestsError), (el) =>
+            el.child(
+              div()
+                .px(12)
+                .py(8)
+                .border_b(1)
+                .border_color(t.border)
+                .text_size(11.5)
+                .whitespace_normal()
+                .text_color(t.blocked)
+                .child(this.requestsError),
             ),
           )
           .child(
