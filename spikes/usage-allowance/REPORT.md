@@ -1,6 +1,6 @@
 # Subscription allowance
 
-macOS, 2026-12-26. Step 1: Claude Code 2.1.358 on a Max subscription. Step 2: the Codex sign-in that the factory's pi 1.11.0 uses, plan `prolite`; Codex CLI 0.172.0 is signed in to a different account (`business`).
+macOS, 2026-12-26. Step 1: Claude Code 2.1.358 on a Max subscription. Step 2: the Codex sign-in that the factory's pi 1.11.0 uses, plan `prolite`; Codex CLI 0.172.0 is signed in to a different account (`business`). Step 3: what happens at a limit mid-run, and what the factory records.
 
 ## Comparison
 
@@ -26,6 +26,7 @@ macOS, 2026-12-26. Step 1: Claude Code 2.1.358 on a Max subscription. Step 2: th
 
 ```sh
 spikes/usage-allowance/measure.sh                # passive: no model call, no launch of a session
+spikes/usage-allowance/measure.sh --limit-evidence  # passive: limit errors in existing records, field inventory, pi's retry rule
 spikes/usage-allowance/measure.sh --codex-usage  # asks Codex CLI's app server for its limits; no model turn
 spikes/usage-allowance/measure.sh --live-claude  # refuses now: the ledger records the order's Claude turn
 spikes/usage-allowance/measure.sh --live-codex   # refuses now: the ledger records the order's Codex turn
@@ -112,7 +113,7 @@ Transcript command: `measure.sh` (passive). It scanned 1583 transcript files in 
 ## Codex: recommendation
 
 - **Primary:** read the `x-codex-primary-*` and `x-codex-secondary-*` response headers in an `after_provider_response` handler of the extensions the factory already loads into pi (foreman, curator, lead). This costs no extra turn. It needs `transport: "sse"` in the `settings.json` of the factory's pi directory; today there is none, so pi uses `auto`, and pi's docs say the event does not fire over WebSocket. Readings are only as fresh as the last pi run.
-- **Fallback:** the failed run's `errorMessage`. pi's source builds "You have hit your ChatGPT usage limit (plan). Try again in ~N min." from a 429, and `spawnPi` throws it. This says a window is exhausted, not how full it is. Not seen live.
+- **Fallback:** the failed run's `errorMessage`. pi's source builds "You have hit your ChatGPT usage limit (plan). Try again in ~N min." from a 429, and `spawnPi` throws it. It does not say how full the window is, and it does not prove exhaustion: pi builds the same text for any 429 (see [At a limit](#at-a-limit-mid-run)). Not seen live.
 - **None verified:** a reading that needs no model turn, for the factory's account.
 
 ## Codex: which login the factory uses
@@ -186,6 +187,121 @@ process: {"exit":0,"timedOut":false,"seconds":1.159}
 - Which `pi` binary the factory's own `PATH` finds. From this shell there is one, 1.11.0.
 - Whether Codex CLI shows windows for a plan other than `business`.
 
+## At a limit mid-run
+
+Step 3. No model turn, no provoked limit. **Observed** means an existing record or a local run of installed code showed it. **Documented** means the provider's page, read on 2026-12-26 (`.md` form of `code.claude.com/docs/en/<page>`). **Source** means read in installed code, not run. **Unverified** means none of these.
+
+### What the existing records show
+
+`measure.sh --limit-evidence` prints fixed labels, numbers and times only. It took 9 s. The lines that carry the findings:
+
+```
+claudeTranscripts: {"files":1595,"factoryAttemptTranscripts":337,"attemptRecords":338}
+claudeApiErrors (one row per line below; `factory` = the transcript of a factory attempt):
+  rate_limit 429, window five_hour, quota rejected, text plan_limit, factory false: 5, latest 2026-10-23, resetsAt 1792780800
+  rate_limit 429, window five_hour, quota rejected, text other,      factory false: 3, latest 2026-11-27, resetsAt 1795819200
+  server_error, no status, no quota, factory false: 6
+  authentication_failed, no quota: factory true 1, factory false 1 (403)
+afterPlanLimit: model_output_before_reset 4, no_later_model_output 3, all factory false
+factoryAttemptsWithPlanLimit: []
+piSessionErrors: {"files":10, error/other: 8, aborted: 2, retries: none}
+factoryPiErrors: {"files":736,"errors":[],"retries":[]}
+piRetryRule (pi 1.11.0), is the message retried:
+  "You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min."   false
+  "You have hit your ChatGPT usage limit (plus plan). Try again in ~500 min."  true
+  "429 Too Many Requests" true, "529 overloaded" true, "insufficient_quota" false
+```
+
+- **No factory attempt and no factory pi run has a limit record.** What the factory does at a real limit has never been observed.
+- `afterPlanLimit` counts what follows a rejection in the same transcript. It does not show whether anything waited, or why output came before the reset.
+- No transient throttle or 529 record was identified. The `claudeApiRetries` rows of the output have no HTTP status, so their cause is unknown.
+
+### Claude Code
+
+| Surface | Subscription limit | Label |
+|---|---|---|
+| Interactive (what a worker is) | The session stays open, waits and continues by itself after the reset. On by default for a claude.ai login (v2.1.234 or later). It stops after three continuations. With it off, an options menu opens once per reset window. Exiting ends the wait. (`interactive-mode`) | documented, unverified here |
+| Print mode, stream JSON | An API error that ends the run gives `is_error: true` with `subtype: "success"` (`headless`). A failed run exits non-zero; the code for a limit is not stated. No automatic-continue menu (`interactive-mode`). With `CLAUDE_CODE_RETRY_WATCHDOG`, `system/api_retry` carries `usage_limit.resets_at` while it waits | documented, unverified |
+| SDK stream | `rate_limit_event` with `status: "rejected"`; `api_error_status` on the result (`agent-sdk/typescript`) | documented, unverified |
+| Hooks | `StopFailure` fires instead of `Stop` when an API error ends the turn, with `error`, `error_details`, `last_assistant_message`; its output and exit code are ignored (`hooks`). A quota 429 is `rate_limit` (`agent-sdk/typescript`). Whether it fires while automatic continue waits is not stated | documented, unverified |
+| Transcript | An assistant record with `isApiErrorMessage`, `error: "rate_limit"`, `apiErrorStatus: 429`, and a quota object with `status: "rejected"`, `rateLimitType`, `resetsAt` | **observed**, 8 records, all `five_hour` |
+| Process exit | Not recorded in transcripts | unverified |
+
+**Telling the cases apart** (`errors`, documented unless marked):
+
+| Case | What it looks like | Retried by Claude Code |
+|---|---|---|
+| Subscription exhaustion | `You've hit your session limit · resets …` (also weekly, Opus, Sonnet); blocks until the reset | the docs describe a wait, not a retry |
+| Transient throttle | `API Error: Server is temporarily limiting requests (not your usage limit)`; no unified quota headers | yes, with backoff (v2.1.199 or later) |
+| Overload | 529; `overloaded` on `api_retry`, but `server_error` on `StopFailure` and on the final message | yes, then `Repeated 529 Overloaded errors` |
+| Other | `authentication_failed`, `server_error`, `invalid_request` and more | depends on the error |
+
+- **Best signal found:** a quota object with `status: "rejected"` and a `resetsAt`. It was on every observed `rate_limit` record. It has **not** been checked against a real throttle, so that throttles lack it is an inference from the docs' header rule.
+- `error: "rate_limit"` or status 429 alone is not shown to separate exhaustion from a throttle. Nor is the text: 3 of the 8 rejected records did not match the limit wording.
+
+### Codex through pi
+
+| Surface | At a limit | Label |
+|---|---|---|
+| Error text | For an HTTP error whose code is `usage_limit_reached`, `usage_not_included` or `rate_limit_exceeded`, **or whose status is 429**: `You have hit your ChatGPT usage limit (plan). Try again in ~N min.` (`pi-ai/dist/api/openai-codex-responses.js:1251-1257`) | source |
+| WebSocket, the factory's default | `Codex error: …` or the failed response's own message (same file, 562-573): not the text above | source |
+| Retries | The provider layer retries some 429s first (299-305). The agent-level rule does not retry the usage-limit text, unless a number in it looks like a status, such as `~500 min` | source; the rule **observed** on made-up messages |
+| JSON mode exit | 0 on a model error: only text mode sets the exit code (`modes/print-mode.js:119-139`; also the comment at `packages/sf/src/pi.ts:99`) | source |
+| Interactive pi, Codex CLI | The factory uses neither | unverified |
+
+No Codex signal that separates exhaustion from a throttle was verified. The text cannot: it is built for both.
+
+### What the factory recognizes and records now
+
+It recognizes no limit, throttle or overload. It stores no reset time and it never waits for one.
+
+**Workers (Claude Code).**
+
+- `packages/agents/src/claude-code.ts:101-111` and `169-181`: an interactive session. The settings set neither `autoContinueAtUsageLimit` nor the retry watchdog, and `launch.ts:35,52-54` drops inherited `CLAUDE*` variables. So the documented default, to wait, should apply unless the account sets otherwise.
+- `packages/sf/src/attempt.ts:50-68`: the wrapper ends the agent at the role's time limit, or 5 s after hc stops reporting `working` or `blocked` once a turn is counted. **Which status hc reports during a limit wait is unverified.** It decides the result:
+
+| If | `result` (`attempt.ts:185-189`) |
+|---|---|
+| hc reports the turn as over | `no_report`, and the waiting session is killed |
+| hc still reports `working` or `blocked` until the time limit | `over_minutes` |
+| Claude Code continues and finishes | `reported`, as normal |
+| the CLI exits | `no_report` |
+| the terminal disappears | `lost` (`db.ts:627-633`) |
+
+- `packages/agents/src/direction.ts:21-29` takes the last assistant text without looking at `isApiErrorMessage`. So a final limit error would become the attempt's `summary` (`attempt.ts:185-206`). No field marks it as an error. This is from the source; no factory record shows it. An unreadable transcript gives no text (`direction.ts:56-62`).
+- `.factory/hooks/memory/hooks.json:87-97` registers `StopFailure` for ai-memory only. `sf` receives nothing from it.
+- **Charging:** every attempt except `not_started` counts against the task (`db.ts:1666-1667`, `attempts: 3`). A limit-ended attempt is charged, as `no_report`, `over_minutes` or `lost`. `attempt.ts:240` then wakes the foreman, which can start another attempt into the same window. That loop is an inference, not seen.
+
+**pi roles (Codex).** `packages/sf/src/pi.ts:92-102` turns any `errorMessage` into a plain `Error` with at most 300 characters, with no category; `pi.ts:117` also rejects a stop reason other than `stop`. The factory adds no retry.
+
+| Role | On failure | Where |
+|---|---|---|
+| Foreman | Reason `foreman failed: …`. An attempt it had claimed becomes `not_started`, so it is not charged; its decisions are voided; the order is blocked. An open order that became blocked then asks the lead again, on the same subscription | `wake.ts:200-209`, `224-226`; `db.ts:1484-1497` |
+| Lead | Logs the text, exits 1, drops the lead's waits, so orders start without an order of work | `lead-run.ts:45-51`; `db.ts:994-1006` |
+| Curator | The request becomes `failed` with the text. The run throws before the draft file is read, so a draft written before the error is not used | `curate.ts:101-116`; `pi.ts:100`; `curator-pi.ts:64-72` |
+
+### What the factory's files hold
+
+Counts from `inventory()` in the same run, over factory attempts only.
+
+| Source | Usage | Account | Model | Timing | Gaps |
+|---|---|---|---|---|---|
+| `attempt.json` (338) | none | `account`: the config's account name (`start.ts:250`) | only inside `argv` (`claude-code.ts:171-172`) | `startedAt`, `limits.minutes` | no provider identity, plan or usage |
+| `attempt-result.json` (335) | none | none | none | `startedAt`, `endedAt`; also `exitCode`, `signal` | no error category, no reset time |
+| `attempts` table (`db.ts:38-55`, `89`, `214`; schema only, not opened) | none | none | none (`decisions.model` holds the foreman's) | `started_at`, `ended_at`; `minutes` is the limit | no exit code, category or reset |
+| Claude transcripts (9320 assistant records) | tokens: input, output, cache read; `service_tier` | `accountUuid` and `organizationUuid` keys exist in some records; values not read | `message.model` | `timestamp`, `version`, `sessionId` | no allowance percent; quota only on a rejection |
+| pi run and session files (3091 assistant records) | tokens and list-price cost | no account-like key | provider and model | `message.timestamp`; top-level `timestamp` on 1512 | no duration, allowance, reset or status field seen |
+
+**These cannot give the subscription's allowance.** The allowance is one meter per account, shared by everything signed in to it. The files hold only what the factory's own runs wrote:
+
+- Token counts have no known conversion to a share of a window, and no record says how large a window is.
+- Interactive use, claude.ai, ChatGPT and other apps leave nothing in them.
+- Other machines write their own files elsewhere.
+- Other projects on this machine are outside a project's attempts, and the factory reads only its own transcripts.
+- A rejection record says a window was full at one moment. No rejection says nothing.
+
+Only a reading from the provider covers all of these: see the two recommendations above.
+
 ## Checks
 
 - `sh -n` on the script and `node --check` on its embedded program: passed. The passive run made no model call. `--live-claude` was not run again: the ledger's `<!-- turn:claude -->` line makes the script refuse.
@@ -196,6 +312,7 @@ process: {"exit":0,"timedOut":false,"seconds":1.159}
 - Step 2: `sh -n` and `node --check` on the extended script: passed. `npm run typecheck` exited 0 in all seven workspaces. No test suite, `sf` command or install ran, and no `sf.sqlite` was opened.
 - Step 2 API credit spent: 0 USD. One Codex turn on the subscription.
 - `git status --porcelain -uall`: only `REPORT.md` and `measure.sh` in this directory.
+- Step 3: `sh -n` and `node --check` on the extended script: passed. Only `--limit-evidence` was run; no live flag, app-server probe, test suite, install or `sf` command, and no `sf.sqlite` was opened. Its doc pages were downloaded without project data. API credit spent: 0 USD, no model turn.
 
 ## Ledger
 

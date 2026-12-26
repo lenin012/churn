@@ -1,6 +1,7 @@
 #!/bin/sh
 # Passive by default. `--live-claude` and `--live-codex` each spend the order's one turn for that provider; the ledger at
 # the end of REPORT.md forbids a second. `--codex-usage` asks Codex CLI's app server for its limits, with no model turn.
+# `--limit-evidence` reads existing transcripts, pi records and attempt files for limit errors; no model call.
 # Prints only allowlisted fields: never record content, raw output, errors or settings values.
 SPIKE="$(cd "$(dirname "$0")" && pwd)" exec node --input-type=module - "$@" <<'EOF'
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -9,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
-const MODES = ["--live-claude", "--live-codex", "--codex-usage"];
+const MODES = ["--live-claude", "--live-codex", "--codex-usage", "--limit-evidence"];
 if (args.length > 1 || args.some((a) => !MODES.includes(a))) throw new Error(`usage: measure.sh [${MODES.join(" | ")}]`);
 const home = homedir();
 const out = (label, value) => console.log(`${label}: ${JSON.stringify(value)}`);
@@ -315,7 +316,173 @@ async function codexUsage() {
   out("seconds", (Date.now() - start) / 1000);
 }
 
+// Limit evidence: only fixed labels, numbers and times are printed.
+const STATE = join(home, ".local/state/software-factories");
+const oneOf = (v, list) => (v === undefined || v === null ? null : list.includes(v) ? v : "other");
+const CLAUDE_ERRORS = ["rate_limit", "overloaded", "server_error", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error", "invalid_request", "model_not_found", "max_output_tokens", "cloud_credential_error", "unknown"];
+const STOPS = ["end_turn", "stop_sequence", "tool_use", "max_tokens", "refusal", "stop", "toolUse", "length", "error", "aborted", "pending"];
+const list = (root) => { try { return readdirSync(root, { recursive: true }); } catch { return []; } };
+const lines = (path) => { try { return readFileSync(path, "utf8").split("\n"); } catch { return []; } };
+const tally = (map, key, at, reset) => {
+  const id = JSON.stringify(key);
+  const row = (map[id] ??= { ...key, count: 0 });
+  row.count++;
+  if (at && at > (row.latest ?? "")) Object.assign(row, { latest: at, ...(reset !== undefined && { resetsAt: reset }) });
+};
+
+/** A label for Claude Code's own error text, which is never printed. */
+const textClass = (t) =>
+  /not your usage limit/i.test(t) ? "server_throttle"
+  : /(hit|reached) your (session|weekly|opus|sonnet|fable|usage|[a-z0-9. ]{1,20})? ?limit/i.test(t) ? "plan_limit"
+  : /529|overloaded/i.test(t) ? "overloaded"
+  : /out of (extra )?usage|usage credits|extra usage/i.test(t) ? "usage_credits"
+  : /usage limit|limit (will )?resets?/i.test(t) ? "other_limit_wording"
+  : /429|rate limit/i.test(t) ? "other_429"
+  : /API Error: 5\d\d|internal server error/i.test(t) ? "server_5xx"
+  : /log ?in|authenticat|oauth/i.test(t) ? "auth"
+  : /timed out|connection|network/i.test(t) ? "network"
+  : "other";
+
+/** `attempt.json` and `attempt-result.json` of every factory attempt, by transcript path. */
+function attempts() {
+  const found = new Map();
+  for (const name of list(STATE)) {
+    if (!/(^|\/)orders\/[^/]+\/attempts\/[^/]+\/attempt\.json$/.test(name)) continue;
+    const record = json(join(STATE, name));
+    if (record?.transcriptPath) found.set(record.transcriptPath, join(STATE, name, ".."));
+  }
+  return found;
+}
+
+function claudeLimits() {
+  const root = join(home, ".claude/projects");
+  const factory = attempts();
+  const errors = {}, retries = {}, after = {}, recorded = {};
+  let files = 0, factoryFiles = 0;
+  for (const name of list(root)) {
+    if (!name.endsWith(".jsonl")) continue;
+    const path = join(root, name);
+    const body = lines(path);
+    files++;
+    if (factory.has(path)) factoryFiles++;
+    let hit; // the newest plan-limit record not yet followed by model output
+    let any = false;
+    for (const line of body) {
+      if (!/isApiErrorMessage|"api_error"|"type":"assistant"/.test(line)) continue;
+      let r;
+      try { r = JSON.parse(line); } catch { continue; }
+      const at = iso(r.timestamp);
+      if (r.type === "system" && r.subtype === "api_error") {
+        tally(retries, { status: num(r.error?.status) ?? null, attempt: num(r.retryAttempt) ?? null, maxRetries: num(r.maxRetries) ?? null }, at);
+      } else if (r.type === "assistant" && r.isApiErrorMessage) {
+        const quota = r.quotaLimits ?? r.apiErrorParams?.rate_limit_info;
+        const said = textClass([r.message?.content].flat().map((c) => c?.text ?? "").join(" "));
+        const reset = num(quota?.resetsAt);
+        tally(errors, { error: oneOf(r.error, CLAUDE_ERRORS), apiErrorStatus: num(r.apiErrorStatus) ?? null, stopReason: oneOf(r.message?.stop_reason, STOPS), text: said, window: text(quota?.rateLimitType, /^[a-z0-9_]{1,30}$/) ?? null, quotaStatus: oneOf(quota?.status, ["allowed", "allowed_warning", "rejected"]), factory: factory.has(path) }, at, reset);
+        if (said === "plan_limit" || quota?.status === "rejected") { hit = { at, reset }; any = true; }
+      } else if (r.type === "assistant" && hit && r.message?.model !== "<synthetic>") {
+        const when = hit.reset === undefined || !at ? "reset_unknown" : Date.parse(at) >= hit.reset * 1000 ? "after_reset" : "before_reset";
+        tally(after, { next: `model_output_${when}`, factory: factory.has(path) }, at);
+        hit = undefined;
+      }
+    }
+    if (hit) tally(after, { next: "no_later_model_output", factory: factory.has(path) }, hit.at);
+    if (any && factory.has(path)) {
+      const result = json(join(factory.get(path), "attempt-result.json"));
+      tally(recorded, result ? { result: oneOf(result.result, ["reported", "no_report", "over_minutes", "over_diff"]), outcome: oneOf(result.outcome, ["done", "needs_input", "failed", "approve", "changes_requested"]), exitCode: num(result.exitCode) ?? null, signal: oneOf(result.signal, ["SIGTERM", "SIGKILL", "SIGINT", "SIGHUP"]), limitWasLast: Boolean(hit) } : { result: "no attempt-result.json" }, iso(result?.endedAt));
+    }
+  }
+  out("claudeTranscripts", { files, factoryAttemptTranscripts: factoryFiles, attemptRecords: factory.size });
+  for (const [label, map] of Object.entries({ claudeApiErrors: errors, claudeApiRetries: retries, afterPlanLimit: after, factoryAttemptsWithPlanLimit: recorded }))
+    out(label, Object.values(map));
+}
+
+const piClass = (t) =>
+  /ChatGPT usage limit|usage_limit/i.test(t) ? "chatgpt_usage_limit_or_429"
+  : /insufficient_quota|quota exceeded|billing/i.test(t) ? "quota_or_billing"
+  : /429|rate.?limit|too many requests/i.test(t) ? "rate_limit_or_429"
+  : /overloaded|529|at capacity/i.test(t) ? "overloaded"
+  : /(^|\D)5\d\d(\D|$)|server.?error|unavailable/i.test(t) ? "server_5xx"
+  : /auth|401|403|api key|log ?in/i.test(t) ? "auth"
+  : /abort/i.test(t) ? "aborted"
+  : /not supported|unsupported|invalid|not found|400/i.test(t) ? "invalid_request"
+  : /timed? ?out|connect|network|socket|fetch failed/i.test(t) ? "network"
+  : "other";
+
+function piLimits() {
+  for (const [label, root, only] of [["piSessionErrors", join(home, ".pi/agent/sessions"), /./], ["factoryPiErrors", STATE, /(^|\/)(orders\/[^/]+\/foreman|lead|requests)\//]]) {
+    const errors = {}, retries = {};
+    let files = 0;
+    for (const name of list(root)) {
+      if (!name.endsWith(".jsonl") || !only.test(name)) continue;
+      files++;
+      for (const line of lines(join(root, name))) {
+        if (!/errorMessage|auto_retry|"stopReason":"(error|aborted)"/.test(line)) continue;
+        let r;
+        try { r = JSON.parse(line); } catch { continue; }
+        const at = iso(r.timestamp);
+        if (r.type === "auto_retry_start" || r.type === "auto_retry_end") tally(retries, { type: r.type, success: bool(r.success) ?? null }, at);
+        const m = r.type === "message_end" || r.type === "message" ? r.message : undefined;
+        if (m?.role === "assistant" && (m.errorMessage || ["error", "aborted"].includes(m.stopReason)))
+          tally(errors, { stopReason: oneOf(m.stopReason, STOPS), class: m.errorMessage ? piClass(String(m.errorMessage)) : "no_message" }, at ?? (num(m.timestamp) ? new Date(m.timestamp).toISOString() : undefined));
+      }
+    }
+    out(label, { files, errors: Object.values(errors), retries: Object.values(retries) });
+  }
+}
+
+/** How often each field is present: in factory attempts' files, and in the model records of their logs. */
+function inventory() {
+  const count = (into, record, fields) => {
+    into.records = (into.records ?? 0) + 1;
+    for (const f of fields) if (f.split(".").reduce((o, k) => o?.[k], record) !== undefined) into[f] = (into[f] ?? 0) + 1;
+  };
+  const started = {}, ended = {}, claudeSeen = {}, piSeen = {};
+  const account = { claude: {}, pi: {} };
+  const accountKeys = (o, into) => { if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) { if (/^(account|organization|email)(_?(id|uuid|name|address))?$/i.test(k)) into[k] = (into[k] ?? 0) + 1; if (!["input", "content", "toolUseResult"].includes(k)) accountKeys(v, into); } };
+  for (const [path, dir] of attempts()) {
+    const a = json(join(dir, "attempt.json")), r = json(join(dir, "attempt-result.json"));
+    if (a) count(started, a, ["account", "role", "argv", "startedAt", "limits.minutes", "transcriptPath", "model", "usage"]);
+    if (r) count(ended, r, ["result", "outcome", "exitCode", "signal", "startedAt", "endedAt", "model", "account", "usage"]);
+    for (const line of lines(path)) {
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      accountKeys(m, account.claude);
+      if (m.type === "assistant") count(claudeSeen, m, ["timestamp", "version", "sessionId", "message.model", "message.usage.input_tokens", "message.usage.output_tokens", "message.usage.cache_read_input_tokens", "message.usage.service_tier"]);
+    }
+  }
+  for (const name of list(STATE)) {
+    if (!name.endsWith(".jsonl") || !/(^|\/)(orders\/[^/]+\/foreman|lead|requests)\//.test(name)) continue;
+    for (const line of lines(join(STATE, name))) {
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      accountKeys(m, account.pi);
+      if ((m.type === "message_end" || m.type === "message") && m.message?.role === "assistant")
+        count(piSeen, m, ["timestamp", "message.timestamp", "message.provider", "message.model", "message.usage.input", "message.usage.output", "message.usage.cacheRead", "message.usage.cost.total", "message.duration"]);
+    }
+  }
+  out("attemptJson", started);
+  out("attemptResultJson", ended);
+  out("factoryClaudeAssistantRecords", claudeSeen);
+  out("factoryPiAssistantRecords", piSeen);
+  out("accountLikeKeyNamesInFactoryLogs", account);
+}
+
+/** pi's own retry rule, called on made-up messages. */
+async function piRetryRule() {
+  const agent = join(home, ".pi/agent/install");
+  const version = text(lines(join(agent, "current-version"))[0], /^\d+\.\d+\.\d+$/);
+  const rule = await import(join(agent, "releases", version ?? "unknown", "node_modules/@earendil-works/pi-ai/dist/utils/retry.js")).catch(() => undefined);
+  if (!rule) return out("piRetryRule", "unavailable");
+  out("piRetryRule", { version, retried: Object.fromEntries([
+    "You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min.",
+    "You have hit your ChatGPT usage limit (plus plan). Try again in ~500 min.",
+    "429 Too Many Requests", "529 overloaded", "insufficient_quota",
+  ].map((m) => [m, rule.isRetryableAssistantError({ stopReason: "error", errorMessage: m })])) });
+}
+
 if (!args.length) { passive(); codexPassive(); }
+else if (args[0] === "--limit-evidence") { claudeLimits(); piLimits(); inventory(); await piRetryRule(); }
 else if (args[0] === "--live-codex") liveCodex();
 else if (args[0] === "--codex-usage") await codexUsage();
 else if (preflight()) live();
