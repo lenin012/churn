@@ -852,6 +852,11 @@ export function landingOf(db: Db, orderId: string) {
   });
 }
 
+/** Whether the order lands a feature. Its slices were reviewed, so it needs no review of its own. */
+export function isLanding(db: Db, orderId: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM features WHERE landing_order_id = ?").get(orderId));
+}
+
 /** The feature that the order is a slice of, if any. */
 export function featureOf(db: Db, orderId: string) {
   const row = db
@@ -1390,14 +1395,19 @@ export function mergeUnderWay(
   return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
 }
 
-/** Why the reviews do not allow a merge. Whether the change is still the approved one is for the merge to see. */
+/**
+ * Why the reviews do not allow a merge. Whether the change is still the approved one is for the merge to see. A later
+ * attempt that committed nothing new leaves the approval in place.
+ */
 function reviewRefusal(db: Db, orderId: string): string | undefined {
+  if (isLanding(db, orderId)) return undefined;
   const review = latestReview(db, orderId);
   if (!review) return "the change has no review";
   if (review.outcome !== "approve") return "the latest review asked for changes";
   const later = db
     .prepare(
       `SELECT 1 FROM attempts WHERE order_id = ? AND result != 'not_started'
+       AND (base_commit IS NULL OR head_commit IS NULL OR head_commit != base_commit)
        AND rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?)`,
     )
     .get(orderId, review.attemptId);
@@ -1952,6 +1962,8 @@ export function orderHistory(db: Db, orderId: string) {
         })),
       newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
       ...reviewState(db, orderId),
+      approvalCounts: !reviewRefusal(db, orderId),
+      landing: isLanding(db, orderId),
       commit,
       proofs: db
         .prepare("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY rowid")

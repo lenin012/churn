@@ -5,8 +5,8 @@ import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  addMerge, blockOrder, type Db, failedChecks, featureOf, foremanOrder, hasMerge, hasPassingProof, latestReview, lock,
-  type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure,
+  addMerge, blockOrder, type Db, failedChecks, featureOf, foremanOrder, hasMerge, hasPassingProof, isLanding, latestReview,
+  lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure,
   recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
@@ -45,8 +45,8 @@ export async function merge(orderId: string): Promise<void> {
 /**
  * Runs each required check that has no passing proof for `head`. Returns those still without one. A factory opts into
  * the full gate by giving any check `workerDefault: false` or `runFiles`: what lands then needs a merge's own proof of
- * every declared check, and a merge that lands nothing needs none. Otherwise the owner's merge, and one that lands
- * nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
+ * every declared check, and a merge that lands nothing needs none. A landing order's merge is always such a gate.
+ * Otherwise the owner's merge, and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
  * declared check when the tasks name none.
  */
 async function prove(
@@ -60,11 +60,13 @@ async function prove(
   assertAccount(worktree);
   let required = requiredChecks(db, order.orderId);
   const target = await wtDriver.resolve(order.repo, `refs/heads/${definition.merge.target}`);
-  const full = Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
+  const full =
+    isLanding(db, order.orderId) ||
+    Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
   if (full && head === target) return [];
   if (head !== target && (full || by === "foreman")) {
     const declared = Object.keys(definition.checks);
-    if (!required.length && !declared.length) {
+    if (!required.length && !declared.length && by === "foreman") {
       throw new Error("no check proved it: its tasks name none and the factory declares none; only the owner merges it");
     }
     const wanted = [
@@ -138,7 +140,7 @@ async function land(
       if (changed.length) throw new Error(`changes protected paths ${changed.join(", ")}; only the owner merges it`);
     }
     // On every try, and before the checks: what lands is what was approved.
-    if (reviewRole(definition)) {
+    if (reviewRole(definition) && !isLanding(db, order.orderId)) {
       const review = latestReview(db, order.orderId);
       if (review?.outcome !== "approve" || review.change !== changeId(worktree.path, target)) {
         return { failure: { cause: "review" } };

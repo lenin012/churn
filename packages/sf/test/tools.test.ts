@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, claimTask, createOrder, finishAttempt, longestQueued,
   type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedStart, recordDecision,
-  recordMergeFailure, recordResult, settleEvent, wasDecided,
+  recordMergeFailure, recordResult, setBaseCommit, setHeadCommit, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -109,7 +109,8 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
 test("with a review stage, a merge needs an approval that no task has run since", async () => {
   const order = orderFor("reviewed");
   const { merge } = tools(order, "e", { merge: true, review: "reviewer" });
-  const run = (role: string, outcome: string, change?: string) => {
+  /** With `head`, the attempt started at the commit "base" and ended at that one. */
+  const run = (role: string, outcome: string, change?: string, head?: string) => {
     const claimed = claimTask(db, {
       orderId: order,
       n: addTask(db, order, { role, brief: "b", checks: [] }),
@@ -122,6 +123,10 @@ test("with a review stage, a merge needs an approval that no task has run since"
       runDir: (id) => join(state, id),
     });
     assert.ok("attemptId" in claimed);
+    if (head) {
+      setBaseCommit(db, claimed.attemptId, "base");
+      setHeadCommit(db, claimed.attemptId, head);
+    }
     recordResult(db, claimed.attemptId, { result: "reported", outcome, changedLines: 0, endedAt: "at" });
     finishAttempt(db, claimed.attemptId, true, undefined, change);
   };
@@ -141,8 +146,26 @@ test("with a review stage, a merge needs an approval that no task has run since"
   run("reviewer", "approve", "c1");
   assert.equal(await merge({}), "the merge starts when you stop");
   assert.equal(mergeRefusal(db, order, "owner", true), undefined);
-  run("implementer", "done");
+  run("implementer", "done", undefined, "base");
+  assert.equal(mergeRefusal(db, order, "owner", true), undefined);
+  run("implementer", "done", undefined, "changed");
   await refusedBoth("a task ran after the latest review");
+  // A later repair that changes nothing does not bring back the approval that an earlier one ended.
+  run("implementer", "done", undefined, "base");
+  await refusedBoth("a task ran after the latest review");
+});
+
+test("a landing order needs no review approval", () => {
+  const order = orderFor("landing");
+  addTask(db, order, { role: "verifier", brief: "b", checks: [] });
+  set("UPDATE tasks SET state = 'passed' WHERE order_id = ?", order);
+  assert.equal(mergeRefusal(db, order, "owner", true), "the change has no review");
+  set(`INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
+    VALUES ('r', '/repo', 't', 'handed_in', 1, 'at', 'at')`);
+  set(`INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+    VALUES ('r', '/repo', 't', 'feature', '{}', 'at', ?)`, order);
+  for (const by of ["owner", "foreman"] as const) assert.equal(mergeRefusal(db, order, by, true), undefined);
+  assert.equal(blockIfIdle(db, order, "idle", true), false);
 });
 
 test("with a review stage, asking an event again adds one review and one fix", async () => {

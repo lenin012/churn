@@ -42,13 +42,17 @@ export function eventPrompt(
   ].join("\n\n");
 }
 
-function reviewLine({ reviews, rejections, tasks }: ReturnType<typeof orderHistory>): string {
+function reviewLine({ reviews, rejections, tasks, approvalCounts, landing }: ReturnType<typeof orderHistory>): string {
+  // The first task of a landing order is its tester-fixer's.
+  if (landing) return `none needed: the slices were reviewed, and only the ${tasks[0]!.role} works on this landing order`;
   const latest = reviews.at(-1);
   if (!latest) return "none yet";
   const verdict =
     latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
-  const later = tasks.some((task) => task.n > latest.task);
-  return `the latest one ${verdict}${later ? "; tasks were added after it" : ""}`;
+  const later = tasks.filter((task) => task.n > latest.task);
+  if (!later.length) return `the latest one ${verdict}`;
+  const counts = approvalCounts && later.every((task) => task.state === "passed");
+  return `the latest one ${verdict}; tasks were added after it${counts ? ", and it still counts" : ""}`;
 }
 
 function describe(

@@ -7,9 +7,10 @@ import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
 import {
-  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead, lock,
-  locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb,type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
-  setTerminal, settleEvent, unstartedAttempt, waitsFor, wasDecided,
+  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead,
+  isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb, type Order, orderById,
+  orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt,
+  waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -68,6 +69,13 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
 const tail = (path: string) => readFileSync(path, "utf8").replace(/\n$/, "").split("\n").slice(-LOG_LINES).join("\n");
 
 const failedCheck = (what: string, logPath: string) => `## ${what}. The end of its log:\n\n~~~~\n${tail(logPath)}\n~~~~`;
+
+/** Whether the event ended a landing order's work with every task passed, which leaves nothing to decide. */
+const landingDone = (db: Db, orderId: string, { kind, payload }: Event) =>
+  kind === "attempt_ended" &&
+  payload.outcome === "done" &&
+  isLanding(db, orderId) &&
+  orderHistory(db, orderId).tasks.every((task) => task.state === "passed");
 
 /** The terminal of an earlier attempt may still be closing, and holds the plain or the suffixed name. */
 async function freeName(hc: HcDriver, order: string, role: string, state: string) {
@@ -196,8 +204,9 @@ export async function wakeRun(orderId: string): Promise<void> {
     let said = "";
     for (let event: Event | undefined; (event = nextEvent(db, orderId)); ) {
       const order = orderById(db, orderId);
+      const landing = order.state !== "merged" && landingDone(db, orderId, event);
       // A merged order has nothing left to decide.
-      if (order.state !== "merged" && !wasDecided(db, event.eventId)) {
+      if (order.state !== "merged" && !landing && !wasDecided(db, event.eventId)) {
         const rejected = blockRejected(db, orderId, event.eventId);
         if (rejected) {
           log(rejected);
@@ -218,10 +227,14 @@ export async function wakeRun(orderId: string): Promise<void> {
       }
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
-      if (mergeDecided(db, event.eventId)) {
-        const review = Boolean(reviewRole((await loadFactory(order.repo)).definition));
-        const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
-        if (refusal) log(`no merge: ${refusal}`);
+      if (landing || mergeDecided(db, event.eventId)) {
+        const { definition } = await loadFactory(order.repo);
+        // Under a manual policy the owner merges a landing order.
+        if (!landing || definition.merge.policy === "auto") {
+          const review = Boolean(reviewRole(definition));
+          const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
+          if (refusal) log(`no merge: ${refusal}`);
+        }
       }
       settleEvent(db, event.eventId);
     }
