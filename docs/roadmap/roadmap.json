@@ -454,11 +454,12 @@
     {
       "id": "feature-line",
       "title": "Implementers write code only, a reviewer reads each order, and one test line proves each feature",
-      "stage": "next",
+      "stage": "running",
       "theme": "speed",
       "kind": "feature",
-      "summary": "An implementer runs no test and hands off after the typecheck. A reviewer reads each order's change and sends findings to a new implementer. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests, one run at a time.",
-      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. The request went to the curator on 26 Dec."
+      "summary": "An implementer runs no test and hands off after the typecheck. A reviewer reads each order's change and sends findings to a new implementer. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests in a project, one run at a time.",
+      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. Handed in on 26 Dec as six work orders: the review, tests off the station, the test line, the feature branch, the tester-fixer, and the roster with ADR 0049. A factory floor is one project, so each project has its own test line. These six land on main through the gate of ADR 0048, one suite run each.",
+      "progress": { "done": 0, "of": 6 }
     },
     {
       "id": "task-cache-spike",
