@@ -32,6 +32,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
+| driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `sf`. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
@@ -81,3 +82,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0032](0032-the-curator-turns-a-request-into-work-orders.md) | The curator turns a request into work orders | accepted |
 | [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `sf check`, and a pass on the same files is the proof | accepted |
 | [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | accepted |
+| [0035](0035-one-long-lived-driver-per-project.md) | One long-lived driver may run for each project, with its own state | accepted |
