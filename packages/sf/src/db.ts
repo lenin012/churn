@@ -634,6 +634,9 @@ export function waitsFor(
     .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"]; reason: string | null });
 }
 
+/** Whether the order in the row of `orders` has a dependency that has not merged. */
+const isWaiting = `EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
+  WHERE order_dependencies.order_id = orders.order_id AND dependency.state != 'merged')`;
 const isUnfinished = `state IN ('open', 'blocked')`;
 /** Whether the order in the row of `orders` has started. */
 const hasStarted = `EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = orders.order_id AND result != 'not_started')`;
@@ -711,19 +714,22 @@ export function setLeadWaits(db: Db, repo: string, waits: { order: string; waits
 }
 
 /**
- * The open orders whose dependencies have all merged and that no wake has handled yet. Without that last part, a
- * reconcile would also wake the orders that are already under way.
+ * The open orders whose dependencies have all merged and that have an event to handle or a queued start. Without that
+ * last part, a reconcile would also wake the orders that are already under way. A queued start counts while a task is
+ * running only with `whileBusy`: every wake reconciles, so without it two queued orders would wake each other for ever
+ * while the workers are busy. The end of the running attempt starts them through `longestQueued`.
  */
-export function releasedOrders(db: Db): { orderId: string; slug: string }[] {
+export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: string; slug: string }[] {
   return db
     .prepare(
       `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
        AND EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)
-       AND NOT EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
-         WHERE order_dependencies.order_id = orders.order_id AND dependency.state != 'merged')
-       AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NOT NULL)`,
+       AND NOT ${isWaiting}
+       AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
+         OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id)
+           AND (? OR NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'running')))`,
     )
-    .all()
+    .all(Number(whileBusy))
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
 }
 
@@ -987,7 +993,10 @@ export function addTask(db: Db, orderId: string, task: { role: string; brief: st
   });
 }
 
-/** Claims an attempt of a task for an event, queues the start while every worker is busy, or says why not. */
+/**
+ * Claims an attempt of a task for an event, queues the start while every worker is busy or the order waits, or says why
+ * not.
+ */
 export function claimTask(
   db: Db,
   claim: {
@@ -1027,7 +1036,7 @@ export function claimTask(
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
     const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
-    if (Number(busy.n) >= claim.workers) {
+    if (Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length) {
       db.prepare(
         `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (order_id) DO NOTHING`,
@@ -1081,7 +1090,7 @@ export function queuedStart(db: Db, orderId: string): { n: number; note: string 
 export function longestQueued(db: Db, limit: number): { orderId: string; slug: string }[] {
   return db
     .prepare(
-      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable}
+      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting}
        ORDER BY queued_at, queued_starts.rowid LIMIT ?`,
     )
     .all(limit)

@@ -1,15 +1,26 @@
-// What a lead's order of the queue is stored in (ADR 0037).
+// What a lead's order of the queue is stored in (ADR 0037), and how a queued start obeys it.
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  blockOrder, claimAttempt, createOrder, migrations, openDb, queueDigest, setLeadWaits, setMerged, setNotStarted, waitsFor,
+  addInput, addTask, blockOrder, claimAttempt, claimTask, createOrder, longestQueued, migrations, openDb, queueDigest,
+  releasedOrders, setLeadWaits, setMerged, setNotStarted, settleEvent, waitsFor,
 } from "../src/db.ts";
-import { makeRepo, repo, root, SF_STATE_DIR, sf } from "./env.ts";
+import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+const files = foremanFactory();
+// The check waits while this file exists, which holds the only worker.
+const hold = join(root, "hold");
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
+  .replace("attempts: 2\n", "attempts: 2\n    workers: 1\n")
+  .replace('fixed: { run: "', `fixed: { run: "while test -e ${hold}; do sleep 0.1; done; `);
+makeRepo(files);
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
 
 function withDb<T>(run: (db: ReturnType<typeof openDb>) => T): T {
   const db = openDb(join(SF_STATE_DIR!, "sf.sqlite"));
@@ -24,6 +35,66 @@ const create = (slug: string, dependsOn?: string[]) =>
   withDb((db) =>
     createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn }),
   ).orderId;
+
+const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
+const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
+const queuedOf = (orderId: string) => count("SELECT 1 FROM queued_starts WHERE order_id = ?", orderId);
+const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake ${orderId}$`]).status === 0;
+
+/** `sf wake`, without blocking this process, which serves the model. */
+async function wake(orderId: string) {
+  const child = spawn(process.execPath, [cli, "wake", orderId], { cwd: repo });
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => (output += text));
+  const status = await new Promise((done) => child.on("close", done));
+  assert.equal(status, 0, output);
+}
+
+/** Until the order's only attempt has ended and the foreman is done with its events. */
+const settled = (orderId: string) =>
+  until(
+    // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
+    () =>
+      attemptsOf(orderId) === 1 &&
+      count("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", orderId) === 0 &&
+      count("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", orderId) === 0 &&
+      !waking(orderId),
+    `${orderId} to settle`,
+  );
+
+// First, because a task that a later test leaves running would hold the only worker.
+test("a queued start of an order that was made to wait happens after the merge", { skip: withoutPi, timeout: 120_000 }, async () => {
+  const start = (slug: string) => {
+    const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
+    model.scripts[slug] = (prompt) =>
+      prompt.includes("a new work order")
+        ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
+        : [];
+    return create(slug);
+  };
+  writeFileSync(hold, "");
+  let base: string;
+  let held: string;
+  try {
+    base = start("base");
+    await wake(base);
+    held = start("held");
+    await wake(held);
+    assert.equal(queuedOf(held), 1);
+    setWaits(repo, [[held, [base]]]);
+  } finally {
+    rmSync(hold);
+  }
+  await settled(base);
+  assert.equal(waking(held), false);
+  assert.deepEqual([attemptsOf(held), queuedOf(held)], [0, 1]);
+
+  const merged = sf(["merge", base]);
+  assert.equal(merged.status, 0, merged.stderr);
+  await until(() => spawnSync("pgrep", ["-f", `main.ts merge-run ${base}$`]).status !== 0, "the merge of base");
+  await settled(held);
+  assert.deepEqual([attemptsOf(held), queuedOf(held)], [1, 0]);
+});
 
 test("sf roster shows the reason of a wait", () => {
   const first = create("first");
@@ -174,6 +245,82 @@ test("an order made without kind, need and files stores NULLs", () => {
   const orderId = create("bare");
   const row = withDb((db) => db.prepare("SELECT kind, need, files, owner_released FROM orders WHERE order_id = ?").get(orderId));
   assert.deepEqual({ ...row }, { kind: null, need: null, files: null, owner_released: 0 });
+});
+
+/** Asks to start task 1 of the order, as the foreman and a wake of a queued start do. */
+const claim = (orderId: string, extra: { workers?: number; fromQueue?: boolean } = {}) =>
+  withDb((db) =>
+    claimTask(db, {
+      orderId, n: 1, eventId: `e:${orderId}`, starterPid: process.pid, attempts: 2, workers: 100,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id), ...extra,
+    }),
+  );
+
+/** An order with one waiting task. */
+function makeTask(repo: string, slug: string, dependsOn?: string[]) {
+  const orderId = make(repo, slug, { dependsOn });
+  withDb((db) => addTask(db, orderId, { role: "implementer", brief: "b", checks: [] }));
+  return orderId;
+}
+
+const merge = (orderId: string) => withDb((db) => setMerged(db, orderId, "c"));
+
+const settleEvents = (orderId: string) =>
+  withDb((db) => {
+    for (const row of db.prepare("SELECT event_id FROM events WHERE order_id = ?").all(orderId)) {
+      settleEvent(db, row.event_id as string);
+    }
+  });
+
+const released = (orderId: string, options?: { whileBusy: boolean }) =>
+  withDb((db) => releasedOrders(db, options).some((order) => order.orderId === orderId));
+
+test("the start of a waiting order is queued although a worker is free", () => {
+  const dependency = make("/claim", "c-dependency");
+  const waiter = makeTask("/claim", "c-waiter", [dependency]);
+
+  assert.deepEqual(claim(waiter), { queued: true });
+  assert.deepEqual(claim(waiter, { fromQueue: true }), { queued: true });
+  assert.equal(attemptsOf(waiter), 0);
+
+  merge(dependency);
+  assert.ok("attemptId" in claim(waiter, { fromQueue: true }));
+});
+
+test("the longest queued leaves out a waiting order", () => {
+  const dependency = make("/longest", "l-dependency");
+  const waiter = makeTask("/longest", "l-waiter", [dependency]);
+  const next = makeTask("/longest", "l-next");
+  assert.deepEqual(claim(waiter), { queued: true });
+  assert.deepEqual(claim(next, { workers: 0 }), { queued: true });
+
+  assert.deepEqual(withDb((db) => longestQueued(db, 1)), [{ orderId: next, slug: "l-next" }]);
+});
+
+test("a queued order is released once its dependency has merged, and only when asked to while a task runs", () => {
+  const dependency = make("/queued", "q-dependency");
+  const waiter = makeTask("/queued", "q-waiter", [dependency]);
+  assert.deepEqual(claim(waiter), { queued: true });
+  settleEvents(waiter);
+  attempt("/queued", "q-running");
+
+  assert.equal(released(waiter), false);
+  merge(dependency);
+  assert.equal(released(waiter), true);
+  assert.equal(released(waiter, { whileBusy: false }), false);
+  withDb((db) => db.prepare("UPDATE tasks SET state = 'passed' WHERE state = 'running'").run());
+  assert.equal(released(waiter, { whileBusy: false }), true);
+});
+
+test("an order with a settled and an unsettled event is released once its dependency has merged", () => {
+  const dependency = make("/reply", "p-dependency");
+  const waiter = make("/reply", "p-waiter", { dependsOn: [dependency] });
+  settleEvents(waiter);
+  withDb((db) => addInput(db, waiter, "Go on."));
+
+  assert.equal(released(waiter), false);
+  merge(dependency);
+  assert.equal(released(waiter), true);
 });
 
 test("a file at schema version 9 keeps its waits, with no reason", () => {

@@ -30,7 +30,7 @@ export function wakeQueued(db: Db, paths: StatePaths, freed = 1) {
 }
 /** Wakes the orders that no longer wait for a merge. With `skipLocked`, not one that a wake is at work on. */
 export function wakeReleased(db: Db, paths: StatePaths, { skipLocked = false } = {}) {
-  for (const order of releasedOrders(db)) {
+  for (const order of releasedOrders(db, { whileBusy: !skipLocked })) {
     if (skipLocked && locked(join(paths.order(order.slug), "wake.lock"))) continue;
     wakeDetached(paths, order);
   }
