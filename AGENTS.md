@@ -34,9 +34,9 @@ npm test -w @sf/wt  # one package
 
 A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
-An implementer writes tests and runs none: they run at merge. It runs only `npm ci` and the bare `sf check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
+An implementer writes tests and runs none: they run at the merge into the default branch. It runs only `npm ci` and the bare `sf check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
 
-For any other role that runs checks, such as the spiker:
+For any other role that runs checks, such as the tester-fixer or the spiker:
 
 | Command | Runs |
 |---|---|
@@ -51,6 +51,14 @@ Picked files are the test files that the order's branch or worktree adds or chan
 The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `sf` only against throwaway `SF_STATE_DIR` and `SF_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `sf check` before it reports.
 
 Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, and `HC_SESSION` to test values.
+
+## Landing
+
+- A review reads each ordinary order ([ADR 0049](docs/adr/0049-a-review-approves-each-change.md)). Findings go back at most twice; the third `changes_requested` since the owner's last input blocks the order.
+- A newly handed-in feature lands its reviewed slices on its feature branch, with no check run ([ADR 0052](docs/adr/0052-slices-land-on-a-feature-branch.md)). A tester-fixer then finishes it, and the whole feature passes the full gate into the default branch ([ADR 0053](docs/adr/0053-a-tester-fixer-finishes-a-feature.md)).
+- Features handed in before this, and the slices of the rollout that built it, keep landing on the default branch through the gate of [ADR 0048](docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md).
+- Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `sf check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.
+- Only the owner's merge lands a change to a protected path. A change reaches the default branch only with every declared check passed on the exact commit that lands.
 
 ## Decisions
 
