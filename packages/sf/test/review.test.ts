@@ -1,5 +1,6 @@
 import { finished, git, HOME, json, makeRepo, repo, root, sf, SF_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,6 +28,7 @@ x-sf:
   account: personal
   merge:
     target: dev
+    policy: auto
   checks:
     fixed: { run: "test -e fixed" }
 blueprint:
@@ -288,6 +290,163 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
   assert.match(prompts[3]!, /^Review: the latest one asked for changes, 1 of 3; tasks were added after it$/m);
   assert.match(prompts[5]!, /^Review: the latest one approved$/m);
   assert.match(prompts[5]!, /ended\. The review approved the change\./);
+});
+
+const loopOptions = { timeout: TEST_LIMIT_MS, skip: withoutPi };
+const joined = (lines: string[]) => lines.join("\n");
+const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
+/** Adds a task and starts it. Its number follows those that the prompt shows. */
+const delegate = (prompt: string, role: string, brief: string): Call[] =>
+  [add(role, brief), ["start_attempt", { task: (prompt.match(/^Task \d+:/gm)?.length ?? 0) + 1 }]];
+/** Each implementer attempt writes its own file. */
+const writer = (slug: string) =>
+  joined(["Do.", "",...[1, 2, 3, 4, 5].flatMap((n) =>
+    [`stub implementer/${n}:`, "write fixed yes", `write ${slug}-${n} yes`, "say OUTCOME: done"])]);
+/** The reviewer gives these verdicts in turn. */
+const reader = (...verdicts: string[]) =>
+  joined(["Review.", "",...verdicts.flatMap((verdict, i) =>
+    [`stub reviewer/${i + 1}:`, `say Finding ${i + 1}.\\nOUTCOME: ${verdict}`])]);
+const endedIn = (prompt: string) => /\nEvent: attempt [\w-]+\/(\w+)\/\d+/.exec(prompt)?.[1];
+
+function handIn(slug: string) {
+  const goal = join(root, `${slug}.goal`);
+  writeFileSync(goal, "Write the files.\n");
+  const made = sf(["order", "--title", slug, "--goal-file", goal, "--direct"]);
+  assert.equal(made.status, 0, made.stderr);
+}
+
+const wakes = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+const settled = (slug: string) =>
+  until(() => {
+    const still = () =>
+      !rows(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL`).length &&
+      !rows(`SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
+    const done = ["blocked", "merged"].includes(String(stateOf(slug).state)) || still();
+    return done && !wakes(slug) && !rows("SELECT 1 FROM merges").length;
+  }, `${slug} to settle`);
+const rolesOf = (slug: string) =>
+  rows(`SELECT role FROM tasks WHERE order_id = 't/${slug}' ORDER BY n`).map((t) => t.role);
+const briefOf = (attemptId: string) =>
+  readFileSync(join(String(rows(`SELECT run_dir FROM attempts WHERE attempt_id = '${attemptId}'`)[0]!.run_dir), "brief.md"), "utf8");
+const loopRoles = ["implementer", "reviewer", "implementer", "reviewer"];
+
+test("a rejected change is fixed, read again, approved, and merged by the foreman", loopOptions, async () => {
+  model.scripts.loop = (prompt) => {
+    if (endedIn(prompt) === "implementer") return delegate(prompt, "reviewer", reader("changes_requested", "approve"));
+    if (prompt.includes("The review approved the change.")) return [["merge", {}]];
+    return delegate(prompt, "implementer", writer("loop"));
+  };
+  handIn("loop");
+  await settled("loop");
+
+  assert.equal(stateOf("loop").state, "merged", String(stateOf("loop").reason));
+  assert.deepEqual(rolesOf("loop"), loopRoles);
+  assert.doesNotMatch(briefOf("loop/reviewer/1"), /loop-2/);
+  assert.match(briefOf("loop/reviewer/2"), /\n\+\+\+ b\/loop-2\n/);
+  assert.equal(git(repo, "show", "dev:loop-2"), "yes");
+});
+
+test("the third rejection blocks without asking the model, and sf say counts anew", loopOptions, async () => {
+  const verdicts = reader("changes_requested", "changes_requested", "changes_requested", "changes_requested", "approve");
+  model.scripts.rejected = (prompt) => {
+    if (endedIn(prompt) === "implementer") return delegate(prompt, "reviewer", verdicts);
+    if (prompt.includes("The review approved the change.")) return [];
+    return delegate(prompt, "implementer", writer("rejected"));
+  };
+  handIn("rejected");
+  await settled("rejected");
+
+  assert.deepEqual(stateOf("rejected"), {
+    state: "blocked",
+    reason: "the review asked for changes 3 times. Its latest findings:\n\nFinding 3.",
+  });
+  assert.deepEqual(rolesOf("rejected"), [...loopRoles, "implementer", "reviewer"]);
+  assert.equal(model.prompts.rejected!.length, 6);
+  const third = "ended:rejected/reviewer/3";
+  assert.ok(rows(`SELECT settled_at FROM events WHERE event_id = '${third}'`)[0]!.settled_at);
+  assert.deepEqual(rows(`SELECT 1 FROM decisions WHERE event_id = '${third}'`), []);
+
+  const text = join(root, "rejected.say");
+  writeFileSync(text, "Try once more.\n");
+  const said = sf(["say", "t/rejected", "--text-file", text]);
+  assert.equal(said.status, 0, said.stderr);
+  await settled("rejected");
+
+  assert.equal(stateOf("rejected").state, "open", String(stateOf("rejected").reason));
+  assert.equal(rolesOf("rejected").length, 10);
+  assert.ok(model.prompts.rejected!.some((p) => /ended\. The review asked for changes, 1 of 3\./.test(p) && p.includes("Finding 4.")));
+});
+
+test("an interrupted run that is asked again adds neither a second review nor a second fix", loopOptions, async () => {
+  const interrupted = new Set<string>();
+  const once = (step: string, calls: Call[]): Call[] => {
+    if (interrupted.has(step)) return calls;
+    interrupted.add(step);
+    model.failAfterTools.add("replay");
+    return calls.slice(0, 1);
+  };
+  model.scripts.replay = (prompt) => {
+    if (prompt.includes("the owner says") || prompt.includes("The review approved the change.")) return [];
+    const role = endedIn(prompt);
+    if (!role) return delegate(prompt, "implementer", writer("replay"));
+    // The task that the interrupted run added is shown when it is asked again, so the numbers are given.
+    if (role === "reviewer") return once("fix", [add("implementer", writer("replay")), ["start_attempt", { task: 3 }]]);
+    if (prompt.includes("attempt replay/implementer/2")) return delegate(prompt, "reviewer", reader("changes_requested", "approve"));
+    return once("review", [add("reviewer", reader("changes_requested", "approve")), ["start_attempt", { task: 2 }]]);
+  };
+  const again = async () => {
+    await settled("replay");
+    assert.equal(stateOf("replay").state, "blocked");
+    assert.match(String(stateOf("replay").reason), /^foreman failed: /);
+    const text = join(root, "replay.say");
+    writeFileSync(text, "Go on.\n");
+    const said = sf(["say", "t/replay", "--text-file", text]);
+    assert.equal(said.status, 0, said.stderr);
+  };
+  handIn("replay");
+  await again();
+  await again();
+  await settled("replay");
+
+  assert.equal(stateOf("replay").state, "open", String(stateOf("replay").reason));
+  assert.deepEqual(rolesOf("replay"), loopRoles);
+  const results = rows("SELECT result FROM decisions JOIN events USING (event_id) WHERE order_id = 't/replay'");
+  for (const task of ["task 2 for the reviewer", "task 3 for the implementer"]) {
+    assert.ok(results.some((d) => d.result === `${task} was already added for this; none was added`), task);
+  }
+});
+
+test("a merge of a stale approval asks for a new review, and then lands", loopOptions, async () => {
+  let changed = false;
+  model.scripts.stale = (prompt) => {
+    if (endedIn(prompt) === "implementer" || prompt.includes("the change needs a new review")) {
+      return delegate(prompt, "reviewer", reader("approve", "approve"));
+    }
+    if (!prompt.includes("The review approved the change.")) return delegate(prompt, "implementer", writer("stale"));
+    if (!changed) {
+      changed = true;
+      writeFileSync(join(worktreeOf("stale"), "stale-1"), "changed by hand\n");
+      git(worktreeOf("stale"), "commit", "-q", "-a", "-m", "by hand");
+    }
+    return [["merge", {}]];
+  };
+  handIn("stale");
+  await until(() => stateOf("stale").state !== "open" && !rows("SELECT 1 FROM merges").length, "stale to merge");
+  await settled("stale");
+
+  assert.equal(stateOf("stale").state, "merged", mergeLog("stale"));
+  assert.match(mergeLog("stale"), /the change needs a new review/);
+  assert.deepEqual(rolesOf("stale"), ["implementer", "reviewer", "reviewer"]);
+  assert.equal(git(repo, "show", "dev:stale-1"), "changed by hand");
+});
+
+test("an order whose foreman skips the review is blocked", loopOptions, async () => {
+  model.scripts.skip = (prompt) => (endedIn(prompt) ? [] : delegate(prompt, "implementer", writer("skip")));
+  handIn("skip");
+  await settled("skip");
+
+  assert.deepEqual(stateOf("skip"), { state: "blocked", reason: "foreman took no action: That is all." });
+  assert.deepEqual(rows("SELECT state FROM tasks WHERE order_id = 't/skip'"), [{ state: "passed" }]);
 });
 
 test("a change keeps its identity through a clean rebase only", () => {

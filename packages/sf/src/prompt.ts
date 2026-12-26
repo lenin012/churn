@@ -1,4 +1,4 @@
-import { type Event, type MergeFailure, orderHistory } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
 
 const OLD_SUMMARY_LINES = 3;
 
@@ -41,9 +41,6 @@ export function eventPrompt(
     `Event: ${describe(history, event, checks)}`,
   ].join("\n\n");
 }
-
-/** How many rejections of an order, since the owner's last input, the foreman is told it may have (ADR 0049). */
-const REJECTIONS = 3;
 
 function reviewLine({ reviews, rejections, tasks }: ReturnType<typeof orderHistory>): string {
   const latest = reviews.at(-1);

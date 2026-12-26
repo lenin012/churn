@@ -7,8 +7,8 @@ import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
 import {
-  addForemanRun, addMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided,
-  type MergeFailure, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
+  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead, lock,
+  locked, mergeDecided, type MergeFailure, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
   setTerminal, settleEvent, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
@@ -191,6 +191,11 @@ export async function wakeRun(orderId: string): Promise<void> {
       const order = orderById(db, orderId);
       // A merged order has nothing left to decide.
       if (order.state !== "merged" && !wasDecided(db, event.eventId)) {
+        const rejected = blockRejected(db, orderId, event.eventId);
+        if (rejected) {
+          log(rejected);
+          continue;
+        }
         log(`asking the foreman about ${event.eventId}`);
         try {
           said = await ask(db, paths, order, event);
@@ -214,7 +219,9 @@ export async function wakeRun(orderId: string): Promise<void> {
       settleEvent(db, event.eventId);
     }
     const reason = `foreman took no action: ${said}`;
-    if (blockIfIdle(db, orderId, reason)) log(reason);
+    // A definition that no longer loads leaves the rule of a factory without a review.
+    const review = await loadFactory(repo).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
+    if (blockIfIdle(db, orderId, reason, review)) log(reason);
     // Whatever blocked it during this wake, the orders that wait for it need the lead.
     if (state === "open" && orderById(db, orderId).state === "blocked") await askLeadAgain(db, paths, repo);
   } catch (error) {

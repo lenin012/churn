@@ -18,6 +18,8 @@ export async function fakeModel(stateDir: string, home: string) {
   const bodies: string[] = [];
   const prompts: Record<string, string[]> = {}; // by slug
   const scripts: Record<string, (prompt: string) => Reply | Promise<Reply>> = {};
+  // A slug here gets one model error once its tool calls have run, which interrupts the run.
+  const failAfterTools = new Set<string>();
   let calls = 0;
 
   const server = createServer(async (req, res) => {
@@ -26,13 +28,15 @@ export async function fakeModel(stateDir: string, home: string) {
     bodies.push(body);
     const { messages } = JSON.parse(body);
     let reply: Reply = [];
+    const { content } = messages.findLast((m: { role: string }) => m.role === "user");
+    const prompt: string = typeof content === "string" ? content : content.map((c: { text: string }) => c.text).join("");
+    const slug = /^Work order \w+\/([\w-]+):/.exec(prompt)?.[1] ?? "";
     // After its tool results, the model says it is done.
     if (messages.at(-1).role !== "tool") {
-      const { content } = messages.findLast((m: { role: string }) => m.role === "user");
-      const prompt: string = typeof content === "string" ? content : content.map((c: { text: string }) => c.text).join("");
-      const slug = /^Work order \w+\/([\w-]+):/.exec(prompt)?.[1] ?? "";
       (prompts[slug] ??= []).push(prompt);
       reply = (await scripts[slug]?.(prompt)) ?? [];
+    } else if (failAfterTools.delete(slug)) {
+      reply = "fail";
     }
     if (reply === "fail") return void res.writeHead(400).end('{"error":{"message":"fake model error"}}');
 
@@ -56,5 +60,5 @@ export async function fakeModel(stateDir: string, home: string) {
   const provider = { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "none", models: [{ id: "fake" }] };
   mkdirSync(join(stateDir, "pi-agent"), { recursive: true });
   writeFileSync(join(stateDir, "pi-agent/models.json"), JSON.stringify({ providers: { fake: provider } }));
-  return { bodies, prompts, scripts };
+  return { bodies, prompts, scripts, failAfterTools };
 }

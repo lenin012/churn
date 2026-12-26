@@ -1408,20 +1408,24 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
   });
 }
 
-/** An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. */
-export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
+/**
+ * An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. With
+ * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049).
+ */
+export function blockIfIdle(db: Db, orderId: string, reason: string, review = false): boolean {
   return transaction(db, () => {
+    const unapproved = review && reviewRefusal(db, orderId) !== undefined;
     const idle = db
       .prepare(
         `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
          AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
          AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = ?1)
-         AND (NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
+         AND (?2 OR NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
            OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed')
            OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
       )
-      .get(orderId);
+      .get(orderId, Number(unapproved));
     if (idle) block(db, orderId, reason);
     return Boolean(idle);
   });
@@ -1510,6 +1514,29 @@ function reviewState(db: Db, orderId: string) {
     )
     .get(orderId)!;
   return { reviews, rejections: Number(n) };
+}
+
+/** The rejection of an order, counted since the owner's last input, that blocks it (ADR 0049). */
+export const REJECTIONS = 3;
+
+/**
+ * If the event ended a review that asked for changes once too often, blocks the order with its findings and settles the
+ * event, and returns the reason. It is one step, so that a killed wake never asks the model about that event.
+ */
+export function blockRejected(db: Db, orderId: string, eventId: string): string | undefined {
+  return transaction(db, () => {
+    const review = db
+      .prepare(
+        `SELECT summary FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ? AND reviewed_change IS NOT NULL
+         AND outcome = 'changes_requested'`,
+      )
+      .get(orderId, eventId);
+    if (!review || reviewState(db, orderId).rejections < REJECTIONS) return undefined;
+    const reason = `the review asked for changes ${REJECTIONS} times. Its latest findings:\n\n${review.summary}`;
+    block(db, orderId, reason);
+    settleEvent(db, eventId);
+    return reason;
+  });
 }
 
 /**
