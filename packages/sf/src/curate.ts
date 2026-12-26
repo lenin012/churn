@@ -7,7 +7,7 @@ import {
   addAnswer, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, openDb, requestById,
   requestEntries, type RequestRow, requestRows, setRunner,
 } from "./db.ts";
-import { curateDetached, wakeDetached } from "./detach.ts";
+import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
 import { alive } from "./reconcile.ts";
@@ -166,12 +166,22 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   });
 }
 
-/** Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. */
+/**
+ * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
+ * does that.
+ */
 async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
-  const { definition, hash } = await loadFactory(requestById(db, requestId).repo);
-  const orders = handIn(db, requestId, { id: definition.id, hash }, ordersOf);
-  // A merge wakes the others.
-  for (const order of orders) if (!order.waits) wakeDetached(paths, order);
+  const { repo } = requestById(db, requestId);
+  const { definition, hash } = await loadFactory(repo);
+  const leadPid = definition.roles.lead ? process.pid : undefined;
+  const orders = handIn(db, requestId, { id: definition.id, hash, leadPid }, ordersOf);
+  if (definition.roles.lead) {
+    // A second hand-in creates none.
+    if (orders.length) leadDetached(db, paths, repo);
+  } else {
+    // A merge wakes the others.
+    for (const order of orders) if (!order.waits) wakeDetached(paths, order);
+  }
   return orders;
 }
 

@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
 import { addInput, createOrder, openDb, orderById } from "./db.ts";
-import { wakeDetached } from "./detach.ts";
+import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
 const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
@@ -33,10 +33,12 @@ export async function order(options: {
     goal,
     direct: options.direct,
     definitionHash: hash,
+    leadPid: definition.roles.lead ? process.pid : undefined,
   });
-  db.close();
   console.log(JSON.stringify({ order: made.orderId, slug: made.slug, event: made.eventId }));
-  wakeDetached(paths, made);
+  if (definition.roles.lead) leadDetached(db, paths, repo);
+  else wakeDetached(paths, made);
+  db.close();
 }
 
 export function say(orderId: string, textFile: string): void {

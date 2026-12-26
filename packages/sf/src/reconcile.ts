@@ -1,7 +1,7 @@
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
-import { type Db, settleLost, unfinishedAttempts } from "./db.ts";
-import { wakeQueued, wakeReleased } from "./detach.ts";
+import { type Db, leadRuns, settleLost, unfinishedAttempts } from "./db.ts";
+import { wakeAfterLead, wakeQueued, wakeReleased } from "./detach.ts";
 
 export function alive(pid: number): boolean {
   try {
@@ -12,10 +12,14 @@ export function alive(pid: number): boolean {
   }
 }
 
-/** Ends the attempts that no terminal runs any more, and wakes the orders whose wake after a merge was lost. */
+/**
+ * Ends the attempts that no terminal runs any more, wakes the orders whose wake after a merge was lost, and releases
+ * those held for a run of the lead that has ended.
+ */
 export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths): Promise<void> {
   // Skipping locked orders keeps wakes from piling up while a foreman decides, and a wake from waking its own order.
   wakeReleased(db, paths, { skipLocked: true });
+  for (const { repo, pid } of leadRuns(db)) if (!alive(pid)) wakeAfterLead(db, paths, repo, pid);
   // An attempt has no terminal while `sf start` is still making it. Ask about the starter before asking hc,
   // so that a terminal made by a starter that has ended is in hc's answer.
   const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));

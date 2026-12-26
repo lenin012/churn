@@ -79,7 +79,8 @@ test("a queued start of an order that was made to wait happens after the merge",
   try {
     base = start("base");
     await wake(base);
-    held = start("held");
+    // A slug of its own: `waking` also sees the wakes of the test files that run beside this one.
+    held = start("made-to-wait");
     await wake(held);
     assert.equal(queuedOf(held), 1);
     setWaits(repo, [[held, [base]]]);

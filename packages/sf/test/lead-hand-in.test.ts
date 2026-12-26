@@ -1,0 +1,177 @@
+// New work orders and the lead: the real pi against a fake model. A foreman with no script takes no action, so no
+// worker is needed, and an order has started once the foreman has been asked about it.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createRequest, finishRequest, openDb } from "../src/db.ts";
+import type { FeatureDraft } from "../src/draft.ts";
+import { HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo({
+  ...foremanFactory(),
+  ".factory/workers/lead/worker.md": `---
+description: The lead of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the lead of the test factory.
+`,
+});
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
+const options = { skip: withoutPi, timeout: 120_000 };
+const database = join(SF_STATE_DIR!, "sf.sqlite");
+
+/** How often the lead has been asked. Its prompts name no work order, so they are under the slug "". */
+const asked = () => model.prompts[""]?.length ?? 0;
+const started = (slug: string) => model.prompts[slug] !== undefined;
+
+/** The lead's answer: an entry for every order it was asked about. */
+function answer(prompt: string, waits: Record<string, string[]> = {}): Call[] {
+  const ids = prompt.split("\n").at(-1)!.replace("Answer for these orders: ", "").split(", ");
+  return [["set_waits", { orders: ids.map((order) => ({ order, waitsFor: waits[order] ?? [], reason: "A test." })) }]];
+}
+
+/** Makes the lead give this answer, but not before the returned function is called. */
+function holdLead(waits?: Record<string, string[]>) {
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  model.scripts[""] = async (prompt) => {
+    await held;
+    return answer(prompt, waits);
+  };
+  return release;
+}
+
+const processes = (pattern: string) =>
+  spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
+const leadRuns = () => processes(`main.ts lead-run ${repo}$`);
+// Every slug here starts with "led-", which keeps the wakes of other test files out.
+const wakes = () => processes("main.ts wake t/led-");
+const idle = () => until(() => leadRuns().length === 0 && wakes().length === 0, "the lead's runs and the wakes to end");
+const starts = (...slugs: string[]) => until(() => slugs.every(started), `${slugs.join(" and ")} to start`);
+
+function file(name: string, text: string) {
+  const path = join(root, name);
+  writeFileSync(path, text);
+  return path;
+}
+
+function succeed(args: string[]) {
+  const result = sf(args);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+const order = (slug: string) =>
+  succeed(["order", "--title", slug, "--goal-file", file(`${slug}.goal`, `The goal of ${slug}.\n`)]);
+
+/** Hands in a feature of independent slices, as if the curator had drafted it. */
+function handInFeature(...titles: string[]) {
+  const feature: FeatureDraft = {
+    title: "A feature",
+    need: "It is missing.",
+    evidence: [],
+    decisions: { follows: [], needs_adr: null },
+    assumptions: [],
+    decided: [],
+    slices: titles.map((title, i) => ({
+      id: `s${i + 1}`, title, kind: "feat", change: title, outcome: title,
+      proof: { check: "inspect", where: "true", shows: "It works." }, touches: [], adds: [], after: [],
+    })),
+  };
+  const db = openDb(database);
+  const requestId = createRequest(db, { repo, text: "Add a feature." });
+  finishRequest(db, requestId, { kind: "feature", feature });
+  db.close();
+  succeed(["curate", "hand-in", requestId]);
+}
+
+function row(sql: string, ...values: string[]) {
+  const db = openDb(database);
+  try {
+    return { ...db.prepare(sql).get(...values) };
+  } finally {
+    db.close();
+  }
+}
+
+test("a single order in an empty queue starts without asking the lead", options, async () => {
+  order("led-alone");
+  await starts("led-alone");
+  await idle();
+  assert.equal(asked(), 0);
+});
+
+test("handed-in orders start only after the lead has answered, and only those that wait for nothing", options, async () => {
+  const release = holdLead({ "t/led-three": ["t/led-two"] });
+  handInFeature("led-one", "led-two", "led-three");
+  await until(() => asked() === 1, "the lead to be asked");
+
+  succeed(["reconcile"]);
+  succeed(["say", "t/led-one", "--text-file", file("more", "More.")]);
+  await until(() => wakes().length === 0, "the wakes to end");
+  assert.deepEqual(["led-one", "led-two", "led-three"].filter(started), []);
+
+  release();
+  await starts("led-one", "led-two");
+  await idle();
+  assert.equal(asked(), 1);
+  assert.equal(started("led-three"), false);
+  assert.deepEqual(row("SELECT COUNT(*) AS n FROM events WHERE order_id = ? AND settled_at IS NULL", "t/led-three"), { n: 1 });
+});
+
+test("orders handed in during a run of the lead share one further run", options, async () => {
+  const before = asked();
+  const release = holdLead({ "t/led-three": ["t/led-two"] });
+  order("led-four");
+  await until(() => asked() === before + 1, "the lead to be asked");
+  order("led-five");
+  order("led-six");
+  // The further run drops the wait of the third slice.
+  model.scripts[""] = (prompt) => answer(prompt);
+  release();
+
+  await starts("led-four", "led-five", "led-six", "led-three");
+  await idle();
+  assert.equal(asked(), before + 2);
+});
+
+test("a run of the lead that fails holds nothing back", options, async () => {
+  model.scripts[""] = () => "fail";
+  order("led-failed");
+  await starts("led-failed");
+  await idle();
+  assert.match(readFileSync(join(SF_STATE_DIR!, "lead", "lead.log"), "utf8"), /fake model error/);
+});
+
+test("the orders of a killed run of the lead start at the next reconcile", options, async () => {
+  const before = asked();
+  const release = holdLead();
+  try {
+    order("led-killed");
+    await until(() => asked() === before + 1, "the lead to be asked");
+    for (const pid of leadRuns()) process.kill(pid, "SIGKILL");
+    await idle();
+    assert.equal(started("led-killed"), false);
+
+    succeed(["reconcile"]);
+    await starts("led-killed");
+    await idle();
+  } finally {
+    release();
+  }
+});
+
+test("without a lead, an order starts at once", options, async () => {
+  rmSync(join(repo, ".factory/workers/lead"), { recursive: true });
+  const before = asked();
+  order("led-without");
+  assert.deepEqual(row("SELECT lead_pid FROM orders WHERE slug = ?", "led-without"), { lead_pid: null });
+  await starts("led-without");
+  await idle();
+  assert.equal(asked(), before);
+});

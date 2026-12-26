@@ -7,6 +7,7 @@ import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { openDb } from "./db.ts";
+import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
@@ -96,6 +97,9 @@ async function main() {
   } else if (command === "curate-run" && first) {
     // What `sf curate new` and `sf curate answer` start in the background.
     await curateRun(first);
+  } else if (command === "lead-run" && first) {
+    // What `sf order` and a hand-in start in the background, if the factory has a lead.
+    await leadRun(first);
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
   } else if (command === "check" && !second) {

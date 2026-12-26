@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -20,14 +20,6 @@ harness:
   model: fake/fake
 ---
 You are the curator of the test factory.
-`,
-  ".factory/workers/lead/worker.md": `---
-description: The lead of the test factory.
-harness:
-  type: pi
-  model: fake/fake
----
-You are the lead of the test factory.
 `,
 });
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
@@ -271,6 +263,19 @@ test("sf start refuses the foreman, and sf factories lists the user config", () 
   assert.equal(curated.status, 1);
   assert.match(curated.stderr, /"curator" is the curator/);
 
+  // Only here, so that the tests above cover a factory without a lead.
+  mkdirSync(join(repo, ".factory/workers/lead"));
+  writeFileSync(
+    join(repo, ".factory/workers/lead/worker.md"),
+    `---
+description: The lead of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the lead of the test factory.
+`,
+  );
   const led = sf(["start", "lead", "--brief", file("l.md", "x"), "--order", "l"]);
   assert.equal(led.status, 1);
   assert.match(led.stderr, /"lead" is the lead/);
