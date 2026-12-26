@@ -10,6 +10,7 @@ export interface HcTerminal {
   status: { state: AgentState; kind?: string | null; msg?: string } | null;
   turn: number; // goes up when a turn is done, and also when the program blocks
   exit_code: number | null;
+  keep: boolean;
   signal: number | null;
   reason: string | null;
   created_ms: number;
@@ -22,11 +23,12 @@ export interface HcRunRequest {
   labels: Record<string, string>;
   command: { argv: string[] } | { line: string };
   env: Record<string, string>; // never secret values
+  keep?: true; // only the project driver opts in (ADR 0047); omitted, hc's default of false holds
 }
 
 export type HcEvent =
   | { type: "snapshot"; terminals: HcTerminal[] } // first, and after every gap
-  | { type: "changed"; terminal: HcTerminal; change: string } // created, status, turn, labels, or finished; `terminal` is complete. Status "done" comes before its "turn"
+  | { type: "changed"; terminal: HcTerminal; change: string } // created, status, turn, labels, keep, or finished; `terminal` is complete. Status "done" comes before its "turn"
   | { type: "removed"; address: string };
 
 export class HcError extends Error {
@@ -39,7 +41,7 @@ export class HcError extends Error {
 
 /** `terminal` is always an address. A name can point at someone else's terminal. */
 export interface HcDriver {
-  /** Always no_parent and no_notify, and never keep. */
+  /** Always no_parent and no_notify. keep is sent only when the request asks for it. */
   // After a "disconnected" error hc may still have started it: list by label before trying again.
   // argv[0] must be an absolute path, because hc takes a bare name as a template if one exists.
   run(request: HcRunRequest): Promise<HcTerminal>;
