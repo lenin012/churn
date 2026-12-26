@@ -206,6 +206,169 @@ rc=0
 
 API credit for step 2: cap zero, spent zero. `canary.test.ts` uses the fake model on this machine.
 
+## Step 3: three tests of about 10 s, and the shared costs
+
+Rerun, from the repository root, with Node 24 as `node`. All of it runs serially; step 3 took about 25 minutes of runs here.
+
+```sh
+node spikes/sf-tests/run-pairs.mjs <dir>                  # 3 alternating pairs per file, one more if contaminated
+node spikes/sf-tests/run-pairs.mjs <dir2> queue conflict  # the second set below
+node spikes/sf-tests/windows.mjs <dir>                    # per-test tables from the hooked runs
+node spikes/sf-tests/shared-costs.mjs 3                   # shared costs
+```
+
+The run lines and every per-test table are in `step3-output.txt`, copied from those commands. The kept traces are in temporary directories and will not last.
+
+API credit: cap zero, spent zero. The only model was `test/fake.ts` on this machine. No package or suite run. Each `profile-file.mjs` run had one file and its own state, config and `HC_SESSION`.
+
+### Changes to the profiler
+
+The analysis moved to `analysis.mjs`, which can cut the tables to one test's window (from the file's `beforeEach` to its `afterEach`). `profile-file.mjs` now writes `run.json`. Two categories changed: `sleep/polling` is split into **fixed wait** and **polling** (by the timer's source file: the loops in `test/env.ts`, `wake.ts`, `test-line.ts` and `hc` are polling), and `polling` is last in priority, so it counts only time that nothing else explains. A detached `sf` process now counts under `other` for the life of its own trace, and the lifetime of `hc connect` no longer counts. Step 2's smoke tables predate this.
+
+### Selection
+
+The three recorded at about 10 s, each in a different file and each doing different work. All three passed in both merge logs. `merge.test.ts` was left out: its summed tests are 216 s, too long to run six times or more.
+
+| key | test | workload | recorded at `b68146f` / `7f09347` |
+|---|---|---|---|
+| state | a work order kept in a project directory runs to merged | a whole order: wake, fake model, stub attempt, check, merge | 10.831 / 11.449 s |
+| queue | a wake that finds a worker free starts the queued task once | queued start, detached wakes, `pgrep` polling | 10.346 / 10.083 s |
+| conflict | a rebase past its time limit leaves the attempt not started, and no rebase open | two `sf start`, a rebase that hangs on a signing program, no model | 9.604 / 11.633 s |
+
+Here they take 4 to 6 s on a quiet enough machine. The recorded figures come from package runs, where files run side by side; that this is the difference is an inference that no command here tested.
+
+### Elapsed time, baseline and hooked
+
+A pair was marked contaminated when a run failed or the mean 1-minute load of one run was more than 25 % above the other's. No run failed. Other work on the machine moved the load between 6 and 91 on 12 CPUs.
+
+Seconds; `B` baseline, `H` hooked, `load` is the mean of the two runs' means. File time is spawn to close; test time is Node's own figure.
+
+| file | set, pair | load B / H | file B / H | test B / H | contaminated |
+|---|---|---|---|---|---|
+| state | 1, 1 | 7.9 / 7.3 | 17.876 / 18.300 | 5.168 / 5.282 | no |
+| state | 1, 2 | 6.9 / 6.3 | 16.943 / 17.433 | 4.989 / 5.271 | no |
+| state | 1, 3 | 6.2 / 6.3 | 17.725 / 17.512 | 5.345 / 5.051 | no |
+| queue | 1, 1 | 5.9 / 30.5 | 29.902 / 61.397 | 4.124 / 11.767 | yes |
+| queue | 1, 2 | 58.6 / 52.8 | 59.695 / 45.402 | 9.051 / 6.153 | no |
+| queue | 1, 3 | 37.0 / 26.2 | 33.504 / 31.362 | 4.504 / 4.450 | yes |
+| queue | 1, 4 | 20.5 / 16.4 | 30.414 / 30.807 | 4.207 / 4.383 | yes |
+| conflict | 1, 1 | 12.3 / 10.0 | 32.273 / 32.315 | 5.369 / 5.489 | no |
+| conflict | 1, 2 | 40.9 / 91.4 | 58.431 / 72.762 | 10.093 / 8.536 | yes |
+| conflict | 1, 3 | 89.4 / 55.9 | 44.036 / 36.094 | 6.576 / 5.797 | yes |
+| conflict | 1, 4 | 35.7 / 25.5 | 33.369 / 34.060 | 5.538 / 5.700 | yes |
+| queue | 2, 1 | 16.3 / 12.6 | 29.367 / 29.872 | 4.122 / 4.055 | yes |
+| queue | 2, 2 | 17.7 / 47.0 | 37.560 / 70.227 | 4.231 / 10.912 | yes |
+| queue | 2, 3 | 62.9 / 47.2 | 57.288 / 40.144 | 12.308 / 5.965 | yes |
+| queue | 2, 4 | 32.6 / 24.0 | 32.062 / 32.278 | 4.396 / 4.570 | yes |
+| conflict | 2, 1 | 19.1 / 15.6 | 33.629 / 33.915 | 5.569 / 5.599 | no |
+| conflict | 2, 2 | 14.1 / 12.2 | 32.993 / 33.430 | 5.449 / 5.582 | no |
+| conflict | 2, 3 | 9.9 / 8.1 | 32.638 / 31.870 | 5.394 / 5.401 | no |
+
+**Overhead of the hooks.** In the uncontaminated pairs the hooked run minus the baseline run was:
+
+| file | pairs used | file s | test s |
+|---|---|---|---|
+| state | set 1, pairs 1–3 | +0.42, +0.49, −0.21 | +0.11, +0.28, −0.29 |
+| conflict | set 2, pairs 1–3 | +0.29, +0.44, −0.77 | +0.03, +0.13, +0.01 |
+
+The differences have both signs, so the overhead is below the noise of three pairs: not measured more closely than that.
+
+**`queue` never got three clean pairs** in 8 tries. The one pair that passed the rule (set 1, pair 2) ran at load 55, and its two runs differ by 14 s. Four flagged pairs have close times (set 1 pairs 3 and 4, set 2 pairs 1 and 4: hooked − baseline from −2.1 to +0.5 s on the file, −0.07 to +0.18 s on the test). I chose those four after seeing the results, so treat them as a description, not as three clean pairs. No overhead figure is claimed for `queue`.
+
+### Where each test's time goes
+
+Profiled (hooked) seconds, **counted**: each instant goes to the first category from the top that covers it, so a column adds up to its window. `queue` uses its four lowest-load runs.
+
+| category | state ×3 | queue ×4 | conflict ×3 |
+|---|---|---|---|
+| worktree setup (`wt switch`, with its Git) | 0.15, 0.14, 0.14 | 0.31, 0.27, 0.27, 0.34 | 0.19, 0.19, 0.17 |
+| Git | 0.41, 0.35, 0.39 | 0.28, 0.28, 0.24, 0.26 | 0.61, 0.60, 0.52 (partial) |
+| npm | 0 | 0 | 0 |
+| SQLite | 0.03, 0.04, 0.04 | 0.02, 0.02, 0.02, 0.02 | 0.00, 0.00, 0.00 |
+| Node startup | 0.66, 0.80, 0.64 | 0.65, 0.66, 0.64, 0.71 | 0.21, 0.21, 0.21 |
+| fixed wait | 0 | 0 (see below) | 2.98, 2.99, 2.99 |
+| other (child processes and `hc` requests) | 2.42, 2.38, 2.35 | 2.22, 2.26, 2.07, 2.27 | 0.93, 0.92, 0.88 |
+| polling, nothing else running | 1.58, 1.51, 1.45 | 0.94, 0.87, 0.80, 0.95 | 0.66, 0.66, 0.61 |
+| unattributed | 0.03, 0.04, 0.04 | 0.03, 0.03, 0.02, 0.02 | 0.01, 0.01, 0.01 |
+| **window** | **5.28, 5.27, 5.05** | **4.45, 4.38, 4.06, 4.57** | **5.60, 5.58, 5.40** |
+
+**Overlap** (time in two or more categories, so that union figures add to more than the window): state 3.7 to 3.8 s, queue 3.1 to 3.5 s, conflict 3.8 to 3.9 s. The unions, per category, are in `step3-output.txt`. Polling in particular is large before priority is applied: state 4.0 to 4.2 s, queue 2.7 to 3.1 s, conflict 0.6 to 0.7 s of `until()` timers in `test/env.ts:123`. That is the test waiting while other processes work, not time that a faster poll would save.
+
+**conflict.** 3.0 s of 5.4 to 5.6 s is fixed wait: the 2 s limit the test sets (`SF_COMMIT_LIMIT_MS`, timer at `wt/src/index.ts:64`), then the 1 s kill grace (`wt/src/index.ts:50`). The second is waited in full after any limit, because `close` is ignored once the limit passed (`if (timedOut) return`). The rest is two `sf start` (their spans together 4.6 to 4.7 s, which includes the two waits). The killed `git rebase` has no end event, so Git is `partial`. The signing program's `sleep 3201` runs in `sh` and is not seen.
+
+**state.** No fixed wait. Three detached or foreground `sf` runs and `pi` make up most of `other`: in set 1 pair 1, detached `sf wake-run` (2) 1.68 s, detached `sf merge-run` 1.35 s, `pi` (2) 0.42 s, `wt` `list`, `step`, `remove` and `config` 0.47, 0.47, 0.33 and 0.20 s (unions, overlapping one another and other categories).
+
+**queue.** `detached sf wake-run` (3) covers 2.6 to 2.9 s in the quiet runs, `pi` (3) 0.6 to 0.8 s. The test's own `waking()` runs `pgrep` synchronously 44 to 48 times in the four lowest-load runs, 0.75 to 0.87 s (90 times and 3.5 s in one run at high load). Both `state` and `queue` poll with `pgrep`. The factory's check holds the worker with `while test -e hold; do sleep 0.1; done` inside `sh`: **that shell sleep is not measured**, and neither is how long the check waited after the file was removed.
+
+**Coverage.** `npm` is `zero` in all three: no `npm` child was seen, and every Node child has a trace. `other` is `partial` for state and queue only because 3 detached `sf` spawns never report an end to their parent; their own traces cover them. Time inside `sh`, `wt` and `hc` that is not a Git process is not broken down further.
+
+### Shared costs
+
+`node spikes/sf-tests/shared-costs.mjs 3`, at load 6.5 to 7.2. It times `test/env.ts` and `fake.ts` inside a `node:test` process, with the repository of `foreman-factory.ts` and no hooks. All times in ms:
+
+```
+round 1 start=yes exit 0 elapsed 2397 ms load before 7.2 after 7.2
+{"import env.ts":7,"pi --version":149,"makeRepo":87,"import fake.ts (runs pi --version)":130,"fakeModel":4,"sf --help (one sf CLI start)":125,"sf start with a new worktree":963,"the stub attempt to finish":633,"env.ts after cleanup":152}
+round 1 start=no exit 0 elapsed 782 ms load before 7.2 after 7.2
+{"import env.ts":5,"pi --version":127,"makeRepo":84,"import fake.ts (runs pi --version)":133,"fakeModel":4,"sf --help (one sf CLI start)":127,"env.ts after cleanup":219}
+round 2 start=yes exit 0 elapsed 2251 ms load before 7.2 after 6.9
+{"import env.ts":5,"pi --version":127,"makeRepo":84,"import fake.ts (runs pi --version)":131,"fakeModel":4,"sf --help (one sf CLI start)":128,"sf start with a new worktree":953,"the stub attempt to finish":584,"env.ts after cleanup":152}
+round 2 start=no exit 0 elapsed 810 ms load before 6.9 after 6.9
+{"import env.ts":6,"pi --version":129,"makeRepo":86,"import fake.ts (runs pi --version)":134,"fakeModel":4,"sf --help (one sf CLI start)":128,"env.ts after cleanup":237}
+round 3 start=yes exit 0 elapsed 2250 ms load before 6.9 after 6.5
+{"import env.ts":5,"pi --version":125,"makeRepo":83,"import fake.ts (runs pi --version)":134,"fakeModel":4,"sf --help (one sf CLI start)":128,"sf start with a new worktree":960,"the stub attempt to finish":589,"env.ts after cleanup":142}
+round 3 start=no exit 0 elapsed 831 ms load before 6.5 after 6.5
+{"import env.ts":7,"pi --version":129,"makeRepo":92,"import fake.ts (runs pi --version)":137,"fakeModel":4,"sf --help (one sf CLI start)":129,"env.ts after cleanup":244}
+```
+
+`sf --help` is the bare cost of starting the CLI; a command that loads a factory or opens a database costs more. `sf start` is for this small repository, with a new branch and worktree. Cleanup was slower without a terminal (219 to 244 ms against 142 to 152); why was not examined.
+
+### Who pays them
+
+Files and calls from `grep` in `packages/sf/test` (28 test files). Test counts are those of the `7f09347` log.
+
+| cost | about | paid | files | tests in them | verified? |
+|---|---|---|---|---|---|
+| `env.ts` cleanup | 0.15–0.24 s | per file | 21 import `env.ts` | 308 of 439 | imports by grep |
+| `makeRepo` | 0.09 s | per file | the same 21 | 308 | one top-level call each, by grep |
+| `pi --version` | 0.13 s | per test process that imports `fake.ts` | 16 | 219 | imports by grep |
+| `fakeModel` | 0.004 s | per file in 14; per test in `state` (5 call sites) and `move` (1) | 16 | 219 in those files; how many tests call it was not traced | call sites by grep |
+| one `sf` CLI start | 0.13 s | per call | any that calls `sf()`, plus `sf` processes that `sf` starts | — | **unverified** outside the three files |
+| `sf start` with a worktree | 0.96 s | per call of `start`/`started` or `sf start` | not counted | — | **unverified** outside the three files |
+
+At these unit costs the per-file items come to about 0.4 to 0.5 s a file, 7 to 9 s of summed file time in a full run (21 × (0.15…0.24 + 0.09) + 16 × 0.13). That is arithmetic from one quiet measurement, not a measured suite saving.
+
+Verified for the three files, from one hooked run of each (all processes):
+
+| file | tests | `sf` processes started | `sf start` | `wt switch` | `pi` |
+|---|---|---|---|---|---|
+| `state.test.ts` | 18 | 46 | 0 | 3 | 14 |
+| `queue.test.ts` | 6 | 38 | 1 | 9 | 18 |
+| `conflict.test.ts` | 11 | 34 | 20 | 20 | 0 |
+
+For the chosen tests:
+
+| test | per file, shared by its tests | per test or call, inside the window |
+|---|---|---|
+| state | `makeRepo`, one `pi --version`, cleanup: about 0.4 s over 18 tests | 1 `fakeModel` (0.004 s), 6 `sf` processes (0.8 s of bare starts, some side by side), 1 `wt switch` |
+| queue | the same plus `fakeModel`: about 0.4 s over 6 tests | 6 `sf` processes (0.8 s of bare starts), 2 `wt switch` |
+| conflict | `makeRepo`, cleanup: about 0.25–0.3 s over 11 tests; no `pi` | 2 `sf start` (about 1.9 s at the bare rate; 4.6 s as measured, with the two fixed waits), 2 `wt switch` |
+
+The totals are the `7f09347` per-file test counts (step 1 output), added over the files that import each helper.
+
+### Checks on the kept runs
+
+The attempt that made the step 3 runs was lost before it reported. A later attempt found no profile, test process or lock left running, and ran no profile of its own. From the kept traces, `windows.mjs` printed the window tables of both sets identical to those in `step3-output.txt` (`diff` found nothing). The elapsed-time rows match the two `runs.json` files, and every chosen test passed in every run. The `sf`, `sf start`, `wt switch` and `pi` counts above match a recount of the first hooked run of each file in set 1. The shared-cost output was not rerun or compared with a kept copy.
+
+`sf check`, after the step 3 changes: `typecheck passed`, `test passed: no files to run`. It does not run the profiler scripts, which have no tests of their own.
+
+### Not verified
+
+- Why the recorded times are about twice these.
+- Any test outside these three; in particular nothing in `merge.test.ts`.
+- Sleeps inside `sh`, and waits inside `wt` and `hc` that are not Git.
+- The hook overhead below about 0.5 s, and any overhead figure for `queue`.
+
 ## Script output
 
 ## Runs (44)
