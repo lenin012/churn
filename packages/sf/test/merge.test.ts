@@ -434,6 +434,115 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   assert.equal(git(repo, "show", "main:shared"), "both");
 });
 
+/** Runs `run` under policy auto, with a factory changed by `change`. */
+async function underAuto(change: (factory: string) => string, run: () => Promise<void>) {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, change(manual.replace("    target: main\n", "    target: main\n    policy: auto\n")));
+  try {
+    await run();
+  } finally {
+    writeFileSync(factory, manual);
+  }
+}
+
+// `extra` is a check that no stage names.
+const withExtra = (factory: string) =>
+  factory.replace(/ {4}fixed: .*\n/, '$&    extra: { run: "test ! -e rotten || { echo ROTTEN-FILE; exit 1; }", required: false }\n');
+const withoutChecks = (factory: string) =>
+  factory.replace(/ {2}checks:\n {4}fixed: .*\n/, "").replace("      x-sf: { checks: [fixed] }\n", "");
+
+/** The model adds one task of the planner, which names no check, and does `then` on each later event. */
+function unchecked(slug: string, work: string, then: (prompt: string) => Call[] = () => [["merge", {}]]) {
+  model.scripts[slug] = (prompt): Call[] =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "planner", brief: work }], ["start_attempt", { task: 1 }]]
+      : then(prompt);
+  handIn(slug);
+}
+
+const ended = (slug: string) => until(() => order(slug).state !== "open" && idle(slug), `${slug} to end`);
+
+test("an order whose tasks name no check is proved by every declared check", withPi, async () => {
+  await underAuto(withExtra, async () => {
+    unchecked("every", brief("every-a"));
+    await ended("every");
+
+    assert.equal(order("every").state, "merged", mergeLog("every"));
+    assert.equal(order("every").merged_commit, head("main"));
+    // The rows come back by name. The log shows the declared order.
+    assert.deepEqual(proofs("every", head("main")), [{ name: "extra", passed: 1 }, { name: "fixed", passed: 1 }]);
+    assert.match(mergeLog("every"), / running fixed on [\s\S]* running extra on /);
+  });
+});
+
+test("a check that failed for an order is required of it from then on", withPi, async () => {
+  let rotten = "";
+  try {
+    await underAuto(withExtra, async () => {
+      unchecked("rot", brief("rot-a"), (prompt) => {
+        if (prompt.includes("Event: the merge failed")) {
+          return mergeFailures("rot").length > 1
+            ? []
+            : [["add_task", { role: "implementer", brief: brief("rot-b") }], ["start_attempt", { task: 2 }]];
+        }
+        if (!rotten) {
+          commitOnMain("rotten", "x\n");
+          rotten = head("main");
+        }
+        return [["merge", {}]];
+      });
+      await ended("rot");
+
+      assert.equal(order("rot").state, "blocked", mergeLog("rot"));
+      assert.equal(head("main"), rotten);
+      const failed = mergeFailures("rot").map((f) => [f.cause, f.checks.map((c: { name: string }) => c.name)]);
+      assert.deepEqual(failed, [["check", ["extra"]], ["check", ["extra"]]], mergeLog("rot"));
+    });
+  } finally {
+    if (rotten) {
+      git(repo, "rm", "-q", "rotten");
+      git(repo, "commit", "-q", "-m", "mended after rot");
+    }
+  }
+});
+
+test("without a declared check, an unchecked order is left for the owner to merge", withPi, async () => {
+  await underAuto(withoutChecks, async () => {
+    const main = head("main");
+    unchecked("bare", brief("bare-a"));
+    await ended("bare");
+
+    assert.equal(order("bare").state, "blocked", mergeLog("bare"));
+    assert.match(order("bare").reason, /no check proved it/);
+    assert.equal(head("main"), main);
+
+    await merge("bare");
+    assert.equal(order("bare").state, "merged", mergeLog("bare"));
+    assert.equal(order("bare").merged_commit, head("main"));
+  });
+});
+
+test("an order with nothing to land is merged without a check", withPi, async () => {
+  for (const [slug, change] of [["void", withExtra], ["void-bare", withoutChecks]] as const) {
+    await underAuto(change, async () => {
+      let main = "";
+      unchecked(slug, "Look.\n\nstub:\nsay Did it.\\nOUTCOME: done", () => {
+        // The branch is then behind the target.
+        commitOnMain(`before-${slug}`, "x\n");
+        main = head("main");
+        return [["merge", {}]];
+      });
+      await ended(slug);
+
+      assert.equal(order(slug).state, "merged", mergeLog(slug));
+      assert.equal(head("main"), main);
+      assert.ok(!existsSync(worktree(slug)) && !hasBranch(slug), mergeLog(slug));
+      assert.doesNotMatch(mergeLog(slug), / running \S+ on /);
+    });
+  }
+});
+
 /** Holds the lock that the merges of the repository wait in line on. */
 function holdMerges() {
   const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);

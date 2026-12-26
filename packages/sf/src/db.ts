@@ -1054,6 +1054,19 @@ export function requiredChecks(db: Db, orderId: string): string[] {
   return [...new Set(tasks.flatMap((task) => JSON.parse(task.checks as string) as string[]))];
 }
 
+/** Every check that has failed for the order. */
+export function failedChecks(db: Db, orderId: string): string[] {
+  // Both sources: past the cap a failed merge writes no event, and a later pass on the commit overwrites the proof.
+  return db
+    .prepare(
+      `SELECT json_extract(value, '$.name') AS name FROM events, json_each(payload, '$.checks')
+       WHERE order_id = ?1 AND kind = 'merge_failed'
+       UNION SELECT name FROM proofs WHERE order_id = ?1 AND NOT passed`,
+    )
+    .all(orderId)
+    .map((row) => row.name as string);
+}
+
 export function hasPassingProof(db: Db, orderId: string, name: string, commit: string): boolean {
   return Boolean(
     db.prepare("SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed").get(orderId, name, commit),

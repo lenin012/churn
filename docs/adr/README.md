@@ -89,4 +89,5 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
 | [0037](0037-a-lead-orders-the-queue.md) | A lead orders the queue of work orders | accepted |
 | [0038](0038-a-new-order-waits-for-the-leads-run.md) | A new order waits for the lead's run | accepted |
+| [0041](0041-an-unchecked-order-is-proved-by-every-check.md) | An order whose tasks name no check is proved by every check before the foreman merges it | accepted |
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |

@@ -6,7 +6,7 @@ import { type StatePaths, statePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  blockOrder, type Db, foremanOrder, hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
+  blockOrder, type Db, failedChecks, foremanOrder,hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
   openDb, type Order, orderById, recordMergeFailure, recordProof, removeForemanMerge, requiredChecks, setForemanMergeChecking,
   setMerged,
 } from "./db.ts";
@@ -38,11 +38,25 @@ export async function merge(orderId: string): Promise<void> {
   }
 }
 
-/** Runs each required check that has no passing proof for `head`. Returns those still without one. */
-async function prove(db: Db, paths: StatePaths, order: Order, worktree: string, head: string) {
+/**
+ * Runs each required check that has no passing proof for `head`. Returns those still without one. The owner's merge,
+ * and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed
+ * before, and every declared check when the tasks name none.
+ */
+async function prove(db: Db, paths: StatePaths, order: Order, by: Merger, worktree: string, head: string) {
   const { definition, assertAccount } = await loadFactory(order.repo);
   assertAccount(worktree);
-  const required = requiredChecks(db, order.orderId);
+  let required = requiredChecks(db, order.orderId);
+  const target = await wtDriver.resolve(order.repo, `refs/heads/${definition.merge.target}`);
+  if (by === "foreman" && head !== target) {
+    const declared = Object.keys(definition.checks);
+    if (!required.length && !declared.length) {
+      throw new Error("no check proved it: its tasks name none and the factory declares none; only the owner merges it");
+    }
+    const wanted = [...(required.length ? required : declared), ...failedChecks(db, order.orderId)];
+    // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
+    required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
+  }
   const logOf = (name: string) => join(paths.order(order.slug), "merge", head.slice(0, 7), `${name}.log`);
   for (const name of required) {
     if (hasPassingProof(db, order.orderId, name, head)) continue;
@@ -90,7 +104,7 @@ async function land(
       const changed = await protectedChanges(worktree.path, target, definition.protectedPaths);
       if (changed.length) throw new Error(`changes protected paths ${changed.join(", ")}; only the owner merges it`);
     }
-    const checks = await prove(db, paths, order, worktree.path, head);
+    const checks = await prove(db, paths, order, by, worktree.path, head);
     if (checks.length) return { failure: { cause: "check", commit: head, checks } };
     // Otherwise the checks may have run on something other than the commit.
     const after = await wtDriver.find(order.repo, order.branch);
