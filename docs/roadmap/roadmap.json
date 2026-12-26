@@ -424,13 +424,23 @@
       "needsOwner": true
     },
     {
+      "id": "end-of-line-checks",
+      "title": "Run the full test suite once, at the merge",
+      "stage": "running",
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "A worker proves its step with the typecheck and the test files it names. The full suite runs once for each order, at the merge, one order at a time.",
+      "detail": "Measured on 26 Dec: 121 full-suite runs for 51 orders, 95 of them by workers. Implementers ran for 10.7 hours and 6.5 of those were the suite. Up to four suites ran at once on 12 cores, the load average reached 101, and timing tests then failed from load. Two orders carry the change and every other open order waits for them. A break found at the merge costs a fresh implementer attempt.",
+      "progress": { "done": 0, "of": 2 }
+    },
+    {
       "id": "sf-tests-102",
       "title": "Speed up the sf test suite",
       "stage": "running",
       "theme": "speed",
       "kind": "fix",
       "summary": "The tests of `packages/sf` are most of every check. Each order runs them twice, in the worker's `sf check` and again at the merge, and merges wait in line behind each other's run.",
-      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. A spike is profiling one typical 10 s test to find the shared cost; the fixes follow as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened.",
+      "detail": "Measured on 26 Dec from merge logs: 218 s for the `@sf/sf` suite with nothing else running and 421 s with three workers busy, against 41 s for the six other packages together. The time is spread: 76 tests take over 5 s, and the slowest 22 are only 30 % of the total. A spike that profiles one typical 10 s test waits behind the move of the full suite to the merge; the fixes follow as small orders ranked by the seconds they save. Target: well under half, with no test removed or weakened.",
       "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
     },
     {
