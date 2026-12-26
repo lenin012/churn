@@ -36,7 +36,7 @@ A request for a spike or an evaluation asks for evidence for a decision, not for
 
 A feature is a list of at least two slices, in the order they merge:
 
-- Each slice names at most 10 files, leaves every check passing, and has one outcome that is false before it merges and true after. A slice that a test proves changes or adds that test.
+- Each slice names at most 10 files, leaves every check passing, and has one outcome that is false before it merges and true after. A slice that a test proves writes or changes that test, and names the proof file in `touches` or `adds`. The slice's implementer writes the test but does not run it; it runs at final landing, so never ask the implementer to run it.
 - What later slices build on comes first. A slice waits only for the slices it builds on; the others run in parallel. Two slices that name the same file must be ordered: one waits for the other.
 - Each slice becomes a work order of its own. Its planner sees that slice, the feature's `need` and the owner's decisions, but not your session, so write each slice to stand alone.
 
