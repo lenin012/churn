@@ -70,6 +70,12 @@ function outbox(after = "0") {
 }
 
 async function main() {
+  // Only alone, and not as a parser option: `sf reconcile --help` must fail rather than reconcile.
+  const [only, ...rest] = process.argv.slice(2);
+  if (!process.env.SF_WORKER && !rest.length && (only === "--help" || only === "-h")) {
+    console.log(usage);
+    return;
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

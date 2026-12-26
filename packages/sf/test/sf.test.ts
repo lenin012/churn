@@ -273,6 +273,20 @@ test("an unknown role, a forbidden account, and an untrusted checkout start noth
   assert.ok(!existsSync(join(PROJECT_STATE_DIR, "orders/no")));
 });
 
+test("sf --help and sf -h print the usage and succeed, but not for a worker", () => {
+  const unknown = sf(["nonsense"]);
+  assert.equal(unknown.status, 1);
+  assert.equal(unknown.stdout, "");
+  assert.match(unknown.stderr, /^usage:\n  sf start /);
+  assert.match(unknown.stderr, /sf roster --json/);
+  for (const flag of ["--help", "-h"]) {
+    const help = sf([flag]);
+    assert.deepEqual([help.status, help.stderr, help.stdout], [0, "", unknown.stderr]);
+    const refused = sf([flag], { SF_WORKER: "1" });
+    assert.deepEqual([refused.status, refused.stdout], [1, ""]);
+  }
+});
+
 test("a worker may run no sf command", async () => {
   const before = (await terminals()).length;
   const brief = join(root, "worker.md");
