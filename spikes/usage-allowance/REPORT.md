@@ -1,6 +1,6 @@
 # Subscription allowance
 
-macOS, 2026-12-26. Step 1: Claude Code 2.1.358 on a Max subscription. Step 2: the Codex sign-in that the factory's pi 1.11.0 uses, plan `prolite`; Codex CLI 0.172.0 is signed in to a different account (`business`). Step 3: what happens at a limit mid-run, and what the factory records.
+macOS, 2026-12-26. Step 1: Claude Code 2.1.358 on a Max subscription. Step 2: the Codex sign-in that the factory's pi 1.11.0 uses, plan `prolite`; Codex CLI 0.172.0 is signed in to a different account (`business`). Step 3: what happens at a limit mid-run, and what the factory records. Step 4: a proposed [design](#design).
 
 ## Comparison
 
@@ -175,6 +175,7 @@ process: {"exit":0,"timedOut":false,"seconds":1.159}
 | Codex CLI app server | `codex app-server`, JSON-RPC `account/rateLimits/read` | `limitId codex`, `planType business`, `primary` and `secondary` **null**, `hasCredits true`, `unlimited false`, `individualLimit` present | no window; **another account**. `individualLimit` values not read | app server is marked experimental; field names from `generate-json-schema` | 3.0 s, no turn |
 | Codex CLI session records | `~/.codex/sessions/**`, `payload.rate_limits` of `token_count` | 158 records, none with a window; latest 2026-12-01 | unknown; another account | undocumented | 0.03 s, none |
 | Codex CLI `/status`, `exec --json`, hooks, status line | terminal, stdout | not run | unknown | docs not read | unknown |
+| pi interactive footer or status line | terminal | not inspected; the factory runs pi in print mode | unknown | unknown | unknown |
 
 `--codex-usage` uses a new `CODEX_HOME` holding only a link to `~/.codex/auth.json`, and refuses if the token is within 24 hours of expiry or was refreshed 7 or more days ago. The file kept its modification time.
 
@@ -302,6 +303,199 @@ Counts from `inventory()` in the same run, over factory attempts only.
 
 Only a reading from the provider covers all of these: see the two recommendations above.
 
+## Design
+
+Step 4. Everything here is a **proposal**, not a decision. Current behaviour is cited from source (paths under `packages/sf/src` unless given); no design was built or run.
+
+Citations and line numbers are those of this branch, which forked at `5c96a60`. `main` (`6f8409a`) has since added feature branches (ADR 0052): it changes `start.ts`, `db.ts`, `merge.ts` and `curate.ts`, so lines there have moved. Its diff changes nothing in `claimTask` or `longestQueued`. A slice built on `main` must keep the new feature tables in `recordTables`, and also run `packages/sf/test/feature-branch.test.ts` when it changes `launchAttempt`.
+
+### The Codex evidence gap
+
+- **No reading of the factory's Codex account without a model turn was verified.** Codex CLI is a different account, so its app server says nothing about the factory.
+- The only reading is a side effect of a turn (response headers, one 200 response seen). A held role makes no turn, so its reading only gets older.
+- **A passed reset time is not fresh headroom.** After it, the window is `unknown` until a turn returns headers.
+- **The generic 429 text is not confirmation** of exhaustion. Whether a real 429 carries `x-codex-*` headers, and whether pi calls the handler for it, is unverified.
+
+### What the source says about today's admission
+
+| Path | What it checks before starting | Gap |
+|---|---|---|
+| `sf start` → `claimAttempt` (`start.ts:310-319`, `db.ts:373`) | same event, or the same role already running on the order | no worker limit, attempt limit, waits or queue |
+| Foreman `start_attempt` → `claimTask` (`foreman.ts:98`, `db.ts:1633`) | state, attempts used, `limits.workers`, waits | no allowance |
+| Queued start → `startQueued` → `claimTask` (`wake.ts:123-160`) | the same | a `refused` answer blocks the order (`wake.ts:157`), so a hold must answer `queued` |
+| `wakeQueued` → `longestQueued` (`detach.ts:45`, `db.ts:1723`) | oldest first, one for each freed worker | a held oldest start would be picked every time, and those behind it never (head-of-line) |
+
+Also from source:
+
+- **Limits are per database; the allowance is not.** `limits.workers` counts running tasks of one `sf.sqlite`: a project's, or the old shared one (`state.ts:42-46`). One subscription serves every project and every other app.
+- **The foreman's extension cannot find the shared state directory.** It gets `context.state = paths.root` (`wake.ts:44`, `foreman.ts`), so `statePaths(…).top` there is the project directory. A shared file's path must be passed to it.
+- **A queued start needs an event** (`queuedStart` joins `events`, `db.ts:1702`), and keeps only `order_id, n, note, event_id, queued_at`. It does not know its provider or account.
+- **The Codex login is not the factory's account.** `x-sf.account` selects the Claude login; pi reads `~/.pi/agent/auth.json` whatever the factory says.
+- **Models.** Workers are Claude (planner and reviewer `opus`, implementer and spiker `sonnet`). Foreman, curator and lead are Codex. So Codex holds stop control roles, and Claude holds stop workers.
+
+**Reconciliation gaps:**
+
+- `reconcile` runs on `sf start`, every wake, `sf reconcile` and `sf roster`. Nothing runs it when no command does.
+- It settles a vanished attempt as `lost`, which is charged (`reconcile.ts:31-43`), without reading the transcript.
+- `recordResult` and `finishAttempt` are separate writes (`attempt.ts:206,226`). A wrapper killed between them leaves a result that `settleLost` keeps.
+- `releasedOrders` (`db.ts:925`) wakes a dependent order that has a queued start or an unhandled event while no task runs. Two such held orders would wake each other without end (from source, not run). `unhandledOrders` and `endLeadRun` need the same filter.
+
+### Slices
+
+Each is one work order and merges without the later ones. Order: 1, then 1B and 2; after 2, any of 4, 5 and 6; 3 after 1B and 2. Test files marked "new" do not exist.
+
+#### 1. Readings and policy, with the Claude reader
+
+- **Purpose:** one cache of allowance readings for all projects, and a pure function that answers `open`, `slow` or `hold`. No behaviour changes.
+- **Source:** `packages/contracts/src/allowance.ts` (new), `contracts/src/index.ts`, `packages/agents/src/claude-usage.ts` (new; runs `claude -p /usage` with the probe's flags, in the environment of `launchEnvironment` for the factory's account, from the repository so that the tree rule of ADR 0022 applies), `agents/src/index.ts`, `packages/sf/src/allowance.ts` (new).
+- **Tests:** `packages/agents/test/claude-usage.test.ts` (new, stand-in `claude`), `packages/sf/test/allowance.test.ts` (new).
+- **Depends on:** nothing.
+- **Stored:** `<top>/allowance.json`, mode 0600, written atomically under a lock. No token, account id or raw output.
+
+  ```json
+  {"version":1,
+   "meters":{"claude/<account name>":{"readAt":"ISO","source":"claude-usage","windows":[
+     {"window":"weekly_scoped","model":"Fable","windowMinutes":null,"usedPercent":30,"resetsAt":"ISO"}]}},
+   "holds":{"claude/<account name>":{"window":"session","model":null,"cause":"threshold","since":"ISO","until":"ISO or null","tries":0}}}
+  ```
+
+  Codex meters use the key `openai-codex/pi` and keep the header plan word.
+- **Policy:** the worst applicable window decides. A model-scoped row applies only to roles whose model matches its label, ignoring case; the match of a config alias such as `opus` to a label is untested. A reading older than its freshness limit, or past its `resetsAt`, is `unknown`, never 0%. A failed or malformed read keeps the last reading and its age. A recorded hold does not lapse with a stale reading: only a fresh open reading (Claude) or the one admitted run (Codex) clears it.
+- **Acceptance:** tests show each level from a fixed reading; a scoped row holds only its model; an expired, missing or malformed reading is `unknown`; the file holds only the fields above; two writers lose no hold; a hold survives its reading going stale; an account that may not run in the repository is not read.
+
+#### 1B. Codex readings from the factory's own turns
+
+- **Purpose:** record `x-codex-*` headers on turns the factory already makes.
+- **Source:** `packages/sf/src/allowance-pi.ts` (new, an `after_provider_response` handler), `foreman.ts`, `curator.ts`, `lead.ts` (register it), `pi.ts` (write `{"transport":"sse"}` to the factory's `pi-agent/settings.json`), and the three callers that pass the path of `allowance.json` to the run.
+- **Tests:** `packages/sf/test/allowance-pi.test.ts` (new), `tools.test.ts`, `canary.test.ts`.
+- **Depends on:** 1.
+- **Acceptance:** with a stand-in event, the cache gets used percent, window minutes and reset, and no other header; a response without the headers changes nothing; a handler error does not fail the run; the canary test still passes. The owner then confirms one real foreman run updates the cache: SSE in a factory run is unverified.
+
+#### 2. One admission for queued, initial and direct starts
+
+- **Purpose:** `slow` reduces the worker limit, `hold` starts nothing, and held work of one provider does not block another's.
+- **Source:** `db.ts` (migration: `queued_starts.allowance_key TEXT`; `claimAttempt`, `claimTask`, `longestQueued`, `releasedOrders`, `unhandledOrders`, `endLeadRun`), `start.ts`, `wake.ts`, `foreman.ts`, `detach.ts`, `reconcile.ts`.
+- **Tests:** `packages/sf/test/queue.test.ts`, `start.test.ts`, `tools.test.ts`, `wake.test.ts`, `waits.test.ts`, `move.test.ts`.
+- **Depends on:** 1.
+- **How:**
+  - The reading is refreshed before the claim, outside the transaction. The claim gets one verdict and key for each role, as it gets `minutes` now, because a model-scoped window depends on the role.
+  - The foreman's extension cannot read the account: pi gets no `SF_CONFIG_DIR` (`pi.ts`). So the wake refreshes before it runs pi and passes the path of `allowance.json` in the context; the extension only reads it.
+  - `slow`: the worker limit becomes 1 for that factory's claim. `hold`: `claimTask` writes the queued start with its key and answers `queued`; the foreman is told it waits for allowance and to stop.
+  - Direct `sf start` has no event, so it is **refused** with the window and reset before `claimAttempt` makes any row. Under `slow` it is refused while a task runs.
+  - `startClaimed` checks again, so that an attempt claimed hours ago, before a reboot, is not started into a hold. It goes back to the queue: as in `failRun`, the unstarted attempt becomes `not_started` with no `event_id`, or `claimTask` would refuse the event.
+  - `queued_starts.allowance_key` names the account and the role's model. `longestQueued` drops held keys, and `slow` ones while a task runs, **before** its limit; otherwise a `slow` oldest start still blocks a newer open one.
+  - `reconcile` rechecks holds and wakes as many queued starts as there are free workers, not one.
+- **Acceptance:** at `hold` none of the three paths makes a terminal or an attempt, and no order is blocked; at `slow` a second start queues; with the oldest start held, or `slow` while a task runs, and a newer open one of another key, the newer one starts; two held dependent orders do not wake each other; after the hold clears, `sf reconcile` with nothing running starts the queued tasks.
+- **Limit:** the count is per database, so projects can together pass the `slow` number.
+
+#### 3. Codex roles defer instead of blocking
+
+- **Purpose:** a held control role keeps its input. No order is blocked, no request fails, and no lead wait is dropped because of a hold.
+- **Source:** `wake.ts`, `lead-run.ts`, `curate.ts`, `reconcile.ts`, `db.ts`, `detach.ts`.
+- **Tests:** `packages/sf/test/wake.test.ts`, `lead-run.test.ts`, `lead-rerun.test.ts`, `curate.test.ts`, `tools.test.ts`.
+- **Depends on:** 1, 1B, 2.
+- **Stored:** `deferred_runs(kind, id, allowance_key, at)`, with kind `foreman`, `lead` or `curator`; `tasks.event_id`, so that a repeated event does not add its task twice. `sf move-state` must copy both (`recordTables`).
+- **How:**
+  - **Before a run**, at `hold`: exit without calling pi. The event stays unsettled and the order open.
+  - **Foreman fails with the limit text**: proposed, a `limit_error` hold with a backoff of 15, 60, then 240 minutes. Give back the claim and void the decisions as `failRun` does (`db.ts:1484`), but do not block. After the third, block as today. Nothing is recorded as exhaustion.
+  - **Lead**: a deferred repository keeps its held orders. `reconcile` must not treat its ended run as failed (`lead-run.ts:45-51`, `reconcile.ts`).
+  - **Curator**: the request stays `running`, and `failKilled` (`curate.ts:39`) skips a deferred one.
+  - **Resume, without the timer of slice 4:** `reconcile` wakes a deferred run once its backoff or the known reset has passed. For Codex it admits **one** run, whose headers or success clear the hold.
+  - **Driver** (ADR 0047; not built): its turns use the same check, and it states a hold in code-written text, not through the model.
+- **Acceptance:** with a stand-in pi, at `hold` no run starts and the order stays `open` with its event; a run that added a task and then failed with the limit text leaves one task after the retry; a held lead keeps its waits across `sf reconcile`; a held curator request is not `failed`; an authentication error blocks or fails as today.
+
+#### 4. Resume at the reset, with no attempt ending
+
+- **Purpose:** held work restarts while the app is closed.
+- **Source:** `allowance-wake.ts` (new; `sf allowance-wake <key>`), `main.ts`, `detach.ts`, `reconcile.ts`, `allowance.ts`.
+- **Tests:** `packages/sf/test/allowance-wake.test.ts` (new, short injected times), `wake.test.ts`.
+- **Depends on:** 2; also covers 3's deferred runs once that has merged.
+
+| Trigger | Closed app | After reboot | Judgment |
+|---|---|---|---|
+| Driver | yes, while it runs | restored by hc (ADR 0047, unverified) | not built, optional, one per project; the floor must work without it (ADR 0035) |
+| Roster or other `reconcile` | no | at the next command | existing, and the source of truth: keep it |
+| One-shot delayed wake | yes (detached like a wake; not tested) | lost | **add**: the smallest thing that acts with no event |
+
+- **How:** a new hold arms one detached process per key, guarded by a lock. It compares the wall clock at most every 60 s, without asking the provider, rechecks once at `until`, reconciles every database, arms the next hold if one remains, and exits. `reconcile` re-arms a missing timer and resumes an overdue hold. Only wakes and owner commands arm it: the foreman's extension does not have the state and config directories.
+  - **Claude:** resume only on a fresh `/usage` reading that says `open` or `slow`. A failed read extends the backoff.
+  - **Codex:** after the reset or the backoff, admit **one** waiting control run, real work and not a synthetic probe. Its headers or success clear the hold; a limit error extends it.
+- **Why an exception:** existing wakes need an event or a command, and neither happens when all work is held. This is a sleeping process of ours, possibly for days, so it needs an ADR.
+- **What it does not cover:** after a reboot, nothing moves until `sf` runs or the app opens. Closing that needs a kept hc terminal or launchd (owner choice).
+- **Acceptance:** with no attempt running and the app closed, a queued start begins after `until`; two arms make one process; killing it and running `sf reconcile` after `until` also starts the work; an unknown `until` backs off; Codex admits one run, not all.
+
+#### 5. An attempt that the allowance ended
+
+- **Purpose:** record it, charge nothing, retry only when admitted.
+- **Source:** `packages/agents/src/direction.ts`, `packages/contracts/src/agent.ts`, `packages/sf/src/attempt.ts`, `db.ts`, `reconcile.ts`, `wake.ts`, `allowance.ts`.
+- **Tests:** `packages/agents/test/direction.test.ts` with fixtures, `packages/sf/test/sf.test.ts`, `queue.test.ts`, `move.test.ts`.
+- **Depends on:** 1, 2.
+- **Confirmed** means: the transcript's last model record is an API error with a quota object `status: "rejected"` and a `resetsAt`, with no model output after it, and the attempt did not report. Only `five_hour` records of this shape were observed, none from a factory attempt and none checked against a throttle. **Anything else behaves as today** and is charged.
+- **Stored:** `ALTER TABLE attempts ADD COLUMN allowance TEXT` (JSON `{window, resetsAt}`), and the same field in `attempt-result.json`. `result` keeps its value (`no_report`, `over_minutes` or `lost`), because a new one would rebuild `attempts` and `proofs`. The two counts of used attempts (`db.ts`, `claimTask` and `orderHistory`) skip rows that have it.
+- **How:**
+  - Write the column with the result, and have `settleLost` read the transcript first, so reconcile cannot charge a confirmed one.
+  - Before anything is woken, record a hold for the account (`until` = the rejection's `resetsAt`). Without it, a cached `open` reading would restart the task into the same window.
+  - Nothing new ends a waiting session. The wrapper ends it as today (hc's status, or the time limit), then classifies.
+  - In the transaction that ends it, insert `ended:<id>` already settled, and a queued start under that event id. No foreman run, so no loop; the existing queue and `startClaimed` restart it.
+  - A direct attempt, with no foreman, is recorded only.
+  - After 3 such endings of one task since the owner's last input, block: a guard against a wrong classification.
+  - Do not take the error text as the summary.
+- **Unfinished changes:** leave them uncommitted in the worktree, as for any attempt that did not report `done`. The next brief says they came from the cut-off attempt. Never stash, reset or commit them. As today, a dirty worktree is not rebased (`start.ts:207`), its lines count toward the next attempt's diff limit, and a review refuses it (`start.ts:203`).
+- **Acceptance:** a fixture transcript ending in a rejection gives the column, an unchanged attempt count, a queued start and no foreman run; the same without `rejected`, or with later output, is charged as today; killing the wrapper gives the same result through reconcile; the worktree's changes are still there; with a fresh-looking `open` reading cached, the queued start does not begin.
+
+#### 6. The roster says why and until when
+
+- **Source:** `db.ts` (`rosterRows`), `packages/sf/src/roster.ts`, `curate.ts` (`curate list`), `main.ts`, `herdr-app/mods/sf-roster/main.js` and `rows.js`, `herdr-app/test/sf.sh`.
+- **Tests:** `packages/sf/test/sf.test.ts`, `queue.test.ts`, `curate.test.ts`; the mod by hand with the stand-in `herdr-app/test/sf.sh`.
+- **Depends on:** 2; 3 and 4 for control roles.
+- **Shape:** each held order and request gets `hold: {role, provider, window, usedPercent, until, readAt}`, with `null` for what is unknown.
+- **How:** one line such as `Waits for Claude allowance · weekly 96% · resets Jan 1 09:00`, or `reset unknown`. The mod does not show `queued` today. Its timer refreshes each minute only while a task runs (`main.js`), so it must also refresh while something is held, or an open roster never reconciles.
+- **Acceptance:** the JSON holds the field for a held worker, foreman and curator; the stand-in shows both texts; with only held work the mod reads again within 60 s. Whether `sf-carbon-desk` needs the line was not checked.
+
+### ADR changes
+
+No accepted ADR is edited. `main` has taken 0052, so the next free number there is 0053.
+
+| New ADR | Slices | Replaces |
+|---|---|---|
+| Admission by subscription allowance, and timed resume | 1, 2, 4 | **0031**: a start can wait with no attempt running and be woken by time; a held start is passed over in the first-come order. **0025**: a second exception to "no long-lived process of ours", the sleeping timer. **0035**: "Two projects share nothing in state", for `allowance.json` |
+| A run ended by the allowance is not charged | 5 | the charge for every attempt that started |
+| Codex control runs wait | 1B, 3 | **0026**: a failed run can wait instead of count against the order; an extension handler is a new writer beside tools and wrapper; the factory's pi directory gets settings |
+
+- **0047** stays: a hold is not a new blockage and gets no model turn; the driver must use the same admission and is not the resume mechanism.
+- **0022** needs no change if the usage reader takes its environment from `launchEnvironment` (slice 1). It runs `claude` without `sf launch`, so the first new ADR should say so.
+- **0012** needs no change: a transcript that cannot be parsed leaves today's behaviour. The second new ADR should say that the transcript now also decides the charge.
+
+### Choices for the owner
+
+The defaults are proposals. None rests on a measurement of how fast the factory uses a window.
+
+| Choice | Proposed default | Why, or what it costs |
+|---|---|---|
+| `slow` threshold | 80% used | one worker at a time |
+| `hold` threshold | 95% used | running attempts still spend after it |
+| Interactive headroom | the 5% above `hold`; no separate reserve | a higher reserve leaves more for your own sessions |
+| Missing or stale reading | treat as `slow` | a broken reader must not stop the factory; `hold` is safer and can strand work |
+| After a confirmed rejection | hold until a fresh open reading (Claude) or one successful run (Codex) | a reset time alone is not trusted |
+| Codex control reserve | lead holds at 90%, foreman and curator at 97% | the lead is the one that orders can start without |
+| Freshness | Claude 5 min, at most one read a minute; Codex 30 min | no safe request rate was tested |
+| Codex limit text | defer 3 times, then block | or block at once, as today |
+| Waiting Claude session | the wrapper ends it as today, then queue | it may hold a worker until the time limit; or end it on seeing a rejection, which needs the wrapper to poll the transcript |
+| Cut-off changes | keep in the worktree | or commit them aside |
+| Reboot | resume at the next `sf` run or app open | or a kept terminal or launchd |
+| Detect a changed Codex login | compare the plan word only | a stored hash of the account claim is surer, and stores an identifier's trace |
+
+## Probes and spend
+
+| Probe | Turn | Elapsed | Subscription spend | Metered |
+|---|---|---|---|---|
+| `claude -p /usage` (step 1) | counted as Claude's one turn | 1.814 s | 0 tokens reported; allowance change unknown | 0 USD |
+| pi on the factory's Codex login (step 2) | Codex's one turn | 1.159 s | 99 in, 5 out; allowance change unknown | 0 USD |
+| `codex app-server` rate limits (step 2) | none | 3.0 s | none reported; allowance change unknown | 0 USD |
+| Passive runs and `--limit-evidence` | none | 5.9 to 9 s | none | 0 USD |
+
+Step 4 ran no probe.
+
 ## Checks
 
 - `sh -n` on the script and `node --check` on its embedded program: passed. The passive run made no model call. `--live-claude` was not run again: the ledger's `<!-- turn:claude -->` line makes the script refuse.
@@ -313,6 +507,11 @@ Only a reading from the provider covers all of these: see the two recommendation
 - Step 2 API credit spent: 0 USD. One Codex turn on the subscription.
 - `git status --porcelain -uall`: only `REPORT.md` and `measure.sh` in this directory.
 - Step 3: `sh -n` and `node --check` on the extended script: passed. Only `--limit-evidence` was run; no live flag, app-server probe, test suite, install or `sf` command, and no `sf.sqlite` was opened. Its doc pages were downloaded without project data. API credit spent: 0 USD, no model turn.
+- Step 4: no live flag, app-server probe, test suite, install or `sf` command, and no `sf.sqlite` was opened. `measure.sh` is unchanged. API credit spent: 0 USD, no model turn.
+- Step 4, script: `sh -n`, and `node --check` on the embedded program, passed. The passive run exited 0 in 7 s and left `git status` unchanged. It printed only the fields named above. Whether `claude`, `codex` or `pi` contact their services for `--version`, `--help` or `auth check --no-refresh` was not checked.
+- Step 4, ledger: a copy of the script and report, run with an empty `HOME` and stand-in `claude` and `pi`, refused `--live-claude` and `--live-codex`. The only launch was `claude auth status`.
+- Step 4: `npm run typecheck` exited 0. `git diff --name-status` against the merge base with `main` adds only `REPORT.md` and `measure.sh`.
+- Step 4 audit (a later attempt): the cited paths were compared with this branch's source, and the gaps found were fixed in the slices above. `sh -n` and `node --check` passed. The passive run exited 0 and left `git status` unchanged. A copy run with an empty `HOME` and stand-ins refused `--live-claude` and `--live-codex`; its only launch was `claude auth status`. `--codex-usage` has no ledger guard: it makes no model turn, but each run asks the provider, and it was not run. No live probe, test suite, install or `sf` command, and no `sf.sqlite` was opened. API credit spent: 0 USD.
 
 ## Ledger
 
