@@ -369,6 +369,147 @@ The attempt that made the step 3 runs was lost before it reported. A later attem
 - Sleeps inside `sh`, and waits inside `wt` and `hc` that are not Git.
 - The hook overhead below about 0.5 s, and any overhead figure for `queue`.
 
+## Step 4: timing inventory
+
+Source reading only. No test ran, so no value here was measured in this step. API credit: cap zero, spent zero.
+
+### Searches
+
+From the repository root. The first three find the candidates; the others check how each is ended or how often it runs.
+
+```sh
+P='sleep|setTimeout|setInterval|setImmediate|delay\(|Atomics\.wait|[Tt]imeout|TIMEOUT|[Dd]eadline|_MS\b|Ms\b|Date\.now|performance\.now|hrtime|elapsed|AbortSignal|minutes|seconds|waitFor|[Pp]oll|retry|retries|[Ii]nterval'
+rg -n "$P" packages/sf/test packages/sf/src
+rg -n "$P" packages/agents/src packages/hc/src packages/wt/src
+rg -n "$P" packages/agents/test packages/hc/test packages/wt/test      # all excluded, see below
+rg -n 'sleep [0-9]' packages/sf/test
+rg -n 'Date\.(now|parse)|new Date|performance|hrtime|time\(' packages/sf/test
+rg -n 'status (done|idle)|signalled\(' packages/sf/test
+rg -n '\bblock\(\)|assertPending\(' packages/sf/test/test-line.test.ts
+rg -n 'withHungSigning|SF_COMMIT_LIMIT' packages/sf/test/proofs.test.ts
+rg -n 'runLead|limitMs' packages/sf/test
+rg -n 'timeoutMinutes|minutes:\s*0\.' packages/sf/test packages/sf/src
+```
+
+In the tables, paths without a package are under `packages/sf/`. **Paid** is what a passing run with `pi` installed does, as read from the source. Tests marked `skip: withoutPi` pay nothing without it. `×n` is the number of times.
+
+### Fixed waits (a passing run waits them out)
+
+| where | what | seconds | paid |
+|---|---|---|---|
+| `test/test-line.test.ts:40` (called at :48) | `block`, `Atomics.wait` | 0.5 | yes, ×1 |
+| `test/test-line.test.ts:181` (called at :225, :266, :298, :307) | `assertPending` | 0.7 | yes, ×4 |
+| `test/test-line.test.ts:194` | check `sleep 0.3` in three runners that take turns | 0.3 | yes, ×3 in series |
+| `test/signals.test.ts:79` (tests at :95, :98) | time for a signalled wrapper to die, if it would | 0.3 | yes, ×2 |
+| `test/curate.test.ts:279` | time for a second run to reach the lock | 1 | yes, ×1 |
+| `test/merge.test.ts:22`, used at :271 | check `sleep 2` while `slow` exists, two merges | 2 | yes, by reading ×2 |
+| `test/merge.test.ts:470`, used at :1084 | suite `sleep 2` while `slow` exists, two orders | 2 | yes, by reading ×2 |
+| `test/wake.test.ts:206`, `:316` | stub `sleep 2` | 2 | yes, ×1 each |
+| `test/proofs.test.ts:411` | stub `sleep 2`, two orders started together | 2 | yes, about once |
+| `test/sf.test.ts:135`, `:137`, `:139` | stub `sleep 6`, `1`, `6` | 13 | yes, ×1 |
+| `src/attempt.ts:19`, timer :66 | `STOPPED_GRACE_MS` after the agent stops working. The stubs at `test/sf.test.ts:110` (three outcomes), `:125` and `:135–142` wait to be ended | 5 | yes, ×5 (including `:125`, titled "ended at once") |
+| `src/attempt.ts:20`, timer :48 | `KILL_GRACE_MS`, SIGTERM then SIGKILL; `test/sf.test.ts:245` ignores SIGTERM | 5 | yes, ×1 |
+
+The stubs' sleeps are all carried out by `packages/agents/src/stub-agent.ts:31` (`Number(first) * 1000`).
+
+### Time limits under test (a passing run waits for the limit to pass)
+
+| where | limit | seconds | paid |
+|---|---|---|---|
+| `test/proofs.test.ts:16`, tests at :297 and :308 | `SF_COMMIT_LIMIT_MS=10000` on a commit whose signing hangs; timer `packages/wt/src/index.ts:64` | 10 | yes, ×2 |
+| `packages/wt/src/index.ts:6`, timer :50 | `KILL_GRACE_MS` after any passed commit or rebase limit | 1 | yes, ×3 (the two above and `conflict`) |
+| `test/conflict.test.ts:246` | `SF_COMMIT_LIMIT_MS=2000` on a rebase | 2 | yes, ×1 |
+| `src/memory.ts:41`, test `test/memory.test.ts:120` | `ai-memory` write `timeout: 15_000` | 15 | yes, ×1 |
+| `test/sf.test.ts:42`, test :177 | `minutes: 0.03` | 1.8 | yes, ×1 |
+| `test/sf.test.ts:252` | `minutes: 0.03`, then the 5 s grace above | 1.8 | yes, ×1 |
+| `test/proofs.test.ts:58`, case :240 | `minutes: 0.03` | 1.8 | yes, ×1 |
+| `test/proofs.test.ts:45`, test :227 | `timeoutMinutes: 0.02` | 1.2 | yes, ×1 |
+| `test/check.test.ts:168` | `timeoutMinutes: 0.01` | 0.6 | yes, ×1 |
+| `test/curator.test.ts:355` | `limitMs` 1000 | 1 | yes, ×1 |
+
+### Sum of the two tables above, by file
+
+Arithmetic on the source values, one pass each: `sf` 46.6 s, `proofs` 27 s, `memory` 15 s, `merge` 8 s, `test-line` 4.2 s, `wake` 4 s, `conflict` 3 s, `curate` 1 s, `curator` 1 s, `check` 0.6 s, `signals` 0.6 s; together 111 s. A 0.03-minute limit counts 1.8 s. It is time the tests are written to wait, not a saving in package time: files run side by side, and no run here shows how much of it sets the package's elapsed time.
+
+The step 1 durations are consistent with the largest: the `memory.test.ts:120` test 24.5 and 24.6 s, the permission test 20.6 and 20.8 s, the two hung-commit tests 12.7 to 14.5 s. Consistent is not attributed: none of these four was traced.
+
+### Long sleeps ended early (the written value is not paid)
+
+| where | written seconds | ended by |
+|---|---|---|
+| `test/check.test.ts:168` | 30 | the 0.6 s check limit |
+| `test/curator.test.ts:355` (`:259` runs it) | 30 | the 1 s limit |
+| `test/conflict.test.ts:239` | 3201 | the 2 s limit |
+| `test/proofs.test.ts:45` | 3171, 3172 | the 1.2 s limit |
+| `test/proofs.test.ts:284` | 3191, 3192 | the 10 s limit |
+| `test/memory.test.ts:21` | 600 | the 15 s limit |
+| `test/sf.test.ts:51`, `:83`, `:102` | 60 | `hc.kill` |
+| `test/sf.test.ts:99` | 600 | `hc.kill` |
+| `test/sf.test.ts:110`, `:125`, `:142` | 60 | the 5 s stopped grace |
+| `test/sf.test.ts:178` | 60 | the 1.8 s limit |
+| `test/sf.test.ts:249–250` | none (`setInterval`) | SIGKILL after 1.8 + 5 s |
+| `test/proofs.test.ts:240` | 60 | the 1.8 s limit |
+| `test/proofs.test.ts:337`, `:354`, `:381` | 60 | `hc.kill`, or `kill -9` |
+| `test/queue.test.ts:157` | 60 | `kill -9` (:178) |
+| `test/merge.test.ts:171`, `:364`, `:1102` | 30 | `hc.kill` |
+| `test/wake.test.ts:276` | 600 | `hc.kill` |
+| `test/tools.test.ts:206`, `:238` | 30 | `child.kill` (:222, :249) |
+| `test/move.test.ts:447` | 100 | `check.kill` |
+| `test/test-line.test.ts:147` | 100 | `kill` of the group member |
+| `test/test-line.test.ts:245` | 100 | the next turn stops the killed runner's check |
+
+### Polling cadence (cost depends on what is waited for)
+
+| where | interval | note |
+|---|---|---|
+| `test/env.ts:123` (`until`) | 50 ms | used across the suite, and by the teardown at `:61–81` |
+| `test/curate.test.ts:162` | 50 ms | stand-in `pi` waits for a file |
+| `test/test-line.test.ts:24`, `test/queue.test.ts:20`, `test/state.test.ts:19`, `test/signals.test.ts:22` and `:27`, `test/merge.test.ts:22`, `test/feature-branch.test.ts:42`, `test/lead-store.test.ts:22`, `test/waits.test.ts:17` | `sleep 0.1` in `sh` | loops while a `hold` file exists; how long each is held is up to the test |
+| `src/test-line.ts:10` (at :77, :94) | 200 ms | a runner waiting for its turn or for a group to end |
+| `src/wake.ts:76` | 100 ms | only while an earlier terminal holds the worker's name |
+| `packages/hc/src/index.ts:7` (at :68) | 50 ms | only after a kill that did not end the program at once |
+| `src/db.ts:297` | 20 ms | only when the switch to WAL is busy |
+
+### Timing assertions
+
+No assertion on an elapsed duration was found in `packages/sf/test`. What depends on time:
+
+- `test/test-line.test.ts:181–182`, `test/signals.test.ts:79–80`, `test/curate.test.ts:279–280`: "still not done after a fixed wait". On a slow machine each can pass without having shown anything.
+- `test/merge.test.ts:284–286`: the order of log timestamps. `test/wake.test.ts:332`: one `askedAt` later than another.
+- `Date.parse` validity checks (`test/sf.test.ts:58`, `test/proofs.test.ts:161`, `:168`, `:173`) and `waiting \d+ s` log patterns set no limit. `test/osc7577.test.ts:55` uses mocked timers.
+
+### Hang-only deadlines (not paid unless something is stuck)
+
+| where | seconds or expression |
+|---|---|
+| `test/env.ts:119–120` | `WAIT_LIMIT_MS` 180, `TEST_LIMIT_MS` 300 |
+| `test/{conflict,queue,signals,merge,canary,release,lead-*}.test.ts`, per-test `timeout:` | 60 or 120 |
+| `test/{conflict,queue,signals,merge,proofs,check}.test.ts`, SQLite `timeout: 5_000`; `test/{state,memory,wake}.test.ts`, `WAIT_LIMIT_MS`; `src/db.ts:269`, `:291` | busy waits, paid only up to the length of a real lock conflict |
+| `src/db.ts:1137` (`lock`) | default `2 ** 31 - 1` ms; waits as long as the holder keeps the lock |
+| `src/pi.ts:12`, `src/lead-pi.ts:12`, `src/curator-pi.ts:13` | 180, 180, 300 |
+| `src/attempt.ts:50–56`, `src/checks.ts:235–241` | role or check minutes (60 minutes and 1 minute in the usual fixtures) |
+| `packages/wt/src/index.ts:5` | `COMMIT_LIMIT_MS` 120, where no test sets `SF_COMMIT_LIMIT_MS` |
+| `src/wake.ts:23` | `CLOSING_MS` 30. `test/wake.test.ts:276` holds the name, and the test kills the wake without waiting for this limit |
+| `src/checks.ts:14`, timers :239 and :248 | `KILL_GRACE_MS` 5, only if a check ignores SIGTERM or something outside its group holds its pipes; no such case was found in the tests |
+
+### Matches left out
+
+- `packages/{agents,hc,wt}/test`: other packages' tests; `@sf/sf` does not run them. This includes their sleeps and `packages/hc/test/starter.ts`.
+- `packages/agents/src/claude-code.ts:99–108`: values written into Claude Code's environment, not a wait here.
+- `packages/hc/src/index.ts:6` `RESTART_MS` 250 (:111, :169): a delay before reconnecting after `hc connect` ends. No normal run was seen to need it; not verified.
+- `test/proofs.test.ts:15`: a comment, not a timer. It says `finished` waits 30 seconds; `test/env.ts:119` says 180.
+- `minutes: 1`, `minutes: 5`, `limits.minutes` assertions, `sf.minutes`, `timeoutMinutes = 1` in fixtures, database columns and roster fields: data, or limits no test reaches.
+- `seconds` in `test/osc7577.test.ts` and `src/osc7577.ts:15`, `waited` in `src/merge.ts:199`: timestamps and log text.
+- `waitFor` in `test/curate.test.ts` other than `:162`, and `slow`, `poll`, `retry` as names of orders, files or test cases: not timers.
+
+### Not verified
+
+- Every "paid" and "×n" entry comes from reading the source, not from a run. In particular the two `slow` uses in `merge.test.ts`.
+- Timers built from names the search pattern does not match, and waits inside `hc`, `wt`, Git or `pi` themselves.
+- What would break if any value were lowered.
+
+`sf check`, after adding this section's text: `typecheck passed`, `test passed: no files to run`. Only this result line changed afterwards, so it was not run again.
+
 ## Script output
 
 ## Runs (44)
