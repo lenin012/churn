@@ -28,7 +28,14 @@ const waitLine = (waitsFor) =>
     })
     .join(", ")}`;
 
-const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+const FAILURE_LINE = { conflict: "conflict with the target", check: "a check failed" };
+
+// A merge failed and no attempt, so no fix, has started since. `sf merge` still works then, but the roster offers none.
+const awaitingFix = ({ mergeFailure, tasks }) =>
+  !!mergeFailure &&
+  !tasks.some((task) => task.attempts.some((a) => Date.parse(a.startedAt) >= Date.parse(mergeFailure.at)));
+
+const secondsSince =(iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
 function ended(iso) {
   if (!iso) return "";
@@ -135,6 +142,7 @@ export function orderRow(view, order, repo, t) {
   const seconds = secondsSince(order.updatedAt);
   const merge = order.merge;
   const mergeLine = merge && `${merge.doing === "checking" ? "Running checks" : "Waiting in line"} · ${secondsSince(merge.askedAt)} s`;
+  const failure = !merge && order.mergeFailure;
   return v_flex()
     .gap(4)
     .child(
@@ -145,7 +153,7 @@ export function orderRow(view, order, repo, t) {
         .child(div().text_color(t.dim).child(order.branch))
         .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
         .when(order.state === "merged" && !!order.mergedCommit, (el) => el.child(div().text_color(t.dim).child(order.mergedCommit)))
-        .when(order.mergeable, (el) =>
+        .when(order.mergeable && !awaitingFix(order), (el) =>
           el.child(button(`merge-${key}`, "Merge", t.done, t, (_e, cx) => view.merge(order, key, cx))),
         )
         .child(
@@ -157,5 +165,6 @@ export function orderRow(view, order, repo, t) {
     .when(open && !!order.waitsFor?.length, (el) => el.child(div().px(8).text_color(t.muted).child(waitLine(order.waitsFor))))
     .when(undecided(order),(el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${seconds} s`)))
     .when(!!merge, (el) => el.child(div().px(8).text_color(t.working).child(mergeLine)))
+    .when(!!failure, (el) => el.child(div().px(8).text_color(t.blocked).child(`The merge failed: ${FAILURE_LINE[failure.cause]}`)))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
 }
