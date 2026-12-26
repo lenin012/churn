@@ -31,6 +31,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | attempt | One run of a task: one new session in one hc terminal, counted from 1. |
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
 | test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined. |
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
@@ -106,3 +107,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0049](0049-a-review-approves-each-change.md) | A change lands only after a review approves it | proposed |
 | [0050](0050-each-project-has-one-test-line.md) | Each project has one test line | proposed |
 | [0051](0051-an-implementer-runs-only-the-typecheck.md) | An implementer runs only the typecheck, and a reviewer runs no check | accepted |
+| [0052](0052-slices-land-on-a-feature-branch.md) | A feature's slices land on a feature branch | proposed |
