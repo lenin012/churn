@@ -102,6 +102,9 @@ test("pathsOfRun gives the directory that the run directory is inside", () => {
   assert.equal(pathsOfRun(run(SF_STATE_DIR!)).root, SF_STATE_DIR);
 });
 
+const rosterOrder = (order: string) =>
+  JSON.parse(ran(["roster", "--json"]).stdout).repos.flatMap((r: any) => r.orders).find((o: any) => o.order === order);
+
 /** Seeds an order whose first event is settled, so that nothing wakes it. */
 function quiet(dir: string, factory: string, slug: string, repo: string) {
   seed(dir, factory, slug, repo);
@@ -138,6 +141,14 @@ test("reconcile wakes an order kept in a project directory", options, async () =
   await until(() => orderIn(own, "lost").state === "blocked" && !running("wake-run", "lost"), "the order to block");
   assert.ok(existsSync(join(own, "orders/lost/wake.log")));
   assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/lost")));
+
+  const raw = orderIn(own, "lost").reason as string;
+  const { reason, ownerAction } = rosterOrder("t/lost");
+  assert.match(raw, /^foreman failed: /);
+  assert.deepEqual(ownerAction, { kind: "fix" });
+  assert.ok(reason.startsWith(raw.trimEnd()), reason);
+  assert.ok(reason.endsWith("To resume, say what you did in a file, then run `sf say t/lost --text-file <file>`"), reason);
+  assert.match(reason, /Repair what stopped the foreman, such as the factory/);
 });
 
 test("the roster creates no database", () => {
@@ -164,6 +175,13 @@ test("a work order kept in a project directory runs to merged", options, async (
   ran(["wake", "t/kept"]);
   await until(() => orderIn(own, "kept").state === "blocked" && !running("wake-run", "kept"), "the order to block");
   assert.equal(orderIn(own, "kept").reason, "Which way?");
+  // Stored with the block, so another process reads the same step.
+  assert.equal(JSON.parse(orderIn(own, "kept").owner_action).action.kind, "reply");
+  assert.deepEqual(rosterOrder("t/kept").ownerAction, { kind: "reply" });
+  assert.equal(
+    rosterOrder("t/kept").reason,
+    "Which way? Put your answer or direction in a file, then run `sf say t/kept --text-file <file>`",
+  );
 
   ran(["say", "t/kept", "--text-file", file("answer", "This way.")]);
   // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
@@ -189,6 +207,8 @@ test("a work order kept in a project directory runs to merged", options, async (
 
   const merged = orderIn(own, "kept");
   assert.equal(merged.state, "merged", readFileSync(join(own, "orders/kept/merge.log"), "utf8"));
+  assert.deepEqual([merged.reason, merged.owner_action], [null, null]);
+  assert.deepEqual([rosterOrder("t/kept").reason, rosterOrder("t/kept").ownerAction], [null, null]);
   assert.equal(merged.merged_commit, git(repo, "rev-parse", "main"));
   const proofs = rows(own, "SELECT * FROM proofs WHERE order_id = 't/kept'");
   assert.ok(proofs.some((proof) => proof.commit_sha === merged.merged_commit && proof.passed === 1));

@@ -43,8 +43,9 @@ const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id =
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const queued = (slug: string) => rows("SELECT 1 FROM queued_starts WHERE order_id = ?", `t/${slug}`).length;
 const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
-const rosterQueued = (slug: string) =>
-  JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug).queued;
+const rosterOrder = (slug: string) =>
+  JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug);
+const rosterQueued = (slug: string) => rosterOrder(slug).queued;
 
 function file(name: string, text: string) {
   const path = join(root, name);
@@ -199,6 +200,15 @@ test("a queued start that fails does not keep the place from the next one", opti
   assert.deepEqual(order("roleless"), { state: "blocked", reason: 'the factory has no role "ghost" any more' });
   assert.equal(order("in-the-way").state, "blocked");
   assert.equal(order("in-the-way").reason, attempts("in-the-way")[0].summary);
+  for (const slug of ["roleless", "in-the-way"]) {
+    const next =
+      "Repair the factory, the worktree or the launcher. To resume, say what you did in a file, then " +
+      `run \`sf say t/${slug} --text-file <file>\``;
+    const { reason, ownerAction, mergeable } = rosterOrder(slug);
+    assert.deepEqual([ownerAction, mergeable], [{ kind: "fix" }, false]);
+    assert.ok(reason.startsWith((order(slug).reason as string).trimEnd()) && reason.endsWith(next), reason);
+    assert.doesNotMatch(reason, /sf merge/);
+  }
   assert.deepEqual([queued("roleless"), queued("in-the-way")], [0, 0]);
   assert.deepEqual(tasks("last"), ["passed"]);
 });

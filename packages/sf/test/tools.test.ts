@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, addMerge, addTask, blockIfIdle, blockOrder, claimTask, createOrder, finishAttempt, longestQueued,
-  type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedStart, recordDecision,
-  recordMergeFailure, recordResult, setBaseCommit, setHeadCommit, settleEvent, wasDecided,
+  addInput, addMerge, addTask, blockIfIdle, blockOrder, blockRejected, claimTask, createOrder, finishAttempt,
+  longestQueued, type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedStart,
+  recordDecision, recordMergeFailure, recordResult, rosterRows, setBaseCommit, setHeadCommit, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -45,6 +45,9 @@ function tools(order: string, event: string, changed: Partial<ForemanContext> = 
 }
 
 const set = (sql: string, ...values: string[]) => db.prepare(sql).run(...values);
+const rosterOrder = (order: string) => rosterRows(db).find((row: any) => row.order_id === order) as any;
+const replyNext = (order: string) =>
+  `Put your answer or direction in a file, then run \`sf say ${order} --text-file <file>\``;
 
 test("add_task takes only a role that may have a task", async () => {
   const order = orderFor("add");
@@ -436,11 +439,47 @@ test("block sets the reason, and no tool acts for a wake that has ended", async 
   const order = orderFor("block");
   assert.equal(await tools(order, "e").block({ reason: "why" }), "the work order is blocked");
   assert.deepEqual([orderById(db, order).state, orderById(db, order).reason], ["blocked", "why"]);
+  assert.deepEqual(
+    [rosterOrder(order).reason, rosterOrder(order).ownerAction],
+    [`why. ${replyNext(order)}`, { kind: "reply" }],
+  );
 
   const orphan = tools(order, "e", { wakePid: 2 ** 22 + 1 });
   for (const call of [orphan.block({ reason: "r" }), orphan.add_task({ role: "implementer", brief: "b" }), orphan.start_attempt({ task: 1 })]) {
     await assert.rejects(call, /the wake of this run has ended/);
   }
+});
+
+test("the third rejected review blocks with its findings whole, then the reply step", () => {
+  const order = orderFor("rejected");
+  const findings = "First finding.\nSecond finding.";
+  const reject = () => {
+    const claimed = claimTask(db, {
+      orderId: order,
+      n: addTask(db, order, { role: "reviewer", brief: "b", checks: [] }),
+      eventId: `${order} ${Math.random()}`,
+      starterPid: process.pid,
+      attempts: 2,
+      workers: 9,
+      minutes: { reviewer: 5 },
+      lastRunDir: () => 0,
+      runDir: (id) => join(state, id),
+    });
+    assert.ok("attemptId" in claimed);
+    recordResult(db, claimed.attemptId, {
+      result: "reported", outcome: "changes_requested", summary: findings, changedLines: 0, endedAt: "at",
+    });
+    finishAttempt(db, claimed.attemptId, true, undefined, "c");
+    return `ended:${claimed.attemptId}`;
+  };
+
+  for (let n = 0; n < 2; n++) assert.equal(blockRejected(db, order, reject()), undefined);
+  const raw = `the review asked for changes 3 times. Its latest findings:\n\n${findings}`;
+  assert.equal(blockRejected(db, order, reject()), raw);
+
+  assert.equal(orderById(db, order).reason, raw);
+  assert.deepEqual(rosterOrder(order).ownerAction, { kind: "reply" });
+  assert.equal(rosterOrder(order).reason, `${raw}\n\n${replyNext(order)}`);
 });
 
 test("a failed call does not count as a decision on the event", () => {

@@ -5,8 +5,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  addTask, blockOrder, claimTask, createOrder, endLeadRun, openDb, orderById, setLeadWaits, setMerged, settleEvent,
-  waitsFor,
+  addTask, blockOrder, claimTask, createOrder, endLeadRun, openDb, orderById, replyStep, rosterRows, setLeadWaits,
+  setMerged, settleEvent, waitsFor,
 } from "../src/db.ts";
 import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -35,6 +35,8 @@ const leadWait = (orderId: string, dependency: string) =>
 const waitsOf = (orderId: string) => withDb((db) => waitsFor(db, orderId).map((wait) => [wait.order, wait.reason]));
 const rowOf = (orderId: string) =>
   withDb((db) => ({ ...db.prepare("SELECT state, reason, owner_released FROM orders WHERE order_id = ?").get(orderId) }));
+const shown = (orderId: string) =>
+  withDb((db) => rosterRows(db).find((row: any) => row.order_id === orderId)) as any;
 const dependencies = (orderId: string) =>
   withDb((db) => db.prepare("SELECT depends_on, reason FROM order_dependencies WHERE order_id = ?").all(orderId));
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
@@ -96,9 +98,12 @@ test("a released order still waits for the slices before it", () => {
   const { orderId: other } = make("rel-slice-other");
   const { orderId } = make("rel-slice", { dependsOn: [slice] });
   leadWait(orderId, other);
+  // A wait, the lead's or a mandatory one, is no step of the owner's.
+  assert.equal(shown(orderId).ownerAction, null);
 
   release(orderId, "rel-slice");
   assert.deepEqual(waitsOf(orderId), [[slice, null]]);
+  assert.equal(shown(orderId).ownerAction, null);
   assert.equal(woken("rel-slice"), false);
 });
 
@@ -116,9 +121,13 @@ test("a released blocked order stays blocked", () => {
   const { orderId: first } = make("rel-blocked-first");
   const { orderId } = make("rel-blocked");
   leadWait(orderId, first);
-  withDb((db) => blockOrder(db, orderId, "stuck"));
+  withDb((db) => blockOrder(db, orderId, "stuck", replyStep(orderId)));
+  const before = shown(orderId);
+  assert.deepEqual(before.ownerAction, { kind: "reply" });
 
   release(orderId, "rel-blocked");
+  assert.deepEqual([shown(orderId).ownerAction, shown(orderId).reason], [before.ownerAction, before.reason]);
+  assert.doesNotMatch(before.reason, /sf release/);
   assert.deepEqual(waitsOf(orderId), []);
   assert.deepEqual(rowOf(orderId), { state: "blocked", reason: "stuck", owner_released: 1 });
   assert.equal(woken("rel-blocked"), false);

@@ -86,6 +86,19 @@ async function wake(slug: string) {
   return output;
 }
 
+const sayNext = (slug: string) => `run \`sf say t/${slug} --text-file <file>\``;
+const replyNext = (slug: string) => `Put your answer or direction in a file, then ${sayNext(slug)}`;
+const repairNext = (slug: string, what: string) => `Repair ${what}. To resume, say what you did in a file, then ${sayNext(slug)}`;
+
+/** A blocked order's step: the stored diagnostic stays first, and the roster adds the guidance after it. */
+function assertStep(slug: string, kind: "reply" | "fix", next: string) {
+  const raw = (order(slug).reason as string).trimEnd();
+  const { reason, ownerAction, mergeable } = shown(slug);
+  assert.deepEqual([ownerAction, mergeable], [{ kind }, false]);
+  assert.ok(reason.startsWith(raw) && reason.endsWith(next), reason);
+  assert.doesNotMatch(reason, /sf merge/);
+}
+
 test("a direct order runs until every task has passed, with no command but sf order", options, async () => {
   model.scripts.straight = (prompt) =>
     prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes")), startTask(1)] : [];
@@ -157,6 +170,8 @@ test("an order whose attempts run out is blocked", options, async () => {
   await settled("spent");
 
   assert.deepEqual(order("spent"), { state: "blocked", reason: "no attempts left" }, wakeLog("spent"));
+  assert.equal(shown("spent").reason, `no attempts left. ${replyNext("spent")}`);
+  assertStep("spent", "reply", replyNext("spent"));
   assert.equal(attempts("spent").length, 2);
   assert.ok(rows("SELECT result FROM decisions").some((d) => d.result === "refused: task 1 has no attempts left"));
 });
@@ -172,6 +187,7 @@ test("a model error blocks the order, and sf say asks the same event again", opt
   assert.equal(order("broken").state, "blocked");
   assert.match(order("broken").reason, /^foreman failed: .*fake model error/);
   assert.equal(unsettled("broken"), 1);
+  assertStep("broken", "fix", repairNext("broken", "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
 
   fail = false;
   const said = sf(["say", "t/broken", "--text-file", file("again", "Try again.")]);
@@ -179,6 +195,7 @@ test("a model error blocks the order, and sf say asks the same event again", opt
   await settled("broken");
   assert.deepEqual(tasks("broken"), ["implementer passed"], wakeLog("broken"));
   assert.deepEqual(order("broken"), { state: "open", reason: null });
+  assert.deepEqual([shown("broken").reason, shown("broken").ownerAction], [null, null]);
   assert.match(model.prompts.broken![1]!, /a new work order/);
   assert.match(model.prompts.broken![2]!, /the owner says:\nTry again\./);
 });
@@ -187,6 +204,30 @@ test("a model that calls no tool leaves the order blocked", options, async () =>
   handIn("idle");
   await settled("idle");
   assert.deepEqual(order("idle"), { state: "blocked", reason: "foreman took no action: That is all." });
+  assert.equal(shown("idle").reason, `foreman took no action: That is all. ${replyNext("idle")}`);
+  assertStep("idle", "reply", replyNext("idle"));
+});
+
+test("a question is answered by a reply, which reopens the order and leaves no step", options, async () => {
+  const question = "Should I merge it into the old module?";
+  model.scripts.question = (prompt) => {
+    if (prompt.includes("a new work order")) return [["block", { reason: question }]];
+    if (!prompt.includes("the owner says") || tasks("question").length) return [];
+    return [add("implementer", brief("write fixed yes")), startTask(1)];
+  };
+  handIn("question");
+  await settled("question");
+
+  // The words are a question, not an approval, so no merge is offered.
+  assert.equal(shown("question").reason, `${question} ${replyNext("question")}`);
+  assertStep("question", "reply", replyNext("question"));
+
+  const said = sf(["say", "t/question", "--text-file", file("yes", "Yes, as a new file.")]);
+  assert.equal(said.status, 0, said.stderr);
+  await settled("question");
+  assert.deepEqual(tasks("question"), ["implementer passed"], wakeLog("question"));
+  assert.deepEqual(order("question"), { state: "open", reason: null });
+  assert.deepEqual([shown("question").reason, shown("question").ownerAction], [null, null]);
 });
 
 test("two start_attempt calls in one run start one worker", options, async () => {
@@ -398,6 +439,7 @@ test("a worker that cannot be started blocks the order", options, async () => {
   assert.equal(order("nostart").state, "blocked", wakeLog("nostart"));
   assert.deepEqual(attempts("nostart").map((a) => a.result), ["not_started"]);
   assert.equal(order("nostart").reason, attempts("nostart")[0].summary);
+  assertStep("nostart", "fix", repairNext("nostart", "the factory, the worktree or the launcher"));
   assert.deepEqual(tasks("nostart"), ["implementer waiting"]);
 });
 
