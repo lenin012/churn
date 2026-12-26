@@ -50,9 +50,13 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     attempts,
     workers,
     merge: definition.merge.policy === "auto",
-    review: Boolean(reviewRole(definition)),
+    review: reviewRole(definition),
   };
-  const prompt = eventPrompt(orderHistory(db, order.orderId), event, { roles: Object.keys(roles), attempts });
+  const prompt = eventPrompt(orderHistory(db, order.orderId), event, {
+    roles: Object.keys(roles),
+    attempts,
+    review: Boolean(context.review),
+  });
   addForemanRun(db, order.orderId);
   try {
     return await runPi(definition.roles[definition.foreman]!, context, paths, prompt);
@@ -91,6 +95,10 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const brief = [
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
+      // The reviewer that reads the fix judges it anew.
+      ...(attempt.findings && role !== reviewRole(factory.definition)
+        ? [`## The review asked for changes. Its findings:\n\n${attempt.findings}`]
+        : []),
       ...attempt.failedChecks.map((check) => failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath)),
       ...(merge?.cause === "check" ? merge.checks : []).map((check) =>
         failedCheck(`The merge failed the check \`${check.name}\` on the commit rebased onto ${target}`, check.logPath),

@@ -1,4 +1,4 @@
-import { finished, git, json, makeRepo, repo, root, sf, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { finished, git, HOME, json, makeRepo, repo, root, sf, SF_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { statePaths } from "@sf/journal";
 import { addMerge, latestReview, openDb } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";
 import { changeId } from "../src/review.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 makeRepo({
@@ -238,6 +239,55 @@ test("a resolved conflict needs a new approval, for the foreman's merge too", { 
   await merge("clash");
   assert.equal(stateOf("clash").state, "merged", mergeLog("clash"));
   assert.equal(git(repo, "show", "dev:clash-file"), "both");
+});
+
+const model = await fakeModel(SF_STATE_DIR, HOME);
+
+test("the findings reach the fix and its retry word for word", { timeout: TEST_LIMIT_MS, skip: withoutPi }, async () => {
+  const findings = 'fix-file:1 says `mine`, not "theirs".\n  - and $HOME is * unquoted';
+  const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
+  const startTask = (task: number): Call => ["start_attempt", { task }];
+  const twice = (role: string, brief: string): Call[] => [add(role, brief), add(role, brief)];
+  const reviewBrief = `Review.\n\nstub reviewer/1:\nsay ${findings.replaceAll("\n", "\\n")}\\nOUTCOME: changes_requested\n`
+    + "stub reviewer/2:\nsay OUTCOME: approve";
+  const fixBrief = "Fix.\n\nstub implementer/2:\nsay OUTCOME: failed\nstub implementer/3:\nwrite more yes\nsay OUTCOME: done";
+  model.scripts.fixes = (prompt) => {
+    const ended = /\nEvent: attempt fixes\/(\S+)/.exec(prompt)?.[1];
+    if (!ended) return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nsay OUTCOME: done"), startTask(1)];
+    if (ended === "implementer/1") return [...twice("reviewer", reviewBrief), startTask(2)];
+    if (ended === "reviewer/1") return [...twice("implementer", fixBrief), startTask(3)];
+    if (ended === "implementer/2") return [startTask(3)];
+    if (ended === "implementer/3") return [add("reviewer", reviewBrief), startTask(4)];
+    return [add("reviewer", reviewBrief)];
+  };
+
+  const goal = join(root, "fixes.goal");
+  writeFileSync(goal, "Write the files.\n");
+  const made = sf(["order", "--title", "fixes", "--goal-file", goal, "--direct"]);
+  assert.equal(made.status, 0, made.stderr);
+  const unsettled = () => rows("SELECT 1 FROM events WHERE order_id = 't/fixes' AND settled_at IS NULL").length;
+  await until(() => stateOf("fixes").state === "blocked" || (model.prompts.fixes?.length === 6 && !unsettled()), "fixes");
+  assert.equal(stateOf("fixes").state, "open", String(stateOf("fixes").reason));
+
+  assert.deepEqual(rows("SELECT role FROM tasks WHERE order_id = 't/fixes' ORDER BY n").map((t) => t.role),
+    ["implementer", "reviewer", "implementer", "reviewer"]);
+  const briefs = Object.fromEntries(
+    rows("SELECT attempt_id, run_dir FROM attempts WHERE order_id = 't/fixes'")
+      .map((a) => [String(a.attempt_id).slice("fixes/".length), readFileSync(join(String(a.run_dir), "brief.md"), "utf8")]),
+  );
+  const appended = `## The review asked for changes. Its findings:\n\n${findings}\n`;
+  for (const fix of ["implementer/2", "implementer/3"]) assert.ok(briefs[fix]!.includes(appended), briefs[fix]);
+  for (const other of ["implementer/1", "reviewer/1", "reviewer/2"]) {
+    assert.doesNotMatch(briefs[other]!, /## The review asked for changes/);
+  }
+
+  const prompts = model.prompts.fixes!;
+  assert.match(prompts[0]!, /^Review: none yet$/m);
+  assert.match(prompts[2]!, /^Review: the latest one asked for changes, 1 of 3$/m);
+  assert.match(prompts[2]!, /ended\. The review asked for changes, 1 of 3\./);
+  assert.match(prompts[3]!, /^Review: the latest one asked for changes, 1 of 3; tasks were added after it$/m);
+  assert.match(prompts[5]!, /^Review: the latest one approved$/m);
+  assert.match(prompts[5]!, /ended\. The review approved the change\./);
 });
 
 test("a change keeps its identity through a clean rebase only", () => {

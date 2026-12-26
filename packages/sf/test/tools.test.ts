@@ -108,7 +108,7 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
 
 test("with a review stage, a merge needs an approval that no task has run since", async () => {
   const order = orderFor("reviewed");
-  const { merge } = tools(order, "e", { merge: true, review: true });
+  const { merge } = tools(order, "e", { merge: true, review: "reviewer" });
   const run = (role: string, outcome: string, change?: string) => {
     const claimed = claimTask(db, {
       orderId: order,
@@ -143,6 +143,55 @@ test("with a review stage, a merge needs an approval that no task has run since"
   assert.equal(mergeRefusal(db, order, "owner", true), undefined);
   run("implementer", "done");
   await refusedBoth("a task ran after the latest review");
+});
+
+test("with a review stage, asking an event again adds one review and one fix", async () => {
+  const order = orderFor("replay");
+  const roles = Object.fromEntries(["implementer", "spiker", "reviewer"].map((role) => [role, { minutes: 5, checks: [] }]));
+  const on = (event: string) => tools(order, event, { roles, review: "reviewer", workers: 9 });
+  const add = (event: string, role: string) => on(event).add_task({ role, brief: "b" });
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE order_id = ?").get(order)!.n;
+  /** Runs a waiting task to its end, and returns the event of that end. */
+  const run = async (task: number, outcome: string, change?: string) => {
+    const said = await on(`${order} start ${task}`).start_attempt({ task });
+    const id = /^attempt (\S+) starts/.exec(said)![1]!;
+    recordResult(db, id, { result: "reported", outcome, changedLines: 0, endedAt: "at" });
+    finishAttempt(db, id, true, undefined, change);
+    return `ended:${id}`;
+  };
+
+  assert.equal(await add("e0", "reviewer"), "refused: the work order has no task to review");
+  await add("e0", "implementer");
+  assert.equal(await add("e0", "reviewer"), "refused: task 1 is waiting, and a review needs every task to have passed");
+  const implemented = await run(1, "done");
+  assert.equal(await add(implemented, "reviewer"), "added task 2 for the reviewer");
+  assert.equal(await add(implemented, "reviewer"), "task 2 for the reviewer was already added for this; none was added");
+
+  const rejected = await run(2, "changes_requested", "c1");
+  const covered = "refused: the latest review already read the newest task; add another review after another task";
+  assert.equal(await add(rejected, "reviewer"), covered);
+  assert.equal(await add(rejected, "spiker"), "added task 3 for the spiker");
+  for (const role of ["spiker", "implementer"]) {
+    assert.equal(await add(rejected, role), "task 3 for the spiker was already added for this; none was added");
+  }
+  assert.equal(count(), 3);
+
+  const fixed = await run(3, "done");
+  assert.equal(await add(fixed, "reviewer"), "added task 4 for the reviewer");
+  const approved = await run(4, "approve", "c2");
+  assert.equal(await add(approved, "reviewer"), covered);
+
+  // The owner, or a merge that found the approval stale, may ask for another reading. A failed check may not.
+  const failedMerge = (cause: string) => {
+    recordMergeFailure(db, order, { cause } as MergeFailure, 9);
+    return db.prepare("SELECT event_id FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(order)!
+      .event_id as string;
+  };
+  assert.equal(await add(failedMerge("conflict"), "reviewer"), covered);
+  assert.equal(await add(failedMerge("review"), "reviewer"), "added task 5 for the reviewer");
+  await run(5, "approve", "c2");
+  assert.equal(await add(addInput(db, order, "read it again"), "reviewer"), "added task 6 for the reviewer");
+  assert.equal(count(), 6);
 });
 
 test("a second merge is refused while the first lives, and a killed one leaves its row", async () => {

@@ -1441,6 +1441,78 @@ export function addTask(db: Db, orderId: string, task: { role: string; brief: st
 }
 
 /**
+ * `addTask` for the foreman of a factory with a review stage (ADR 0049), where one event may be asked again. A request
+ * that was already met gives the task that met it.
+ */
+export function addReviewedTask(
+  db: Db,
+  orderId: string,
+  task: { role: string; brief: string; checks: string[] },
+  { reviewRole, eventId }: { reviewRole: string; eventId: string },
+): { n: number; role: string; added: boolean } | { refused: string } {
+  return transaction(db, () => {
+    const found = (row: Record<string, SQLOutputValue>) => ({ n: row.n as number, role: row.role as string, added: false });
+    const add = () => ({ n: addTask(db, orderId, task), role: task.role, added: true });
+
+    if (task.role !== reviewRole) {
+      const fix = db
+        .prepare(
+          `SELECT later.n, later.role FROM attempts JOIN tasks reviewed USING (task_id, order_id)
+           JOIN tasks later ON later.order_id = reviewed.order_id AND later.n > reviewed.n
+           WHERE attempts.order_id = ? AND 'ended:' || attempt_id = ? AND reviewed_change IS NOT NULL
+           AND outcome = 'changes_requested' AND later.role != ? ORDER BY later.n LIMIT 1`,
+        )
+        .get(orderId, eventId, reviewRole);
+      return fix ? found(fix) : add();
+    }
+
+    const tasks = db.prepare("SELECT n, role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId);
+    const unfinishedReview = tasks.find((t) => t.role === reviewRole && t.state !== "passed");
+    if (unfinishedReview) return found(unfinishedReview);
+    if (!tasks.length) return { refused: "the work order has no task to review" };
+    const unpassed = tasks.find((t) => t.state !== "passed");
+    if (unpassed) return { refused: `task ${unpassed.n} is ${unpassed.state}, and a review needs every task to have passed` };
+
+    const covered = db
+      .prepare(
+        `SELECT 1 FROM attempts JOIN tasks USING (task_id, order_id)
+         WHERE order_id = ? AND reviewed_change IS NOT NULL AND n = ?`,
+      )
+      .get(orderId, tasks.at(-1)!.n!);
+    // The owner may want another reading, and a failed merge may have found the approval stale.
+    const asksAgain = db
+      .prepare(
+        `SELECT 1 FROM events WHERE event_id = ?
+         AND (kind = 'input' OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
+      )
+      .get(eventId);
+    if (covered && !asksAgain) {
+      return { refused: "the latest review already read the newest task; add another review after another task" };
+    }
+    return add();
+  });
+}
+
+/** The order's completed reviews, oldest first, and how many asked for changes since the owner's last input. */
+function reviewState(db: Db, orderId: string) {
+  const reviews = db
+    .prepare(
+      `SELECT attempt_id AS attemptId, outcome, n FROM attempts JOIN tasks USING (task_id, order_id)
+       WHERE order_id = ? AND reviewed_change IS NOT NULL ORDER BY attempts.rowid`,
+    )
+    .all(orderId)
+    .map((row) => ({ attemptId: row.attemptId as string, outcome: row.outcome as string, task: row.n as number }));
+  const { n } = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM events JOIN attempts ON events.event_id = 'ended:' || attempts.attempt_id
+       WHERE events.order_id = ?1 AND reviewed_change IS NOT NULL AND attempts.outcome = 'changes_requested'
+       AND events.rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND kind = 'input'), 0)`,
+    )
+    .get(orderId)!;
+  return { reviews, rejections: Number(n) };
+}
+
+/**
  * Claims an attempt of a task for an event, queues the start while every worker is busy or the order waits, or says why
  * not.
  */
@@ -1548,7 +1620,7 @@ export function longestQueued(db: Db, limit: number): { orderId: string; slug: s
 export function unstartedAttempt(db: Db, eventId: string) {
   const row = db
     .prepare(
-      `SELECT attempt_id, role, brief, checks, note, run_dir, started_at, attempts.task_id
+      `SELECT attempt_id, attempts.order_id, n, role, brief, checks, note, run_dir, started_at, attempts.task_id
        FROM attempts JOIN tasks USING (task_id)
        WHERE event_id = ? AND terminal IS NULL AND result = 'running'`,
     )
@@ -1568,7 +1640,15 @@ export function unstartedAttempt(db: Db, eventId: string) {
     )
     .all(previous?.attempt_id ?? "")
     .map((proof) => ({ name: proof.name as string, logPath: proof.log_path as string }));
+  // The last review before this task, so that a retry after a later review still gets what the task is to fix.
+  const review = db
+    .prepare(
+      `SELECT outcome, summary FROM attempts JOIN tasks USING (task_id, order_id)
+       WHERE order_id = ? AND reviewed_change IS NOT NULL AND n < ? ORDER BY attempts.rowid DESC LIMIT 1`,
+    )
+    .get(row.order_id!, row.n!);
   return {
+    findings: review?.outcome === "changes_requested" ? (review.summary as string) : undefined,
     attemptId: row.attempt_id as string,
     role: row.role as string,
     brief: row.brief as string,
@@ -1617,6 +1697,7 @@ export function orderHistory(db: Db, orderId: string) {
             })),
         })),
       newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
+      ...reviewState(db, orderId),
       commit,
       proofs: db
         .prepare("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY rowid")

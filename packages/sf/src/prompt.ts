@@ -6,7 +6,7 @@ const OLD_SUMMARY_LINES = 3;
 export function eventPrompt(
   history: ReturnType<typeof orderHistory>,
   event: Event,
-  { roles, attempts }: { roles: string[]; attempts: number },
+  { roles, attempts, review }: { roles: string[]; attempts: number; review?: boolean },
 ): string {
   const { order, tasks, commit, proofs } = history;
   const indented = (text: string) => text.trim().replace(/^/gm, "    ");
@@ -37,8 +37,21 @@ export function eventPrompt(
     `Roles that may have a task: ${roles.join(", ")}`,
     shownTasks.length ? shownTasks.join("\n") : "Tasks: none yet",
     `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
+    ...(review ? [`Review: ${reviewLine(history)}`] : []),
     `Event: ${describe(history, event, checks)}`,
   ].join("\n\n");
+}
+
+/** How many rejections of an order, since the owner's last input, the foreman is told it may have (ADR 0049). */
+const REJECTIONS = 3;
+
+function reviewLine({ reviews, rejections, tasks }: ReturnType<typeof orderHistory>): string {
+  const latest = reviews.at(-1);
+  if (!latest) return "none yet";
+  const verdict =
+    latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
+  const later = tasks.some((task) => task.n > latest.task);
+  return `the latest one ${verdict}${later ? "; tasks were added after it" : ""}`;
 }
 
 function describe(
@@ -63,8 +76,13 @@ function describe(
   }
   const attemptId = eventId.slice("ended:".length);
   const task = history.tasks.find((t) => t.attempts.some((a) => a.attemptId === attemptId))!;
+  const verdict = history.reviews.find((r) => r.attemptId === attemptId)?.outcome;
   return [
     `attempt ${attemptId} of task ${task.n} (${task.role}) ended.`,
+    ...(verdict === "approve" ? ["The review approved the change."] : []),
+    ...(verdict === "changes_requested"
+      ? [`The review asked for changes, ${history.rejections} of ${REJECTIONS}.`]
+      : []),
     `Result: ${payload.result}. Outcome: ${payload.outcome ?? "none"}. Checks: ${checks(payload.proofs)}.`,
     ...(payload.error ? [`Error: ${payload.error}`] : []),
     `Task ${task.n} is now ${task.state}.`,

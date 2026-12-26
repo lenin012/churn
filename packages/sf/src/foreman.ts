@@ -1,7 +1,7 @@
 // The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@sf/journal";
-import { addTask, blockOrder, claimTask, mergeRefusal, openDb, recordDecision } from "./db.ts";
+import { addReviewedTask, addTask, blockOrder,claimTask, mergeRefusal, openDb, recordDecision } from "./db.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -16,8 +16,8 @@ export interface ForemanContext {
   workers: number;
   /** Whether the factory's merge policy lets the foreman merge. */
   merge: boolean;
-  /** Whether the factory has a review stage, so that a merge needs an approval. */
-  review?: boolean;
+  /** The role of the factory's review stage, if it has one, so that a merge needs an approval. */
+  review?: string;
 }
 
 // The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
@@ -79,8 +79,13 @@ export default function foreman(pi: Pi) {
       if (!Object.hasOwn(context.roles, role)) {
         return `refused: "${role}" is not a role that may have a task; the roles are: ${Object.keys(context.roles).join(", ")}`;
       }
-      const n = addTask(db, context.order, { role, brief, checks: context.roles[role]!.checks });
-      return `added task ${n} for the ${role}`;
+      const task = { role, brief, checks: context.roles[role]!.checks };
+      if (!context.review) return `added task ${addTask(db, context.order, task)} for the ${role}`;
+      const result = addReviewedTask(db, context.order, task, { reviewRole: context.review, eventId: context.event });
+      if ("refused" in result) return `refused: ${result.refused}`;
+      return result.added
+        ? `added task ${result.n} for the ${role}`
+        : `task ${result.n} for the ${result.role} was already added for this; none was added`;
     },
   );
 
@@ -115,7 +120,7 @@ export default function foreman(pi: Pi) {
 
   if (context.merge) {
     tool("merge", "Merge the finished work order into the target branch.", schema({}, []), () => {
-      const refused = mergeRefusal(db, context.order, "foreman", context.review);
+      const refused = mergeRefusal(db, context.order, "foreman", Boolean(context.review));
       return refused ? `refused: ${refused}` : "the merge starts when you stop";
     });
   }
