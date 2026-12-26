@@ -213,19 +213,19 @@ API credit for step 2: cap zero, spent zero. `canary.test.ts` uses the fake mode
 Rerun, from the repository root, with Node 24 as `node`. All of it runs serially; step 3 took about 25 minutes of runs here.
 
 ```sh
-node spikes/sf-tests/run-pairs.mjs <dir>                  # 3 alternating pairs per file, one more if contaminated
-node spikes/sf-tests/run-pairs.mjs <dir2> queue conflict  # the second set below
-node spikes/sf-tests/windows.mjs <dir>                    # per-test tables from the hooked runs
-node spikes/sf-tests/shared-costs.mjs 3                   # shared costs
+node spikes/sf-tests/profile-file.mjs pairs <dir>                  # 3 alternating pairs per file, one more if contaminated
+node spikes/sf-tests/profile-file.mjs pairs <dir2> queue conflict  # the second set below
+node spikes/sf-tests/profile-file.mjs windows <dir>                # per-test tables from the hooked runs
+node spikes/sf-tests/profile-file.mjs costs 3                      # shared costs
 ```
 
-The run lines and every per-test table are in `step3-output.txt`, copied from those commands. The kept traces are in temporary directories and will not last.
+The run lines are summarised in the elapsed-time table below. Every per-test table is in [Step 3 per-test tables](#step-3-per-test-tables), at the end. The kept traces are in temporary directories and will not last.
 
 API credit: cap zero, spent zero. The only model was `test/fake.ts` on this machine. No package or suite run. Each `profile-file.mjs` run had one file and its own state, config and `HC_SESSION`.
 
 ### Changes to the profiler
 
-The analysis moved to `analysis.mjs`, which can cut the tables to one test's window (from the file's `beforeEach` to its `afterEach`). `profile-file.mjs` now writes `run.json`. Two categories changed: `sleep/polling` is split into **fixed wait** and **polling** (by the timer's source file: the loops in `test/env.ts`, `wake.ts`, `test-line.ts` and `hc` are polling), and `polling` is last in priority, so it counts only time that nothing else explains. A detached `sf` process now counts under `other` for the life of its own trace, and the lifetime of `hc connect` no longer counts. Step 2's smoke tables predate this.
+The analysis, now part of `profile-file.mjs`, can cut the tables to one test's window (from the file's `beforeEach` to its `afterEach`). `profile-file.mjs` now writes `run.json`. Two categories changed: `sleep/polling` is split into **fixed wait** and **polling** (by the timer's source file: the loops in `test/env.ts`, `wake.ts`, `test-line.ts` and `hc` are polling), and `polling` is last in priority, so it counts only time that nothing else explains. A detached `sf` process now counts under `other` for the life of its own trace, and the lifetime of `hc connect` no longer counts. Step 2's smoke tables predate this.
 
 ### Selection
 
@@ -294,7 +294,7 @@ Profiled (hooked) seconds, **counted**: each instant goes to the first category 
 | unattributed | 0.03, 0.04, 0.04 | 0.03, 0.03, 0.02, 0.02 | 0.01, 0.01, 0.01 |
 | **window** | **5.28, 5.27, 5.05** | **4.45, 4.38, 4.06, 4.57** | **5.60, 5.58, 5.40** |
 
-**Overlap** (time in two or more categories, so that union figures add to more than the window): state 3.7 to 3.8 s, queue 3.1 to 3.5 s, conflict 3.8 to 3.9 s. The unions, per category, are in `step3-output.txt`. Polling in particular is large before priority is applied: state 4.0 to 4.2 s, queue 2.7 to 3.1 s, conflict 0.6 to 0.7 s of `until()` timers in `test/env.ts:123`. That is the test waiting while other processes work, not time that a faster poll would save.
+**Overlap** (time in two or more categories, so that union figures add to more than the window): state 3.7 to 3.8 s, queue 3.1 to 3.5 s, conflict 3.8 to 3.9 s. The unions, per category, are in the per-test tables at the end. Polling in particular is large before priority is applied: state 4.0 to 4.2 s, queue 2.7 to 3.1 s, conflict 0.6 to 0.7 s of `until()` timers in `test/env.ts:123`. That is the test waiting while other processes work, not time that a faster poll would save.
 
 **conflict.** 3.0 s of 5.4 to 5.6 s is fixed wait: the 2 s limit the test sets (`SF_COMMIT_LIMIT_MS`, timer at `wt/src/index.ts:64`), then the 1 s kill grace (`wt/src/index.ts:50`). The second is waited in full after any limit, because `close` is ignored once the limit passed (`if (timedOut) return`). The rest is two `sf start` (their spans together 4.6 to 4.7 s, which includes the two waits). The killed `git rebase` has no end event, so Git is `partial`. The signing program's `sleep 3201` runs in `sh` and is not seen.
 
@@ -306,7 +306,7 @@ Profiled (hooked) seconds, **counted**: each instant goes to the first category 
 
 ### Shared costs
 
-`node spikes/sf-tests/shared-costs.mjs 3`, at load 6.5 to 7.2. It times `test/env.ts` and `fake.ts` inside a `node:test` process, with the repository of `foreman-factory.ts` and no hooks. All times in ms:
+`profile-file.mjs costs 3`, at load 6.5 to 7.2. It times `test/env.ts` and `fake.ts` inside a `node:test` process, with the repository of `foreman-factory.ts` and no hooks. The output below came from an earlier script that took neither the profiling lock nor checked the Node version; no record shows that nothing else was being profiled, or which Node it ran. `costs` now does both. All times in ms:
 
 ```
 round 1 start=yes exit 0 elapsed 2397 ms load before 7.2 after 7.2
@@ -360,7 +360,7 @@ The totals are the `7f09347` per-file test counts (step 1 output), added over th
 
 ### Checks on the kept runs
 
-The attempt that made the step 3 runs was lost before it reported. A later attempt found no profile, test process or lock left running, and ran no profile of its own. From the kept traces, `windows.mjs` printed the window tables of both sets identical to those in `step3-output.txt` (`diff` found nothing). The elapsed-time rows match the two `runs.json` files, and every chosen test passed in every run. The `sf`, `sf start`, `wt switch` and `pi` counts above match a recount of the first hooked run of each file in set 1. The shared-cost output was not rerun or compared with a kept copy.
+The attempt that made the step 3 runs was lost before it reported. A later attempt found no profile, test process or lock left running, and ran no profile of its own. From the kept traces, the window printer printed the window tables of both sets identical to those the first attempt saved (now at the end of this file) (`diff` found nothing). The elapsed-time rows match the two `runs.json` files, and every chosen test passed in every run. The `sf`, `sf start`, `wt switch` and `pi` counts above match a recount of the first hooked run of each file in set 1. The shared-cost output was not rerun or compared with a kept copy.
 
 `sf check`, after the step 3 changes: `typecheck passed`, `test passed: no files to run`. It does not run the profiler scripts, which have no tests of their own.
 
@@ -563,6 +563,15 @@ TEST_RUNNER 62640: Created worker ID pool with max concurrency: 11, effectiveCon
 
 **Calibration** (A, all 48 runs): modelled minus recorded is at most 3.4 s, median absolute error 0.24 s, and under 1 s in 43 runs. This checks the order and the slot count against recorded package times. It is no check of the predicted savings: no split tree has run.
 
+The four runs that step 1's table does not have (it lists the 44 that existed then), from the same script. The logs are `~/.local/state/software-factories/projects/sf/orders/<order>/merge/<commit>/test.log`, and the date is the log's mtime:
+
+| commit | mtime (UTC) | order | tests | pass | fail | cancelled | skipped | todo | rows | mapped | ambiguous | unmapped | file durations | @sf/sf elapsed s | summed tests s | packages | sum of package s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a2c9c5e | 2026-12-26T21:33:25Z | keep-review-approvals-through-context-on | 441 | 441 | 0 | 0 | 0 | 0 | 441 | 441 | 0 | 0 | 0 | 272.709 | 1384.415 | 7 | 312.143 |
+| ff4d219 | 2026-12-26T21:41:39Z | land-reviewed-slices-on-their-feature-br | 451 | 441 | 10 | 0 | 0 | 0 | 451 | 451 | 0 | 0 | 0 | 318.076 | 1662.377 | 7 | 359.543 |
+| 5c96a60 | 2026-12-26T21:47:20Z | compare-the-runtime-and-factory-with-the | 441 | 441 | 0 | 0 | 0 | 0 | 441 | 441 | 0 | 0 | 0 | 297.603 | 1569.135 | 7 | 337.276 |
+| 6432197 | 2026-12-26T21:53:53Z | land-reviewed-slices-on-their-feature-br | 451 | 451 | 0 | 0 | 0 | 0 | 451 | 451 | 0 | 0 | 0 | 323.869 | 1746.340 | 7 | 366.080 |
+
 **Contention fit:**
 
 | commit | `a` | slow-down at 11 | fitted / measured alone: state | queue | conflict |
@@ -650,9 +659,19 @@ Not proposed as orders: fewer CLI starts (no count outside three files, and no i
 
 - **Invocations in this step:** the model script, the step 1 script, the Node source print, and the one `start.test.ts` run above. No multi-file benchmark, package run or suite run.
 - **API spend:** cap zero, spent zero, in this step and in each earlier step as recorded.
-- **Scope:** `git diff main...HEAD` adds **11 files, all under `spikes/sf-tests/`**, and changes no existing file of the repository. The work order named four (`REPORT.md`, `merge-timings.mjs`, `profile-file.mjs`, `profile-hooks.cjs`) and called the script split provisional; the other seven are `analysis.mjs`, `chosen.mjs`, `run-pairs.mjs`, `shared-costs.mjs`, `shared-costs.ts`, `step3-output.txt` and `windows.mjs`. So "four new files only" is **not** met. This step added none and extended `merge-timings.mjs` with `--model`.
+- **Scope:** `spikes/sf-tests/` holds the four files of the work order: `REPORT.md`, `merge-timings.mjs`, `profile-file.mjs` and `profile-hooks.cjs`. No existing file of the repository changes.
 - **`sf check`:** `typecheck passed`, `test passed: no files to run`, run after the last script change. Only report text changed afterwards, so it was not run again.
 - **Checks of earlier steps:** recorded in their sections. The profiler and model scripts have no tests of their own.
+
+### Checks after consolidating the scripts
+
+`analysis.mjs`, `chosen.mjs`, `run-pairs.mjs`, `shared-costs.mjs`, `shared-costs.ts` and `windows.mjs` are now parts of `profile-file.mjs`, and the window tables of `step3-output.txt` are at the end of this file. Checked with Node 24.20.0, one test file at a time:
+
+- `pairs <dir> state`: six runs, all passed, none contaminated. `windows <dir>` and the old `windows.mjs` printed identical output from those traces (`diff` found nothing). These times are not added to the tables above.
+- `costs 1`: both rounds ran and printed their `COSTS` line, `sf start` 990 ms.
+- `baseline` and `hooked` on `start.test.ts`: 7 of 7 passed in each.
+- With `/tmp/sf-profile-file.lock` made by hand, `costs 1` was refused (exit 2). Under Node 26.14.0, `costs 1` and `pairs` were refused (exit 2).
+- API spend: cap zero, spent zero.
 
 ### Gaps
 
@@ -857,3 +876,516 @@ mtime 2026-12-26T21:10:11Z; @sf/sf elapsed 266.070 s; summed tests 1320.172 s; s
 | 25 | 11.633 | conflict.test.ts | a rebase past its time limit leaves the attempt not started, and no rebase open |
 
 96 tests take over 5 s. The slowest 22 sum to 377.219 s, 28.6 % of the summed test time.
+
+## Step 3 per-test tables
+
+The output of `windows` for both sets of step 3 runs.
+
+```
+===== windows, first set
+
+## state pair 1: a work order kept in a project directory runs to merged
+window 5.282 s of file 18.300 s; node reports 5.282 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        2           0    0.167    0.151      0.151  measured
+git                 222           0    0.504    0.416      0.405  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              583           0    0.034    0.034      0.033  measured
+node startup         12           0    0.663    0.663      0.661  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                62           3    6.137    3.581      2.415  partial
+polling              83           0    4.239    4.239      1.584  measured
+covered by any span 5.248 s; in two or more categories (sum of unions - covered) 3.835 s
+reconciliation: counted 5.248 + unattributed 0.034 = elapsed 5.282 s
+started here: sf CLI 6, wt switch 1, pi 2, git from Node 14, npm 0, lsof 0
+largest span names (n, union s)
+     83    4.239  timer 50 ms at packages/sf/test/env.ts:123
+      2    1.679  detached sf wake-run
+      1    1.351  detached sf merge-run
+      6    0.515  module load
+      5    0.474  wt list
+      3    0.468  wt step
+      2    0.418  pi
+     24    0.411  pgrep
+      1    0.329  wt remove
+    209    0.256  git (trace2)
+      1    0.208  sf merge
+      9    0.202  wt config
+
+## state pair 2: a work order kept in a project directory runs to merged
+window 5.271 s of file 17.433 s; node reports 5.271 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        2           0    0.159    0.144      0.144  measured
+git                 222           0    0.436    0.362      0.351  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              577           0    0.041    0.041      0.040  measured
+node startup         12           0    0.806    0.806      0.804  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                61           3    6.058    3.641      2.382  partial
+polling              79           0    4.033    4.033      1.512  measured
+covered by any span 5.233 s; in two or more categories (sum of unions - covered) 3.794 s
+reconciliation: counted 5.233 + unattributed 0.038 = elapsed 5.271 s
+started here: sf CLI 6, wt switch 1, pi 2, git from Node 14, npm 0, lsof 0
+largest span names (n, union s)
+     79    4.033  timer 50 ms at packages/sf/test/env.ts:123
+      2    1.627  detached sf wake-run
+      1    1.250  detached sf merge-run
+      6    0.651  module load
+      5    0.432  wt list
+      2    0.430  pi
+     23    0.407  pgrep
+      3    0.404  wt step
+      1    0.340  sf say
+      1    0.333  wt remove
+    209    0.227  git (trace2)
+      1    0.201  sf merge
+
+## state pair 3: a work order kept in a project directory runs to merged
+window 5.051 s of file 17.512 s; node reports 5.051 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        2           0    0.152    0.137      0.137  measured
+git                 222           0    0.492    0.398      0.389  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              577           0    0.043    0.043      0.042  measured
+node startup         12           0    0.641    0.641      0.638  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                60           3    5.925    3.473      2.351  partial
+polling              79           0    4.034    4.034      1.453  measured
+covered by any span 5.010 s; in two or more categories (sum of unions - covered) 3.714 s
+reconciliation: counted 5.010 + unattributed 0.041 = elapsed 5.051 s
+started here: sf CLI 6, wt switch 1, pi 2, git from Node 14, npm 0, lsof 0
+largest span names (n, union s)
+     79    4.034  timer 50 ms at packages/sf/test/env.ts:123
+      2    1.654  detached sf wake-run
+      1    1.269  detached sf merge-run
+      6    0.499  module load
+      5    0.435  wt list
+      2    0.431  pi
+      3    0.426  wt step
+     22    0.386  pgrep
+      1    0.328  wt remove
+    209    0.249  git (trace2)
+      9    0.196  wt config
+      1    0.195  sf merge
+
+## queue pair 1: a wake that finds a worker free starts the queued task once
+window 11.767 s of file 61.397 s; node reports 11.767 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.858    0.799      0.799  measured
+git                 196           0    0.646    0.598      0.564  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              578           0    0.071    0.071      0.071  measured
+node startup         12           0    1.546    1.546      1.546  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other               137           3   19.435   10.207      7.284  partial
+polling             118           0    6.097    6.097      1.429  measured
+covered by any span 11.694 s; in two or more categories (sum of unions - covered) 7.625 s
+reconciliation: counted 11.694 + unattributed 0.073 = elapsed 11.767 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+      3    8.595  detached sf wake-run
+    118    6.097  timer 50 ms at packages/sf/test/env.ts:123
+     99    4.052  pgrep
+      3    2.150  pi
+      4    1.374  wt list
+      6    1.296  module load
+      2    1.175  sf order
+      2    0.799  wt switch
+     11    0.742  wt config
+      2    0.645  wt step
+      4    0.359  wt hook
+    186    0.303  git (trace2)
+
+## queue pair 2: a wake that finds a worker free starts the queued task once
+window 6.153 s of file 45.402 s; node reports 6.153 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.478    0.432      0.432  measured
+git                 196           0    0.500    0.469      0.437  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              530           0    0.029    0.029      0.029  measured
+node startup         12           0    0.802    0.802      0.802  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                96           3    9.231    5.006      3.323  partial
+polling              72           0    3.685    3.685      1.096  measured
+covered by any span 6.119 s; in two or more categories (sum of unions - covered) 4.304 s
+reconciliation: counted 6.119 + unattributed 0.034 = elapsed 6.153 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+      3    4.089  detached sf wake-run
+     72    3.685  timer 50 ms at packages/sf/test/env.ts:123
+     58    1.615  pgrep
+      4    0.948  wt list
+      3    0.793  pi
+      6    0.634  module load
+      2    0.600  sf order
+     11    0.457  wt config
+      2    0.432  wt switch
+    186    0.306  git (trace2)
+      2    0.268  wt step
+      4    0.218  wt hook
+
+## queue pair 3: a wake that finds a worker free starts the queued task once
+window 4.449 s of file 31.362 s; node reports 4.450 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.349    0.313      0.313  measured
+git                 196           0    0.375    0.312      0.284  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              516           0    0.021    0.021      0.021  measured
+node startup         12           0    0.645    0.645      0.645  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                85           3    6.016    3.473      2.222  partial
+polling              58           0    2.965    2.965      0.939  measured
+covered by any span 4.424 s; in two or more categories (sum of unions - covered) 3.305 s
+reconciliation: counted 4.424 + unattributed 0.025 = elapsed 4.449 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+     58    2.965  timer 50 ms at packages/sf/test/env.ts:123
+      3    2.792  detached sf wake-run
+     47    0.855  pgrep
+      3    0.647  pi
+      4    0.517  wt list
+      6    0.502  module load
+      2    0.432  sf order
+      2    0.313  wt switch
+     11    0.224  wt config
+      2    0.205  wt step
+    186    0.189  git (trace2)
+      6    0.143  node boot
+
+## queue pair 4: a wake that finds a worker free starts the queued task once
+window 4.383 s of file 30.807 s; node reports 4.383 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.304    0.270      0.270  measured
+git                 196           0    0.355    0.301      0.278  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              512           0    0.020    0.020      0.020  measured
+node startup         12           0    0.659    0.659      0.659  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                85           3    6.010    3.472      2.256  partial
+polling              56           0    2.863    2.863      0.874  measured
+covered by any span 4.357 s; in two or more categories (sum of unions - covered) 3.228 s
+reconciliation: counted 4.357 + unattributed 0.026 = elapsed 4.383 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+     56    2.863  timer 50 ms at packages/sf/test/env.ts:123
+      3    2.745  detached sf wake-run
+     47    0.864  pgrep
+      3    0.700  pi
+      6    0.515  module load
+      4    0.485  wt list
+      2    0.450  sf order
+      2    0.270  wt switch
+     11    0.234  wt config
+      2    0.197  wt step
+    186    0.181  git (trace2)
+      6    0.144  node boot
+
+## conflict pair 1: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.489 s of file 32.315 s; node reports 5.489 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.201    0.180      0.180  measured
+git                 282           1    0.767    0.569      0.550  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.003    0.003      0.003  measured
+node startup          4           0    0.208    0.208      0.208  measured
+fixed wait            2           0    3.002    3.002      2.989  measured
+other                30           0    7.612    4.664      0.888  measured
+polling              13           0    0.664    0.664      0.664  measured
+covered by any span 5.482 s; in two or more categories (sum of unions - covered) 3.807 s
+reconciliation: counted 5.482 + unattributed 0.007 = elapsed 5.489 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.651  sf start
+      2    2.092  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.001  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.711  wt list
+     13    0.664  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.349  git (trace2)
+      2    0.180  wt switch
+      2    0.162  module load
+     10    0.111  git rev-parse
+      4    0.085  git config
+      2    0.063  wt hook
+
+## conflict pair 2: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 8.535 s of file 72.762 s; node reports 8.536 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.398    0.370      0.370  measured
+git                 282           1    1.246    1.086      1.061  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.008    0.008      0.008  measured
+node startup          4           0    0.315    0.315      0.315  measured
+fixed wait            2           0    3.002    3.002      2.979  measured
+other                37           0   11.854    7.132      2.746  measured
+polling              20           0    1.033    1.033      1.033  measured
+covered by any span 8.511 s; in two or more categories (sum of unions - covered) 4.434 s
+reconciliation: counted 8.511 + unattributed 0.024 = elapsed 8.535 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    7.086  sf start
+      2    2.214  wt step
+      4    2.143  wt list
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+     20    1.033  timer 50 ms at packages/sf/test/env.ts:123
+      1    1.001  timer 1000 ms at packages/wt/src/index.ts:50
+    262    0.602  git (trace2)
+      2    0.370  wt switch
+      2    0.259  module load
+     10    0.223  git rev-parse
+      2    0.184  wt hook
+      4    0.176  git config
+
+## conflict pair 3: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.796 s of file 36.094 s; node reports 5.797 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.226    0.204      0.204  measured
+git                 282           1    0.761    0.602      0.581  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.004    0.004      0.004  measured
+node startup          4           0    0.220    0.220      0.220  measured
+fixed wait            2           0    3.003    3.003      2.987  measured
+other                31           0    8.125    4.953      1.077  measured
+polling              14           0    0.715    0.715      0.715  measured
+covered by any span 5.788 s; in two or more categories (sum of unions - covered) 3.913 s
+reconciliation: counted 5.788 + unattributed 0.009 = elapsed 5.796 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.945  sf start
+      2    2.095  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.002  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.927  wt list
+     14    0.715  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.368  git (trace2)
+      2    0.204  wt switch
+      2    0.173  module load
+     10    0.120  git rev-parse
+      2    0.065  wt hook
+      4    0.050  git config
+
+## conflict pair 4: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.700 s of file 34.060 s; node reports 5.700 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.243    0.215      0.215  measured
+git                 282           1    0.798    0.609      0.584  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.003    0.003      0.003  measured
+node startup          4           0    0.218    0.218      0.218  measured
+fixed wait            2           0    3.002    3.002      2.986  measured
+other                30           0    8.014    4.907      1.021  measured
+polling              13           0    0.665    0.665      0.665  measured
+covered by any span 5.693 s; in two or more categories (sum of unions - covered) 3.927 s
+reconciliation: counted 5.693 + unattributed 0.008 = elapsed 5.700 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.900  sf start
+      2    2.133  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.001  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.818  wt list
+     13    0.665  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.373  git (trace2)
+      2    0.215  wt switch
+      2    0.170  module load
+     10    0.130  git rev-parse
+      2    0.072  wt hook
+      4    0.050  git config
+===== windows, second set
+
+## queue pair 1: a wake that finds a worker free starts the queued task once
+window 4.055 s of file 29.872 s; node reports 4.055 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.296    0.265      0.265  measured
+git                 196           0    0.326    0.264      0.243  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              506           0    0.019    0.019      0.019  measured
+node startup         12           0    0.642    0.642      0.642  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                82           3    5.529    3.225      2.065  partial
+polling              53           0    2.701    2.701      0.803  measured
+covered by any span 4.037 s; in two or more categories (sum of unions - covered) 3.078 s
+reconciliation: counted 4.037 + unattributed 0.018 = elapsed 4.055 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+     53    2.701  timer 50 ms at packages/sf/test/env.ts:123
+      3    2.560  detached sf wake-run
+     44    0.752  pgrep
+      3    0.636  pi
+      6    0.498  module load
+      4    0.442  wt list
+      2    0.424  sf order
+      2    0.265  wt switch
+     11    0.203  wt config
+      2    0.184  wt step
+    186    0.154  git (trace2)
+      6    0.144  node boot
+
+## queue pair 2: a wake that finds a worker free starts the queued task once
+window 10.911 s of file 70.227 s; node reports 10.912 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.818    0.735      0.735  measured
+git                 196           0    0.563    0.538      0.491  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              524           0    0.034    0.034      0.034  measured
+node startup         12           0    1.772    1.772      1.772  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other               128           3   18.189    9.919      6.906  partial
+polling             100           0    5.166    5.166      0.936  measured
+covered by any span 10.874 s; in two or more categories (sum of unions - covered) 7.289 s
+reconciliation: counted 10.874 + unattributed 0.038 = elapsed 10.911 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+      3    7.535  detached sf wake-run
+    100    5.166  timer 50 ms at packages/sf/test/env.ts:123
+     90    3.458  pgrep
+      3    1.927  pi
+      2    1.560  sf order
+      6    1.540  module load
+      4    1.390  wt list
+      2    0.735  wt switch
+     11    0.680  wt config
+      1    0.592  sf say
+      2    0.551  wt step
+      4    0.398  wt hook
+
+## queue pair 3: a wake that finds a worker free starts the queued task once
+window 5.965 s of file 40.144 s; node reports 5.965 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.461    0.412      0.412  measured
+git                 196           0    0.438    0.405      0.371  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              546           0    0.032    0.032      0.032  measured
+node startup         12           0    0.793    0.793      0.793  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                95           3    8.418    4.663      3.076  partial
+polling              74           0    3.794    3.794      1.249  measured
+covered by any span 5.934 s; in two or more categories (sum of unions - covered) 4.166 s
+reconciliation: counted 5.934 + unattributed 0.030 = elapsed 5.965 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+      3    3.848  detached sf wake-run
+     74    3.794  timer 50 ms at packages/sf/test/env.ts:123
+     57    1.395  pgrep
+      3    0.781  pi
+      4    0.761  wt list
+      6    0.633  module load
+      2    0.537  sf order
+      2    0.412  wt switch
+     11    0.372  wt config
+      2    0.270  wt step
+    186    0.247  git (trace2)
+      4    0.211  wt hook
+
+## queue pair 4: a wake that finds a worker free starts the queued task once
+window 4.570 s of file 32.278 s; node reports 4.570 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        4           0    0.377    0.338      0.338  measured
+git                 196           0    0.358    0.289      0.260  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              524           0    0.024    0.024      0.024  measured
+node startup         12           0    0.706    0.706      0.706  measured
+fixed wait            0           0    0.000    0.000      0.000  zero
+other                86           3    6.155    3.589      2.273  partial
+polling              60           0    3.058    3.058      0.951  measured
+covered by any span 4.553 s; in two or more categories (sum of unions - covered) 3.452 s
+reconciliation: counted 4.553 + unattributed 0.018 = elapsed 4.570 s
+started here: sf CLI 6, wt switch 2, pi 3, git from Node 12, npm 0, lsof 0
+largest span names (n, union s)
+     60    3.058  timer 50 ms at packages/sf/test/env.ts:123
+      3    2.859  detached sf wake-run
+     48    0.870  pgrep
+      3    0.697  pi
+      6    0.538  module load
+      4    0.504  wt list
+      2    0.442  sf order
+      2    0.338  wt switch
+     11    0.220  wt config
+      2    0.189  wt step
+    186    0.177  git (trace2)
+      6    0.168  node boot
+
+## conflict pair 1: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.599 s of file 33.915 s; node reports 5.599 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.208    0.188      0.188  measured
+git                 282           1    0.837    0.629      0.612  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.003    0.003      0.003  measured
+node startup          4           0    0.209    0.209      0.209  measured
+fixed wait            2           0    3.002    3.002      2.984  measured
+other                30           0    7.769    4.751      0.930  measured
+polling              13           0    0.664    0.664      0.664  measured
+covered by any span 5.590 s; in two or more categories (sum of unions - covered) 3.856 s
+reconciliation: counted 5.590 + unattributed 0.009 = elapsed 5.599 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.744  sf start
+      2    2.092  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.001  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.780  wt list
+     13    0.664  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.378  git (trace2)
+      2    0.188  wt switch
+      2    0.163  module load
+     10    0.134  git rev-parse
+      4    0.087  git config
+      2    0.065  wt hook
+
+## conflict pair 2: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.582 s of file 33.430 s; node reports 5.582 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.203    0.185      0.185  measured
+git                 282           1    0.853    0.618      0.601  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.003    0.003      0.003  measured
+node startup          4           0    0.212    0.212      0.212  measured
+fixed wait            2           0    3.002    3.002      2.987  measured
+other                30           0    7.686    4.721      0.920  measured
+polling              13           0    0.663    0.663      0.663  measured
+covered by any span 5.571 s; in two or more categories (sum of unions - covered) 3.834 s
+reconciliation: counted 5.571 + unattributed 0.011 = elapsed 5.582 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.713  sf start
+      2    2.098  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.002  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.707  wt list
+     13    0.663  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.341  git (trace2)
+     10    0.187  git rev-parse
+      2    0.185  wt switch
+      2    0.163  module load
+      2    0.065  wt hook
+      4    0.052  git config
+
+## conflict pair 3: a rebase past its time limit leaves the attempt not started, and no rebase open
+window 5.401 s of file 31.870 s; node reports 5.401 s
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        3           0    0.190    0.173      0.173  measured
+git                 282           1    0.730    0.539      0.522  partial
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              110           0    0.003    0.003      0.003  measured
+node startup          4           0    0.207    0.207      0.207  measured
+fixed wait            2           0    3.003    3.003      2.988  measured
+other                29           0    7.563    4.642      0.884  measured
+polling              12           0    0.614    0.614      0.614  measured
+covered by any span 5.389 s; in two or more categories (sum of unions - covered) 3.790 s
+reconciliation: counted 5.389 + unattributed 0.012 = elapsed 5.401 s
+started here: sf CLI 2, wt switch 2, pi 0, git from Node 21, npm 0, lsof 0
+largest span names (n, union s)
+      2    4.630  sf start
+      2    2.103  wt step
+      1    2.001  timer 2000 ms at packages/wt/src/index.ts:64
+      1    1.002  timer 1000 ms at packages/wt/src/index.ts:50
+      4    0.675  wt list
+     12    0.614  timer 50 ms at packages/sf/test/env.ts:123
+    262    0.287  git (trace2)
+      2    0.173  wt switch
+      2    0.160  module load
+     10    0.132  git rev-parse
+      2    0.063  wt hook
+      4    0.047  git config
+```
