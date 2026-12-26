@@ -8,7 +8,7 @@ import {
   addTask, blockOrder, claimTask, createOrder, endLeadRun, openDb, orderById, setLeadWaits, setMerged, settleEvent,
   waitsFor,
 } from "../src/db.ts";
-import { HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -16,7 +16,7 @@ makeRepo(foremanFactory());
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 
 function withDb<T>(run: (db: ReturnType<typeof openDb>) => T): T {
-  const db = openDb(join(SF_STATE_DIR!, "sf.sqlite"));
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
   try {
     return run(db);
   } finally {
@@ -41,7 +41,7 @@ const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).a
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
 const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
 /** `sf release` makes the file before it exits, if it starts a wake. */
-const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
+const woken = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
 
 function release(orderId: string, slug: string) {
   const result = sf(["release", orderId]);

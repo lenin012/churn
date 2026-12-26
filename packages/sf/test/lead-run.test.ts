@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Role } from "@sf/contracts";
+import { statePaths } from "@sf/journal";
 import { blockOrder, claimAttempt, createOrder, openDb, setLeadWaits, waitsFor } from "../src/db.ts";
 import { runLead } from "../src/lead-pi.ts";
 import lead, { type LeadContext, type LeadWait } from "../src/lead.ts";
@@ -15,6 +16,7 @@ const temp = mkdtempSync(join(tmpdir(), "sf-lead-"));
 after(() => rmSync(temp, { recursive: true }));
 const home = join(temp, "home");
 const state = join(temp, "state");
+const paths = statePaths({ SF_STATE_DIR: state });
 Object.assign(process.env, {
   HOME: home, SF_STATE_DIR: state, SF_CONFIG_DIR: join(temp, "config"), HC_SESSION: "sf-test-lead",
 });
@@ -61,7 +63,7 @@ test("the lead's waits are stored, from one request", { skip: withoutPi, timeout
   answer(orders);
 
   const before = model.bodies.length;
-  assert.deepEqual(await runLead(db, role, { state, repo }), orders);
+  assert.deepEqual(await runLead(db, role, { paths, repo }), orders);
   assert.deepEqual(waitsOf(second), [[first, "Both change one file."]]);
 
   const requests = model.bodies.slice(before);
@@ -82,7 +84,7 @@ test("a cycle is refused and changes nothing", { skip: withoutPi, timeout: 120_0
   answer([entry(a, [b]), entry(b, [a])]);
 
   const before = model.bodies.length;
-  await assert.rejects(runLead(db, role, { state, repo }), /ended without setting the waits/);
+  await assert.rejects(runLead(db, role, { paths, repo }), /ended without setting the waits/);
   const requests = model.bodies.slice(before);
   assert.equal(requests.length, 2);
   assert.match(requests[1]!, /make a cycle/);
@@ -94,7 +96,7 @@ test("a model error rejects", { skip: withoutPi, timeout: 120_000 }, async () =>
   make(repo, "e-a");
   make(repo, "e-b");
   model.scripts[""] = () => "fail";
-  await assert.rejects(runLead(db, role, { state, repo }), /fake model error/);
+  await assert.rejects(runLead(db, role, { paths, repo }), /fake model error/);
 });
 
 test("no model is called when there is nothing to order", async () => {
@@ -114,7 +116,7 @@ test("no model is called when there is nothing to order", async () => {
   start("/blocked", "n-started");
 
   for (const repo of ["/single", "/started", "/released", "/blocked"]) {
-    assert.equal(await runLead(db, role, { state, repo }, { command: join(temp, "missing") }), undefined, repo);
+    assert.equal(await runLead(db, role, { paths, repo }, { command: join(temp, "missing") }), undefined, repo);
   }
 });
 
@@ -129,12 +131,12 @@ test("an abnormal stop rejects", async () => {
     `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify({ type: "message_end", message }))});\n`,
     { mode: 0o700 },
   );
-  await assert.rejects(runLead(db, role, { state, repo }, { command }), /the model stopped with reason length/);
+  await assert.rejects(runLead(db, role, { paths, repo }, { command }), /the model stopped with reason length/);
 });
 
 test("a role whose harness is not pi rejects", async () => {
   const other = { ...role, harness: { type: "claude", model: "m" } };
-  await assert.rejects(runLead(db, other, { state, repo: "/other" }), /harness must be pi, not claude/);
+  await assert.rejects(runLead(db, other, { paths, repo: "/other" }), /harness must be pi, not claude/);
 });
 
 /** The extension's tool, on a context for these orders. */

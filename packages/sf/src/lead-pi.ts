@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Role } from "@sf/contracts";
+import type { StatePaths } from "@sf/journal";
 import { queueDigest, type Db } from "./db.ts";
 import type { LeadContext, LeadWait } from "./lead.ts";
 import { agentDir, isolation, spawnPi } from "./pi.ts";
@@ -23,7 +24,7 @@ export function hasWork(digest: ReturnType<typeof queueDigest>): boolean {
 export async function runLead(
   db: Db,
   role: Role,
-  run: { state: string; repo: string },
+  run: { paths: StatePaths; repo: string },
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<LeadWait[] | undefined> {
   if (role.harness.type !== "pi") throw new Error(`the lead's harness must be pi, not ${role.harness.type}`);
@@ -44,9 +45,9 @@ export async function runLead(
     `Answer for these orders: ${orders.join(", ")}`,
   ].join("\n");
 
-  const runs = join(run.state, "lead", "runs");
+  const runs = join(run.paths.root, "lead", "runs");
   const context: LeadContext = {
-    state: run.state,
+    state: run.paths.root,
     repo: run.repo,
     runPid: process.pid,
     orders,
@@ -60,14 +61,14 @@ export async function runLead(
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.state),
+    "--agent-dir", agentDir(run.paths.top),
     "--no-session",
     prompt,
   ];
 
   const last = await spawnPi(args, {
     // Empty, and never the repository.
-    cwd: join(run.state, "pi-cwd"),
+    cwd: join(run.paths.top, "pi-cwd"),
     runs,
     env: { SF_LEAD: JSON.stringify(context) },
     limitMs,

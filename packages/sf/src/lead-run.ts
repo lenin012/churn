@@ -1,11 +1,12 @@
 // `sf lead-run`: the lead orders the new work orders of a repository before they start (ADR 0038).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { statePaths, type StatePaths } from "@sf/journal";
+import type { StatePaths } from "@sf/journal";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";
 import { loadFactory } from "./start.ts";
+import { pathsOfRepo } from "./state.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
@@ -23,7 +24,7 @@ export async function askLeadAgain(db: Db, paths: StatePaths, repo: string): Pro
 }
 
 export async function leadRun(repo: string, { again = false } = {}): Promise<void> {
-  const paths = statePaths(process.env);
+  const paths = pathsOfRepo(repo);
   const db = openDb(paths.db);
   let unlock: (() => void) | undefined;
   try {
@@ -39,7 +40,7 @@ export async function leadRun(repo: string, { again = false } = {}): Promise<voi
       const { definition } = await loadFactory(repo);
       const role = definition.roles.lead;
       if (!role) throw new Error("this factory has no lead any more");
-      const waits = await runLead(db, role, { state: paths.root, repo });
+      const waits = await runLead(db, role, { paths, repo });
       log(waits ? `the lead set the waits ${JSON.stringify(waits)}` : "the lead had nothing to decide");
     } catch (error) {
       log((error as Error).message.replace(/\s*\n\s*/g, " "));

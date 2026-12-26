@@ -59,7 +59,7 @@ export function say(orderId: string, textFile: string, key?: string): void {
 }
 
 export function release(orderId: string): void {
-  const paths = statePaths(process.env);
+  const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   const { slug, wake } = releaseFromLead(db, orderId);
   db.close();

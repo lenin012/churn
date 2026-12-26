@@ -650,6 +650,12 @@ export function hasOrder(db: Db, orderId: string): boolean {
   return db.prepare("SELECT 1 FROM orders WHERE order_id = ?").get(orderId) !== undefined;
 }
 
+/** Whether any work order or request is of this repository. */
+export function hasRecords(db: Db, repo: string): boolean {
+  const sql = "SELECT 1 FROM orders WHERE repo = ? UNION ALL SELECT 1 FROM requests WHERE repo = ?";
+  return db.prepare(sql).get(repo, repo) !== undefined;
+}
+
 function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean }): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(

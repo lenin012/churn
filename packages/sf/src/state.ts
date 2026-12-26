@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
-import { type Db, hasOrder, hasRequest, openDb } from "./db.ts";
+import { type Db, hasOrder, hasRecords, hasRequest, openDb } from "./db.ts";
 
 /** The top directory first, then each project's. */
 export function stateDirs(): StatePaths[] {
@@ -43,6 +43,12 @@ export function pathsOfRequest(requestId: string, otherwise?: StatePaths): State
   const found = firstHolding(dbDirs(), (db) => hasRequest(db, requestId)) ?? otherwise;
   if (found) return found;
   throw new Error(`no request ${requestId}`);
+}
+
+export function pathsOfRepo(repo: string): StatePaths {
+  const found = firstHolding(dbDirs(), (db) => hasRecords(db, repo));
+  if (found) return found;
+  throw new Error(`no records of ${repo}`);
 }
 
 export function pathsOfRun(runDir: string): StatePaths {

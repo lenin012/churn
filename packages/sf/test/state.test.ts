@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { createOrder, createRequest, finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
+import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
 import type { OrderDraft } from "../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -201,6 +201,36 @@ test("a work order kept in a project directory runs to merged", options, async (
       assert.deepEqual(rows(SF_STATE_DIR!, `SELECT * FROM ${table} WHERE order_id = 't/kept'`), [], table);
     }
   }
+});
+
+test("sf release releases an order in the directory that holds it", () => {
+  const own = project("t");
+  const orderId = seed(own, "t", "held");
+  const db = openDb(join(own, "sf.sqlite"));
+  blockOrder(db, orderId, "stuck");
+  db.close();
+
+  ran(["release", orderId]);
+  assert.equal(orderIn(own, "held").owner_released, 1);
+  assert.equal(existsSync(join(SF_STATE_DIR!, "sf.sqlite")), false);
+});
+
+test("sf lead-run frees the orders kept in a project directory", options, async () => {
+  const own = project("t");
+  const gone = join(root, "no-such-repo");
+  const db = openDb(join(own, "sf.sqlite"));
+  createOrder(db, {
+    factory: "t", repo: gone, slug: "waiting", title: "waiting", goal: "g", direct: false, definitionHash: "h",
+    leadPid: process.pid,
+  });
+  db.close();
+
+  const result = sf(["lead-run", gone]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(orderIn(own, "waiting").lead_pid, null);
+  await until(() => orderIn(own, "waiting").state === "blocked" && !running("wake-run", "waiting"), "the wake to end");
+  assert.ok(existsSync(join(own, "orders/waiting/wake.log")));
+  assert.equal(existsSync(join(SF_STATE_DIR!, "sf.sqlite")), false);
 });
 
 /** A request that a run has left `asked`. */
