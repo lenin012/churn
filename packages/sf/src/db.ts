@@ -646,7 +646,7 @@ export function queueDigest(db: Db, repo: string) {
   return transaction(db, () =>
     db
       .prepare(
-        `SELECT order_id, title, state, goal, kind, need, files, ${hasStarted} AS started FROM orders
+        `SELECT order_id, title, state, goal, kind, need, files, ${hasStarted} AS started, owner_released FROM orders
          WHERE repo = ? AND ${isUnfinished} ORDER BY created_at, rowid`,
       )
       .all(repo)
@@ -658,6 +658,7 @@ export function queueDigest(db: Db, repo: string) {
         need: (row.need as string | null) ?? (row.goal as string).trim().slice(0, 300),
         files: JSON.parse((row.files as string | null) ?? "[]") as string[],
         started: Boolean(row.started),
+        released: Boolean(row.owner_released),
         waits: waitsFor(db, row.order_id as string).map(({ order, reason }) => ({ order, reason })),
       })),
   );

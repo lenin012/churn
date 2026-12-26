@@ -157,13 +157,13 @@ test("the digest holds the unfinished orders of a repository, oldest first", () 
   assert.deepEqual(withDb((db) => queueDigest(db, "/digest")), [
     {
       id: first, title: "d-first", state: "open", kind: "fix", need: "Need it.", files: ["a.ts", "b.ts"],
-      started: true, waits: [],
+      started: true, released: false, waits: [],
     },
     {
       id: second, title: "d-second", state: "open", kind: null, need: "x".repeat(300), files: [],
-      started: false, waits: [{ order: first, reason: null }],
+      started: false, released: false, waits: [{ order: first, reason: null }],
     },
-    { id: third, title: "d-third", state: "blocked", kind: null, need: "g", files: [], started: false, waits: [] },
+    { id: third, title: "d-third", state: "blocked", kind: null, need: "g", files: [], started: false, released: false, waits: [] },
   ]);
 });
 
