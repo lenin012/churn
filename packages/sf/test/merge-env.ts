@@ -1,9 +1,11 @@
 // The repository, fake model, and helpers that the merge tests share; each test process that imports it gets its own.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { lock } from "../src/db.ts";
 import { finished, git, hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -91,3 +93,93 @@ export function handIn(slug: string) {
 }
 
 export const idle = (slug: string) => !running("wake-run", slug) && !running("merge-run", slug);
+
+export const mergeFailures = (slug: string) =>
+  sql("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid", `t/${slug}`).map((e) =>
+    JSON.parse(e.payload),
+  );
+
+/** An order of the foreman whose only task has passed, not merged because the policy is manual. */
+export async function passed(slug: string, onFailure: Call[] = []) {
+  model.scripts[slug] = (prompt): Call[] => {
+    if (prompt.includes("a new work order")) return firstTask(`${slug}-a`);
+    return prompt.includes("Event: the merge failed") ? onFailure : [];
+  };
+  handIn(slug);
+  await until(
+    () => idle(slug) && sql("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NOT NULL", `t/${slug}`).length === 2,
+    `${slug} to pass`,
+  );
+}
+
+/** Runs `run` under policy auto, with a factory changed by `change`. */
+export async function underAuto(change: (factory: string) => string, run: () => Promise<void>) {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, change(manual.replace("    target: main\n", "    target: main\n    policy: auto\n")));
+  try {
+    await run();
+  } finally {
+    writeFileSync(factory, manual);
+  }
+}
+
+// The checks of a factory that opts into the full gate write here what ran, and on which commit.
+export const ledger = join(root, "ledger");
+export const failSuite = join(root, "fail-suite");
+const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`;
+// A failed suite names its failure early, and then a later package passes with more lines than a tail holds.
+const brokenSuite = `printf '✖ failing tests:\\n\\nearly-broken-test\\n'; seq 1 100 | sed 's/^/later package passed /'; echo BROKEN-SUITE`;
+const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || { ${brokenSuite}; }; ${note("end")}; exit $code`;
+const fullChecks = `    setup: { run: ${JSON.stringify(note("setup"))}, workerDefault: false }
+    fixed: { run: ${JSON.stringify(note("fixed"))} }
+    suite: { run: ${JSON.stringify(suite)}, runFiles: { run: "ls", files: "full*" }, required: false }
+`;
+// The task names the checks in another order than the factory declares them.
+export const withFull = (factory: string) =>
+  factory.replace(/ {4}fixed: .*\n/, () => fullChecks).replace("checks: [fixed] }", "checks: [suite, fixed, setup] }");
+
+/** The model adds one task of the planner, which names no check, and does `then` on each later event. */
+export function unchecked(slug: string, work: string, then: (prompt: string) => Call[] = () => [["merge", {}]]) {
+  model.scripts[slug] = (prompt): Call[] =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "planner", brief: work }], ["start_attempt", { task: 1 }]]
+      : then(prompt);
+  handIn(slug);
+}
+
+export const ended = (slug: string) => until(() => order(slug).state !== "open" && idle(slug), `${slug} to end`);
+
+/** Holds the lock that the merges of the repository wait in line on. */
+function holdMerges() {
+  const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
+  return lock(join(PROJECT_STATE_DIR, "merge", `${key}.lock`));
+}
+
+export const underWay = (slug: string) => rosterOrder(slug)?.merge;
+export const doing = (slug: string, what: string) =>
+  until(() => underWay(slug)?.doing === what && underWay(slug), `the merge of ${slug} to be ${what}`);
+
+/** Holds the merges until the function it returns is first called. */
+export function heldMerges() {
+  let unlock: (() => void) | undefined = holdMerges();
+  return () => {
+    unlock?.();
+    unlock = undefined;
+  };
+}
+
+/** Runs `run` under policy auto, with the repository's merges held until it calls the function it is given. */
+export async function heldAuto(run: (release: () => void) => Promise<void>) {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
+  const release = heldMerges();
+  try {
+    await run(release);
+  } finally {
+    rmSync(hold, { force: true });
+    release();
+    writeFileSync(factory, manual);
+  }
+}

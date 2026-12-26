@@ -1,18 +1,18 @@
 // `sf merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
-import { lock, openDb, setMerged } from "../src/db.ts";
+import { openDb, setMerged } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
 import { cli, finished, git,hc, PROJECT_STATE_DIR, repo, root, sf, started, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
   accepted, brief, commitOnMain, firstTask, handIn, hasBranch, head, hold, idle, merge, mergeLog, model, move, options, order,
   proofs, refused, rosterOrder, running, script, slow, sql, task, toolNames, withPi, worktree,
+  doing, ended, failSuite, heldAuto, heldMerges, ledger, mergeFailures, passed, unchecked, underAuto, underWay, withFull,
 } from "./merge-env.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
@@ -259,24 +259,6 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
   }
 });
 
-const mergeFailures = (slug: string) =>
-  sql("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid", `t/${slug}`).map((e) =>
-    JSON.parse(e.payload),
-  );
-
-/** An order of the foreman whose only task has passed, not merged because the policy is manual. */
-async function passed(slug: string, onFailure: Call[] = []) {
-  model.scripts[slug] = (prompt): Call[] => {
-    if (prompt.includes("a new work order")) return firstTask(`${slug}-a`);
-    return prompt.includes("Event: the merge failed") ? onFailure : [];
-  };
-  handIn(slug);
-  await until(
-    () => idle(slug) && sql("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NOT NULL", `t/${slug}`).length === 2,
-    `${slug} to pass`,
-  );
-}
-
 test("a check that fails the merge goes to the foreman, whose worker is told the log", withPi, async () => {
   await passed("told", [
     ["add_task", { role: "implementer", brief: "Mend it.\n\nstub:\nsleep 30" }],
@@ -363,38 +345,11 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   assert.equal(git(repo, "show", "main:shared"), "both");
 });
 
-/** Runs `run` under policy auto, with a factory changed by `change`. */
-async function underAuto(change: (factory: string) => string, run: () => Promise<void>) {
-  const factory = join(repo, ".factory/factory.yaml");
-  const manual = readFileSync(factory, "utf8");
-  writeFileSync(factory, change(manual.replace("    target: main\n", "    target: main\n    policy: auto\n")));
-  try {
-    await run();
-  } finally {
-    writeFileSync(factory, manual);
-  }
-}
-
 // `extra` is a check that no stage names.
 const withExtra = (factory: string) =>
   factory.replace(/ {4}fixed: .*\n/, '$&    extra: { run: "test ! -e rotten || { echo ROTTEN-FILE; exit 1; }", required: false }\n');
 const withoutChecks = (factory: string) =>
   factory.replace(/ {2}checks:\n {4}fixed: .*\n/, "").replace("      x-sf: { checks: [fixed] }\n", "");
-
-// The checks of a factory that opts into the full gate write here what ran, and on which commit.
-const ledger = join(root, "ledger");
-const failSuite = join(root, "fail-suite");
-const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`;
-// A failed suite names its failure early, and then a later package passes with more lines than a tail holds.
-const brokenSuite = `printf '✖ failing tests:\\n\\nearly-broken-test\\n'; seq 1 100 | sed 's/^/later package passed /'; echo BROKEN-SUITE`;
-const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || { ${brokenSuite}; }; ${note("end")}; exit $code`;
-const fullChecks = `    setup: { run: ${JSON.stringify(note("setup"))}, workerDefault: false }
-    fixed: { run: ${JSON.stringify(note("fixed"))} }
-    suite: { run: ${JSON.stringify(suite)}, runFiles: { run: "ls", files: "full*" }, required: false }
-`;
-// The task names the checks in another order than the factory declares them.
-const withFull = (factory: string) =>
-  factory.replace(/ {4}fixed: .*\n/, () => fullChecks).replace("checks: [fixed] }", "checks: [suite, fixed, setup] }");
 
 async function underFull(run: () => Promise<void>) {
   const factory = join(repo, ".factory/factory.yaml");
@@ -412,17 +367,6 @@ const noted = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n
 /** What a merge that ran every check on `commit` writes. */
 const everyCheck = (commit: string) => ["setup", "fixed", "start", "end"].map((what) => `${what} ${commit}`);
 const ran = (slug: string) => [...mergeLog(slug).matchAll(/ running (\S+) on /g)].map((match) => match[1]);
-
-/** The model adds one task of the planner, which names no check, and does `then` on each later event. */
-function unchecked(slug: string, work: string, then: (prompt: string) => Call[] = () => [["merge", {}]]) {
-  model.scripts[slug] = (prompt): Call[] =>
-    prompt.includes("a new work order")
-      ? [["add_task", { role: "planner", brief: work }], ["start_attempt", { task: 1 }]]
-      : then(prompt);
-  handIn(slug);
-}
-
-const ended = (slug: string) => until(() => order(slug).state !== "open" && idle(slug), `${slug} to end`);
 
 test("an order whose tasks name no check is proved by every declared check", withPi, async () => {
   await underAuto(withExtra, async () => {
@@ -504,25 +448,6 @@ test("an order with nothing to land is merged without a check", withPi, async ()
   }
 });
 
-/** Holds the lock that the merges of the repository wait in line on. */
-function holdMerges() {
-  const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
-  return lock(join(PROJECT_STATE_DIR, "merge", `${key}.lock`));
-}
-
-const underWay = (slug: string) => rosterOrder(slug)?.merge;
-const doing = (slug: string, what: string) =>
-  until(() => underWay(slug)?.doing === what && underWay(slug), `the merge of ${slug} to be ${what}`);
-
-/** Holds the merges until the function it returns is first called. */
-function heldMerges() {
-  let unlock: (() => void) | undefined = holdMerges();
-  return () => {
-    unlock?.();
-    unlock = undefined;
-  };
-}
-
 const waits = (slug: string) => mergeLog(slug).match(/waiting for the merges of /g)?.length ?? 0;
 
 function underWayForForeman(slug: string) {
@@ -572,21 +497,6 @@ async function killTwice(slug: string) {
     assert.deepEqual(rosterOrder(slug).merge, shown);
   }
   await inLine(slug, 3);
-}
-
-/** Runs `run` under policy auto, with the repository's merges held until it calls the function it is given. */
-async function heldAuto(run: (release: () => void) => Promise<void>) {
-  const factory = join(repo, ".factory/factory.yaml");
-  const manual = readFileSync(factory, "utf8");
-  writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
-  const release = heldMerges();
-  try {
-    await run(release);
-  } finally {
-    rmSync(hold, { force: true });
-    release();
-    writeFileSync(factory, manual);
-  }
 }
 
 test("the roster shows a foreman's merge as waiting, then checking, until it ends", withPi, async () => {
