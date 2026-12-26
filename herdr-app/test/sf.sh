@@ -18,6 +18,11 @@ case "$1" in
     for file; do :; done
     sed 's/^/    | /' "$file" >>"$log"
     echo >>"$log"
+    case "$1 $2" in
+      "say sf/owner-"*)
+        printf 'work order %s waits for your merge, and a reply is no approval: run `sf merge %s`\n' "$2" "$2" >&2
+        exit 1 ;;
+    esac
     if grep -q fail "$file"; then echo "stand-in: $1 failed, as the text asked" >&2; exit 1; fi
     if [ "$1" = order ]; then echo '{"order":"sf/demo","slug":"demo","event":"input:00000000-0000-0000-0000-000000000000"}'; fi
     exit ;;
@@ -173,7 +178,7 @@ cat <<EOF
     "attempts":[{"attempt":"outcome-line/reviewer/1","terminal":"t3","result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"$start","endedAt":null,"headCommit":null}],
     "proofs":[]},
    {"n":3,"role":"verifier","state":"waiting","attempts":[],"proofs":[]}]},
- {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"the tests fail twice in a row","branch":"sf/slow-checks","updatedAt":"$start","foreman":{"askedAt":"$minute"},"merge":{"askedAt":"$minute","doing":"checking","by":"owner"},
+ {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"the tests fail twice in a row","ownerAction":{"kind":"reply"},"branch":"sf/slow-checks","updatedAt":"$start","foreman":{"askedAt":"$minute"},"merge":{"askedAt":"$minute","doing":"checking","by":"owner"},
   "tasks":[{"n":1,"role":"implementer","state":"failed",
     "attempts":[
      {"attempt":"slow-checks/implementer/1","terminal":"t4","result":"over_minutes","outcome":null,"summary":null,"changedLines":3,"minutes":1,"startedAt":"2026-12-23T09:00:00Z","endedAt":"2026-12-23T09:01:00Z","headCommit":null},
@@ -208,6 +213,14 @@ cat <<EOF
    {"n":2,"role":"implementer","state":"passed",
     "attempts":[{"attempt":"check-fixed/implementer/2","terminal":"t14","result":"reported","outcome":"done","summary":"Fixed the failing test.","changedLines":3,"minutes":30,"startedAt":"2026-12-21T14:10:00Z","endedAt":"2026-12-21T14:30:00Z","headCommit":"6f7a8b9"}],
     "proofs":[]}]},
+ {"order":"sf/owner-paths","slug":"owner-paths","title":"Protected paths, for the owner to merge","state":"blocked","mergeable":true,"mergedCommit":null,"reason":"merge: changes protected paths AGENTS.md, .factory/stages/a, b.md; only the owner merges it. Read the change with \`git -C '/tmp/demo/other' diff 'main...sf/owner-paths'\`, then run \`sf merge sf/owner-paths\`","ownerAction":{"kind":"merge","protectedPaths":["AGENTS.md",".factory/stages/a, b.md"]},"branch":"sf/owner-paths","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/owner-unproved","slug":"owner-unproved","title":"No check, for the owner to merge","state":"blocked","mergeable":true,"mergedCommit":null,"reason":"merge: no check proved it: its tasks name none and the factory declares none; only the owner merges it. Read the change with \`git -C '/tmp/demo/other' diff 'main...sf/owner-unproved'\`, then run \`sf merge sf/owner-unproved\`","ownerAction":{"kind":"merge","protectedPaths":[]},"branch":"sf/owner-unproved","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/owner-merging","slug":"owner-merging","title":"The owner's merge under way","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"merge: changes protected paths AGENTS.md; only the owner merges it. Read the change with \`git -C '/tmp/demo/other' diff 'main...sf/owner-merging'\`, then run \`sf merge sf/owner-merging\`","ownerAction":{"kind":"merge","protectedPaths":["AGENTS.md"]},"branch":"sf/owner-merging","updatedAt":"$start","merge":{"askedAt":"$minute","doing":"checking","by":"owner"},
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/question","slug":"question","title":"A question for the owner","state":"blocked","mergeable":true,"mergedCommit":null,"reason":"Should the export include merged orders?","ownerAction":{"kind":"reply"},"branch":"sf/question","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
  {"order":"sf/merged-one","slug":"merged-one","title":"A merged order","state":"merged","mergeable":false,"mergedCommit":"4f1c2ab","reason":null,"branch":"sf/merged-one","updatedAt":"$start","merge":{"askedAt":"$minute","doing":"checking","by":"foreman"},
   "tasks":[{"n":1,"role":"implementer","state":"passed",
     "attempts":[{"attempt":"merged-one/implementer/1","terminal":"t7","result":"lost","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T09:00:00Z","endedAt":"2026-12-22T09:30:00Z","headCommit":null}],
