@@ -11,6 +11,7 @@ test("the brief holds the owner's text and asks for an outcome line", async (t) 
   assert.equal(path, join(runDir, "brief.md"));
   const brief = await readFile(path, "utf8");
   assert.match(brief, /^# Attempt health\/implementer\/2\n\n# Add a health route\n\nReturn 200\.\n\n## Outcomes\n/);
+  assert.match(brief, /\n## Report\n\nEnding your turn ends your attempt\. If you started a command in the background, wait for it in the foreground before you report\.\n\nFinish with a final message /);
   assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\. Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work\.\n$/);
 });
 

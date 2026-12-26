@@ -14,7 +14,8 @@ export async function writeBrief(runDir: string, { attemptId, brief }: { attempt
     `# Attempt ${attemptId}`,
     brief.trim(),
     `## Outcomes\n\n${Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n")}`,
-    "## Report\n\nFinish with a final message that says what you did. Put the outcome alone on its last line, as " +
+    "## Report\n\nEnding your turn ends your attempt. If you started a command in the background, wait for it in the foreground before you report.\n\n" +
+      "Finish with a final message that says what you did. Put the outcome alone on its last line, as " +
       `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}. ` +
       "Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work.",
   ];

@@ -66,7 +66,6 @@ If a work order blocks or behaves oddly, look here first. If the cause is one of
 - A second `merge_failed` event on one order, the cause `check`, and the cap. One real order met a conflict at its merge; a worker resolved the conflict commit and the order merged.
 - A foreman's merge stopped by a protected path, and the owner's merge of that blocked order from the roster.
 - Whether hc can show a real agent as stopped while it is only between two tool calls. Eight attempts ended correctly.
-- A worker that ends its turn while a background command still runs is ended after 5 seconds.
 - A wrapper killed during a check, and a check that starts its own session and so escapes the group kill.
 - pi with a real model error or a used-up allowance. A missing sign-in blocked the order with the reason `foreman failed: No API key found`, and a reply reopened it.
 - R10: where Claude Code records folder trust when an account sets `CLAUDE_CONFIG_DIR`.
