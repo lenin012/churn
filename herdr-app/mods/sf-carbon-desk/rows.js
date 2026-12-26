@@ -284,7 +284,7 @@ function inlineReplyBox(view, order, key, t) {
         .text_color(t.foreground),
     )
     .when(Boolean(view.replyError), (el) =>
-      el.child(div().text_size(11.5).text_color(t.blocked).child(view.replyError)),
+      el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(view.replyError)),
     )
     .when(Boolean(view.replyNotice), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.working).child(view.replyNotice)),
@@ -312,6 +312,9 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
   const key = `${repo} ${order.order}`;
   const sid = slugId(key);
   const blocked = order.state === "blocked";
+  const ownerMerge = blocked && order.ownerAction?.kind === "merge";
+  const canMerge = isReady(order) || (ownerMerge && order.mergeable && !order.merge);
+  const protectedPaths = ownerMerge ? order.ownerAction.protectedPaths : [];
   const accent = blocked ? t.blocked : t.done;
   const detailsKey = `order:${key}`;
   const open = view.openOrders.has(detailsKey);
@@ -384,6 +387,14 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
     .when(blocked && Boolean(order.reason), (el) =>
       el.child(div().text_size(12).whitespace_normal().text_color(t.blocked).child(order.reason)),
     )
+    .when(protectedPaths.length > 0, (el) =>
+      el.child(
+        v_flex()
+          .text_size(11.5)
+          .text_color(t.muted)
+          .children(protectedPaths.map((path) => div().whitespace_normal().child(path))),
+      ),
+    )
     .when(blocked && Boolean(latestAttempt?.summary) && !open, (el) =>
       el.child(
         div()
@@ -414,7 +425,7 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
       h_flex()
         .gap(6)
         .items_center()
-        .when(isReady(order), (el) =>
+        .when(canMerge, (el) =>
           el.child(
             actionButton(`merge-${sid}`, "Merge", t.done, t, true, (_e, cx) => view.merge(order, key, cx)),
           ),
@@ -424,9 +435,9 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
             actionButton(
               `reply-btn-${sid}`,
               blocked ? "Reply" : "Note",
-              blocked ? t.blocked : t.muted,
+              blocked && !ownerMerge ? t.blocked : t.muted,
               t,
-              blocked,
+              blocked && !ownerMerge,
               (_e, cx) => view.openReply(order, key, cx),
             ),
           ),
