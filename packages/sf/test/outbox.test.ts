@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  addTask, claimAttempt, claimTask, createOrder, type Db, failRun, finishAttempt, migrations, openDb, recordResult,
-  setNotStarted, settleLost,
+  addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
+  failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
+  setNotStarted, settleEvent, settleLost,
 } from "../src/db.ts";
 import { makeRepo, repo, root } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -32,6 +33,126 @@ const claim = (db: Db, slug: string, eventId?: string) => {
 
 const report = (db: Db, id: string) =>
   recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString() });
+
+const order = (db: Db, slug: string) =>
+  createOrder(db, { factory: "t", repo, slug, title: "a title", goal: "a goal", direct: true, definitionHash: "h" });
+/** The outward events of one order or request, without the attempts'. */
+const eventsOf = (db: Db, id: string) => events(db).filter((event) => event.data.id === id);
+const event = (name: string, id: string, state: string) => ({ name, data: { repo, id, state } });
+const failure = { cause: "conflict" as const, files: ["a"] };
+
+test("an order is blocked once, whichever path blocks it", () => {
+  const db = openDb(join(root, "blocked.sqlite"));
+
+  const direct = order(db, "direct").orderId;
+  assert.equal(blockOrder(db, direct, "first"), true);
+  assert.equal(blockOrder(db, direct, "second"), false);
+  assert.equal(orderById(db, direct).reason, "second");
+  assert.deepEqual(eventsOf(db, direct), [event("order.blocked", direct, "blocked")]);
+
+  const { orderId: idle, eventId } = order(db, "idle");
+  settleEvent(db, eventId);
+  assert.equal(blockIfIdle(db, idle, "idle"), true);
+  assert.equal(blockIfIdle(db, idle, "idle"), false);
+  assert.deepEqual(eventsOf(db, idle), [event("order.blocked", idle, "blocked")]);
+
+  const failed = order(db, "failed-run").orderId;
+  failRun(db, failed, "event", "no");
+  failRun(db, failed, "event", "no");
+  assert.deepEqual(eventsOf(db, failed), [event("order.blocked", failed, "blocked")]);
+
+  const merged = order(db, "merged").orderId;
+  setMerged(db, merged, "commit");
+  assert.equal(blockOrder(db, merged, "no"), false);
+  failRun(db, merged, "event", "no");
+  assert.equal(orderById(db, merged).state, "merged");
+  assert.deepEqual(eventsOf(db, merged), [event("order.merged", merged, "merged")]);
+  db.close();
+});
+
+test("a blocked order is reopened by an input or a merge failure", () => {
+  const db = openDb(join(root, "reopened.sqlite"));
+
+  const input = order(db, "input").orderId;
+  addInput(db, input, "more");
+  assert.deepEqual(eventsOf(db, input), []);
+  blockOrder(db, input, "stuck");
+  addInput(db, input, "more");
+  assert.deepEqual(eventsOf(db, input).slice(1), [event("order.reopened", input, "open")]);
+
+  const merge = order(db, "merge").orderId;
+  assert.equal(recordMergeFailure(db, merge, failure, 5), true);
+  assert.deepEqual(eventsOf(db, merge), []);
+  blockOrder(db, merge, "stuck");
+  assert.equal(recordMergeFailure(db, merge, failure, 1), false);
+  assert.equal(eventsOf(db, merge).length, 1);
+  assert.equal(recordMergeFailure(db, merge, failure, 5), true);
+  assert.deepEqual(eventsOf(db, merge).slice(1), [event("order.reopened", merge, "open")]);
+  db.close();
+});
+
+test("an order is merged once", () => {
+  const db = openDb(join(root, "merged.sqlite"));
+  const { orderId } = order(db, "twice-merged");
+  setMerged(db, orderId, "commit");
+  setMerged(db, orderId, "commit");
+  assert.deepEqual(eventsOf(db, orderId), [event("order.merged", orderId, "merged")]);
+  db.close();
+});
+
+test("a state change whose event cannot be written does not happen", () => {
+  const db = openDb(join(root, "atomic.sqlite"));
+  const { orderId, eventId } = order(db, "atomic");
+  addTask(db, orderId, { role: "implementer", brief: "a brief", checks: [] });
+  // No worker is free, so the start is queued.
+  claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 2, workers: 0,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+  });
+  const queued = () => rows(db, "SELECT * FROM queued_starts");
+  const before = queued();
+  assert.equal(before.length, 1);
+  const refuse = () => db.exec("CREATE TRIGGER refuse BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+  refuse();
+  assert.throws(() => blockOrder(db, orderId, "stuck"), /no/);
+  assert.equal(orderById(db, orderId).state, "open");
+  assert.deepEqual(queued(), before);
+  assert.throws(() => setMerged(db, orderId, "commit"), /no/);
+  assert.equal(orderById(db, orderId).state, "open");
+
+  db.exec("DROP TRIGGER refuse");
+  blockOrder(db, orderId, "stuck");
+  refuse();
+  assert.throws(() => addInput(db, orderId, "more"), /no/);
+  assert.equal(orderById(db, orderId).state, "blocked");
+  db.exec("DROP TRIGGER refuse");
+  db.close();
+});
+
+test("a running request that ends gives one event", () => {
+  const db = openDb(join(root, "requests.sqlite"));
+  const request = () => createRequest(db, { repo, text: "a request" });
+
+  const asked = request();
+  finishRequest(db, asked, { kind: "questions", questions: [] });
+  finishRequest(db, asked, { kind: "questions", questions: [] });
+  failRequest(db, asked, "late");
+  assert.deepEqual(eventsOf(db, asked), [event("request.asked", asked, "asked")]);
+
+  const drafted = request();
+  finishRequest(db, drafted, { kind: "order", order: {} as never });
+  assert.deepEqual(eventsOf(db, drafted), [event("request.drafted", drafted, "drafted")]);
+
+  const failed = request();
+  failRequest(db, failed, "handed on", process.pid + 1);
+  assert.deepEqual(eventsOf(db, failed), []);
+  failRequest(db, failed, "gone", process.pid);
+  failRequest(db, failed, "again");
+  finishRequest(db, failed, { kind: "questions", questions: [] });
+  assert.deepEqual(eventsOf(db, failed), [event("request.failed", failed, "failed")]);
+  db.close();
+});
 
 test("an existing database keeps its rows and gets an empty outbox", () => {
   const path = join(root, "eleven.sqlite");

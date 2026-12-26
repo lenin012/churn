@@ -844,9 +844,10 @@ export function endLeadRun(
 /** What the owner adds to a work order. It reopens a blocked one. */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {
-    const { state } = orderById(db, orderId);
+    const { repo, state } = orderById(db, orderId);
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
     db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
     return insertInput(db, orderId, { text });
   });
 }
@@ -947,12 +948,19 @@ export function recordDecision(
 
 /** A merged order stays merged. Says whether the order was open before. */
 export function blockOrder(db: Db, orderId: string, reason: string): boolean {
-  const open = Boolean(db.prepare("SELECT 1 FROM orders WHERE order_id = ? AND state = 'open'").get(orderId));
-  // First, so that a kill between the two statements cannot leave a blocked order with a queued start.
+  return transaction(db, () => block(db, orderId, reason));
+}
+
+/** What `blockOrder` does. Call inside a transaction. */
+function block(db: Db, orderId: string, reason: string): boolean {
+  const order = db.prepare("SELECT repo, state FROM orders WHERE order_id = ?").get(orderId);
   db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
   db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ? AND state != 'merged'")
     .run(reason, now(), orderId);
-  return open;
+  if (order && order.state !== "blocked" && order.state !== "merged") {
+    addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
+  }
+  return order?.state === "open";
 }
 
 /** Who gives the command to merge. */
@@ -1005,7 +1013,9 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
     if (Number(n) >= cap) return false;
     db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'merge_failed', ?, ?)").run(
       `merge_failed:${randomUUID()}`, orderId, JSON.stringify(failure), now());
+    const { repo, state } = orderById(db, orderId);
     db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
     return true;
   });
 }
@@ -1044,8 +1054,10 @@ export function newestAttempt(db: Db, orderId: string): string {
 export function setMerged(db: Db, orderId: string, commit: string) {
   transaction(db, () => {
     const at = now();
+    const { repo, state } = orderById(db, orderId);
     db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
       .run(commit, at, orderId);
+    if (state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
     // The roster counts how long the foreman has been deciding from this, which must not include the wait.
     db.prepare("UPDATE orders SET updated_at = ? WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?)")
       .run(at, orderId);
@@ -1083,7 +1095,7 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
       setTaskState(db, claimed.task_id as string, "waiting");
     }
     db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
-    blockOrder(db, orderId, reason);
+    block(db, orderId, reason);
   });
 }
 
@@ -1101,7 +1113,7 @@ export function blockIfIdle(db: Db, orderId: string, reason: string): boolean {
            OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
       )
       .get(orderId);
-    if (idle) blockOrder(db, orderId, reason);
+    if (idle) block(db, orderId, reason);
     return Boolean(idle);
   });
 }
@@ -1351,10 +1363,12 @@ export function finishRequest(db: Db, requestId: string, result: CuratorResult) 
   const { kind, ...body } = result;
   transaction(db, () => {
     const at = now();
+    const state = kind === "questions" ? "asked" : "drafted";
     const { changes } = db
       .prepare("UPDATE requests SET state = ?, updated_at = ? WHERE request_id = ? AND state = 'running'")
-      .run(kind === "questions" ? "asked" : "drafted", at, requestId);
+      .run(state, at, requestId);
     if (!changes) return;
+    addOutbox(db, `request.${state}`, { repo: requestById(db, requestId).repo, id: requestId, state });
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, ?, ?, ?)").run(
       requestId, kind, JSON.stringify(body), at);
   });
@@ -1366,10 +1380,15 @@ export function setRunner(db: Db, requestId: string, pid: number) {
 
 /** With `runnerPid`, only while that process is still the runner: one found dead may have handed the request on. */
 export function failRequest(db: Db, requestId: string, reason: string, runnerPid?: number) {
-  db.prepare(
-    `UPDATE requests SET state = 'failed', reason = ?1, updated_at = ?2
-     WHERE request_id = ?3 AND state = 'running' AND (?4 IS NULL OR runner_pid = ?4)`,
-  ).run(reason, now(), requestId, runnerPid ?? null);
+  transaction(db, () => {
+    const { changes } = db
+      .prepare(
+        `UPDATE requests SET state = 'failed', reason = ?1, updated_at = ?2
+         WHERE request_id = ?3 AND state = 'running' AND (?4 IS NULL OR runner_pid = ?4)`,
+      )
+      .run(reason, now(), requestId, runnerPid ?? null);
+    if (changes) addOutbox(db, "request.failed", { repo: requestById(db, requestId).repo, id: requestId, state: "failed" });
+  });
 }
 
 /** A request's entries, in the order they were stored. */
