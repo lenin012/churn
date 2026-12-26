@@ -2,7 +2,7 @@
 import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../src/curate.ts";
@@ -272,6 +272,185 @@ test("reviewed slices land on the feature branch, and a dependent builds on them
     assert.equal(existsSync(`${repo}.sf-${slug}`), false, slug);
     assert.equal(git(repo, "for-each-ref", `refs/heads/sf/${slug}`), "", slug);
   }
+});
+
+const review: Call[] = [
+  ["add_task", { role: "reviewer", brief: "Review it.\n\nstub:\nsay OUTCOME: approve" }],
+];
+
+/** Enrolls a feature of two slices. Returns what the tests check it against. */
+async function enrolled(title: string, slices: FeatureDraft["slices"]) {
+  const feature = featureOf(title, slices[0]!.title, slices[1]!.title);
+  feature.slices = slices;
+  const requestId = drafted(feature);
+  const target = `sf-feature/${title.toLowerCase().replaceAll(" ", "-")}-${requestId.slice(0, 8)}`;
+  const main = git(repo, "rev-parse", "main");
+  await enroll(requestId);
+  return { requestId, target, main };
+}
+
+const landingsEnded = () => until(() => !rows("SELECT * FROM merges").length, "the merges to end");
+const mergedCommit = (slug: string) =>
+  rows(`SELECT merged_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!.merged_commit as string;
+const refExists = (ref: string) => spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", ref]).status === 0;
+
+function say(slug: string, text: string) {
+  const file = join(root, `${slug}.say`);
+  writeFileSync(file, `${text}\n`);
+  const result = sf(["say", `t/${slug}`, "--text-file", file]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+test("a conflicting slice is resolved against the feature branch, and lands only after a new review", options, async () => {
+  const slugs = ["clash-one", "clash-two"];
+  const conflicted = new Set<string>();
+  const work = (n: number, text: string): Call[] => [
+    ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite clash ${text}\nsay Did it.\\nOUTCOME: done` }],
+    ["start_attempt", { task: n }],
+  ];
+  for (const slug of slugs) {
+    model.scripts[slug] = (prompt): Call[] => {
+      if (prompt.includes("a new work order")) return work(1, slug);
+      if (prompt.includes("Event: the merge failed")) {
+        conflicted.add(slug);
+        return work(3, "both");
+      }
+      if (prompt.includes("The review approved the change.")) return [["merge", {}]];
+      if (prompt.includes("the owner says")) return [...review, ["start_attempt", { task: 4 }]];
+      if (prompt.includes("(implementer) ended.") && !conflicted.has(slug)) return [...review, ["start_attempt", { task: 2 }]];
+      return [];
+    };
+  }
+
+  // Both start from one base, before either can land.
+  writeFileSync(hold, "");
+  let made: Awaited<ReturnType<typeof enrolled>>;
+  try {
+    made = await enrolled("A clashing feature", [slice("s1", "clash-one", []), slice("s2", "clash-two", [])]);
+    await until(() => slugs.every((slug) => attemptsOf(slug)[0]?.base_commit), "both slices to start");
+  } finally {
+    rmSync(hold);
+  }
+  const { requestId, target, main } = made;
+  await until(
+    () => slugs.some((slug) => orderOf(slug).state === "merged") && slugs.some((slug) => orderOf(slug).state === "blocked"),
+    "one slice to land and the other to be resolved",
+  );
+  await landingsEnded();
+  const [loser] = slugs.filter((slug) => orderOf(slug).state === "blocked") as [string];
+  const [winner] = slugs.filter((slug) => slug !== loser) as [string];
+  assert.deepEqual([...conflicted], [loser]);
+  assert.deepEqual(
+    rows(`SELECT payload FROM events WHERE order_id = 't/${loser}' AND kind = 'merge_failed'`)
+      .map((row) => JSON.parse(row.payload as string)),
+    [{ cause: "conflict", files: ["clash"] }],
+  );
+  const [{ attempt_id }] = rows(
+    `SELECT attempt_id FROM attempts WHERE order_id = 't/${loser}' ORDER BY rowid LIMIT 1 OFFSET 2`,
+  ) as [{ attempt_id: string }];
+  const brief = readFileSync(join(pathsOfRequest(requestId).attempt(attempt_id), "brief.md"), "utf8");
+  assert.ok(brief.includes(`## Resolve the conflict first\n\nThe branch \`${target}\``), brief);
+  assert.match(brief, /\n- clash\n/);
+
+  const landed = git(repo, "rev-parse", target);
+  assert.equal(landed, mergedCommit(winner));
+  const refused = sf(["merge", `t/${loser}`]);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /a task ran after the latest review/);
+  assert.equal(git(repo, "rev-parse", target), landed);
+
+  say(loser, "Review the resolution.");
+  await until(() => orderOf(loser).state === "merged", "the resolution to land");
+  await landingsEnded();
+  assert.equal(attemptsOf(loser).length, 4);
+  assert.equal(git(repo, "rev-parse", target), mergedCommit(loser));
+  assert.equal(git(repo, "show", `${target}:clash`), "both");
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.equal(existsSync(marker), false);
+});
+
+test("the foreman may not land a protected path on the feature branch, and the owner may", options, async () => {
+  model.scripts["guard-a"] = deliver("guard-a");
+  const { target, main } = await enrolled("A guarded feature", [
+    slice("s1", "guard-a", []), slice("s2", "behind-guard", ["s1"]),
+  ]);
+  await until(() => orderOf("guard-a").state === "blocked", "the protected slice to be blocked");
+  await landingsEnded();
+  assert.equal(orderOf("guard-a").reason, "merge: changes protected paths guard-a; only the owner merges it");
+  assert.equal(git(repo, "rev-parse", target), main);
+
+  const result = sf(["merge", "t/guard-a"]);
+  assert.equal(result.status, 0, result.stderr);
+  await until(() => orderOf("guard-a").state === "merged", "the owner's merge");
+  await landingsEnded();
+  assert.equal(git(repo, "rev-parse", target), mergedCommit("guard-a"));
+  assert.equal(git(repo, "show", `${target}:guard-a`), "yes");
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.equal(existsSync(marker), false);
+});
+
+test("a merge killed after the feature branch moves is recorded once by reconcile", options, async () => {
+  const slug = "replay-a";
+  // The foreman leaves the merge to the owner, so that the hook is in place before it.
+  const delivered = deliver(slug);
+  model.scripts[slug] = (prompt) => (prompt.includes("The review approved the change.") ? [] : delivered(prompt));
+  const { target, main } = await enrolled("A replayed feature", [slice("s1", slug, []), slice("s2", "replay-b", ["s1"])]);
+  await until(() => orderOf(slug).state === "blocked", "the reviewed slice to wait");
+  const tip = git(repo, "rev-parse", `sf/${slug}`);
+
+  const running = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
+  // git runs this as the feature branch takes its new commit, and only that once.
+  const hook = join(repo, ".git/hooks/reference-transaction");
+  writeFileSync(
+    hook,
+    `#!/bin/sh\n[ "$1" = committed ] && grep -q ' refs/heads/${target}$' || exit 0\nrm "$0"\nps -ax -o pid=,command= | awk '/main.ts merge-run t\\/${slug}$/ { print $1 }' | xargs kill -9\n`,
+  );
+  chmodSync(hook, 0o700);
+  try {
+    const result = sf(["merge", `t/${slug}`]);
+    assert.equal(result.status, 0, result.stderr);
+    await until(() => !running(`main.ts merge-run t/${slug}$`), "the merge to be killed");
+  } finally {
+    rmSync(hook, { force: true });
+  }
+  await until(() => !running(`${repo}.sf-${slug} step push`), "wt to end");
+  assert.equal(git(repo, "rev-parse", target), tip);
+  assert.equal(orderOf(slug).state, "blocked");
+
+  const reconciled = sf(["reconcile"]);
+  assert.equal(reconciled.status, 0, reconciled.stderr);
+  await until(() => orderOf(slug).state === "merged", "the merge to be recorded");
+  await landingsEnded();
+  assert.equal(mergedCommit(slug), tip);
+  assert.equal(git(repo, "rev-parse", target), tip);
+  assert.equal(attemptsOf(slug).length, 2);
+  assert.deepEqual(
+    rows(`SELECT name FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = 't/${slug}'`),
+    [{ name: "order.merged" }],
+  );
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.equal(existsSync(marker), false);
+});
+
+test("a feature branch deleted after a slice landed is not made again", options, async () => {
+  model.scripts["cut-a"] = deliver("cut-a");
+  const start = implement("cut-b");
+  // Its work starts only when the owner asks, after the branch is gone.
+  model.scripts["cut-b"] = (prompt) => (prompt.includes("the owner says") ? start("a new work order") : []);
+  const { target, main } = await enrolled("A cut feature", [slice("s1", "cut-a", []), slice("s2", "cut-b", [])]);
+  await until(() => orderOf("cut-a").state === "merged" && orderOf("cut-b").state === "blocked", "one slice to land");
+  await landingsEnded();
+
+  git(repo, "update-ref", "-d", `refs/heads/${target}`);
+  say("cut-b", "Start it.");
+  await until(
+    () => /is missing after a slice landed/.test((orderOf("cut-b").reason as string | null) ?? ""),
+    "the next start to be refused",
+  );
+  assert.equal(orderOf("cut-b").state, "blocked");
+  assert.equal(refExists(`refs/heads/${target}`), false);
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.equal(existsSync(marker), false);
 });
 
 test("the live hand-in stores no feature", options, () => {
