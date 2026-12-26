@@ -21,7 +21,7 @@ function fake(t: TestContext, script: unknown[][] = [], env?: NodeJS.ProcessEnv)
 
 const kind = (expected: string) => (error: unknown) => error instanceof HcError && error.kind === expected;
 
-test("run asks for a terminal with no parent, no notes, and no keep", async (t) => {
+test("ordinary argv and line launches ask for no parent and no notes, and omit keep", async (t) => {
   const { hc, calls } = fake(t);
   const request = { name: "a", cwd: "/w", labels: { k: "v" }, env: { A: "1" } };
   await hc.run({ ...request, command: { argv: ["true"] } });
@@ -30,6 +30,15 @@ test("run asks for a terminal with no parent, no notes, and no keep", async (t) 
   assert.deepEqual(calls().map((call) => call.params), [
     { ...request, argv: ["true"], ...flags },
     { ...request, line: "true", ...flags },
+  ]);
+});
+
+test("run asks hc to keep the terminal when the request does", async (t) => {
+  const { hc, calls } = fake(t);
+  const request = { name: "a", cwd: "/w", labels: {}, env: {}, keep: true } as const;
+  await hc.run({ ...request, command: { argv: ["true"] } });
+  assert.deepEqual(calls().map(({ method, params }) => ({ method, params })), [
+    { method: "terminal.run", params: { ...request, argv: ["true"], no_parent: true, no_notify: true } },
   ]);
 });
 
@@ -59,7 +68,7 @@ test("a missing hc program rejects calls", async () => {
   await hc.close();
 });
 
-const terminal = { address: "t1", state: "live", status: null, turn: 0, labels: {}, exit_code: null };
+const terminal = { address: "t1", state: "live", status: null, turn: 0, labels: {}, exit_code: null, keep: false };
 const snapshot = (seq: number, ...terminals: object[]) => ({ result: { seq, terminals } });
 const event = (seq: number, type: string, data: object = {}, address = "t1") => ({
   method: "event",
@@ -75,9 +84,10 @@ test("events are merged, and every gap ends in a new snapshot", async (t) => {
       { method: "heartbeat", params: { seq: 10 } },
       event(11, "status", { status: working, status_ms: 1 }),
       event(12, "turn", { state: "done", turn: 1 }),
-      event(13, "title", { title: "x" }),
-      event(14, "finished", { exit_code: 3, signal: null, reason: "exited", finished_ms: 2 }),
-      event(15, "removed"),
+      event(13, "keep", { keep: true }),
+      event(14, "title", { title: "x" }),
+      event(15, "finished", { exit_code: 3, signal: null, reason: "exited", finished_ms: 2 }),
+      event(16, "removed"),
       { method: "missed", params: { seq: 20, terminals: [] } },
       event(21, "created", { ...terminal, address: "t2" }, "t2"),
       event(22, "lost", {}, "t2"),
@@ -90,13 +100,14 @@ test("events are merged, and every gap ends in a new snapshot", async (t) => {
   const seen: HcEvent[] = [];
   for await (const update of hc.events({}, new AbortController().signal)) {
     seen.push(update);
-    if (seen.length === 10) break;
+    if (seen.length === 11) break;
   }
 
   const running = { ...terminal, status: working };
   const turned = { ...running, turn: 1 };
+  const kept = { ...turned, keep: true };
   const finished = {
-    ...turned,
+    ...kept,
     state: "finished",
     status: null,
     exit_code: 3,
@@ -108,6 +119,7 @@ test("events are merged, and every gap ends in a new snapshot", async (t) => {
     { type: "snapshot", terminals: [terminal] },
     { type: "changed", change: "status", terminal: running },
     { type: "changed", change: "turn", terminal: turned },
+    { type: "changed", change: "keep", terminal: kept },
     { type: "changed", change: "finished", terminal: finished },
     { type: "removed", address: "t1" },
     { type: "snapshot", terminals: [] },
