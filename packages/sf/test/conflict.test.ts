@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { finished, git, hc, json, makeRepo, repo, root, sf, SF_STATE_DIR, started, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, sf, PROJECT_STATE_DIR, started, worker } from "./env.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -65,7 +65,7 @@ async function attempt(slug: string, script: string, role = "implementer") {
 }
 
 function ending(id: string) {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
   try {
     return JSON.parse(db.prepare("SELECT payload FROM events WHERE event_id = ?").get(`ended:${id}`)!.payload as string);
   } finally {
@@ -169,7 +169,7 @@ test("a rebase past its time limit leaves the attempt not started, and no rebase
     git(repo, "config", "--unset", "gpg.program");
   }
 
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
   try {
     const row = db.prepare("SELECT result, summary FROM attempts WHERE attempt_id = ?").get("hung/implementer/2")!;
     assert.equal(row.result, "not_started");

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { cli, configure, HOME, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
+import { cli, configure, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -30,7 +30,7 @@ const add = (role: string, text: string): Call => ["add_task", { role, brief: te
 const startTask = (task: number): Call => ["start_attempt", { task }];
 
 function rows(sql: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
   try {
     return db.prepare(sql).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -43,7 +43,7 @@ const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id =
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const wakes = (slug: string) =>
   spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
-const wakeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"), "utf8");
+const wakeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"), "utf8");
 
 function file(name: string, text: string) {
   const path = join(root, name);
@@ -210,7 +210,7 @@ test("a wake killed between the tool's row and the terminal is finished by the n
   // A terminal that holds the name of the worker's, so that the wake waits after the model has answered.
   const blocker = await hc.run({ name: "killed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "600"] }, env: {} });
   handIn("killed");
-  await until(() => existsSync(join(SF_STATE_DIR!, "orders/killed/wake.log")) && wakeLog("killed").includes("the foreman says"), "the answer");
+  await until(() => existsSync(join(PROJECT_STATE_DIR, "orders/killed/wake.log")) && wakeLog("killed").includes("the foreman says"), "the answer");
   for (const pid of wakes("killed")) process.kill(pid, "SIGKILL");
   await until(() => wakes("killed").length === 0, "the wake to die");
 
@@ -248,7 +248,7 @@ test("slugs are made unique, and sf say is refused on a finished order", options
   assert.deepEqual([first.slug, second.slug], ["same", "same-2"]);
   await settled("same-2");
 
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: WAIT_LIMIT_MS });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: WAIT_LIMIT_MS });
   db.exec("UPDATE orders SET state = 'cancelled' WHERE slug = 'same'");
   db.close();
   const said = sf(["say", "t/same", "--text-file", file("late", "More.")]);

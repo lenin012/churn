@@ -5,7 +5,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { agentRunning, HOME, makeRepo, processes, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { agentRunning, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -27,7 +27,7 @@ const firstStart = (note?: string): Call[] => [
 const startsOne = (prompt: string) => (prompt.includes("a new work order") ? firstStart() : []);
 
 function rows(sql: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
     return db.prepare(sql).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -182,7 +182,7 @@ test("a queued start that fails does not keep the place from the next one", opti
     model.scripts[slug] = startsOne;
     await queue(slug);
   }
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
   db.exec("UPDATE tasks SET role = 'ghost' WHERE order_id = 't/roleless'");
   db.close();
   // The branch name is taken by a file in the way, so wt cannot make the worktree.

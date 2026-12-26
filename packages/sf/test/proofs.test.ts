@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { migrations, openDb } from "../src/db.ts";
 import {
-  agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, SF_STATE_DIR, sf, started,
+  agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, PROJECT_STATE_DIR, sf, started,
   until, worker,
 } from "./env.ts";
 
@@ -68,7 +68,7 @@ writeFileSync(
 );
 
 function rows(sql: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
     return db.prepare(sql).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -382,7 +382,7 @@ test("reconcile fails the task of a reported attempt whose wrapper died, once", 
   for (const pid of agents) spawnSync("kill", ["-9", pid]);
   await finished(terminal);
   // What the wrapper has written when it dies between the report and the commit.
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
   db.exec(`UPDATE attempts SET result = 'reported', outcome = 'done', ended_at = started_at
     WHERE attempt_id = 'unproved/implementer/1'`);
   db.close();

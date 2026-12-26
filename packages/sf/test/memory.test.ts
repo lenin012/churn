@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { finished, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
+import { finished, hc, makeRepo, repo, PROJECT_STATE_DIR, root, SF_STATE_DIR, sf, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -40,11 +40,11 @@ beforeEach(() => {
 
 const read = (name: string) => readFileSync(join(memory, name), "utf8");
 const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} t/${slug}$`]).status === 0;
-const mergeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "merge.log"), "utf8");
+const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
 const notWritten = (slug: string) => mergeLog(slug).split("\n").filter((line) => line.includes("memory page not written: "));
 
 function sql(statement: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
   try {
     return db.prepare(statement).all(...values).map((row) => ({ ...row }));
   } finally {

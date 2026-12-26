@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from "../src/db.ts";
-import { cli, git, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until } from "./env.ts";
+import { cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -27,7 +27,7 @@ const startsOne = (slug: string) => (prompt: string): Call[] => {
     : [];
 };
 
-const dbPath = join(SF_STATE_DIR!, "sf.sqlite");
+const dbPath = join(PROJECT_STATE_DIR, "sf.sqlite");
 
 function withDb<T>(run: (db: ReturnType<typeof openDb>) => T): T {
   const db = openDb(dbPath);
@@ -140,7 +140,7 @@ const settled = (slug: string) =>
     `${slug} to settle`,
   );
 const merging = (slug: string) => spawnSync("pgrep", ["-f", `main.ts merge-run t/${slug}$`]).status === 0;
-const wakeLogged = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
+const wakeLogged = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
 
 /** `sf merge`, until it has landed. Returns the commit. */
 async function merge(slug: string): Promise<string> {

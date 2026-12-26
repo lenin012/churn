@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { finished, git, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf, started, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, started, worker } from "./env.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}
@@ -51,7 +51,7 @@ writeFileSync(
 );
 
 function proofs(order: string): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
     return db.prepare("SELECT * FROM proofs WHERE order_id = ? ORDER BY rowid").all(`t/${order}`).map((row) => ({ ...row }));
   } finally {

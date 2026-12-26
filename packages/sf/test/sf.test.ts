@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { directorySource, loadDefinition } from "@sf/definition";
 import {
-  agentRunning, configure, finished, git, hc, json, makeRepo, processes, repo, root, SF_STATE_DIR, sf, start, started,
+  agentRunning, configure, finished, git, hc, json, makeRepo, processes, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, start, started,
   terminals, until, worker,
 } from "./env.ts";
 
@@ -49,7 +49,7 @@ makeRepo(files);
 
 test("start makes the worktree, the run directory, and one labelled terminal", async () => {
   const { terminal, runDir } = started("implementer", "first", "sleep 60");
-  assert.equal(runDir, join(SF_STATE_DIR!, "orders/first/attempts/implementer-1"));
+  assert.equal(runDir, join(PROJECT_STATE_DIR, "orders/first/attempts/implementer-1"));
   const { labels, cwd, name } = (await hc.get(terminal))!;
   const record = json(runDir, "attempt.json");
   assert.equal(name, "first-implementer");
@@ -59,7 +59,7 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
   assert.deepEqual(
     { ...labels, "sf.started": "" },
     {
-      "sf.state": SF_STATE_DIR,
+      "sf.state": PROJECT_STATE_DIR,
       "sf.factory": "t",
       "sf.repo": repo,
       "sf.order": "first",
@@ -256,7 +256,7 @@ test("an unknown role, a forbidden account, and an untrusted checkout start noth
   configure();
   assert.equal((await terminals()).length, before);
   assert.equal(git(repo, "branch", "--list", "sf/no"), "");
-  assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/no")));
+  assert.ok(!existsSync(join(PROJECT_STATE_DIR, "orders/no")));
 });
 
 test("a worker may run no sf command", async () => {

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
 import { lock } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
-import { finished, git, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
+import { finished, git, hc, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -27,7 +27,7 @@ const options = { timeout: 120_000 };
 const withPi = { ...options, skip: withoutPi };
 
 function sql(statement: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
   try {
     return db.prepare(statement).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -38,7 +38,7 @@ const order = (slug: string) => sql("SELECT state, reason, merged_commit FROM or
 const proofs = (slug: string, commit: string) =>
   sql("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, commit);
 const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} (--foreman )?t/${slug}$`]).status === 0;
-const mergeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", slug, "merge.log"), "utf8");
+const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
 const worktree = (slug: string) => `${repo}.sf-${slug}`;
 const head = (ref: string) => git(repo, "rev-parse", ref);
 const hasBranch = (slug: string) => git(repo, "branch", "--list", `sf/${slug}`) !== "";
@@ -242,7 +242,7 @@ test("with policy manual the foreman is given no merge tool", withPi, async () =
 
   for (const body of model.bodies) assert.deepEqual(toolNames(body).sort(), ["add_task", "block", "start_attempt"]);
   assert.equal(order("manual").state, "open");
-  assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/manual/merge.log")));
+  assert.ok(!existsSync(join(PROJECT_STATE_DIR, "orders/manual/merge.log")));
   assert.equal(rosterOrder("manual").autoMerge, null);
 });
 
@@ -437,7 +437,7 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
 /** Holds the lock that the merges of the repository wait in line on. */
 function holdMerges() {
   const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
-  return lock(join(SF_STATE_DIR!, "merge", `${key}.lock`));
+  return lock(join(PROJECT_STATE_DIR, "merge", `${key}.lock`));
 }
 
 const autoMerge = (slug: string) => rosterOrder(slug)?.autoMerge;
@@ -517,7 +517,7 @@ test("the owner's merge is not on the roster as a foreman's", options, async () 
   writeFileSync(hold, "");
   try {
     accepted("mine");
-    const log = join(SF_STATE_DIR!, "orders/mine/merge.log");
+    const log = join(PROJECT_STATE_DIR, "orders/mine/merge.log");
     await until(() => existsSync(log) && mergeLog("mine").includes("running fixed"), "the check of mine");
     assert.equal(autoMerge("mine"), null);
   } finally {
