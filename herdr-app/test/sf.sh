@@ -132,7 +132,7 @@ esac
 cat <<EOF
 {"repos":[
 {"repo":"/tmp/demo/software-factories","name":"software-factories","running":2,"orders":[
- {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","tasks":[]},
+ {"order":"sf/just-in","slug":"just-in","title":"Just handed in","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/just-in","updatedAt":"$minute","foreman":{"askedAt":"$minute"},"tasks":[]},
  {"order":"sf/waiting","slug":"waiting","title":"Waits for two others","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/waiting","updatedAt":"$start","tasks":[],
   "waitsFor":[{"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","reason":"Both change how a report is parsed."},
    {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","reason":null}]},
@@ -140,7 +140,7 @@ cat <<EOF
   "tasks":[{"n":1,"role":"implementer","state":"running",
     "attempts":[{"attempt":"checking/implementer/1","terminal":"t8","result":"reported","outcome":"done","summary":"Added the limit.","changedLines":9,"minutes":30,"startedAt":"$start","endedAt":"$start","headCommit":"b31d0aa"}],
     "proofs":[]}]},
- {"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/outcome-line","updatedAt":"$start","merge":{"askedAt":"$minute","doing":"waiting","by":"foreman"},"mergeFailure":{"cause":"check","at":"2026-12-24T12:00:00Z"},
+ {"order":"sf/outcome-line","slug":"outcome-line","title":"Accept an outcome line in bold","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/outcome-line","updatedAt":"$start","foreman":{"askedAt":"$minute"},"merge":{"askedAt":"$minute","doing":"waiting","by":"foreman"},"mergeFailure":{"cause":"check","at":"2026-12-24T12:00:00Z"},
   "tasks":[
    {"n":1,"role":"implementer","state":"passed",
     "attempts":[
@@ -151,7 +151,7 @@ cat <<EOF
     "attempts":[{"attempt":"outcome-line/reviewer/1","terminal":"t3","result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"$start","endedAt":null,"headCommit":null}],
     "proofs":[]},
    {"n":3,"role":"verifier","state":"waiting","attempts":[],"proofs":[]}]},
- {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"the tests fail twice in a row","branch":"sf/slow-checks","updatedAt":"$start","merge":{"askedAt":"$minute","doing":"checking","by":"owner"},
+ {"order":"sf/slow-checks","slug":"slow-checks","title":"Stop a check at its limit","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"the tests fail twice in a row","branch":"sf/slow-checks","updatedAt":"$start","foreman":{"askedAt":"$minute"},"merge":{"askedAt":"$minute","doing":"checking","by":"owner"},
   "tasks":[{"n":1,"role":"implementer","state":"failed",
     "attempts":[
      {"attempt":"slow-checks/implementer/1","terminal":"t4","result":"over_minutes","outcome":null,"summary":null,"changedLines":3,"minutes":1,"startedAt":"2026-12-23T09:00:00Z","endedAt":"2026-12-23T09:01:00Z","headCommit":null},
@@ -162,13 +162,13 @@ cat <<EOF
      {"name":"test","passed":false,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:17:00Z","logPath":"$dir/failed-check.txt"},
      {"name":"slow","passed":false,"timedOut":true,"commit":"98ad7cc","ranAt":"2026-12-23T11:18:00Z","logPath":"$dir/no-such.log"}]}]}]},
 {"repo":"/tmp/demo/other","name":"other","running":0,"orders":[
- {"order":"sf/ready-one","slug":"ready-one","title":"An order ready to merge","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/ready-one","updatedAt":"$start",
+ {"order":"sf/ready-one","slug":"ready-one","title":"An order ready to merge","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/ready-one","updatedAt":"$start","foreman":{"askedAt":"$minute"},
   "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
  {"order":"sf/conflict-gap","slug":"conflict-gap","title":"A conflict, no fix yet","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/conflict-gap","updatedAt":"2026-12-21T10:00:00Z","mergeFailure":{"cause":"conflict","at":"2026-12-21T10:00:00Z"},
   "tasks":[{"n":1,"role":"implementer","state":"passed",
     "attempts":[{"attempt":"conflict-gap/implementer/1","terminal":"t9","result":"reported","outcome":"done","summary":"Added the column.","changedLines":8,"minutes":30,"startedAt":"2026-12-21T09:00:00Z","endedAt":"2026-12-21T09:10:00Z","headCommit":"1a2b3c4"}],
     "proofs":[]}]},
- {"order":"sf/check-gap","slug":"check-gap","title":"A failed check, no fix yet","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/check-gap","updatedAt":"2026-12-21T11:00:00Z","mergeFailure":{"cause":"check","at":"2026-12-21T11:00:00Z"},
+ {"order":"sf/check-gap","slug":"check-gap","title":"A failed check, no fix yet","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/check-gap","updatedAt":"2026-12-21T11:00:00Z","foreman":{"askedAt":"$minute"},"mergeFailure":{"cause":"check","at":"2026-12-21T11:00:00Z"},
   "tasks":[{"n":1,"role":"implementer","state":"passed",
     "attempts":[{"attempt":"check-gap/implementer/1","terminal":"t10","result":"reported","outcome":"done","summary":"Renamed the flag.","changedLines":6,"minutes":30,"startedAt":"2026-12-21T10:00:00Z","endedAt":"2026-12-21T10:08:00Z","headCommit":"2b3c4d5"}],
     "proofs":[]}]},

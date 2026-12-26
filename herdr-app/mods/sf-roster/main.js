@@ -3,7 +3,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared, setShared } from "herdr";
-import { button, orderRow, requestRow, undecided } from "./rows.js";
+import { button, orderRow, requestRow } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
@@ -46,11 +46,11 @@ export default class FactoryRoster extends View {
     this.refresh(cx);
     this.watch(cx);
     // The only clock: no refresh comes sooner than 10 seconds after the one before,
-    // or 5 while the foreman has an order to answer, a merge is under way, or the curator runs.
+    // or 5 while a foreman runs, a merge is under way, or the curator runs.
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const counting = this.waiting() || this.merging() || this.requests.length > 0;
-      // The row counts the seconds. A killed merge or curator run changes no file, so only a re-read ends its count.
+      // The row counts the seconds. A killed foreman run, merge or curator run changes no file, so only a re-read ends its count.
       if (counting) cx.notify();
       const due = counting || this.stale || !this.watching || (this.running() && age >= 59_000);
       if (due && age >= (counting ? 5_000 : 10_000)) this.refresh(cx);
@@ -80,7 +80,7 @@ export default class FactoryRoster extends View {
   }
 
   waiting() {
-    return this.repos?.some((repo) => repo.orders.some(undecided));
+    return this.repos?.some((repo) => repo.orders.some((order) => order.foreman));
   }
 
   merging() {

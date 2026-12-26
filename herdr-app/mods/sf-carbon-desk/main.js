@@ -22,6 +22,7 @@ import {
 import {
   actionButton,
   activeOrderCard,
+  foremanOnly,
   isActiveOpen,
   isReady,
   isSettled,
@@ -30,7 +31,6 @@ import {
   requestCard,
   settledOrderRow,
   slugId,
-  undecided,
 } from "./rows.js";
 
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
@@ -131,7 +131,7 @@ export default class FactoryDesk extends View {
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
-      // A killed merge or curator run changes no file, so only a re-read ends its count.
+      // A killed foreman run, merge or curator run changes no file, so only a re-read ends its count.
       const counting = this.waiting() || this.merging() || this.requests.length > 0;
       if (counting && visible) cx.notify();
       const runningInterval = visible ? 30_000 : 60_000;
@@ -162,7 +162,7 @@ export default class FactoryDesk extends View {
   }
 
   waiting() {
-    return Boolean(this.repos?.some((r) => r.orders.some(undecided)));
+    return Boolean(this.repos?.some((r) => r.orders.some((o) => o.foreman)));
   }
 
   merging() {
@@ -389,7 +389,7 @@ export default class FactoryDesk extends View {
         const key = `${repo.repo} ${order.order}`;
         if (order.state === "blocked") blocked.set(key, { order, repoName: repo.name });
         else if (isReady(order)) ready.set(key, { order, repoName: repo.name });
-        else if (undecided(order)) running += 1;
+        else if (foremanOnly(order)) running += 1;
       }
     }
 
@@ -546,7 +546,7 @@ export default class FactoryDesk extends View {
 
   renderHeader(repos, t) {
     const totalRunning = repos.reduce(
-      (sum, r) => sum + (r.running || 0) + r.orders.filter(undecided).length,
+      (sum, r) => sum + (r.running || 0) + r.orders.filter(foremanOnly).length,
       0,
     );
     const subtitle =
@@ -791,7 +791,7 @@ export default class FactoryDesk extends View {
         repos.map((r) => {
           const blocked = r.orders.filter((o) => o.state === "blocked").length;
           const ready = r.orders.filter(isReady).length;
-          const active = (r.running || 0) + r.orders.filter(undecided).length;
+          const active = (r.running || 0) + r.orders.filter(foremanOnly).length;
           const marks = [];
           if (blocked) marks.push(div().text_size(10.5).font_semibold().text_color(t.blocked).child(`!${blocked}`));
           if (ready) marks.push(div().text_size(10.5).font_semibold().text_color(t.done).child(`✓${ready}`));
@@ -816,7 +816,7 @@ export default class FactoryDesk extends View {
     const settledOrders = repoObj.orders.filter(isSettled);
     const mergedCount = settledOrders.filter((o) => o.state === "merged").length;
     const cancelledCount = settledOrders.length - mergedCount;
-    const busyCount = (repoObj.running || 0) + activeOrders.filter(undecided).length;
+    const busyCount = (repoObj.running || 0) + repoObj.orders.filter(foremanOnly).length;
     const dotColor =
       repoObj.orders.some((o) => o.state === "blocked")
         ? t.blocked
@@ -856,7 +856,7 @@ export default class FactoryDesk extends View {
             div()
               .text_size(11.5)
               .text_color(busyCount > 0 ? t.working : t.dim)
-              .child(busyCount > 0 ? `${repoObj.running || activeOrders.length} running` : "idle"),
+              .child(busyCount > 0 ? `${busyCount} running` : "idle"),
           )
           .child(div().flex_1())
           .child(

@@ -19,7 +19,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
-- **The roster shows nothing while the foreman decides what follows an ended task.** Only an order with no tasks says "The foreman is deciding".
 - **Nothing holds a worker to the files an order names.** On fastify a worker changed `lib/reply.js`, outside the order's scope. The foreman said so and merged. No test needs the change.
 - **No command registers a factory.** `registerFactory` has no caller, so the second repository was added to the user config by hand. Folder trust is checked at an order's first start and not when the factory is added.
 - **A factory worker does not show under its space in herdr-app.** The hc driver starts it with no parent and with `sf.*` labels only. A terminal started by hand with a `herdr.space` label and no parent is placed in that space by `hc ls`; the agents pane was not checked.

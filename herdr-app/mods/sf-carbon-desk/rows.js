@@ -16,7 +16,8 @@ const two = (n) => String(n).padStart(2, "0");
 const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
 export const slugId = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, "_");
-export const undecided = (order) => order.state === "open" && !order.tasks.length && !order.waitsFor?.length;
+// repo.running already counts an order with a running task, so it must not count twice.
+export const foremanOnly = (order) => Boolean(order.foreman) && !order.tasks.some((task) => task.state === "running");
 // sf still calls an order mergeable between a failed merge and the start of its fix.
 const awaitsFix = (order) =>
   Boolean(order.mergeFailure) &&
@@ -71,6 +72,13 @@ function mergeLine(merge, t) {
     .text_size(11.5)
     .text_color(t.working)
     .child(`${doing} · ${secondsSince(merge.askedAt)} s`);
+}
+
+function foremanLine(foreman, t) {
+  return div()
+    .text_size(11.5)
+    .text_color(t.working)
+    .child(`Foreman is deciding tasks · ${secondsSince(foreman.askedAt)}s`);
 }
 
 function mergeFailureLine(order, t) {
@@ -394,6 +402,7 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
     .when(Boolean(refused), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
+    .when(Boolean(order.foreman), (el) => el.child(foremanLine(order.foreman, t)))
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .when(Boolean(failure), (el) => el.child(failure))
     .child(
@@ -434,7 +443,6 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const replying = view.replyingKey === key;
   const refused = view.refused.get(key);
   const failure = mergeFailureLine(order, t);
-  const seconds = secondsSince(order.updatedAt);
 
   const runningTask = order.tasks.find((task) => task.state === "running");
   const nextTasks = order.tasks.filter((task) => task.state === "waiting");
@@ -501,14 +509,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
     .when(Boolean(order.waitsFor?.length), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.muted).child(waitLine(order.waitsFor))),
     )
-    .when(undecided(order), (el) =>
-      el.child(
-        div()
-          .text_size(11.5)
-          .text_color(t.working)
-          .child(`Foreman is deciding tasks · ${seconds}s`),
-      ),
-    )
+    .when(Boolean(order.foreman), (el) => el.child(foremanLine(order.foreman, t)))
     .when(Boolean(refused), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
@@ -626,6 +627,7 @@ export function settledOrderRow(view, order, repo, t, liveTerminals) {
         )
         .child(div().flex_none().text_size(10.5).text_color(t.dim).child(open ? "▴" : "▾")),
     )
+    .when(Boolean(order.foreman), (el) => el.child(foremanLine(order.foreman, t)))
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .when(open, (el) =>
       el
