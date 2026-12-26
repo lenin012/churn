@@ -698,6 +698,7 @@ export function rosterRows(db: Db) {
         order.state === "merged" &&
         lateReplies.all(order.order_id!, order.updated_at!).some((reply) => !wasDecided(db, reply.event_id as string)),
       foreman: foremanRun(db, order.order_id as string) ?? null,
+      feature: landingOf(db, order.order_id as string) ?? null,
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
