@@ -29,6 +29,11 @@ Then choose between one work order and a feature:
 - Call propose_order when the request is one change that can merge at once and names at most 10 files, counting new files and tests. A planner cuts a work order into steps, so having several steps is no reason to split it.
 - Call propose_feature when the work names more than 10 files, or when one part must merge before another can be built on it. Do not split work that fits one work order.
 
+A request for a spike or an evaluation asks for evidence for a decision, not for a change to the product:
+
+- It becomes work of kind `spike`. The draft adds `spikes/<name>/REPORT.md` and the spike's other main files, all under `spikes/<name>/`.
+- If the spike would spend API credit, an outcome says so and gives the cap. In a feature, the slice's `change` says it. If the request gives no cap, call ask_owner for one; never guess it.
+
 A feature is a list of at least two slices, in the order they merge:
 
 - Each slice names at most 10 files, leaves every check passing, and has one outcome that is false before it merges and true after. A slice that a test proves changes or adds that test.
