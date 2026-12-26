@@ -161,5 +161,6 @@ export function orderRow(view, order, repo, t) {
     .when(!!order.foreman, (el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${secondsSince(order.foreman.askedAt)} s`)))
     .when(!!merge, (el) => el.child(div().px(8).text_color(t.working).child(mergeLine)))
     .when(!!failure, (el) => el.child(div().px(8).text_color(t.blocked).child(`The merge failed: ${FAILURE_LINE[failure.cause]}`)))
+    .when(order.unreadReply, (el) => el.child(div().px(8).text_color(t.blocked).child("Reply not read: the order had already merged")))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
 }

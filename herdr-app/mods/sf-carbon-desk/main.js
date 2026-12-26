@@ -33,6 +33,7 @@ import {
   slugId,
 } from "./rows.js";
 
+const DAY = 24 * 60 * 60_000;
 const STATE = 'state="${SF_STATE_DIR:-$HOME/.local/state/software-factories}"';
 const PRINT_STATE = `${STATE}; printf %s "$state"`;
 const SF = `${STATE}; sf="\${SF_COMMAND:-$state/bin/sf}"`;
@@ -829,6 +830,10 @@ export default class FactoryDesk extends View {
     const settledOpen = expandSettledDefault
       ? !this.openSettled.has(`closed:${repoObj.repo}`)
       : this.openSettled.has(repoObj.repo);
+    // A reply nobody read must not hide in the fold on the day of the merge.
+    const shownSettled = settledOpen
+      ? settledOrders
+      : settledOrders.filter((o) => o.unreadReply && Date.now() - Date.parse(o.updatedAt) < DAY);
 
     const settledParts = [];
     if (mergedCount) settledParts.push(`${mergedCount} merged`);
@@ -915,12 +920,12 @@ export default class FactoryDesk extends View {
                 row.child(div().text_color(t.dim).child(`· latest ${latestMerged.mergedCommit}`)),
               ),
           )
-          .when(settledOpen, (s) =>
+          .when(shownSettled.length > 0, (s) =>
             s.child(
               v_flex()
                 .gap(4)
                 .children(
-                  settledOrders.map((o) => settledOrderRow(this, o, repoObj.repo, t, liveTerminals)),
+                  shownSettled.map((o) => settledOrderRow(this, o, repoObj.repo, t, liveTerminals)),
                 ),
             ),
           ),

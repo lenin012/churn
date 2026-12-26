@@ -629,6 +629,11 @@ export function settledOrderRow(view, order, repo, t, liveTerminals) {
     )
     .when(Boolean(order.foreman), (el) => el.child(foremanLine(order.foreman, t)))
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
+    .when(Boolean(order.unreadReply), (el) =>
+      el.child(
+        div().text_size(11.5).whitespace_normal().text_color(t.blocked).child("Reply not read: the order had already merged"),
+      ),
+    )
     .when(open, (el) =>
       el
         .child(div().text_size(11).text_color(t.dim).child(`Branch: ${order.branch}`))
