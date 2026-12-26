@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { statePaths } from "@sf/journal";
 import { type Check, runCheck } from "../src/checks.ts";
+import {
+  alive, createOrder, type Db, joinLine, lineTickets, lock, openDb, setTicketGroup, transaction,
+} from "../src/db.ts";
+import { repoLockPath, takeTurn } from "../src/test-line.ts";
 import { root, TEST_LIMIT_MS, until } from "./env.ts";
 
 const check = (run: string): Check => ({ name: "line", run, required: true, timeoutMinutes: 1 });
@@ -84,4 +91,190 @@ test("a command never runs if its runner is killed before it is released", { tim
     }
   }, "the gated shell to end");
   assert.equal(existsSync(marker), false);
+});
+
+/** A state directory of its own, with a work order of each of these repositories. */
+function state(name: string, repos = ["/a"]) {
+  const { dir } = place(name);
+  const paths = statePaths({ SF_STATE_DIR: dir });
+  const db = openDb(paths.db);
+  const orders = repos.map((repo, i) => ({
+    repo,
+    orderId: createOrder(db, {
+      factory: "t", repo, slug: `o${i}`, title: "o", goal: "g", direct: false, definitionHash: "h",
+    }).orderId,
+  }));
+  return { dir, paths, db, orders };
+}
+
+const src = (file: string) => JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+/** Another process that takes a turn and then does `body`, with `db`, `turn`, and `runCheck`. */
+function runner(dir: string, order: { repo: string; orderId: string }, body: string) {
+  const script = `
+    import { appendFileSync } from "node:fs";
+    import { runCheck } from ${src("checks.ts")};
+    import { openDb } from ${src("db.ts")};
+    import { takeTurn } from ${src("test-line.ts")};
+    import { statePaths } from "@sf/journal";
+    const paths = statePaths({ SF_STATE_DIR: ${JSON.stringify(dir)} });
+    const db = openDb(paths.db);
+    const turn = await takeTurn(db, paths, ${JSON.stringify(order)});
+    ${body}
+  `;
+  return spawn(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: import.meta.dirname,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+}
+
+/** A process group whose leader waits to be told to exit, with a member that stays on. */
+async function processGroup(dir: string) {
+  const leader = spawn("sh", ["-c", "sleep 100 >/dev/null 2>&1 & echo $!; read -r _"], {
+    cwd: dir,
+    detached: true,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const [out] = await once(leader.stdout, "data");
+  const member = Number(out);
+  return {
+    pid: leader.pid!,
+    member,
+    async exitLeader() {
+      const exited = once(leader, "exit");
+      leader.stdin.end();
+      await exited;
+    },
+    kill: () => process.kill(member, "SIGKILL"),
+  };
+}
+
+const deadPid = () => spawnSync("true").pid!;
+
+/** A ticket of a runner that is gone, with the group that it recorded. */
+async function deadTicket(db: Db, order: { repo: string; orderId: string }, dir: string) {
+  const group = await processGroup(dir);
+  setTicketGroup(db, joinLine(db, { ...order, pid: deadPid() }), group.pid);
+  return group;
+}
+
+/** Fails if the promise settles while there was time for it to. */
+async function assertPending(promise: Promise<unknown>) {
+  let settled = false;
+  const done = () => (settled = true);
+  promise.then(done, done);
+  await sleep(700);
+  assert.equal(settled, false);
+}
+
+test("runners take turns in the order of their tickets, and never overlap", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, db, orders } = state("fifo", ["/a", "/a", "/a"]);
+  const events = join(dir, "events");
+  // The write lock keeps each runner from the line until every ticket is reserved.
+  const exits = transaction(db, () => {
+    const runners = orders.map((order, i) => ({
+      order,
+      child: runner(dir, order, `
+        appendFileSync(${JSON.stringify(events)}, "start ${i}\\n");
+        await runCheck(${JSON.stringify(check("sleep 0.3"))}, ${JSON.stringify(dir)},
+          ${JSON.stringify(join(dir, `${i}.log`))}, process.env, { onStart: turn.onStart });
+        appendFileSync(${JSON.stringify(events)}, "end ${i}\\n");
+        await turn.release();
+      `),
+    }));
+    return runners.toReversed().map(({ order, child }) => {
+      joinLine(db, { ...order, pid: child.pid! });
+      return once(child, "exit");
+    });
+  });
+  for (const exit of exits) assert.deepEqual(await exit, [0, null]);
+  assert.equal(readFileSync(events, "utf8"), "start 2\nend 2\nstart 1\nend 1\nstart 0\nend 0\n");
+  assert.deepEqual(lineTickets(db, "/a"), []);
+});
+
+test("other repositories and other databases do not wait", { timeout: TEST_LIMIT_MS }, async () => {
+  const one = state("one", ["/a", "/b"]);
+  const two = state("two");
+  const turns = [
+    await takeTurn(one.db, one.paths, one.orders[0]!),
+    await takeTurn(one.db, one.paths, one.orders[1]!),
+    await takeTurn(two.db, two.paths, two.orders[0]!),
+  ];
+  for (const turn of turns) await turn.release();
+});
+
+test("a turn waits for an outside holder of the repository lock", { timeout: TEST_LIMIT_MS }, async () => {
+  const { paths, db, orders } = state("outside");
+  const unlock = lock(repoLockPath(paths, "/a"));
+  const taken = takeTurn(db, paths, orders[0]!);
+  await assertPending(taken);
+  unlock();
+  const turn = await taken;
+  assert.throws(() => lock(repoLockPath(paths, "/a"), 0), /locked/);
+  await turn.release();
+  lock(repoLockPath(paths, "/a"), 0)();
+});
+
+test("a dead runner without a check gives up its turn", { timeout: TEST_LIMIT_MS }, async () => {
+  const { paths, db, orders } = state("childless", ["/a", "/a"]);
+  joinLine(db, { ...orders[0]!, pid: deadPid() });
+  const turn = await takeTurn(db, paths, orders[1]!);
+  assert.deepEqual(lineTickets(db, "/a").map((ticket) => ticket.orderId), [orders[1]!.orderId]);
+  await turn.release();
+});
+
+test("the check of a killed runner is stopped before the next turn", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("sigkill", ["/a", "/a"]);
+  const marker = join(dir, "running");
+  const child = runner(dir, orders[0]!, `
+    await runCheck(${JSON.stringify(check("touch running; sleep 100"))}, ${JSON.stringify(dir)},
+      ${JSON.stringify(join(dir, "check.log"))}, process.env, { quiet: true, onStart: turn.onStart });
+  `);
+  await until(() => existsSync(marker), "the check to run");
+  const group = lineTickets(db, "/a")[0]!.group!;
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+  assert.equal(alive(-group), true);
+
+  const turn = await takeTurn(db, paths, { ...orders[1]!, log: () => {} });
+  assert.equal(alive(-group), false);
+  await turn.release();
+});
+
+test("a group whose leader has exited keeps its turn, unsignalled", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("survivor", ["/a", "/a"]);
+  const group = await deadTicket(db, orders[0]!, dir);
+  await group.exitLeader();
+  const lines: string[] = [];
+  const taken = takeTurn(db, paths, { ...orders[1]!, log: (line) => lines.push(line) });
+  await assertPending(taken);
+  // Throws if it was killed.
+  process.kill(group.member, 0);
+  assert.deepEqual(lines, [`waiting for the process group ${group.pid} of ${orders[0]!.orderId} to end`]);
+  group.kill();
+  await (await taken).release();
+});
+
+test("a turn keeps its group until it has ended, between checks and at release", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("own", ["/a", "/a"]);
+  const turn = await takeTurn(db, paths, { ...orders[0]!, log: () => {} });
+  const [first, second] = [await processGroup(dir), await processGroup(dir)];
+  await turn.onStart(first.pid);
+  await first.exitLeader();
+
+  const next = turn.onStart(second.pid);
+  await assertPending(next);
+  assert.equal(lineTickets(db, "/a")[0]!.group, first.pid);
+  first.kill();
+  await next;
+  assert.equal(lineTickets(db, "/a")[0]!.group, second.pid);
+
+  await second.exitLeader();
+  const released = turn.release();
+  const taken = takeTurn(db, paths, orders[1]!);
+  await assertPending(Promise.race([released, taken]));
+  second.kill();
+  await released;
+  await assert.rejects(turn.onStart(second.pid), /released/);
+  await (await taken).release();
 });

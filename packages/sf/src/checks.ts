@@ -126,7 +126,7 @@ export async function passOrRun(
     env: NodeJS.ProcessEnv;
     files?: string[];
     quiet?: boolean;
-    onStart?: (pid: number) => void;
+    onStart?: (pid: number) => void | Promise<void>;
   },
 ) {
   // A worker never runs the whole command of a `runFiles` check.
@@ -182,7 +182,7 @@ export async function runCheck(
     files?: string[];
     header?: string;
     quiet?: boolean;
-    onStart?: (pid: number) => void;
+    onStart?: (pid: number) => void | Promise<void>;
   } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
@@ -253,7 +253,7 @@ export async function runCheck(
     // Without a pid the spawn failed, and `closed` rejects with the reason.
     if (onStart && child.pid !== undefined) {
       try {
-        onStart(child.pid);
+        await onStart(child.pid);
       } catch (error) {
         signalGroup("SIGKILL");
         await closed;

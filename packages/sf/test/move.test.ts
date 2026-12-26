@@ -1,12 +1,14 @@
 import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until } from "./env.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
-import { copyRecords, type Db, dropRecords, lock, moveRefusal, openDb, recordsOf, recordTables } from "../src/db.ts";
+import {
+  copyRecords, type Db, dropRecords, joinLine, lock, moveRefusal, openDb, recordsOf, recordTables,
+} from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -74,6 +76,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "foreman_merges", { pid, order_id: order, asked_at: at, doing: "waiting" });
   addMerge(db, order, pid);
   insert(db, "foreman_runs", { order_id: order, pid, asked_at: at });
+  insert(db, "test_line", { repo, order_id: order, pid });
   addRequest(db, repo, `${name}-request`);
   insert(db, "request_entries", { request_id: `${name}-request`, kind: "answer", body: "{}", at });
   insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
@@ -328,7 +331,12 @@ const refusals: [name: string, add: (db: Db) => void | (() => void), reason: str
   ["an open order", (db) => void addOrder(db, repo, "open", "open"), "work order t/open is open"],
   ["a running request", (db) => addRequest(db, repo, "run", "running"), "the curator is running on request run"],
   ["a live merge", (db) => addMerge(db, "t/done", process.pid), "work order t/done has a merge that has not ended"],
-  ["a held wake.lock", () => lock(inShared("orders", "done", "wake.lock")), "work order t/done has a wake or a merge at work"],
+  [
+    "a runner in the test line",
+    (db) => void joinLine(db, { orderId: "t/done", repo, pid: process.pid }),
+    "work order t/done is in the test line",
+  ],
+  ["a held wake.lock", () =>lock(inShared("orders", "done", "wake.lock")), "work order t/done has a wake or a merge at work"],
   [
     "an order of another factory id",
     (db) => void db.prepare("UPDATE orders SET factory = 'u' WHERE order_id = 't/done'").run(),
@@ -401,6 +409,17 @@ test("moveRefusal says why a repository cannot move", () => {
   assert.equal(refusal((db) => addTask(db, addOrder(db, "/a", "x", "blocked"), "running")), "task t/x#1 is running");
   assert.equal(refusal((db) => addMerge(db, addOrder(db, "/a", "x"), dead)), "work order t/x has a merge that has not ended");
   assert.equal(refusal((db) => addRequest(db, "/a", "q", "running")), "the curator is running on request q");
+  // A runner that is gone, whose check still runs.
+  const check = spawn("sleep", ["100"], { detached: true, stdio: "ignore" });
+  const entry = (db: Db, group: number | null) => {
+    insert(db, "test_line", { repo: "/a", order_id: addOrder(db, "/a", "x"), pid: dead, ...(group && { group_pid: group }) });
+  };
+  try {
+    assert.equal(refusal((db) => entry(db, check.pid!)), "work order t/x is in the test line");
+  } finally {
+    check.kill("SIGKILL");
+  }
+  assert.equal(refusal((db) => entry(db, null)), undefined);
   assert.equal(
     refusal((db) => {
       addTask(db, addOrder(db, "/a", "merged"));

@@ -212,6 +212,17 @@ export const migrations = [
    ALTER TABLE merges ADD COLUMN restarted INTEGER NOT NULL DEFAULT 0;`,
   // The identity of the change that a completed review read (ADR 0049); NULL for every other attempt.
   `ALTER TABLE attempts ADD COLUMN reviewed_change TEXT;`,
+  // The test line (ADR 0050). AUTOINCREMENT never gives a removed seq out again, so a runner cannot remove another's
+  // ticket by it. The start times tell a process from another that got its pid later.
+  `CREATE TABLE test_line (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL,
+     order_id TEXT NOT NULL REFERENCES orders,
+     pid INTEGER NOT NULL,
+     started TEXT,
+     group_pid INTEGER,
+     group_started TEXT
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1154,6 +1165,53 @@ function startTime(pid: number): string | undefined {
   }
 }
 
+export interface Ticket {
+  seq: number;
+  orderId: string;
+  pid: number;
+  started: string | null;
+  /** The process group of the runner's newest check, and when its leader started. */
+  group: number | null;
+  groupStarted: string | null;
+}
+
+export const runnerLives = ({ pid, started }: Ticket) => started !== null && startTime(pid) === started;
+
+/** Whether the process of this id is the recorded leader of the ticket's group. */
+export const isLeader = ({ group, groupStarted }: Ticket) => groupStarted !== null && startTime(group!) === groupStarted;
+
+/** The tickets of the repository, the one that has the turn first. */
+export function lineTickets(db: Db, repo: string): Ticket[] {
+  const columns = `seq, order_id AS orderId, pid, started, group_pid AS "group", group_started AS groupStarted`;
+  return db.prepare(`SELECT ${columns} FROM test_line WHERE repo = ? ORDER BY seq`).all(repo) as unknown as Ticket[];
+}
+
+/** The ticket of this runner for the order, which it gets at the back of the line if it has none. */
+export function joinLine(db: Db, { orderId, repo, pid }: { orderId: string; repo: string; pid: number }): number {
+  const started = startTime(pid) ?? null;
+  return transaction(db, () => {
+    const found = db
+      .prepare("SELECT seq FROM test_line WHERE repo = ? AND order_id = ? AND pid = ? AND started IS ?")
+      .get(repo, orderId, pid, started);
+    if (found) return found.seq as number;
+    const added = db.prepare("INSERT INTO test_line (repo, order_id, pid, started) VALUES (?, ?, ?, ?)").run(
+      repo, orderId, pid, started);
+    return Number(added.lastInsertRowid);
+  });
+}
+
+/** Throws if the ticket is gone, so that no check runs outside the line. */
+export function setTicketGroup(db: Db, seq: number, group: number) {
+  const { changes } = db
+    .prepare("UPDATE test_line SET group_pid = ?, group_started = ? WHERE seq = ?")
+    .run(group, startTime(group) ?? null, seq);
+  if (!changes) throw new Error(`no ticket ${seq} in the test line`);
+}
+
+export function removeTicket(db: Db, seq: number) {
+  db.prepare("DELETE FROM test_line WHERE seq = ?").run(seq);
+}
+
 /** A row without a start time was written by the earlier code. */
 const mergeLives = (pid: number, started: string | null) => (started === null ? alive(pid) : startTime(pid) === started);
 
@@ -1835,7 +1893,7 @@ const isMoved = (column: string) => `${column} IN (SELECT value FROM json_each(?
 export const recordTables: [table: string, where: string][] = [
   ...["orders", "tasks", "attempts", "proofs", "events"].map((table): [string, string] => [table, isMoved("order_id")]),
   ["decisions", `event_id IN (SELECT event_id FROM events WHERE ${isMoved("order_id")})`],
-  ...["queued_starts", "order_dependencies", "check_passes", "foreman_merges", "merges", "foreman_runs"].map(
+  ...["queued_starts", "order_dependencies", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line"].map(
     (table): [string, string] => [table, isMoved("order_id")],
   ),
   ["requests", isMoved("request_id")],
@@ -1882,6 +1940,10 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
     // A dead merge too, because a reconcile starts it again.
     const merge = db.prepare("SELECT order_id FROM merges JOIN orders USING (order_id) WHERE repo = ?").get(repo);
     if (merge) return `work order ${merge.order_id} has a merge that has not ended`;
+    const ticket = lineTickets(db, repo).find(
+      (ticket) => runnerLives(ticket) || (ticket.group !== null && alive(-ticket.group)),
+    );
+    if (ticket) return `work order ${ticket.orderId} is in the test line`;
     const request = db
       .prepare("SELECT request_id, runner_pid FROM requests WHERE repo = ? AND state = 'running'")
       .all(repo)
@@ -1909,7 +1971,7 @@ function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (
     }
   }
   // The new database gives its own numbers.
-  if (table === "outbox") delete moved.seq;
+  if (table === "outbox" || table === "test_line") delete moved.seq;
   return moved;
 }
 
