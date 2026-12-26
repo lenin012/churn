@@ -14,7 +14,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A waiting draft can be revised only from the command line**, with `sf curate answer`.
 - **An order whose tasks name no check merges with no proof.**
 - **A reply sent while a merge runs is lost** if the merge succeeds: the wake settles the event without asking the model.
-- **A merge can test against an old install.** If the target changed dependencies since the worker ran `npm ci`, the rebased branch is checked with the old `node_modules`.
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
@@ -32,7 +31,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **A worker's allow list refuses harmless read-only commands, and the worker finds out by trying.** An implementer ran `git ls-files ... | tr ... | wc -l; git version` and was refused: none of the four parts is on its list. For a later refinement, with the owner's answer still open: allow `git ls-files`, `git check-ignore`, `git show`, `git rev-parse` and `git version` for the implementer, planner and reviewer; decide whether `tr` and `wc` join them, since the example line stays refused without them; and tell each worker at its start which shell commands run for its role, and that a pipe or chain into any other command is refused.
 - **A wrapper that is killed leaves its order open with nothing running.** A worker reported done, its wrapper ended with exit code 143 before it woke the foreman, and the attempt was marked `lost`. No wake followed, and the order sat idle for almost six hours until `sf wake` was run by hand. The foreman then started another attempt.
 - **Three tests of `@sf/sf` fail now and then when the machine is loaded.** They are in `memory.test.ts`, `wake.test.ts` and `waits.test.ts`, and each depends on timing. A worker saw load averages of 40 to 75 while several workers ran the whole suite at once. Two attempts of one order were spent on them. Work orders that run in parallel make this more likely.
-- **The first attempt of an order can fail its checks for want of `node_modules`.** A new worktree has none, and this factory declares no install check, so a worker that changes only documents and does not run `npm ci` fails typecheck and test. It happened on two orders. The fastify factory lists an `install` check first.
 
 ## Cleanup
 

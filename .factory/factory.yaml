@@ -43,6 +43,9 @@ x-sf:
     - "**/*.pem"
   # Checks run in the hc core's shell, whose default node may be too old.
   checks:
+    install:
+      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
+      timeoutMinutes: 5
     typecheck:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm run typecheck'
       timeoutMinutes: 5
@@ -69,7 +72,7 @@ blueprint:
       prompt:
         file: stages/implement.md
       x-sf:
-        checks: [typecheck, test]
+        checks: [install, typecheck, test]
       to: review
 
     review:
