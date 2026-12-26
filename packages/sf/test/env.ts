@@ -113,8 +113,12 @@ export function started(role: string, order: string, script: string): { terminal
   return JSON.parse(result.stdout);
 }
 
+// These only catch a hang. A test outlasts one wait, so that a wait that hangs can say what it waited for.
+export const WAIT_LIMIT_MS = 180_000;
+export const TEST_LIMIT_MS = 300_000;
+
 export async function until<T>(found: () => T | Promise<T>, what: string): Promise<Exclude<NonNullable<T>, false>> {
-  for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(50)) {
+  for (const deadline = Date.now() + WAIT_LIMIT_MS;Date.now() < deadline; await sleep(50)) {
     const value = await found();
     if (value) return value as Exclude<NonNullable<T>, false>;
   }

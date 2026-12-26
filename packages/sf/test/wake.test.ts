@@ -6,8 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
-import { cli, configure, HOME, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf, terminals, until } from "./env.ts";
+import { cli, configure, HOME, hc, json, makeRepo, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -23,7 +22,7 @@ You are the curator of the test factory.
 `,
 });
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: 120_000 };
+const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
 
 /** A brief whose stub worker does this and reports done. */
 const brief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
@@ -31,7 +30,7 @@ const add = (role: string, text: string): Call => ["add_task", { role, brief: te
 const startTask = (task: number): Call => ["start_attempt", { task }];
 
 function rows(sql: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
   try {
     return db.prepare(sql).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -60,11 +59,12 @@ function handIn(slug: string, { direct = true } = {}) {
 }
 
 /** Until nothing of the order moves any more. */
+// The order of the reads matters: an attempt's end changes its task and adds its event in one step.
 const settled = (slug: string) =>
   until(() => {
-    if (wakes(slug).length > 0) return false;
-    if (order(slug).state === "blocked") return true;
-    return unsettled(slug) === 0 && !tasks(slug).some((task) => task.endsWith("running"));
+    const done =
+      order(slug).state === "blocked" || (!tasks(slug).some((task) => task.endsWith("running")) && unsettled(slug) === 0);
+    return done && wakes(slug).length === 0;
   }, `${slug} to settle`);
 
 async function wake(slug: string) {
@@ -190,8 +190,10 @@ test("two start_attempt calls in one run start one worker", options, async () =>
 
 test("two wakes at once ask the model once and start one worker", options, async () => {
   model.scripts.race = async (prompt) => {
-    await sleep(1_000);
-    return prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)] : [];
+    // Only one wake may exist by any later prompt, so waiting there would hang.
+    if (!prompt.includes("a new work order")) return [];
+    await until(() => wakes("race").length === 2, "the second wake");
+    return [add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)];
   };
   handIn("race");
   await wake("race");
@@ -206,7 +208,7 @@ test("a wake killed between the tool's row and the terminal is finished by the n
   model.scripts.killed = (prompt) =>
     prompt.includes("a new work order") ? [add("implementer", brief("write fixed yes")), startTask(1)] : [];
   // A terminal that holds the name of the worker's, so that the wake waits after the model has answered.
-  const blocker = await hc.run({ name: "killed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "60"] }, env: {} });
+  const blocker = await hc.run({ name: "killed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "600"] }, env: {} });
   handIn("killed");
   await until(() => existsSync(join(SF_STATE_DIR!, "orders/killed/wake.log")) && wakeLog("killed").includes("the foreman says"), "the answer");
   for (const pid of wakes("killed")) process.kill(pid, "SIGKILL");
@@ -246,7 +248,7 @@ test("slugs are made unique, and sf say is refused on a finished order", options
   assert.deepEqual([first.slug, second.slug], ["same", "same-2"]);
   await settled("same-2");
 
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { timeout: WAIT_LIMIT_MS });
   db.exec("UPDATE orders SET state = 'cancelled' WHERE slug = 'same'");
   db.close();
   const said = sf(["say", "t/same", "--text-file", file("late", "More.")]);

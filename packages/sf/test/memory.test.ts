@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { finished, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
+import { finished, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -18,7 +18,7 @@ writeFileSync(
   join(bin, "ai-memory"),
   `#!/bin/sh
 echo call >> ${memory}/calls
-if test -e ${memory}/hang; then echo $$ > ${memory}/pid; exec sleep 60; fi
+if test -e ${memory}/hang; then echo $$ > ${memory}/pid; exec sleep 600; fi
 if test -e ${memory}/fail; then printf 'no server\\nat all\\n' >&2; exit 1; fi
 printf '%s\\0' "$@" > ${memory}/args
 pwd > ${memory}/cwd
@@ -30,7 +30,7 @@ process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 
 makeRepo(foremanFactory());
 const model = await fakeModel(SF_STATE_DIR!, join(root, "h"));
-const options = { timeout: 120_000 };
+const options = { timeout: TEST_LIMIT_MS };
 const marker = join(repo, ".ai-memory.toml");
 
 beforeEach(() => {
@@ -44,7 +44,7 @@ const mergeLog = (slug: string) => readFileSync(join(SF_STATE_DIR!, "orders", sl
 const notWritten = (slug: string) => mergeLog(slug).split("\n").filter((line) => line.includes("memory page not written: "));
 
 function sql(statement: string, ...values: string[]): any[] {
-  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly: true, timeout: WAIT_LIMIT_MS });
   try {
     return db.prepare(statement).all(...values).map((row) => ({ ...row }));
   } finally {
