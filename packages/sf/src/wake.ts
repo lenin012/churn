@@ -10,8 +10,8 @@ import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead,
   isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb, type Order, orderById,
-  orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter, setTerminal, settleEvent, unstartedAttempt,
-  waitsFor, wasDecided,
+  orderHistory, queuedStart, removeForemanRun, repairStep, setNotStarted, setStarter, setTerminal, settleEvent,
+  unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -135,7 +135,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const reason = (error as Error).message;
     // launchAttempt has marked it, unless the failure came before it.
     setNotStarted(db, id, reason);
-    blockOrder(db, order.orderId, reason);
+    blockOrder(db, order.orderId, reason, repairStep(order.orderId, "the factory, the worktree or the launcher"));
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
     wakeQueued(db, paths);
@@ -149,7 +149,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   const order = orderById(db, orderId);
   // The next in the queue is woken, so that one order that cannot start does not hold up the rest.
   const giveUp = (reason: string) => {
-    blockOrder(db, orderId, reason);
+    blockOrder(db, orderId, reason, repairStep(orderId, "the factory, the worktree or the launcher"));
     log(`could not start the queued task ${queued.n}: ${reason}`);
     wakeQueued(db, paths);
   };

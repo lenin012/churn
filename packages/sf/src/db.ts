@@ -692,7 +692,7 @@ export function rosterRows(db: Db) {
       const step = ownerStep(order);
       return {
         ...order,
-        reason: step?.next ? `${order.reason}. ${step.next}` : order.reason,
+        reason: step?.next ? withStep(order.reason as string, step.next) : order.reason,
         ownerAction: step?.action ?? null,
         linePlace: linePlace(order.repo as string, order.order_id as string),
         mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
@@ -741,6 +741,29 @@ export function fixStep(orderId: string, by: Merger): OwnerStep {
       ? `Fix what stopped the merge, then run \`sf merge ${orderId}\``
       : `Fix what stopped the merge, or describe how in a file, then run \`sf say ${orderId} --text-file <file>\``;
   return { action: { kind: "fix" }, next };
+}
+
+/** The step of a block that waits for the owner's answer or direction. */
+export function replyStep(orderId: string): OwnerStep {
+  return {
+    action: { kind: "reply" },
+    next: `Put your answer or direction in a file, then run \`sf say ${orderId} --text-file <file>\``,
+  };
+}
+
+/** The step of a block for a fault that the owner must repair. `what` names what to repair. */
+export function repairStep(orderId: string, what: string): OwnerStep {
+  return {
+    action: { kind: "fix" },
+    next: `Repair ${what}. To resume, say what you did in a file, then run \`sf say ${orderId} --text-file <file>\``,
+  };
+}
+
+/** A diagnostic may end its own sentence, and a multiline one keeps the step apart. */
+function withStep(reason: string, next: string): string {
+  const text = reason.trimEnd();
+  if (text.includes("\n")) return `${text}\n\n${next}`;
+  return `${text}${/[.!?]$/.test(text) ? "" : "."} ${next}`;
 }
 
 /** The reasons that the earlier code, which stored no step, gave when only the owner could merge. */
@@ -1694,7 +1717,7 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
       setTaskState(db, claimed.task_id as string, "waiting");
     }
     db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
-    block(db, orderId, reason);
+    block(db, orderId, reason, repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
   });
 }
 
@@ -1716,7 +1739,7 @@ export function blockIfIdle(db: Db, orderId: string, reason: string, review = fa
            OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
       )
       .get(orderId, Number(unapproved));
-    if (idle) block(db, orderId, reason);
+    if (idle) block(db, orderId, reason, replyStep(orderId));
     return Boolean(idle);
   });
 }
@@ -1846,7 +1869,7 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
       .get(orderId, eventId);
     if (!review || reviewState(db, orderId).rejections < REJECTIONS) return undefined;
     const reason = `the review asked for changes ${REJECTIONS} times. Its latest findings:\n\n${review.summary}`;
-    block(db, orderId, reason);
+    block(db, orderId, reason, replyStep(orderId));
     settleEvent(db, eventId);
     return reason;
   });

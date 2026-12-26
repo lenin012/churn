@@ -1,7 +1,7 @@
 // The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@sf/journal";
-import { addReviewedTask, addTask, blockOrder,claimTask, mergeRefusal, openDb, recordDecision } from "./db.ts";
+import { addReviewedTask, addTask, blockOrder,claimTask, mergeRefusal, openDb, recordDecision, replyStep } from "./db.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -120,7 +120,7 @@ export default function foreman(pi: Pi) {
   );
 
   tool("block", "Stop the work order and tell the owner why.", schema({ reason: text }, ["reason"]), ({ reason }) => {
-    blockOrder(db, context.order, reason);
+    blockOrder(db, context.order, reason, replyStep(context.order));
     return "the work order is blocked";
   });
 
