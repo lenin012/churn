@@ -18,9 +18,15 @@ const two = (n) => String(n).padStart(2, "0");
 
 export const undecided = (order) => order.state === "open" && !order.tasks.length && !order.waitsFor?.length;
 
-// An open dependency needs no note. A blocked or cancelled one does not merge without the owner.
+// An open dependency needs no state. A blocked or cancelled one does not merge without the owner.
+// The reason is the lead's; a wait between the slices of a feature has none.
 const waitLine = (waitsFor) =>
-  `Waits for ${waitsFor.map((w) => `${w.title || w.slug}${w.state === "open" ? "" : ` (${w.state})`}`).join(", ")}`;
+  `Waits for ${waitsFor
+    .map((w) => {
+      const note = [w.state !== "open" && w.state, w.reason].filter(Boolean).join(": ");
+      return `${w.title || w.slug}${note && ` (${note})`}`;
+    })
+    .join(", ")}`;
 
 const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 

@@ -16,7 +16,7 @@ const two = (n) => String(n).padStart(2, "0");
 const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
 
 export const slugId = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, "_");
-export const undecided = (order) => order.state === "open" && !order.tasks.length;
+export const undecided = (order) => order.state === "open" && !order.tasks.length && !order.waitsFor?.length;
 export const needsOwner = (order) => order.state === "blocked" || (order.state === "open" && Boolean(order.mergeable));
 export const isActiveOpen = (order) => order.state === "open" && !order.mergeable;
 export const isSettled = (order) => order.state === "merged" || order.state === "cancelled";
@@ -47,6 +47,16 @@ export function actionButton(id, label, color, t, filled, onClick) {
     .on_click(onClick)
     .child(label);
 }
+
+// An open dependency needs no state. A blocked or cancelled one does not merge without the owner.
+// The reason is the lead's; a wait between the slices of a feature has none.
+const waitLine = (waitsFor) =>
+  `Waits for ${waitsFor
+    .map((w) => {
+      const note = [w.state !== "open" && w.state, w.reason].filter(Boolean).join(": ");
+      return `${w.title || w.slug}${note && ` (${note})`}`;
+    })
+    .join(", ")}`;
 
 function mergeLine(merge, t) {
   const doing = merge.doing === "checking" ? "Running checks" : "Waiting in line";
@@ -481,6 +491,9 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
             .on_click((_e, cx) => view.toggleOrderDetails(detailsKey, cx))
             .child(open ? "▴" : "▾"),
         ),
+    )
+    .when(Boolean(order.waitsFor?.length), (el) =>
+      el.child(div().text_size(11.5).whitespace_normal().text_color(t.muted).child(waitLine(order.waitsFor))),
     )
     .when(undecided(order), (el) =>
       el.child(
