@@ -17,8 +17,15 @@ const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(is
 
 export const slugId = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, "_");
 export const undecided = (order) => order.state === "open" && !order.tasks.length && !order.waitsFor?.length;
-export const needsOwner = (order) => order.state === "blocked" || (order.state === "open" && Boolean(order.mergeable));
-export const isActiveOpen = (order) => order.state === "open" && !order.mergeable;
+// sf still calls an order mergeable between a failed merge and the start of its fix.
+const awaitsFix = (order) =>
+  Boolean(order.mergeFailure) &&
+  !order.tasks.some((task) =>
+    task.attempts.some((a) => Date.parse(a.startedAt) >= Date.parse(order.mergeFailure.at)),
+  );
+export const isReady = (order) => order.state === "open" && Boolean(order.mergeable) && !awaitsFix(order);
+export const needsOwner = (order) => order.state === "blocked" || isReady(order);
+export const isActiveOpen = (order) => order.state === "open" && !isReady(order);
 export const isSettled = (order) => order.state === "merged" || order.state === "cancelled";
 
 function endedLabel(iso) {
@@ -64,6 +71,12 @@ function mergeLine(merge, t) {
     .text_size(11.5)
     .text_color(t.working)
     .child(`${doing} · ${secondsSince(merge.askedAt)} s`);
+}
+
+function mergeFailureLine(order, t) {
+  if (!order.mergeFailure || order.merge) return null;
+  const why = order.mergeFailure.cause === "conflict" ? "conflict with the target" : "a check failed";
+  return div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(`The merge failed: ${why}`);
 }
 
 export function requestCard(request, t) {
@@ -291,6 +304,7 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
   const open = view.openOrders.has(detailsKey);
   const replying = view.replyingKey === key;
   const refused = view.refused.get(key);
+  const failure = mergeFailureLine(order, t);
   const allProofs = order.tasks.flatMap((task) =>
     task.proofs.map((proof) => ({ proof, prefix: `${sid}-top-${task.n}` })),
   );
@@ -381,11 +395,12 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
+    .when(Boolean(failure), (el) => el.child(failure))
     .child(
       h_flex()
         .gap(6)
         .items_center()
-        .when(!blocked && order.mergeable, (el) =>
+        .when(isReady(order), (el) =>
           el.child(
             actionButton(`merge-${sid}`, "Merge", t.done, t, true, (_e, cx) => view.merge(order, key, cx)),
           ),
@@ -418,6 +433,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const open = view.openOrders.has(detailsKey);
   const replying = view.replyingKey === key;
   const refused = view.refused.get(key);
+  const failure = mergeFailureLine(order, t);
   const seconds = secondsSince(order.updatedAt);
 
   const runningTask = order.tasks.find((task) => task.state === "running");
@@ -497,6 +513,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(refused)),
     )
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
+    .when(Boolean(failure), (el) => el.child(failure))
     .when(order.tasks.length > 0, (el) =>
       el.child(
         h_flex()

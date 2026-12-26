@@ -23,6 +23,7 @@ import {
   actionButton,
   activeOrderCard,
   isActiveOpen,
+  isReady,
   isSettled,
   needsOwner,
   needsYouCard,
@@ -387,7 +388,7 @@ export default class FactoryDesk extends View {
       for (const order of repo.orders) {
         const key = `${repo.repo} ${order.order}`;
         if (order.state === "blocked") blocked.set(key, { order, repoName: repo.name });
-        else if (order.state === "open" && order.mergeable) ready.set(key, { order, repoName: repo.name });
+        else if (isReady(order)) ready.set(key, { order, repoName: repo.name });
         else if (undecided(order)) running += 1;
       }
     }
@@ -789,7 +790,7 @@ export default class FactoryDesk extends View {
       .children(
         repos.map((r) => {
           const blocked = r.orders.filter((o) => o.state === "blocked").length;
-          const ready = r.orders.filter((o) => o.state === "open" && o.mergeable).length;
+          const ready = r.orders.filter(isReady).length;
           const active = (r.running || 0) + r.orders.filter(undecided).length;
           const marks = [];
           if (blocked) marks.push(div().text_size(10.5).font_semibold().text_color(t.blocked).child(`!${blocked}`));
@@ -959,7 +960,7 @@ export default class FactoryDesk extends View {
     for (const repoObj of shownRepos) {
       for (const order of repoObj.orders) {
         if (order.state === "blocked") blockedItems.push({ order, repoObj });
-        else if (order.state === "open" && order.mergeable) readyItems.push({ order, repoObj });
+        else if (isReady(order)) readyItems.push({ order, repoObj });
       }
     }
     const needsYou = [...blockedItems, ...readyItems];
