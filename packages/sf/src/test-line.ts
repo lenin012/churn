@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StatePaths } from "@sf/journal";
 import {
-  alive, type Db, isLeader, joinLine, lineTickets, lock, removeTicket, runnerLives, setTicketGroup, type Ticket,
+  alive, type Db, isLeader, joinLine, lineRepos, lineTickets, lock, removeTicket, runnerLives, setTicketGroup,
+  type Ticket,
 } from "./db.ts";
 
 const POLL_MS = 200;
@@ -43,6 +44,11 @@ function sweep(db: Db, repo: string, logged: Set<number>, log: (text: string) =>
       log(lingering(ticket));
     }
   }
+}
+
+/** Sweeps every line without waiting. It logs nothing, because a command's output may be read by a program. */
+export function sweepLines(db: Db) {
+  for (const repo of lineRepos(db)) sweep(db, repo, new Set(), () => {});
 }
 
 function tryLock(path: string): (() => void) | undefined {

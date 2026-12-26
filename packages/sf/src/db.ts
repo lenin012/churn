@@ -1186,6 +1186,10 @@ export function lineTickets(db: Db, repo: string): Ticket[] {
   return db.prepare(`SELECT ${columns} FROM test_line WHERE repo = ? ORDER BY seq`).all(repo) as unknown as Ticket[];
 }
 
+export function lineRepos(db: Db): string[] {
+  return db.prepare("SELECT DISTINCT repo FROM test_line").all().map((row) => row.repo as string);
+}
+
 /** The ticket of this runner for the order, which it gets at the back of the line if it has none. */
 export function joinLine(db: Db, { orderId, repo, pid }: { orderId: string; repo: string; pid: number }): number {
   const started = startTime(pid) ?? null;
@@ -1312,6 +1316,8 @@ export function addMerge(
     db.prepare(
       "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
     ).run(orderId, pid, startTime(pid) ?? null, now(), by);
+    // The place in line is the order of asking, not of when the process gets to run.
+    joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
     return undefined;
   });
 }
@@ -1342,6 +1348,8 @@ export function restartMerge(db: Db, orderId: string, start: (by: Merger) => num
     if (pid === undefined) throw new Error("the merge process did not start");
     db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
       .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
+    // At the back of the line. The dead runner's ticket stays until nothing of its check runs.
+    joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
     return false;
   });
 }

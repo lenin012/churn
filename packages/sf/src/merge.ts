@@ -1,6 +1,5 @@
 // `sf merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
@@ -16,6 +15,9 @@ import { writeMemory } from "./memory.ts";
 import { changeId, reviewRole } from "./review.ts";
 import { loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
+import { takeTurn } from "./test-line.ts";
+
+type OnStart = (group: number) => Promise<void>;
 
 /** How often a target that moved under us is rebased onto again. */
 const RETRIES = 3;
@@ -47,7 +49,13 @@ export async function merge(orderId: string): Promise<void> {
  * nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
  * declared check when the tasks name none.
  */
-async function prove(db: Db, paths: StatePaths, order: Order, by: Merger, worktree: string, head: string) {
+async function prove(
+  db: Db,
+  paths: StatePaths,
+  order: Order,
+  by: Merger,
+  { worktree, head, onStart }: { worktree: string; head: string; onStart: OnStart },
+) {
   const { definition, assertAccount } = await loadFactory(order.repo);
   assertAccount(worktree);
   let required = requiredChecks(db, order.orderId);
@@ -75,7 +83,7 @@ async function prove(db: Db, paths: StatePaths, order: Order, by: Merger, worktr
     if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
     log(`running ${name} on ${head.slice(0, 7)}`);
     const logPath = logOf(name);
-    const proof = await runCheck({ name, ...definition.checks[name]! }, worktree, logPath);
+    const proof = await runCheck({ name, ...definition.checks[name]! }, worktree, logPath, process.env, { onStart });
     recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
   }
   return required
@@ -99,6 +107,7 @@ async function land(
   paths: StatePaths,
   order: Order,
   by: Merger,
+  onStart: OnStart,
 ): Promise<{ commit: string } | { failure: MergeFailure }> {
   const { definition } = await loadFactory(order.repo);
   const { target } = definition.merge;
@@ -123,7 +132,7 @@ async function land(
         return { failure: { cause: "review" } };
       }
     }
-    const checks = await prove(db, paths, order, by, worktree.path, head);
+    const checks = await prove(db, paths, order, by, { worktree: worktree.path, head, onStart });
     if (checks.length) return { failure: { cause: "check", commit: head, checks } };
     // Otherwise the checks may have run on something other than the commit.
     const after = await wtDriver.find(order.repo, order.branch);
@@ -144,15 +153,15 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   const unlocks: (() => void)[] = [];
+  let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
   try {
     const { repo, slug } = orderById(db, orderId);
     // openDb waited for the asker's transaction, so a missing row means that the asker was killed before it committed.
     if (!hasMerge(db, orderId, process.pid)) return log(`not merged: the merge of ${orderId} was never recorded`);
-    // One merge at a time for a repository. Always this lock before the order's.
+    // One merge at a time for a repository, in the order they asked. Always this turn before the order's locks.
     log(`waiting for the merges of ${repo}`);
-    const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
     const asked = Date.now();
-    unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
+    turn = await takeTurn(db, paths, { orderId, repo, log });
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
     // A wake holds wake.lock too, so `sf say` needs this one to tell that a merge is running.
     unlocks.push(lock(join(paths.order(slug), "merge.lock")));
@@ -165,7 +174,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       const { definition } = await loadFactory(order.repo);
       const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
       if (refusal) return log(`not merged: ${refusal}`);
-      const landed = await land(db, paths, order, by);
+      const landed = await land(db, paths, order, by, turn.onStart);
       if ("failure" in landed) {
         const { failure } = landed;
         const what =
@@ -197,8 +206,13 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     process.exitCode = 1;
     if (blocked) await askLeadAgain(db, paths, orderById(db, orderId).repo);
   } finally {
-    removeMerge(db, orderId, process.pid);
-    db.close();
-    for (const unlock of unlocks.reverse()) unlock();
+    try {
+      // Waits until nothing of the last check runs.
+      await turn?.release();
+    } finally {
+      removeMerge(db, orderId, process.pid);
+      db.close();
+      for (const unlock of unlocks.reverse()) unlock();
+    }
   }
 }

@@ -3,6 +3,7 @@ import type { StatePaths } from "@sf/journal";
 import { alive, type Db, deadMerges, foremanOrder, leadRuns, restartMerge, settleLost, unfinishedAttempts } from "./db.ts";
 import { mergeDetached, wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { sweepLines } from "./test-line.ts";
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
@@ -17,6 +18,8 @@ export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths, { unhan
   for (const { repo, pid } of leadRuns(db)) {
     if (!alive(pid)) woken.push(...wakeAfterLead(db, paths, repo, pid, { failed: true }));
   }
+  // First, so that the check of a dead merge is stopped before the merge is started again.
+  sweepLines(db);
   for (const { orderId, slug, repo } of deadMerges(db)) {
     if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }

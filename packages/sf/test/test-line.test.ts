@@ -1,17 +1,32 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { statePaths } from "@sf/journal";
 import { type Check, runCheck } from "../src/checks.ts";
 import {
-  alive, createOrder, type Db, joinLine, lineTickets, lock, openDb, setTicketGroup, transaction,
+  alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, setTicketGroup,
+  transaction,
 } from "../src/db.ts";
 import { repoLockPath, takeTurn } from "../src/test-line.ts";
-import { root, TEST_LIMIT_MS, until } from "./env.ts";
+import { git, makeRepo, PROJECT_STATE_DIR, repo, root, sf, TEST_LIMIT_MS, until } from "./env.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+// The check of a landing notes its order and commit, then stays while the order has a `hold` file. It also notes an
+// overlap if the group named in `prior` still runs.
+const ledger = join(root, "ledger");
+const hold = (slug: string) => join(root, `hold-${slug}`);
+const landingCheck = `s=$(git branch --show-current); s=\${s#sf/}; \
+if test -e ${root}/prior && kill -0 -$(cat ${root}/prior) 2>/dev/null; then echo overlap >> ${ledger}; fi; \
+echo start $s $(git rev-parse HEAD) >> ${ledger}; while test -e ${root}/hold-$s; do sleep 0.1; done; \
+echo end $s $(git rev-parse HEAD) >> ${ledger}`;
+const files = foremanFactory();
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(
+  /fixed: \{ run: .*\}/, () => `fixed: { run: ${JSON.stringify(landingCheck)} }`);
+makeRepo(files);
 
 const check = (run: string): Check => ({ name: "line", run, required: true, timeoutMinutes: 1 });
 
@@ -277,4 +292,103 @@ test("a turn keeps its group until it has ended, between checks and at release",
   await released;
   await assert.rejects(turn.onStart(second.pid), /released/);
   await (await taken).release();
+});
+
+/** Orders of the test repository with a passed task, each on a branch of its own that adds the file of its name. */
+function passedOrders(slugs: string[]) {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  for (const slug of slugs) {
+    const worktree = `${repo}.sf-${slug}`;
+    git(repo, "worktree", "add", "-q", "-b", `sf/${slug}`, worktree);
+    writeFileSync(join(worktree, slug), "yes\n");
+    git(worktree, "add", slug);
+    git(worktree, "commit", "-q", "-m", `add ${slug}`);
+    const claimed = claimAttempt(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h", role: "implementer", checks: ["fixed"],
+      minutes: 1, lastRunDir: 0, runDir: () => join(root, "runs", slug),
+    });
+    assert.ok("attemptId" in claimed);
+    finishAttempt(db, claimed.attemptId, true);
+  }
+  return db;
+}
+
+const noted = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean) : []);
+const checking = (slug: string) => until(() => noted().some((l) => l.startsWith(`start ${slug} `)), `check of ${slug}`);
+const inLine = (db: Db) => lineTickets(db, repo).map((ticket) => ticket.orderId.slice("t/".length));
+
+function accept(slug: string) {
+  const result = sf(["merge", `t/${slug}`]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+/**
+ * Waits for every merge to end. Then each order, in the order of landing, must have landed the very commit that its
+ * check passed on, directly on the one before it, with its own file alone.
+ */
+async function assertLanded(db: Db, base: string, slugs: string[]) {
+  await until(() => !db.prepare("SELECT 1 FROM merges").get(), "the merges to end");
+  let main = base;
+  for (const slug of slugs) {
+    const order = db.prepare("SELECT state, merged_commit FROM orders WHERE slug = ?").get(slug)!;
+    assert.equal(order.state, "merged", slug);
+    const commit = order.merged_commit as string;
+    assert.ok(noted().includes(`end ${slug} ${commit}`), slug);
+    assert.equal(git(repo, "rev-parse", `${commit}^`), main);
+    assert.equal(git(repo, "diff", "--name-only", main, commit), slug);
+    main = commit;
+  }
+  assert.equal(git(repo, "rev-parse", "main"), main);
+  assert.deepEqual(inLine(db), []);
+}
+
+const steps = () => noted().map((line) => line.split(" ").slice(0, 2).join(" "));
+
+test("landings of one project check and merge in the order they asked", { timeout: TEST_LIMIT_MS }, async () => {
+  const slugs = ["ant", "bee", "cat"];
+  const db = passedOrders(slugs);
+  const base = git(repo, "rev-parse", "main");
+  writeFileSync(hold("ant"), "");
+  accept("ant");
+  await checking("ant");
+  accept("bee");
+  accept("cat");
+  // Reserved by `sf merge` itself, whether or not the merge process has run yet.
+  assert.deepEqual(inLine(db), slugs);
+  rmSync(hold("ant"));
+
+  await assertLanded(db, base, slugs);
+  assert.deepEqual(steps(), slugs.flatMap((slug) => [`start ${slug}`, `end ${slug}`]));
+  db.close();
+});
+
+test("a killed landing's check is stopped before the next, and its restart joins the back", { timeout: TEST_LIMIT_MS }, async () => {
+  rmSync(ledger);
+  const db = passedOrders(["dog", "eel", "fox"]);
+  const base = git(repo, "rev-parse", "main");
+  writeFileSync(hold("dog"), "");
+  writeFileSync(hold("eel"), "");
+  accept("dog");
+  await checking("dog");
+  accept("eel");
+  const [dog] = lineTickets(db, repo);
+  writeFileSync(join(root, "prior"), String(dog!.group));
+  process.kill(dog!.pid, "SIGKILL");
+  // Without a reconcile.
+  await checking("eel");
+  assert.equal(alive(-dog!.group!), false);
+
+  accept("fox");
+  rmSync(hold("dog"));
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(inLine(db), ["eel", "fox", "dog"]);
+  rmSync(hold("eel"));
+  await assertLanded(db, base, ["eel", "fox", "dog"]);
+  assert.deepEqual(steps(), ["start dog", "start eel", "end eel", "start fox", "end fox", "start dog", "end dog"]);
+
+  // With nothing waiting in line, a reconcile is what removes the ticket of a dead runner.
+  joinLine(db, { orderId: "t/dog", repo, pid: deadPid() });
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(inLine(db), []);
+  db.close();
 });
