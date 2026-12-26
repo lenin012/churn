@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
-import { addInput, createOrder, openDb, orderById } from "./db.ts";
+import { addInput, createOrder, openDb, orderById, releaseFromLead } from "./db.ts";
 import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 
@@ -50,6 +50,15 @@ export function say(orderId: string, textFile: string): void {
   db.close();
   console.log(JSON.stringify({ order: orderId, slug, event }));
   wakeDetached(paths, { orderId, slug });
+}
+
+export function release(orderId: string): void {
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const { slug, wake } = releaseFromLead(db, orderId);
+  db.close();
+  console.log(JSON.stringify({ order: orderId, slug }));
+  if (wake) wakeDetached(paths, { orderId, slug });
 }
 
 export async function factories(): Promise<void> {

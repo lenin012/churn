@@ -9,7 +9,7 @@ import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./
 import { openDb } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
-import { factories, order, say } from "./order.ts";
+import { factories, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
@@ -19,6 +19,7 @@ const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
   sf order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
   sf say <order id> --text-file <file>
+  sf release <order id>
   sf wake <order id>
   sf merge <order id>
   sf factories --json
@@ -77,6 +78,8 @@ async function main() {
     await order({ title, goalFile: values["goal-file"], repo, slug, direct });
   } else if (command === "say" && first && values["text-file"]) {
     say(first, values["text-file"]);
+  } else if (command === "release" && first) {
+    release(first);
   } else if (command === "wake" && first) {
     await wake(first);
   } else if (command === "merge" && first) {

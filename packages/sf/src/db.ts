@@ -794,6 +794,21 @@ export function addInput(db: Db, orderId: string, text: string): string {
   });
 }
 
+/**
+ * Drops the lead's waits of a work order, and keeps the lead from making it wait again. `wake` says whether it can start
+ * now. A held order stays held until the lead's run ends, which wakes it.
+ */
+export function releaseFromLead(db: Db, orderId: string): { slug: string; wake: boolean } {
+  return transaction(db, () => {
+    const { slug, state } = orderById(db, orderId);
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    db.prepare("DELETE FROM order_dependencies WHERE order_id = ? AND reason IS NOT NULL").run(orderId);
+    // The roster counts how long the foreman has been deciding from updated_at, which must not include the wait.
+    db.prepare("UPDATE orders SET owner_released = 1, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    return { slug, wake: state === "open" && !waitsFor(db, orderId).length && !heldForLead(db, orderId) };
+  });
+}
+
 /** The work order of an attempt, if the owner has ever handed it to the foreman. */
 export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug: string } | undefined {
   const row = db
