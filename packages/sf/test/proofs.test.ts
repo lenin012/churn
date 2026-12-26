@@ -284,9 +284,12 @@ async function withHungSigning(body: () => Promise<void>) {
   writeFileSync(program, "#!/bin/sh\nsleep 3191 & sleep 3192\n", { mode: 0o755 });
   git(repo, "config", "commit.gpgsign", "true");
   git(repo, "config", "gpg.program", program);
+  // The tests wait this limit out.
+  process.env.SF_COMMIT_LIMIT_MS = "2000";
   try {
     await body();
   } finally {
+    process.env.SF_COMMIT_LIMIT_MS = "10000";
     git(repo, "config", "commit.gpgsign", "false");
     git(repo, "config", "--unset", "gpg.program");
   }
@@ -314,6 +317,8 @@ test("a signalled wrapper still stops a commit that hangs", async () => {
     assert.ok(wrapper);
     process.kill(Number(wrapper), "SIGHUP");
     process.kill(Number(wrapper), "SIGTERM");
+    // A limit that passed before the signals would prove nothing.
+    assert.ok(signing());
     await finished(terminal);
     assert.match(events("cut")[0].payload.error, /time limit/);
     assert.equal(signing(), false);
@@ -405,20 +410,27 @@ test("reconcile fails the task of a reported attempt whose wrapper died, once", 
 
 test("two work orders at once both end with their rows", async () => {
   const orders = ["left", "right"];
-  const results = await Promise.all(
-    orders.map(async (order) => {
-      const brief = join(root, `${order}.md`);
-      writeFileSync(brief, `# ${order}\n\nstub:\nwrite ${order} x\nsleep 2\nsay Done.\\nOUTCOME: done\n`);
-      const child = spawn(process.execPath, [cli, "start", "implementer", "--brief", brief, "--order", order], { cwd: repo });
-      let out = "";
-      let error = "";
-      child.stdout.on("data", (chunk) => (out += chunk));
-      child.stderr.on("data", (chunk) => (error += chunk));
-      const [status] = await once(child, "close");
-      assert.equal(status, 0, error);
-      return finished(JSON.parse(out).terminal);
-    }),
-  );
+  const release = join(root, "both.release");
+  let addresses;
+  try {
+    addresses = await Promise.all(
+      orders.map(async (order) => {
+        const brief = join(root, `${order}.md`);
+        writeFileSync(brief, `# ${order}\n\nstub:\nwrite ${order} x\nwait ${release}\nsay Done.\\nOUTCOME: done\n`);
+        const child = spawn(process.execPath, [cli, "start", "implementer", "--brief", brief, "--order", order], { cwd: repo });
+        let out = "";
+        let error = "";
+        child.stdout.on("data", (chunk) => (out += chunk));
+        child.stderr.on("data", (chunk) => (error += chunk));
+        const [status] = await once(child, "close");
+        assert.equal(status, 0, error);
+        return JSON.parse(out).terminal;
+      }),
+    );
+  } finally {
+    writeFileSync(release, "");
+  }
+  const results = await Promise.all(addresses.map((address) => finished(address)));
   for (const [i, order] of orders.entries()) {
     assert.equal(results[i]!.exit_code, 0, await hc.read(results[i]!.address, 50));
     assert.deepEqual(taskStates(order), ["passed"]);

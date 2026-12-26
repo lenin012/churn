@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { stubAdapter } from "../src/index.ts";
 import { sandbox } from "./helpers.ts";
 
-async function run(body: string, attemptId = "o/implement/1") {
+async function setup(body: string, attemptId = "o/implement/1") {
   const dir = mkdtempSync(join(tmpdir(), "sf-agents-"));
   const sf = join(dir, "sf");
   writeFileSync(sf, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/sf.args'\n[ "$1" != answer ]\n`);
@@ -17,8 +19,13 @@ async function run(body: string, attemptId = "o/implement/1") {
   const { request } = sandbox({} as never);
   const { argv } = await stubAdapter.prepare({ ...request, runDir: dir, briefPath: brief });
   const env = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` };
-  const { status, stdout } = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env, encoding: "utf8" });
   const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : undefined);
+  return { dir, argv, env, read };
+}
+
+async function run(body: string, attemptId?: string) {
+  const { dir, argv, env, read } = await setup(body, attemptId);
+  const { status, stdout } = spawnSync(argv[0]!, argv.slice(1), { cwd: dir, env, encoding: "utf8" });
   const messages = () => read("transcript.jsonl")?.trim().split("\n").map((line) => JSON.parse(line).message.content[0].text);
   return { status, read, stdout, messages };
 }
@@ -32,6 +39,27 @@ test("carries out the lines after stub:", async () => {
   assert.equal(stdout, "\x1b]7501;state=working\x1b\\");
   assert.deepEqual(messages(), ["All good.\nOUTCOME: done"]);
   assert.equal(read("task.txt"), undefined);
+});
+
+test("wait blocks until the path exists, then goes on", async () => {
+  const { dir, argv, env, read } = await setup("stub:\nstatus working\nwait go\nwrite after.txt yes");
+  const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"], timeout: 10_000 });
+  const reported = once(child.stdout, "data");
+  const closed = once(child, "close");
+  try {
+    // A child that ends without a word fails the assertion, and does not hang the test.
+    const [chunk] = await Promise.race([reported, closed]);
+    assert.equal(String(chunk), "\x1b]7501;state=working\x1b\\");
+    await setTimeout(200);
+    assert.equal(child.exitCode, null);
+    assert.equal(read("after.txt"), undefined);
+    writeFileSync(join(dir, "go"), "");
+    const [status] = await closed;
+    assert.equal(status, 0);
+    assert.equal(read("after.txt"), "yes\n");
+  } finally {
+    child.kill();
+  }
 });
 
 test("says nothing when the body has no script", async () => {

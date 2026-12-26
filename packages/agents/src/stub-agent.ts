@@ -2,7 +2,7 @@
 // or `stub:`, whichever is the most specific for the attempt.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
@@ -29,6 +29,8 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
     writeFileSync(first!, `${rest}\n`);
   } else if (command === "sleep") {
     await setTimeout(Number(first) * 1000);
+  } else if (command === "wait") {
+    while (!existsSync(words)) await setTimeout(50);
   } else if (command === "say") {
     // A `\n` in the script is a line break in the message.
     record("assistant", [{ type: "text", text: words.replaceAll("\\n", "\n") }]);

@@ -202,14 +202,19 @@ test("two start_attempt calls in one run start one worker", options, async () =>
 });
 
 test("two wakes at once ask the model once and start one worker", options, async () => {
+  const release = join(root, "race.release");
   model.scripts.race = async (prompt) => {
     // Only one wake may exist by any later prompt, so waiting there would hang.
     if (!prompt.includes("a new work order")) return [];
     await until(() => wakes("race").length === 2, "the second wake");
-    return [add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)];
+    return [add("implementer", brief("write fixed yes", `wait ${release}`)), startTask(1)];
   };
-  handIn("race");
-  await wake("race");
+  try {
+    handIn("race");
+    await wake("race");
+  } finally {
+    writeFileSync(release, "");
+  }
   await settled("race");
 
   assert.deepEqual(tasks("race"), ["implementer passed"], wakeLog("race"));
@@ -316,7 +321,8 @@ const asked = (slug: string, n: number) => until(() => model.prompts[slug]?.leng
 const foremanRows = (slug: string) => rows("SELECT * FROM foreman_runs WHERE order_id = ?", `t/${slug}`);
 
 test("the roster shows a running foreman, with and without tasks", options, async () => {
-  const first = held<Call[]>([add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)]);
+  const release = join(root, "shown.release");
+  const first = held<Call[]>([add("implementer", brief("write fixed yes", `wait ${release}`)), startTask(1)]);
   const second = held<Call[]>([]);
   model.scripts.shown = (prompt) => (prompt.includes("a new work order") ? first.reply : second.reply);
   try {
@@ -329,6 +335,7 @@ test("the roster shows a running foreman, with and without tasks", options, asyn
 
     first.release();
     await until(() => tasks("shown")[0] === "implementer running" && shown("shown").foreman === null, "the worker alone");
+    writeFileSync(release, "");
 
     await asked("shown", 2);
     assert.deepEqual(tasks("shown"), ["implementer passed"], wakeLog("shown"));
@@ -336,6 +343,7 @@ test("the roster shows a running foreman, with and without tasks", options, asyn
   } finally {
     first.release();
     second.release();
+    writeFileSync(release, "");
   }
   await settled("shown");
   assert.equal(shown("shown").foreman, null);
