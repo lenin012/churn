@@ -12,7 +12,7 @@ import {
   addAnswer, createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner,
 } from "../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -270,7 +270,7 @@ test("a killed run is shown as failed", async () => {
 test("a second run of a request waits for the first and does not run pi again", async () => {
   const waitFor = join(root, "go-locked");
   const id = submit(asks(waitFor));
-  const runs = join(SF_STATE_DIR!, "requests", id, "runs");
+  const runs = join(PROJECT_STATE_DIR, "requests", id, "runs");
   const logs = () => readdirSync(runs).filter((name) => name.endsWith(".jsonl"));
   await until(() => existsSync(runs) && logs().length === 1, "pi to start");
   const second = spawn(process.execPath, [cli, "curate-run", id], { stdio: "ignore" });
@@ -387,7 +387,7 @@ test("an answer to an unknown request is refused", () => {
 
 /** Rows of the database that the commands use. */
 function rows(sql: string, ...values: string[]): any[] {
-  const state = openDb(join(SF_STATE_DIR!, "sf.sqlite"));
+  const state = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
   try {
     return state.prepare(sql).all(...values).map((row) => ({ ...row }));
   } finally {
@@ -416,7 +416,7 @@ const blocked = (slug: string) =>
       spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status !== 0,
     `${slug} to be blocked`,
   );
-const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
+const woken = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
 
 test("a feature with no guesses waits, and is then handed in once", async () => {
   const part = (id: string, title: string, after: string[]) =>

@@ -10,7 +10,7 @@ import {
   longestQueued, migrations, openDb, passLeadRun, queueDigest, releasedOrders, setLeadWaits, setMerged, setNotStarted,
   settleEvent, waitsFor,
 } from "../src/db.ts";
-import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -24,7 +24,7 @@ makeRepo(files);
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 
 function withDb<T>(run: (db: ReturnType<typeof openDb>) => T): T {
-  const db = openDb(join(SF_STATE_DIR!, "sf.sqlite"));
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
   try {
     return run(db);
   } finally {
