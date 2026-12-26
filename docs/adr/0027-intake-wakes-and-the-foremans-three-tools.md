@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It fills in [0026](0026-the-foreman-is-pi-run-per-event.md).
-- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
+- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed) and [0055](0055-blocked-orders-name-the-owner-action.md) (proposed).
 
 ## Context
 

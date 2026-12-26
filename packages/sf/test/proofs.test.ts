@@ -153,7 +153,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
 
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
-    order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
+    order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, ownerAction: null, branch: "sf/good",
     mergeable: true, queued: false, waitsFor: [], merge: null, linePlace: null, mergeFailure: null, unreadReply: false,
     foreman: null,
     mergedCommit: null,
@@ -534,7 +534,7 @@ test("a file at schema version 4 keeps its rows", () => {
     );
   const before = rowsOf(old);
   old.close();
-  Object.assign(before[0]![0]!, { owner_released: 0, kind: null, need: null, files: null, lead_pid: null });
+  Object.assign(before[0]![0]!, { owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null });
   Object.assign(before[2]![0]!, { reviewed_change: null });
 
   const db = openDb(path);

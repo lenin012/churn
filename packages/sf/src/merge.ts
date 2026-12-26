@@ -5,15 +5,15 @@ import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  addMerge, blockOrder, type Db, failedChecks, featureOf, foremanOrder, hasMerge, hasPassingProof, isLanding, latestReview,
-  lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure,
-  recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
+  addMerge, blockOrder, type Db, failedChecks, featureOf, fixStep, foremanOrder, hasMerge, hasPassingProof, isLanding,
+  latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById,
+  type OwnerStep, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { changeId, reviewRole } from "./review.ts";
-import { loadFactory } from "./start.ts";
+import { loadFactory, quoted } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { repoLockPath, takeTurn } from "./test-line.ts";
 
@@ -24,6 +24,24 @@ const RETRIES = 3;
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
+}
+
+/** A stop that leaves the owner a step of its own. */
+class OwnerStepError extends Error {
+  step: OwnerStep;
+  constructor(message: string, step: OwnerStep) {
+    super(message);
+    this.step = step;
+  }
+}
+
+/** A handoff to the owner's merge, after they have read what it would land on `target`. */
+function ownerMerge(message: string, { orderId, repo, branch }: Order, target: string, protectedPaths: string[]) {
+  const diff = `git -C ${quoted(repo)} diff ${quoted(`${target}...${branch}`)}`;
+  return new OwnerStepError(message, {
+    action: { kind: "merge", protectedPaths },
+    next: `Read the change with \`${diff}\`, then run \`sf merge ${orderId}\``,
+  });
 }
 
 export async function merge(orderId: string): Promise<void> {
@@ -54,12 +72,12 @@ async function prove(
   paths: StatePaths,
   order: Order,
   by: Merger,
-  { worktree, head, onStart }: { worktree: string; head: string; onStart: OnStart },
+  { worktree, head, targetName, onStart }: { worktree: string; head: string; targetName: string; onStart: OnStart },
 ) {
   const { definition, assertAccount } = await loadFactory(order.repo);
   assertAccount(worktree);
   let required = requiredChecks(db, order.orderId);
-  const target = await wtDriver.resolve(order.repo, `refs/heads/${definition.merge.target}`);
+  const target = await wtDriver.resolve(order.repo, `refs/heads/${targetName}`);
   const full =
     isLanding(db, order.orderId) ||
     Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
@@ -67,7 +85,8 @@ async function prove(
   if (head !== target && (full || by === "foreman")) {
     const declared = Object.keys(definition.checks);
     if (!required.length && !declared.length && by === "foreman") {
-      throw new Error("no check proved it: its tasks name none and the factory declares none; only the owner merges it");
+      const why = "no check proved it: its tasks name none and the factory declares none; only the owner merges it";
+      throw ownerMerge(why, order, targetName, []);
     }
     const wanted = [
       ...(full || !required.length ? declared : []),
@@ -137,7 +156,10 @@ async function land(
     if (by === "foreman") {
       // The patterns are the main checkout's, so a branch cannot loosen them.
       const changed = await protectedChanges(worktree.path, target, definition.protectedPaths);
-      if (changed.length) throw new Error(`changes protected paths ${changed.join(", ")}; only the owner merges it`);
+      if (changed.length) {
+        const why = `changes protected paths ${changed.join(", ")}; only the owner merges it`;
+        throw ownerMerge(why, order, target, [...new Set(changed)]);
+      }
     }
     // On every try, and before the checks: what lands is what was approved.
     if (reviewRole(definition) && !isLanding(db, order.orderId)) {
@@ -147,7 +169,7 @@ async function land(
       }
     }
     if (onStart) {
-      const checks = await prove(db, paths, order, by, { worktree: worktree.path, head, onStart });
+      const checks = await prove(db, paths, order, by, { worktree: worktree.path, head, targetName: target, onStart });
       if (checks.length) return { failure: { cause: "check", commit: head, checks } };
       // Otherwise the checks may have run on something other than the commit.
       const after = await wtDriver.find(order.repo, order.branch);
@@ -216,7 +238,14 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
               ? "the change needs a new review"
               : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
         const foreman = foremanOrder(db, newestAttempt(db, orderId));
-        if (!foreman || !recordMergeFailure(db, orderId, failure, definition.limits.attempts)) throw new Error(what);
+        if (!foreman) throw new Error(what);
+        if (!recordMergeFailure(db, orderId, failure, definition.limits.attempts)) {
+          // The owner's reply starts the count again, so it is the step even after the owner's own merge.
+          throw new OwnerStepError(what, {
+            action: { kind: "reply" },
+            next: `The repairs are used up: a reply allows more. Run \`sf say ${orderId} --text-file <file>\``,
+          });
+        }
         wakeDetached(paths, foreman);
         return log(`not merged, and the foreman is told: ${what}`);
       }
@@ -236,7 +265,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   } catch (error) {
     const reason = `merge: ${(error as Error).message.trim().replace(/\s*\n\s*/g, " ")}`;
     // This leaves a merged order alone, so a failed removal is only logged.
-    const blocked = blockOrder(db, orderId, reason);
+    const step = error instanceof OwnerStepError ? error.step : fixStep(orderId, by);
+    const blocked = blockOrder(db, orderId, reason, step);
     log(reason);
     process.exitCode = 1;
     if (blocked) await askLeadAgain(db, paths, orderById(db, orderId).repo);

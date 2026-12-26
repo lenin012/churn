@@ -36,6 +36,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       title: order.title,
       state: order.state,
       reason: order.reason,
+      ownerAction: order.ownerAction,
       branch: order.branch,
       mergeable: order.mergeable,
       queued: order.queued,

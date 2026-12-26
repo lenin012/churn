@@ -243,6 +243,8 @@ export const migrations = [
    );`,
   // The work order that lands the whole feature. A feature enrolled before there was one has none.
   `ALTER TABLE features ADD COLUMN landing_order_id TEXT REFERENCES orders;`,
+  // JSON of an OwnerStep while the order is blocked; NULL otherwise, and in a block of the earlier code.
+  `ALTER TABLE orders ADD COLUMN owner_action TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -656,7 +658,7 @@ export function settleLost(db: Db, attemptId: string): boolean {
 /** Everything the roster shows, newest work order first. */
 export function rosterRows(db: Db) {
   const orders = db.prepare(
-    `SELECT order_id, repo, slug, title, state, reason, branch, merged_commit, created_at, updated_at FROM orders
+    `SELECT order_id, repo, slug, title, state, reason, owner_action, branch, merged_commit, created_at, updated_at FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
   const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
@@ -686,36 +688,75 @@ export function rosterRows(db: Db) {
   };
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
-    orders.all().map((order) => ({
-      ...order,
-      linePlace: linePlace(order.repo as string, order.order_id as string),
-      mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
-      queued: Boolean(queued.get(order.order_id!)),
-      waitsFor: waitsFor(db, order.order_id as string),
-      merge: mergeUnderWay(db, order.order_id as string) ?? null,
-      mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,
-      unreadReply:
-        order.state === "merged" &&
-        lateReplies.all(order.order_id!, order.updated_at!).some((reply) => !wasDecided(db, reply.event_id as string)),
-      foreman: foremanRun(db, order.order_id as string) ?? null,
-      feature: landingOf(db, order.order_id as string) ?? null,
-      tasks: tasks.all(order.order_id!).map((task) => {
-        const own = attempts.all(task.task_id!);
-        const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
-        const names: string[] = JSON.parse(task.checks as string);
-        const current = head ? proofs.all(order.order_id!, head) : [];
-        return {
-          ...task,
-          attempts: own,
-          proofs: names.flatMap((name) =>
-            current.filter((proof) =>
-              proof.name === name || (String(proof.name).startsWith(fileProof(name, "")) && !names.includes(String(proof.name))),
+    orders.all().map((order) => {
+      const step = ownerStep(order);
+      return {
+        ...order,
+        reason: step?.next ? `${order.reason}. ${step.next}` : order.reason,
+        ownerAction: step?.action ?? null,
+        linePlace: linePlace(order.repo as string, order.order_id as string),
+        mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
+        queued: Boolean(queued.get(order.order_id!)),
+        waitsFor: waitsFor(db, order.order_id as string),
+        merge: mergeUnderWay(db, order.order_id as string) ?? null,
+        mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,
+        unreadReply:
+          order.state === "merged" &&
+          lateReplies.all(order.order_id!, order.updated_at!).some((reply) => !wasDecided(db, reply.event_id as string)),
+        foreman: foremanRun(db, order.order_id as string) ?? null,
+        feature: landingOf(db, order.order_id as string) ?? null,
+        tasks: tasks.all(order.order_id!).map((task) => {
+          const own = attempts.all(task.task_id!);
+          const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
+          const names: string[] = JSON.parse(task.checks as string);
+          const current = head ? proofs.all(order.order_id!, head) : [];
+          return {
+            ...task,
+            attempts: own,
+            proofs: names.flatMap((name) =>
+              current.filter((proof) =>
+                proof.name === name || (String(proof.name).startsWith(fileProof(name, "")) && !names.includes(String(proof.name))),
+              ),
             ),
-          ),
-        };
-      }),
-    })),
+          };
+        }),
+      };
+    }),
   );
+}
+
+/** What the owner can do about a blocked order. `release` is reserved: no block gives it yet. */
+export type OwnerAction = { kind: "merge"; protectedPaths: string[] } | { kind: "reply" | "release" | "fix" };
+
+/** `next` is the instruction that the roster shows after the reason. */
+export interface OwnerStep {
+  action: OwnerAction;
+  next?: string;
+}
+
+/** The step of a merge that stopped for a reason to be fixed, for whoever asked for it. */
+export function fixStep(orderId: string, by: Merger): OwnerStep {
+  const next =
+    by === "owner"
+      ? `Fix what stopped the merge, then run \`sf merge ${orderId}\``
+      : `Fix what stopped the merge, or describe how in a file, then run \`sf say ${orderId} --text-file <file>\``;
+  return { action: { kind: "fix" }, next };
+}
+
+/** The reasons that the earlier code, which stored no step, gave when only the owner could merge. */
+const OWNER_ONLY =
+  /^merge: (?:changes protected paths (.+)|no check proved it: its tasks name none and the factory declares none); only the owner merges it$/;
+
+/** The step of a row of `orders`: none unless it is blocked, and the reason is read only when no step is stored. */
+function ownerStep(row: Record<string, SQLOutputValue>): OwnerStep | undefined {
+  if (row.state !== "blocked") return undefined;
+  if (row.owner_action) return JSON.parse(row.owner_action as string);
+  const legacy = OWNER_ONLY.exec((row.reason as string | null) ?? "");
+  if (!legacy) return { action: { kind: "reply" } };
+  return {
+    action: { kind: "merge", protectedPaths: legacy[1]?.split(", ") ?? [] },
+    next: `\`sf merge ${row.order_id}\``,
+  };
 }
 
 export interface Order {
@@ -1151,12 +1192,17 @@ export function endLeadRun(
   });
 }
 
-/** What the owner adds to a work order. It reopens a blocked one. */
+/** What the owner adds to a work order. It reopens a blocked one, but not one that waits for the owner's merge. */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {
     const { repo, state } = orderById(db, orderId);
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
-    db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    const row = db.prepare("SELECT order_id, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId)!;
+    if (ownerStep(row)?.action.kind === "merge") {
+      throw new Error(`work order ${orderId} waits for your merge, and a reply is no approval: run \`sf merge ${orderId}\``);
+    }
+    db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+      .run(now(), orderId);
     if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
     return insertInput(db, orderId, { text });
   });
@@ -1257,16 +1303,18 @@ export function recordDecision(
 }
 
 /** A merged order stays merged. Says whether the order was open before. */
-export function blockOrder(db: Db, orderId: string, reason: string): boolean {
-  return transaction(db, () => block(db, orderId, reason));
+export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep): boolean {
+  return transaction(db, () => block(db, orderId, reason, step));
 }
 
 /** What `blockOrder` does. Call inside a transaction. */
-function block(db: Db, orderId: string, reason: string): boolean {
+function block(db: Db, orderId: string, reason: string, step: OwnerStep = { action: { kind: "reply" } }): boolean {
   const order = db.prepare("SELECT repo, state FROM orders WHERE order_id = ?").get(orderId);
   db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
-  db.prepare("UPDATE orders SET state = 'blocked', reason = ?, updated_at = ? WHERE order_id = ? AND state != 'merged'")
-    .run(reason, now(), orderId);
+  db.prepare(
+    `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, updated_at = ?
+     WHERE order_id = ? AND state != 'merged'`,
+  ).run(reason, JSON.stringify(step), now(), orderId);
   if (order && order.state !== "blocked" && order.state !== "merged") {
     addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
   }
@@ -1461,7 +1509,8 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
     db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'merge_failed', ?, ?)").run(
       `merge_failed:${randomUUID()}`, orderId, JSON.stringify(failure), now());
     const { repo, state } = orderById(db, orderId);
-    db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
+    db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+      .run(now(), orderId);
     if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
     return true;
   });
@@ -1514,7 +1563,8 @@ export function restartMerge(db: Db, orderId: string, start: (by: Merger) => num
     if (!row || mergeLives(row.pid as number, row.started as string | null)) return false;
     if (row.restarted) {
       db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
-      return block(db, orderId, "merge: the merge process died, and so did the one started in its place");
+      const reason = "merge: the merge process died, and so did the one started in its place";
+      return block(db, orderId, reason, fixStep(orderId, row.asked_by as Merger));
     }
     const pid = start(row.asked_by as Merger);
     if (pid === undefined) throw new Error("the merge process did not start");
@@ -1600,8 +1650,10 @@ export function setMerged(db: Db, orderId: string, commit: string) {
   transaction(db, () => {
     const at = now();
     const { repo, state } = orderById(db, orderId);
-    db.prepare("UPDATE orders SET state = 'merged', reason = NULL, merged_commit = ?, updated_at = ? WHERE order_id = ?")
-      .run(commit, at, orderId);
+    db.prepare(
+      `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, updated_at = ?
+       WHERE order_id = ?`,
+    ).run(commit, at, orderId);
     if (state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
     // A merge that dies during the clean-up is started once more too.
     db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
