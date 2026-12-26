@@ -1,0 +1,247 @@
+# Spike: where the `@sf/sf` suite spends its time
+
+## Step 1: timings from the merge test logs
+
+Rerun (read-only, prints to stdout):
+
+```sh
+node spikes/sf-tests/merge-timings.mjs ~/.local/state/software-factories > <file>
+# one run: add --commit b68146f; longer list: add --top 50
+```
+
+The script reads only `projects/sf/orders/<slug>/merge/<commit>/test.log` under the state directory, and the test sources at each commit with `git ls-tree` and `git show`. Access was not refused. The output below is from one run on 2026-12-26. Later merges will add runs, and so can change which run is "newest".
+
+API credit: cap zero, spent zero. No test, test script or whole suite was run.
+
+`sf check` first failed in the typecheck (`TS2688: Cannot find type definition file for 'node'`) because the new worktree had no `node_modules`. After `npm ci`, `sf check` printed `typecheck passed` and `test passed: no files to run`. The script has no tests of its own.
+
+### Findings
+
+1. **The logs record no file durations.** In all 44 runs the "file durations" column is 0. "Summed test s" per file is the sum of its test durations. It is not the file's elapsed time: it leaves out imports, hooks outside a test and process start. Files run concurrently, so a run's summed test time (999 s at `b68146f`) is far above its package elapsed time (218 s). Neither figure says how many seconds a faster test or file saves from the package run.
+2. **Rows match the recorded counts.** 13,799 recorded tests, 13,799 rows: 13,797 mapped to one file, 0 ambiguous, 2 unmapped. No commit was unavailable.
+3. **The 2 unmapped rows** are one failure in each of `87a3f63` and `22636ac`, which Node names after `test/env.ts` and counts as a test (`tests 266, pass 265, fail 1`). `env.ts` is a shared helper, not a test file, so the row has no test file. The repeat under `✖ failing tests:` is not counted. In `run-the-lead-once-on-a-digest-with-the-s/merge/87a3f63/test.log`:
+
+   ```
+   401:✖ …/packages/sf/test/env.ts (154.581541ms)
+   527-  Error: ENOTEMPTY, Directory not empty: /private/tmp/sfs-9CGuyu '/private/tmp/sfs-9CGuyu'
+   529-      at TestContext.<anonymous> (…/packages/sf/test/env.ts:41:5)
+   533-      at async after (node:internal/test_runner/test:1337:9)
+   ```
+4. **Closest run to the owner's 218 s / ~261 s: `b68146f`** (`make-sf-help-and-sf-h-print-usage-succes`, mtime 2026-12-26T16:04:30Z): `@sf/sf` 218.299 s, sum of the seven packages' `duration_ms` 259.935 s, so 41.6 s for the other six. This is a match of numbers, not proof that the owner read this log. The 261 s differs by 1.1 s. The sum leaves out npm and process start-up, and no log records the whole run's wall time. `92df62c` also has `@sf/sf` near 218 s (217.277), but its seven packages sum to 345.296 s.
+5. **Runs are not directly comparable.** Each of the 44 is a different commit, with 66 to 439 `@sf/sf` tests, and `test.log` does not record the machine's load. Runs with the same test count still differ widely: 394 tests took 209 to 399 s (`07cba16`, `6432d20`), and 387 took 322 to 536 s (`e2bba8c`, `59dec1a`). `59dec1a` has one cancelled test.
+6. **At `b68146f`** 76 tests take over 5 s, and the slowest 22 are 31.4 % of the summed test time. The roadmap (`sf-tests-102`) says 76 and 30 %. `merge.test.ts` has the largest sum, 216.5 of 999.2 s. At the newest run, `7f09347`, 96 tests take over 5 s and `merge.test.ts` sums to 264.2 of 1320.2 s.
+
+### Hand-checked rows
+
+`grep -nF '<test name>' <b68146f log>` and `git grep -nF '<test name>' b68146f -- packages/sf/test`:
+
+| log line | log duration | table | source |
+| --- | --- | --- | --- |
+| 440 | 24521.495583 ms | 24.521 s | `memory.test.ts:120` |
+| 550 | 20564.480792 ms | 20.564 s | `sf.test.ts:131` |
+| 266 | 9603.954209 ms | 9.604 s | `conflict.test.ts:234` |
+
+### Gaps and limits
+
+- File elapsed time, hook time and the cause of the slowness are not measured.
+- The run date is the log's mtime, a proxy. It changes if a log is copied or rewritten.
+- Files are mapped by test name against the source, not by anything the log says. A name built from a table is matched to any string in a file that has such a table.
+- A commit that was merged twice keeps one log per order directory. Logs that a later attempt overwrote cannot be recovered.
+- While exploring, I also printed part of `take-tests-off-the-implementer-station/merge.log` in the state directory. The script does not read it, and no figure here comes from it.
+
+## Script output
+
+## Runs (44)
+
+Logs are /Users/bpallam2/.local/state/software-factories/projects/sf/orders/<order>/merge/<commit>/test.log. The date is the log's mtime, a proxy for the run date.
+
+| commit | mtime (UTC) | order | tests | pass | fail | cancelled | skipped | todo | rows | mapped | ambiguous | unmapped | file durations | @sf/sf elapsed s | summed tests s | packages | sum of package s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 5243c26 | 2026-12-25T12:37:11Z | remove-the-squash-merge-from-the-wt-driv | 66 | 66 | 0 | 0 | 0 | 0 | 66 | 66 | 0 | 0 | 0 | 65.039 | 164.487 | 7 | 91.977 |
+| c1dc93c | 2026-12-25T15:41:46Z | a-lone-line-is-not-a-leftover-conflict-m | 83 | 83 | 0 | 0 | 0 | 0 | 83 | 83 | 0 | 0 | 0 | 66.129 | 232.522 | 7 | 101.662 |
+| 9f27bcd | 2026-12-25T17:01:51Z | queue-a-start-when-every-worker-is-busy | 101 | 101 | 0 | 0 | 0 | 0 | 101 | 101 | 0 | 0 | 0 | 78.381 | 331.476 | 7 | 114.733 |
+| 8f37cdb | 2026-12-25T19:07:40Z | tell-dontask-workers-up-front-not-to-wri | 154 | 154 | 0 | 0 | 0 | 0 | 154 | 154 | 0 | 0 | 0 | 101.994 | 406.634 | 7 | 139.955 |
+| dc97a66 | 2026-12-25T20:17:24Z | add-sf-curate-new-and-sf-curate-list | 202 | 202 | 0 | 0 | 0 | 0 | 202 | 202 | 0 | 0 | 0 | 79.156 | 352.063 | 7 | 114.706 |
+| 56c75c2 | 2026-12-25T21:21:32Z | hand-in-curator-drafts-as-work-orders | 228 | 228 | 0 | 0 | 0 | 0 | 228 | 228 | 0 | 0 | 0 | 92.888 | 507.841 | 7 | 130.224 |
+| 6d4fae6 | 2026-12-25T21:49:01Z | record-that-a-worker-may-run-sf-check-an | 228 | 228 | 0 | 0 | 0 | 0 | 228 | 228 | 0 | 0 | 0 | 94.213 | 510.849 | 7 | 131.634 |
+| 323fd3d | 2026-12-25T21:51:17Z | record-that-a-worker-may-run-sf-check-an | 228 | 228 | 0 | 0 | 0 | 0 | 228 | 228 | 0 | 0 | 0 | 95.600 | 520.157 | 7 | 133.279 |
+| 553d31b | 2026-12-26T06:42:01Z | show-a-running-curator-request-in-the-ro | 241 | 241 | 0 | 0 | 0 | 0 | 241 | 241 | 0 | 0 | 0 | 109.838 | 537.547 | 7 | 147.045 |
+| d5b4769 | 2026-12-26T09:54:34Z | run-the-lead-once-on-a-digest-with-the-s | 265 | 265 | 0 | 0 | 0 | 0 | 265 | 265 | 0 | 0 | 0 | 111.766 | 585.884 | 7 | 151.523 |
+| 87a3f63 | 2026-12-26T09:57:02Z | run-the-lead-once-on-a-digest-with-the-s | 266 | 265 | 1 | 0 | 0 | 0 | 266 | 265 | 0 | 1 | 0 | 108.475 | 560.889 | 7 | 145.502 |
+| 22636ac | 2026-12-26T10:02:42Z | run-the-lead-once-on-a-digest-with-the-s | 266 | 265 | 1 | 0 | 0 | 0 | 266 | 265 | 0 | 1 | 0 | 109.402 | 568.142 | 7 | 147.019 |
+| d549b8f | 2026-12-26T10:43:48Z | ask-the-lead-again-when-an-order-merges | 291 | 291 | 0 | 0 | 0 | 0 | 291 | 291 | 0 | 0 | 0 | 117.664 | 703.042 | 7 | 155.574 |
+| 5d541fa | 2026-12-26T11:00:00Z | tell-every-worker-that-ending-its-turn-e | 291 | 291 | 0 | 0 | 0 | 0 | 291 | 291 | 0 | 0 | 0 | 275.944 | 1151.798 | 7 | 347.627 |
+| c62af69 | 2026-12-26T11:07:07Z | stop-three-sf-sf-test-files-from-failing | 291 | 291 | 0 | 0 | 0 | 0 | 291 | 291 | 0 | 0 | 0 | 329.396 | 1903.103 | 7 | 377.278 |
+| deaeb00 | 2026-12-26T11:13:14Z | a-wrapper-finishes-its-work-when-signall | 295 | 295 | 0 | 0 | 0 | 0 | 295 | 295 | 0 | 0 | 0 | 302.631 | 1228.390 | 7 | 361.620 |
+| 92df62c | 2026-12-26T11:19:05Z | background-wakes-run-as-sf-wake-run | 295 | 295 | 0 | 0 | 0 | 0 | 295 | 295 | 0 | 0 | 0 | 217.277 | 980.669 | 7 | 345.296 |
+| c5e9bd6 | 2026-12-26T11:36:56Z | nine-sf-tests-name-the-project-s-state-d | 306 | 306 | 0 | 0 | 0 | 0 | 306 | 306 | 0 | 0 | 0 | 205.744 | 914.302 | 7 | 264.348 |
+| 7976186 | 2026-12-26T12:21:17Z | a-repeated-command-with-the-same-key-doe | 319 | 319 | 0 | 0 | 0 | 0 | 319 | 319 | 0 | 0 | 0 | 236.025 | 1364.717 | 7 | 280.546 |
+| 947a5d2 | 2026-12-26T12:25:09Z | a-repeated-command-with-the-same-key-doe | 319 | 319 | 0 | 0 | 0 | 0 | 319 | 319 | 0 | 0 | 0 | 179.904 | 861.904 | 7 | 228.820 |
+| 2cab3a5 | 2026-12-26T12:28:18Z | sf-wake-starts-a-background-wake-and-re | 320 | 320 | 0 | 0 | 0 | 0 | 320 | 320 | 0 | 0 | 0 | 148.406 | 863.266 | 7 | 184.262 |
+| 5956ea8 | 2026-12-26T12:31:21Z | the-curate-and-lead-tests-name-the-proje | 320 | 320 | 0 | 0 | 0 | 0 | 320 | 320 | 0 | 0 | 0 | 141.130 | 799.779 | 7 | 178.309 |
+| e2acd00 | 2026-12-26T12:43:07Z | reconcile-wakes-lost-attempts-and-orders | 325 | 325 | 0 | 0 | 0 | 0 | 325 | 325 | 0 | 0 | 0 | 275.852 | 1205.545 | 7 | 319.447 |
+| 959f822 | 2026-12-26T12:51:09Z | the-state-paths-know-a-project-s-directo | 325 | 325 | 0 | 0 | 0 | 0 | 325 | 325 | 0 | 0 | 0 | 142.460 | 829.018 | 7 | 178.529 |
+| c944c9e | 2026-12-26T12:54:18Z | record-the-owner-s-merge-and-refuse-a-se | 330 | 330 | 0 | 0 | 0 | 0 | 330 | 330 | 0 | 0 | 0 | 149.045 | 805.967 | 7 | 184.852 |
+| dffdeb0 | 2026-12-26T13:49:08Z | sf-warns-of-a-running-merge-and-reports | 342 | 342 | 0 | 0 | 0 | 0 | 342 | 342 | 0 | 0 | 0 | 198.677 | 912.911 | 7 | 236.179 |
+| 2b5a93b | 2026-12-26T14:12:26Z | sf-runs-a-work-order-kept-in-a-project-d | 348 | 348 | 0 | 0 | 0 | 0 | 348 | 348 | 0 | 0 | 0 | 195.477 | 891.365 | 7 | 233.158 |
+| 682eca2 | 2026-12-26T14:53:12Z | a-repository-without-shared-records-star | 361 | 361 | 0 | 0 | 0 | 0 | 361 | 361 | 0 | 0 | 0 | 207.378 | 992.469 | 7 | 245.296 |
+| b68146f | 2026-12-26T16:04:30Z | make-sf-help-and-sf-h-print-usage-succes | 379 | 379 | 0 | 0 | 0 | 0 | 379 | 379 | 0 | 0 | 0 | 218.299 | 999.209 | 7 | 259.935 |
+| 8b3a563 | 2026-12-26T16:23:22Z | record-the-driver-boundary-and-external | 382 | 382 | 0 | 0 | 0 | 0 | 382 | 382 | 0 | 0 | 0 | 230.886 | 1074.043 | 7 | 273.647 |
+| 9d5a96a | 2026-12-26T16:49:58Z | validate-the-optional-project-driver-rol | 382 | 382 | 0 | 0 | 0 | 0 | 382 | 382 | 0 | 0 | 0 | 421.159 | 2015.445 | 7 | 469.014 |
+| 4e11202 | 2026-12-26T16:59:41Z | make-external-drafts-wait-for-explicit-h | 387 | 387 | 0 | 0 | 0 | 0 | 387 | 387 | 0 | 0 | 0 | 525.882 | 2063.195 | 7 | 577.275 |
+| e2bba8c | 2026-12-26T17:05:49Z | make-external-drafts-wait-for-explicit-h | 387 | 387 | 0 | 0 | 0 | 0 | 387 | 387 | 0 | 0 | 0 | 321.562 | 1484.210 | 7 | 363.852 |
+| 59dec1a | 2026-12-26T17:15:32Z | make-external-drafts-wait-for-explicit-h | 387 | 386 | 0 | 1 | 0 | 0 | 387 | 387 | 0 | 0 | 0 | 535.635 | 3506.397 | 7 | 579.917 |
+| 6432d20 | 2026-12-26T17:22:57Z | build-and-test-the-private-osc-7577-prot | 394 | 394 | 0 | 0 | 0 | 0 | 394 | 394 | 0 | 0 | 0 | 398.760 | 1994.189 | 7 | 441.923 |
+| 5102b14 | 2026-12-26T17:27:24Z | build-and-test-the-private-osc-7577-prot | 394 | 394 | 0 | 0 | 0 | 0 | 394 | 394 | 0 | 0 | 0 | 225.688 | 1157.339 | 7 | 264.436 |
+| 07cba16 | 2026-12-26T17:31:57Z | build-and-test-the-private-osc-7577-prot | 394 | 394 | 0 | 0 | 0 | 0 | 394 | 394 | 0 | 0 | 0 | 209.239 | 1029.437 | 7 | 269.230 |
+| db643b0 | 2026-12-26T17:37:06Z | support-kept-hc-terminals-without-changi | 394 | 394 | 0 | 0 | 0 | 0 | 394 | 394 | 0 | 0 | 0 | 253.523 | 1427.080 | 7 | 297.024 |
+| b90c619 | 2026-12-26T17:41:18Z | support-kept-hc-terminals-without-changi | 394 | 394 | 0 | 0 | 0 | 0 | 394 | 394 | 0 | 0 | 0 | 211.469 | 1042.778 | 7 | 248.694 |
+| 3f69e86 | 2026-12-26T18:32:30Z | gate-landing-on-the-full-suite-and-enabl | 406 | 406 | 0 | 0 | 0 | 0 | 406 | 406 | 0 | 0 | 0 | 233.973 | 1041.045 | 7 | 270.553 |
+| 31eb626 | 2026-12-26T19:23:07Z | require-a-read-only-review-before-an-ord | 419 | 419 | 0 | 0 | 0 | 0 | 419 | 419 | 0 | 0 | 0 | 248.622 | 1198.336 | 7 | 286.224 |
+| 18c1b5f | 2026-12-26T19:28:15Z | require-a-read-only-review-before-an-ord | 419 | 419 | 0 | 0 | 0 | 0 | 419 | 419 | 0 | 0 | 0 | 264.743 | 1256.356 | 7 | 303.468 |
+| ebd8984 | 2026-12-26T20:03:54Z | serialize-each-project-s-final-merges-on | 436 | 436 | 0 | 0 | 0 | 0 | 436 | 436 | 0 | 0 | 0 | 253.927 | 1247.756 | 7 | 290.921 |
+| 7f09347 | 2026-12-26T21:10:11Z | take-tests-off-the-implementer-station | 439 | 439 | 0 | 0 | 0 | 0 | 439 | 439 | 0 | 0 | 0 | 266.070 | 1320.172 | 7 | 304.432 |
+
+Unavailable commits: 0
+Runs whose rows differ from the recorded test count: 0
+All runs: recorded 13799, rows 13799 = mapped 13797 + ambiguous 0 + unmapped 2
+
+- unmapped: 87a3f63 "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.sf-run-the-lead-once-on-a-digest-with-the-s/packages/sf/test/env.ts" 0.155 s 
+- unmapped: 22636ac "/Users/bpallam2/Desktop/SocialSystemsLab/software-factories.sf-run-the-lead-once-on-a-digest-with-the-s/packages/sf/test/env.ts" 0.185 s 
+
+## Run b68146f
+
+Log: /Users/bpallam2/.local/state/software-factories/projects/sf/orders/make-sf-help-and-sf-h-print-usage-succes/merge/b68146f/test.log
+mtime 2026-12-26T16:04:30Z; @sf/sf elapsed 218.299 s; summed tests 999.209 s; sum of 7 packages 259.935 s.
+
+### Per file
+
+| file | tests | summed test s | recorded file s | slowest test s | tests over 5 s |
+| --- | --- | --- | --- | --- | --- |
+| merge.test.ts | 37 | 216.530 | not recorded | 13.851 | 22 |
+| proofs.test.ts | 26 | 106.797 | not recorded | 13.363 | 6 |
+| sf.test.ts | 17 | 80.674 | not recorded | 20.564 | 6 |
+| conflict.test.ts | 11 | 76.492 | not recorded | 10.614 | 9 |
+| lead-rerun.test.ts | 5 | 76.058 | not recorded | 21.694 | 4 |
+| curate.test.ts | 38 | 72.620 | not recorded | 5.510 | 1 |
+| queue.test.ts | 6 | 64.338 | not recorded | 12.865 | 6 |
+| wake.test.ts | 16 | 59.138 | not recorded | 8.786 | 6 |
+| memory.test.ts | 4 | 53.944 | not recorded | 24.521 | 4 |
+| waits.test.ts | 11 | 51.160 | not recorded | 19.162 | 3 |
+| state.test.ts | 18 | 33.216 | not recorded | 10.831 | 2 |
+| check.test.ts | 5 | 22.056 | not recorded | 6.311 | 2 |
+| lead-hand-in.test.ts | 6 | 20.338 | not recorded | 5.690 | 1 |
+| signals.test.ts | 4 | 15.657 | not recorded | 6.925 | 2 |
+| lead-store.test.ts | 22 | 14.813 | not recorded | 13.385 | 1 |
+| move.test.ts | 16 | 11.122 | not recorded | 2.045 | 0 |
+| release.test.ts | 7 | 9.898 | not recorded | 5.561 | 1 |
+| curator.test.ts | 33 | 6.723 | not recorded | 1.407 | 0 |
+| canary.test.ts | 2 | 2.979 | not recorded | 1.848 | 0 |
+| outbox.test.ts | 11 | 2.822 | not recorded | 1.383 | 0 |
+| lead-run.test.ts | 9 | 1.548 | not recorded | 0.495 | 0 |
+| tools.test.ts | 12 | 0.242 | not recorded | 0.171 | 0 |
+| draft.test.ts | 54 | 0.028 | not recorded | 0.007 | 0 |
+| memory-page.test.ts | 2 | 0.014 | not recorded | 0.013 | 0 |
+| start.test.ts | 7 | 0.001 | not recorded | 0.000 | 0 |
+
+### Slowest 25 tests
+
+| # | s | file | test |
+| --- | --- | --- | --- |
+| 1 | 24.521 | memory.test.ts | a write that hangs is killed, and the order stays merged |
+| 2 | 21.694 | lead-rerun.test.ts | with only started orders left, a merge and a block ask the lead nothing |
+| 3 | 20.564 | sf.test.ts | a permission prompt, or work taken up again, does not end the attempt |
+| 4 | 19.162 | waits.test.ts | an order with two dependencies starts once, after the second merge |
+| 5 | 18.760 | lead-rerun.test.ts | a merge asks the lead once, and starts what it released before the lead answers |
+| 6 | 18.549 | lead-rerun.test.ts | a block asks the lead once, and an order that waited for the blocked one starts |
+| 7 | 13.851 | merge.test.ts | a passed order lands as the branch's own commits, and the worktree and branch go |
+| 8 | 13.385 | lead-store.test.ts | a queued start of an order that was made to wait happens after the merge |
+| 9 | 13.363 | proofs.test.ts | a commit that hangs is stopped, fails the task, and says why |
+| 10 | 13.011 | memory.test.ts | a merged order's page is written from the order's repository |
+| 11 | 12.865 | queue.test.ts | the start queued first happens first |
+| 12 | 12.737 | proofs.test.ts | a signalled wrapper still stops a commit that hangs |
+| 13 | 12.432 | queue.test.ts | a start that finds every worker busy happens when the attempt ends |
+| 14 | 12.425 | waits.test.ts | an order starts by itself once the one it depends on has merged |
+| 15 | 12.251 | lead-rerun.test.ts | a merge that fails asks the lead once, and not again for the order it left blocked |
+| 16 | 11.764 | merge.test.ts | two orders of one repository merged at once both land, one after the other |
+| 17 | 10.831 | state.test.ts | a work order kept in a project directory runs to merged |
+| 18 | 10.614 | conflict.test.ts | after no report on a conflict the next brief has the section again, and the edits stay |
+| 19 | 10.526 | merge.test.ts | sf merge killed after the fast-forward ends merged when run again |
+| 20 | 10.346 | queue.test.ts | a wake that finds a worker free starts the queued task once |
+| 21 | 10.212 | queue.test.ts | a queued start that fails does not keep the place from the next one |
+| 22 | 9.604 | conflict.test.ts | a rebase past its time limit leaves the attempt not started, and no rebase open |
+| 23 | 9.431 | proofs.test.ts | files that changed and changed back take the first pass again |
+| 24 | 9.299 | queue.test.ts | an attempt settled as lost starts what is queued |
+| 25 | 9.198 | merge.test.ts | a target that moves while the checks run is rebased onto again |
+
+76 tests take over 5 s. The slowest 22 sum to 313.466 s, 31.4 % of the summed test time.
+
+## Run 7f09347
+
+Log: /Users/bpallam2/.local/state/software-factories/projects/sf/orders/take-tests-off-the-implementer-station/merge/7f09347/test.log
+mtime 2026-12-26T21:10:11Z; @sf/sf elapsed 266.070 s; summed tests 1320.172 s; sum of 7 packages 304.432 s.
+
+### Per file
+
+| file | tests | summed test s | recorded file s | slowest test s | tests over 5 s |
+| --- | --- | --- | --- | --- | --- |
+| merge.test.ts | 43 | 264.169 | not recorded | 16.924 | 24 |
+| proofs.test.ts | 26 | 117.505 | not recorded | 14.547 | 7 |
+| review.test.ts | 11 | 117.202 | not recorded | 24.122 | 8 |
+| check.test.ts | 14 | 91.429 | not recorded | 15.272 | 10 |
+| sf.test.ts | 17 | 88.319 | not recorded | 20.817 | 6 |
+| conflict.test.ts | 11 | 85.988 | not recorded | 11.633 | 10 |
+| lead-rerun.test.ts | 5 | 85.162 | not recorded | 25.297 | 5 |
+| curate.test.ts | 38 | 78.376 | not recorded | 5.084 | 1 |
+| queue.test.ts | 6 | 65.662 | not recorded | 13.078 | 6 |
+| memory.test.ts | 4 | 60.008 | not recorded | 24.640 | 4 |
+| wake.test.ts | 16 | 50.267 | not recorded | 6.981 | 2 |
+| test-line.test.ts | 16 | 44.789 | not recorded | 15.644 | 3 |
+| waits.test.ts | 11 | 35.032 | not recorded | 12.466 | 3 |
+| state.test.ts | 18 | 34.434 | not recorded | 11.449 | 2 |
+| lead-hand-in.test.ts | 6 | 20.960 | not recorded | 5.918 | 1 |
+| lead-store.test.ts | 22 | 18.087 | not recorded | 16.119 | 1 |
+| signals.test.ts | 4 | 15.252 | not recorded | 6.986 | 2 |
+| move.test.ts | 17 | 13.355 | not recorded | 2.527 | 0 |
+| outbox.test.ts | 14 | 11.353 | not recorded | 4.003 | 0 |
+| release.test.ts | 7 | 9.105 | not recorded | 5.268 | 1 |
+| curator.test.ts | 33 | 8.126 | not recorded | 1.699 | 0 |
+| canary.test.ts | 2 | 3.540 | not recorded | 2.248 | 0 |
+| lead-run.test.ts | 9 | 1.892 | not recorded | 0.644 | 0 |
+| tools.test.ts | 14 | 0.124 | not recorded | 0.054 | 0 |
+| memory-page.test.ts | 2 | 0.015 | not recorded | 0.012 | 0 |
+| draft.test.ts | 54 | 0.014 | not recorded | 0.001 | 0 |
+| osc7577.test.ts | 12 | 0.003 | not recorded | 0.001 | 0 |
+| start.test.ts | 7 | 0.002 | not recorded | 0.001 | 0 |
+
+### Slowest 25 tests
+
+| # | s | file | test |
+| --- | --- | --- | --- |
+| 1 | 25.297 | lead-rerun.test.ts | with only started orders left, a merge and a block ask the lead nothing |
+| 2 | 24.640 | memory.test.ts | a write that hangs is killed, and the order stays merged |
+| 3 | 24.122 | review.test.ts | only the approved change lands, through a clean rebase of it |
+| 4 | 21.144 | review.test.ts | a review reads the goal, the plan, and the whole diff, and records its verdict |
+| 5 | 20.817 | sf.test.ts | a permission prompt, or work taken up again, does not end the attempt |
+| 6 | 19.670 | lead-rerun.test.ts | a merge asks the lead once, and starts what it released before the lead answers |
+| 7 | 19.432 | lead-rerun.test.ts | a block asks the lead once, and an order that waited for the blocked one starts |
+| 8 | 16.924 | merge.test.ts | a passed order lands as the branch's own commits, and the worktree and branch go |
+| 9 | 16.884 | review.test.ts | the third rejection blocks without asking the model, and sf say counts anew |
+| 10 | 16.119 | lead-store.test.ts | a queued start of an order that was made to wait happens after the merge |
+| 11 | 15.644 | test-line.test.ts | landings of one project check and merge in the order they asked |
+| 12 | 15.577 | review.test.ts | a resolved conflict needs a new approval, for the foreman's merge too |
+| 13 | 15.272 | check.test.ts | a worker's picked files are proved step by step, and the merge runs the whole checks |
+| 14 | 15.220 | memory.test.ts | a merged order's page is written from the order's repository |
+| 15 | 14.749 | merge.test.ts | two orders of one repository merged at once both land, one after the other |
+| 16 | 14.680 | lead-rerun.test.ts | a merge that fails asks the lead once, and not again for the order it left blocked |
+| 17 | 14.672 | check.test.ts | an implementer runs and proves only the typecheck, and the merge still runs every check |
+| 18 | 14.547 | proofs.test.ts | a commit that hangs is stopped, fails the task, and says why |
+| 19 | 13.477 | proofs.test.ts | a signalled wrapper still stops a commit that hangs |
+| 20 | 13.078 | queue.test.ts | the start queued first happens first |
+| 21 | 12.789 | merge.test.ts | sf merge killed after the fast-forward ends merged when run again |
+| 22 | 12.466 | waits.test.ts | an order with two dependencies starts once, after the second merge |
+| 23 | 11.863 | queue.test.ts | a start that finds every worker busy happens when the attempt ends |
+| 24 | 11.713 | queue.test.ts | a queued start that fails does not keep the place from the next one |
+| 25 | 11.633 | conflict.test.ts | a rebase past its time limit leaves the attempt not started, and no rebase open |
+
+96 tests take over 5 s. The slowest 22 sum to 377.219 s, 28.6 % of the summed test time.
