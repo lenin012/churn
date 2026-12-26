@@ -8,9 +8,9 @@ import { openDb, setMerged } from "../src/db.ts";
 import { cli, finished, git, hc, PROJECT_STATE_DIR, repo, root, sf, started, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
-  accepted, brief, commitOnMain, doing, ended, failSuite, hasBranch, head, heldAuto, heldMerges, hold, idle, ledger, merge,
-  mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, running, script, slow, sql, task,
-  unchecked, underAuto, withFull, withPi, worktree,
+  accepted, allWaiting, brief, commitOnMain, doing, ended, failSuite, hasBranch, head, heldAuto, heldMerges, hold, idle,
+  ledger, merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, running, script,
+  slow, sql, task, unchecked, underAuto, withFull, withPi, worktree,
 } from "./merge-env.ts";
 
 const waits = (slug: string) => mergeLog(slug).match(/waiting for the merges of /g)?.length ?? 0;
@@ -450,9 +450,16 @@ test("the full checks of two orders of one repository do not interleave", option
     writeFileSync(slow, "");
     try {
       for (const slug of slugs) accepted(slug);
+      await allWaiting(slugs);
+      await until(() => noted().some((line) => line.startsWith("start ")), "the first suite to start");
+      // One merge is in its suite, and the other has not passed the line.
+      assert.equal(slugs.filter((slug) => / merge t\/\S+ after waiting /.test(mergeLog(slug))).length, 1);
+      const commit = noted()[0]!.split(" ")[1]!;
+      assert.deepEqual(noted(), everyCheck(commit).slice(0, 3));
+      rmSync(slow, { force: true });
       await until(() => slugs.every((slug) => !running("merge-run", slug)), "both merges");
     } finally {
-      rmSync(slow);
+      rmSync(slow, { force: true });
     }
 
     for (const slug of slugs) assert.equal(order(slug).state, "merged", mergeLog(slug));

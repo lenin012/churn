@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { lock } from "../src/db.ts";
@@ -14,12 +14,12 @@ import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const files = foremanFactory();
-// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, make the
-// check slow with a file `slow`, or keep it running with a file `hold`.
+// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, or keep it
+// running with a file `hold`. A file `slow` holds only the suite of the full gate.
 export const slow = join(root, "slow");
 export const move = join(root, "move");
 export const hold = join(root, "hold");
-const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; if test -e ${slow}; then sleep 2; fi; while test -e ${hold}; do sleep 0.1; done; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
+const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; while test -e ${hold}; do sleep 0.1; done; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(/fixed: \{ run: .*\}/, `fixed: { run: "${check}" }`);
 makeRepo(files);
 export const model = await fakeModel(SF_STATE_DIR!, join(root, "h"));
@@ -39,7 +39,18 @@ export const proofs = (slug: string, commit: string) =>
   sql("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, commit);
 export const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} (--foreman )?t/${slug}$`]).status === 0;
 export const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
-export const worktree = (slug: string) => `${repo}.sf-${slug}`;
+/** Waits until the merge of every order has stood in line. */
+export const allWaiting = (slugs: string[]) =>
+  until(
+    () =>
+      slugs.every(
+        (slug) =>
+          existsSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log")) &&
+          mergeLog(slug).includes("waiting for the merges of"),
+      ),
+    `the merges of ${slugs.join(" and ")} to wait in line`,
+  );
+export const worktree =(slug: string) => `${repo}.sf-${slug}`;
 export const head = (ref: string) => git(repo, "rev-parse", ref);
 export const hasBranch = (slug: string) => git(repo, "branch", "--list", `sf/${slug}`) !== "";
 
@@ -133,7 +144,7 @@ export const failSuite = join(root, "fail-suite");
 const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`;
 // A failed suite names its failure early, and then a later package passes with more lines than a tail holds.
 const brokenSuite = `printf '✖ failing tests:\\n\\nearly-broken-test\\n'; seq 1 100 | sed 's/^/later package passed /'; echo BROKEN-SUITE`;
-const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || { ${brokenSuite}; }; ${note("end")}; exit $code`;
+const suite = `${note("start")}; while test -e ${slow}; do sleep 0.1; done; test ! -e ${failSuite}; code=$?; test $code = 0 || { ${brokenSuite}; }; ${note("end")}; exit $code`;
 const fullChecks = `    setup: { run: ${JSON.stringify(note("setup"))}, workerDefault: false }
     fixed: { run: ${JSON.stringify(note("fixed"))} }
     suite: { run: ${JSON.stringify(suite)}, runFiles: { run: "ls", files: "full*" }, required: false }

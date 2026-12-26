@@ -7,9 +7,9 @@ import { protectedChanges } from "../src/merge.ts";
 import { finished, git, hc, repo, root, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
-  accepted, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle, merge,
-  mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, running, script, slow, sql, task,
-  toolNames, unchecked, underAuto, underWay, withFull, withPi, worktree,
+  accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
+  merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, running, script, sql,
+  task, toolNames, unchecked, underAuto, underWay, withFull, withPi, worktree,
 } from "./merge-env.ts";
 
 test("with policy auto an order goes from sf order to merged with no other command", withPi, async () => {
@@ -34,13 +34,15 @@ test("two orders of one repository merged at once both land, one after the other
   await task("first", "first-a");
   await task("second", "second-a");
   commitOnMain("before-both", "x\n");
-  writeFileSync(slow, "");
+  writeFileSync(hold, "");
   try {
     accepted("first");
     accepted("second");
+    await allWaiting(["first", "second"]);
+    rmSync(hold, { force: true });
     await until(() => !running("merge-run", "first") && !running("merge-run", "second"), "both merges");
   } finally {
-    rmSync(slow);
+    rmSync(hold, { force: true });
   }
 
   const slugs = ["first", "second"];
