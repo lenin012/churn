@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  addInput, addTask, blockOrder, claimAttempt, claimLeadRun, claimTask, createOrder, endLeadRun, heldForLead, leadRuns,
-  longestQueued, migrations, openDb, passLeadRun, queueDigest, releasedOrders, setLeadWaits, setMerged, setNotStarted,
+  addInput, addTask, blockOrder, claimAttempt, claimLeadRun, claimTask, createOrder, createRequest, endLeadRun, handIn,
+  heldForLead, leadRuns, longestQueued, migrations, openDb, passLeadRun, queueDigest, releasedOrders, setLeadWaits, setMerged, setNotStarted,
   settleEvent, waitsFor,
 } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
@@ -203,6 +203,29 @@ test("the entry of a released order is ignored", () => {
   withDb((db) => db.prepare("UPDATE orders SET owner_released = 1 WHERE order_id = ?").run(b));
   setWaits("/released", [[b, [a, "t/unknown"]]]);
   assert.deepEqual(waitsOf(b), []);
+});
+
+test("a wait of an outside order on a slice is a wait on the order that lands its feature", () => {
+  const [a, b, landing] = withDb((db) => {
+    const requestId = createRequest(db, { repo: "/redirect", text: "x" });
+    db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(requestId);
+    const slice = (id: string) =>
+      ({ id, title: id, slug: `rd-${id}`, goal: "g", after: [], kind: "fix", need: "n", files: [] });
+    const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
+    const made = { title: "Land f", slug: "rd-land", goal: "g", brief: "b", role: "implementer", checks: [], files: [] };
+    return handIn(
+      db, requestId, { id: "t", hash: "h" }, () => [slice("s1"), slice("s2")],
+      () => ({ title: "f", target: "sf/rd", brief, landing: made }),
+    ).map((order) => order.orderId);
+  }) as [string, string, string];
+  const outside = make("/redirect", "rd-outside");
+
+  setWaits("/redirect", [[outside, [a, b]], [b, [a]]]);
+  assert.deepEqual(waitsOf(outside), [[landing, "why"]]);
+  assert.deepEqual(waitsOf(b), [[a, "why"]]);
+  assert.deepEqual(waitsOf(landing), [[a, null], [b, null]]);
+
+  assert.throws(() => setWaits("/redirect", [[a, [outside]], [outside, [b]]]), /cycle/);
 });
 
 test("a refused set of waits changes nothing", () => {

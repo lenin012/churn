@@ -22,6 +22,11 @@ export function reviewRole({ roles, stages }: FactoryDefinition): string | undef
   )?.role;
 }
 
+/** The worker of the blueprint's first verify stage, or nothing for a factory without one. */
+export function verifyRole({ roles, stages }: FactoryDefinition): string | undefined {
+  return Object.values(stages).find((stage) => roles[stage.role]?.kind === "verify")?.role;
+}
+
 const git = (worktree: string, args: string[]) =>
   execFileSync("git", ["-C", worktree, ...args], { maxBuffer: Infinity });
 

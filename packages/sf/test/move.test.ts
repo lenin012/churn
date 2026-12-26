@@ -7,8 +7,8 @@ import {
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import {
-  addMerge as addSfMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, lineTickets, lock, moveRefusal,
-  openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
+  addMerge as addSfMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, landingOf, lineTickets, lock,
+  moveRefusal, openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
 } from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -82,7 +82,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "request_entries", { request_id: `${name}-request`, kind: "answer", body: "{}", at });
   insert(db, "features", {
     request_id: `${name}-request`, repo, title: name, target: `sf/feature-${name}`, base_commit: "b", brief: "{}",
-    created_at: at,
+    created_at: at, landing_order_id: first,
   });
   insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
   insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
@@ -124,10 +124,21 @@ test("a feature's slices keep its base and landing commits, and their merges do 
   addRequest(db, "/a", "q");
   const slice = (id: string, after: string[]) => ({ id, title: id, slug: id, goal: "g", after, kind: "fix", need: "n", files: [] });
   const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
-  const [first, second] = handIn(
+  const landing = { title: "Land f", slug: "land-f", goal: "g", brief: "b", role: "r", checks: [], files: [] };
+  const [first, second, last] = handIn(
     db, "q", { id: "t", hash: "h" }, () => [slice("s1", []), slice("s2", ["s1"])],
-    () => ({ title: "f", target: "sf/f", brief }),
+    () => ({ title: "f", target: "sf/f", brief, landing }),
   );
+  assert.deepEqual(last, { orderId: "t/land-f", slug: "land-f", waits: true });
+  assert.equal(featureOf(db, last!.orderId), undefined);
+  assert.equal(landingOf(db, first!.orderId), undefined);
+  assert.deepEqual(landingOf(db, last!.orderId), {
+    featureId: "q", title: "f", target: "sf/f", base: null, brief,
+    slices: [
+      { orderId: first!.orderId, sliceId: "s1", state: "open", landingCommit: null },
+      { orderId: second!.orderId, sliceId: "s2", state: "open", landingCommit: null },
+    ],
+  });
   const feature = { featureId: "q", target: "sf/f", base: null, landingCommit: null, merged: false };
   assert.deepEqual(featureOf(db, second!.orderId), feature);
   assert.equal(featureOf(db, addOrder(db, "/a", "own")), undefined);

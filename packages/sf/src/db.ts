@@ -241,6 +241,8 @@ export const migrations = [
      slice_id TEXT NOT NULL,
      landing_commit TEXT
    );`,
+  // The work order that lands the whole feature. A feature enrolled before there was one has none.
+  `ALTER TABLE features ADD COLUMN landing_order_id TEXT REFERENCES orders;`,
 ];
 
 export type Db = DatabaseSync;
@@ -818,6 +820,36 @@ export interface DraftFeature {
   title: string;
   target: string;
   brief: FeatureBrief;
+  /** The work order that lands the feature, and the role, brief and checks of its first task. */
+  landing: { title: string; slug: string; goal: string; brief: string; role: string; checks: string[]; files: string[] };
+}
+
+/** The feature that the order lands, if any. */
+export function landingOf(db: Db, orderId: string) {
+  return transaction(db, () => {
+    const row = db
+      .prepare("SELECT request_id, title, target, base_commit, brief FROM features WHERE landing_order_id = ?")
+      .get(orderId);
+    return row && {
+      featureId: row.request_id as string,
+      title: row.title as string,
+      target: row.target as string,
+      base: row.base_commit as string | null,
+      brief: JSON.parse(row.brief as string) as FeatureBrief,
+      slices: db
+        .prepare(
+          `SELECT order_id, slice_id, state, landing_commit FROM feature_slices JOIN orders USING (order_id)
+           WHERE feature_id = ? ORDER BY feature_slices.rowid`,
+        )
+        .all(row.request_id!)
+        .map((slice) => ({
+          orderId: slice.order_id as string,
+          sliceId: slice.slice_id as string,
+          state: slice.state as Order["state"],
+          landingCommit: slice.landing_commit as string | null,
+        })),
+    };
+  });
 }
 
 /** The feature that the order is a slice of, if any. */
@@ -857,7 +889,7 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 /**
  * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
  * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
- * that it gives.
+ * that it gives, and the last order returned lands the feature once every slice has merged.
  */
 export function handIn(
   db: Db,
@@ -888,6 +920,19 @@ export function handIn(
       }
       return { orderId, slug, waits: dependsOn.length > 0 };
     });
+    if (feature) {
+      const { role, brief, checks, ...order } = feature.landing;
+      const { orderId, slug, eventId } = insertOrder(db, {
+        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn: [...made.values()],
+        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid,
+      });
+      const n = addTask(db, orderId, { role, brief, checks });
+      // Its first task starts once the slices have merged, without asking the foreman.
+      db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, ?, ?, ?)").run(
+        orderId, n, eventId, now());
+      db.prepare("UPDATE features SET landing_order_id = ? WHERE request_id = ?").run(orderId, requestId);
+      orders.push({ orderId, slug, waits: true });
+    }
     db.prepare("UPDATE requests SET state = 'handed_in', updated_at = ? WHERE request_id = ?").run(now(), requestId);
     return orders;
   });
@@ -950,7 +995,8 @@ function dropLeadWaits(db: Db, repo: string) {
 
 /**
  * Replaces the lead's waits of a repository's unstarted work orders. An empty `waitsFor` lets the order start now. An
- * order that the owner released is left alone, and so are the waits between slices. A refusal changes nothing.
+ * order that the owner released is left alone, and so are the waits between slices. A wait of an order outside a
+ * feature on one of its slices is a wait on the order that lands the feature. A refusal changes nothing.
  */
 export function setLeadWaits(db: Db, repo: string, waits: { order: string; waitsFor: string[]; reason: string }[]) {
   transaction(db, () => {
@@ -961,6 +1007,12 @@ export function setLeadWaits(db: Db, repo: string, waits: { order: string; waits
     const insert = db.prepare(
       "INSERT INTO order_dependencies (order_id, depends_on, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
     );
+    // A slice merges into its feature's branch, so only the landing gives an outside order what it waits for.
+    const landing = db.prepare(
+      `SELECT landing_order_id AS id FROM feature_slices JOIN features ON request_id = feature_id
+       WHERE order_id = ?1 AND landing_order_id != ?2
+       AND NOT EXISTS (SELECT 1 FROM feature_slices own WHERE own.order_id = ?2 AND own.feature_id = features.request_id)`,
+    );
     for (const wait of waits) {
       const order = find.get(wait.order, repo);
       if (!order) throw new Error(`${wait.order} is not an unfinished work order of ${repo}`);
@@ -970,7 +1022,7 @@ export function setLeadWaits(db: Db, repo: string, waits: { order: string; waits
         if (!find.get(dependency, repo)) {
           throw new Error(`${wait.order} cannot wait for ${dependency}, which is not an unfinished work order of ${repo}`);
         }
-        insert.run(wait.order, dependency, wait.reason);
+        insert.run(wait.order, (landing.get(dependency, wait.order)?.id as string | undefined) ?? dependency, wait.reason);
       }
     }
     // UNION drops a pair it has already seen, so this ends on a cycle too.

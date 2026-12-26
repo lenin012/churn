@@ -10,7 +10,7 @@ import {
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
-import { reviewRole } from "./review.ts";
+import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew, pathsOfRequest } from "./state.ts";
 
@@ -170,34 +170,54 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   });
 }
 
-/** The feature to make from the newest draft, or nothing for a single order. */
-function featureOfDraft(requestId: string, entries: RequestRow["entries"]): DraftFeature | undefined {
+/**
+ * The feature to make from the newest draft, or nothing for a single order. `verify` is the worker that checks the whole
+ * feature before it lands, with the checks of its stage.
+ */
+function featureOfDraft(
+  requestId: string,
+  entries: RequestRow["entries"],
+  verify: { role: string; checks: string[] },
+): DraftFeature | undefined {
   const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
   if (entry.kind !== "feature") return;
   const { title, need, decisions, assumptions, decided, slices } = entry.feature as FeatureDraft;
-  return {
-    title,
-    target: `sf-feature/${slugOf(title)}-${requestId.slice(0, 8)}`,
-    brief: {
-      need,
-      decisions,
-      assumptions,
-      slices: slices.map(({ id, title, change, outcome, proof, after }) => ({ id, title, change, outcome, proof, after })),
-      settled: decisionsOf(decided, entries),
-    },
+  const target = `sf-feature/${slugOf(title)}-${requestId.slice(0, 8)}`;
+  const brief = {
+    need,
+    decisions,
+    assumptions,
+    slices: slices.map(({ id, title, change, outcome, proof, after }) => ({ id, title, change, outcome, proof, after })),
+    settled: decisionsOf(decided, entries),
   };
+  const name = `Land ${title}`;
+  const goal = `Land the feature "${title}" from its branch \`${target}\`.\n\n## The feature's need\n\n${need}`;
+  const task = [
+    `Verify the whole feature "${title}" on its branch \`${target}\`: that it meets the need, follows the decisions, ` +
+      "gives every slice's outcome, and passes every slice's proof. Fix each defect that you find. Do not weaken, " +
+      "skip, or delete a test.",
+    section("The feature's need", need),
+    section("Decisions", decisions),
+    section("Assumptions", assumptions),
+    section("Slices, with their outcomes and proofs", brief.slices),
+    ...brief.settled,
+  ].join("\n\n");
+  const files = [...new Set(slices.flatMap((slice) => [...slice.touches, ...slice.adds]))];
+  return { title, target, brief, landing: { title: name, slug: slugOf(name), goal, brief: task, ...verify, files } };
 }
 
 /**
  * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
- * does that. With `enroll`, a feature of a factory with a review stage lands its slices on its own branch.
+ * does that. In a factory with a review stage and a verify stage, a feature lands its slices on its own branch.
  */
-export async function handInDraft(paths: StatePaths, db: Db, requestId: string, { enroll = false } = {}) {
+export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
   const { repo } = requestById(db, requestId);
   const { definition, hash } = await loadFactory(repo);
   const leadPid = definition.roles.lead ? process.pid : undefined;
-  const feature = enroll && reviewRole(definition)
-    ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries)
+  const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
+  const stage = Object.values(definition.stages).find((stage) => stage.role === verifier);
+  const feature = stage
+    ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
     : undefined;
   const orders = handIn(db, requestId, { id: definition.id, hash, leadPid }, ordersOf, feature);
   if (definition.roles.lead) {

@@ -65,7 +65,13 @@ blueprint:
         - stage: end
           when: Approved.
           x-sf: { outcomes: [approve] }
+    verify:
+      worker: verifier
+      prompt: Verify.
+      x-sf: { checks: [typecheck] }
+      to: end
 `,
+  ".factory/workers/verifier/worker.md": worker("verify"),
   ".factory/workers/foreman/worker.md": foremanWorker,
   ".factory/workers/planner/worker.md": worker("spec"),
   ".factory/workers/implementer/worker.md": worker("implement"),
@@ -119,26 +125,38 @@ const featureOf = (title: string, ...titles: [string, string]): FeatureDraft => 
 test("an enrolled hand-in stores the feature once, with its slices and brief", options, async () => {
   const feature = featureOf("A reviewed feature", "enrolled-one", "enrolled-two");
   const requestId = drafted(feature);
-  const handIn = async () => {
-    const db = openDb(database);
-    try {
-      return await handInDraft(pathsOfRequest(requestId), db, requestId, { enroll: true });
-    } finally {
-      db.close();
-    }
-  };
-  assert.deepEqual((await handIn()).map((order) => order.orderId), ["t/enrolled-one", "t/enrolled-two"]);
+  const landing = "t/land-a-reviewed-feature";
+  const orders = await enroll(requestId);
+  assert.deepEqual(orders.map((order) => order.orderId), ["t/enrolled-one", "t/enrolled-two", landing]);
+  assert.equal(orders.at(-1)!.waits, true);
 
   const stored = () => [
-    rows("SELECT request_id, repo, title, target, brief FROM features"),
+    rows("SELECT request_id, repo, title, target, brief, landing_order_id FROM features"),
     rows("SELECT order_id, feature_id, slice_id FROM feature_slices ORDER BY slice_id"),
+    rows(`SELECT depends_on, reason FROM order_dependencies WHERE order_id = '${landing}' ORDER BY depends_on`),
+    rows(`SELECT n, role, brief, checks FROM tasks WHERE order_id = '${landing}'`),
+    rows(`SELECT n, event_id FROM queued_starts WHERE order_id = '${landing}'`),
   ];
-  const [features, members] = stored();
+  const first = stored();
+  const [features, members, waits, tasks, queued] = first;
   assert.equal(features!.length, 1);
   const { brief, ...made } = features![0]!;
-  assert.deepEqual(made, {
-    request_id: requestId, repo, title: feature.title, target: `sf-feature/a-reviewed-feature-${requestId.slice(0, 8)}`,
-  });
+  const target = `sf-feature/a-reviewed-feature-${requestId.slice(0, 8)}`;
+  assert.deepEqual(made, { request_id: requestId, repo, title: feature.title, target, landing_order_id: landing });
+  assert.deepEqual(waits, [{ depends_on: "t/enrolled-one", reason: null }, { depends_on: "t/enrolled-two", reason: null }]);
+  assert.deepEqual(tasks!.map(({ n, role, checks }) => ({ n, role, checks })), [
+    { n: 1, role: "verifier", checks: '["typecheck"]' },
+  ]);
+  for (const part of [feature.need, "enrolled-two holds.", "It works.", "The first.", "Do not weaken, skip, or delete"]) {
+    assert.ok((tasks![0]!.brief as string).includes(part), part);
+  }
+  const [input] = rows(`SELECT event_id FROM events WHERE order_id = '${landing}' ORDER BY rowid`);
+  assert.deepEqual(queued, [{ n: 1, event_id: input!.event_id }]);
+  const [{ title, goal }] = rows(`SELECT title, goal FROM orders WHERE order_id = '${landing}'`) as [
+    { title: string; goal: string },
+  ];
+  assert.equal(title, `Land ${feature.title}`);
+  for (const part of [target, feature.need]) assert.ok(goal.includes(part), part);
   const { settled, ...rest } = JSON.parse(brief as string);
   assert.deepEqual(rest, {
     need: feature.need,
@@ -153,8 +171,8 @@ test("an enrolled hand-in stores the feature once, with its slices and brief", o
     { order_id: "t/enrolled-two", feature_id: requestId, slice_id: "s2" },
   ]);
 
-  assert.deepEqual(await handIn(), []);
-  assert.deepEqual(stored(), [features, members]);
+  assert.deepEqual(await enroll(requestId), []);
+  assert.deepEqual(stored(), first);
 });
 
 /** A foreman that starts an implementer on a new work order, and then does nothing more. */
@@ -168,7 +186,7 @@ const implement = (slug: string) => (prompt: string): Call[] => {
 const enroll = async (requestId: string) => {
   const db = openDb(database);
   try {
-    return await handInDraft(pathsOfRequest(requestId), db, requestId, { enroll: true });
+    return await handInDraft(pathsOfRequest(requestId), db, requestId);
   } finally {
     db.close();
   }
@@ -259,6 +277,8 @@ test("reviewed slices land on the feature branch, and a dependent builds on them
     assert.deepEqual(orderOf(slug), { state: "merged", reason: null });
   }
   await until(() => !rows("SELECT * FROM merges").length, "the clean-up of the last landing");
+  // With every slice merged, the order that lands the feature starts its first task.
+  await until(() => attemptsOf("land-a-landed-feature").length, "the verifier to start");
 
   const attempts = rows("SELECT attempt_id, base_commit FROM attempts WHERE order_id = 't/land-c' ORDER BY rowid");
   const [implemented, reviewed] = attempts.map((row) => ({ id: row.attempt_id as string, base: row.base_commit as string }));
@@ -460,11 +480,18 @@ test("a feature branch deleted after a slice landed is not made again", options,
   assert.equal(existsSync(marker), false);
 });
 
-test("the live hand-in stores no feature", options, () => {
+test("a factory without a verify stage enrolls no feature", options, () => {
+  const file = join(repo, ".factory/factory.yaml");
+  const withVerify = readFileSync(file, "utf8");
   const requestId = drafted(featureOf("A live feature", "live-one", "live-two"));
-  const result = sf(["curate", "hand-in", requestId]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).orders.length, 2);
+  writeFileSync(file, withVerify.slice(0, withVerify.indexOf("    verify:\n")));
+  try {
+    const result = sf(["curate", "hand-in", requestId]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).orders.length, 2);
+  } finally {
+    writeFileSync(file, withVerify);
+  }
   assert.deepEqual(rows(`SELECT * FROM features WHERE request_id = '${requestId}'`), []);
   assert.deepEqual(rows(`SELECT * FROM feature_slices WHERE feature_id = '${requestId}'`), []);
 });
