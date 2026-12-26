@@ -145,7 +145,8 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   if (entry.kind === "order") {
     const draft = entry.order as OrderDraft;
     const goal = [section("Work order", draft), ...decisionsOf(draft.decided, entries)].join("\n\n");
-    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [] }];
+    const files = [...draft.scope.change, ...draft.scope.add];
+    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [], kind: draft.kind, need: draft.need, files }];
   }
   const feature = entry.feature as FeatureDraft;
   return feature.slices.map((slice) => {
@@ -157,7 +158,11 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
       section("The feature's need", feature.need),
       ...decisionsOf(feature.decided, entries),
     ].join("\n\n");
-    return { id: slice.id, title: slice.title, slug: slugOf(slice.title), goal, after: slice.after };
+    const files = [...slice.touches, ...slice.adds];
+    return {
+      id: slice.id, title: slice.title, slug: slugOf(slice.title), goal, after: slice.after,
+      kind: slice.kind, need: feature.need, files,
+    };
   });
 }
 

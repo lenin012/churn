@@ -80,8 +80,8 @@ test("an order waits until every dependency has merged", options, async () => {
 
   assert.match(await wake("waiter"), /t\/waiter waits for t\/second \(open\), t\/first \(open\)/);
   assert.deepEqual(waits(), [
-    { order: second, slug: "second", title: "second", state: "open" },
-    { order: first, slug: "first", title: "first", state: "open" },
+    { order: second, slug: "second", title: "second", state: "open", reason: null },
+    { order: first, slug: "first", title: "first", state: "open", reason: null },
   ]);
   assertWaits("waiter");
 
@@ -234,10 +234,10 @@ test("sf roster names what each order still waits for", () => {
   withDb((db) => blockOrder(db, stuck, "stuck"));
   const waitsOf = (slug: string) =>
     JSON.parse(sf(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug).waitsFor;
-  const blocked = { order: stuck, slug: "roster-stuck", title: "roster-stuck", state: "blocked" };
+  const blocked = { order: stuck, slug: "roster-stuck", title: "roster-stuck", state: "blocked", reason: null };
 
   assert.deepEqual(waitsOf("roster-waiter"), [
-    { order: open, slug: "roster-open", title: "roster-open", state: "open" },
+    { order: open, slug: "roster-open", title: "roster-open", state: "open", reason: null },
     blocked,
   ]);
   assert.deepEqual(waitsOf("roster-open"), []);
@@ -278,6 +278,7 @@ test("a file at schema version 6 keeps its rows", () => {
     ["orders", "events", "requests"].map((table) => from.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row })));
   const before = rowsOf(old);
   old.close();
+  Object.assign(before[0]![0]!, { owner_released: 0, kind: null, need: null, files: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);

@@ -394,6 +394,10 @@ function rows(sql: string, ...values: string[]): any[] {
   }
 }
 const orderCount = () => rows("SELECT 1 FROM orders").length;
+const facts = (orderId: string) => {
+  const { kind, need, files } = rows("SELECT kind, need, files FROM orders WHERE order_id = ?", orderId)[0];
+  return { kind, need, files: JSON.parse(files) };
+};
 
 function handIn(id: string): { order: string; slug: string }[] {
   const result = sf(["curate", "hand-in", id]);
@@ -414,7 +418,8 @@ const blocked = (slug: string) =>
 const woken = (slug: string) => existsSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"));
 
 test("a feature with no guesses waits, and is then handed in once", async () => {
-  const part = (id: string, title: string, after: string[]) => ({ ...slice(id), title, change: `Change of ${id}.`, after });
+  const part = (id: string, title: string, after: string[]) =>
+    ({ ...slice(id), title, change: `Change of ${id}.`, touches: id === "s1" ? ["src/a.ts"] : [], after });
   const feature: FeatureDraft = {
     ...sliced,
     decided: [{ field: "outcome", text: "Keep it small." }],
@@ -441,6 +446,7 @@ test("a feature with no guesses waits, and is then handed in once", async () => 
     for (const other of [1, 2, 3].filter((n) => n !== index + 1)) assert.ok(!goal.includes(`Change of s${other}.`));
     const [input] = rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1", order);
     assert.equal(JSON.parse(input.payload).direct, false);
+    assert.deepEqual(facts(order), { kind: "feat", need, files: [...(index ? [] : ["src/a.ts"]), `s${index + 1}.ts`] });
   });
   const [first, second, third] = orders;
   assert.deepEqual(
@@ -503,6 +509,7 @@ test("a single draft with an assumption waits, and a hand-in makes one order of 
   assert.equal(orderCount(), before + 1);
   const { goal } = rows("SELECT goal FROM orders WHERE order_id = ?", orders[0]!.order)[0];
   for (const text of [draft.evidence[0]!.quote, "A new file holds it."]) assert.ok(goal.includes(text), text);
+  assert.deepEqual(facts(orders[0]!.order), { kind: "fix", need: draft.need, files: ["src/a.ts", "new.ts"] });
   await blocked(orders[0]!.slug);
 });
 

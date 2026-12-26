@@ -163,6 +163,13 @@ export const migrations = [
      asked_at TEXT NOT NULL,
      doing TEXT NOT NULL CHECK (doing IN ('waiting', 'checking'))
    );`,
+  // A wait with a reason is one the lead gave. owner_released marks an order that the owner released from the lead.
+  // files is a JSON array of paths.
+  `ALTER TABLE order_dependencies ADD COLUMN reason TEXT;
+   ALTER TABLE orders ADD COLUMN owner_released INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE orders ADD COLUMN kind TEXT;
+   ALTER TABLE orders ADD COLUMN need TEXT;
+   ALTER TABLE orders ADD COLUMN files TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -541,6 +548,10 @@ interface NewOrder {
   definitionHash: string;
   /** Ids of the work orders that must merge before this one starts. */
   dependsOn?: string[];
+  kind?: string;
+  need?: string;
+  /** The paths the order is expected to change or add. */
+  files?: string[];
 }
 
 /**
@@ -554,9 +565,11 @@ function insertOrder(db: Db, order: NewOrder) {
   const orderId = `${order.factory}/${slug}`;
   const at = now();
   db.prepare(
-    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
-  ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at);
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
+       kind, need, files)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `sf/${slug}`, order.definitionHash, at, at,
+    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
   return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
@@ -573,6 +586,9 @@ export interface DraftOrder {
   slug: string;
   goal: string;
   after: string[];
+  kind: string;
+  need: string;
+  files: string[];
 }
 
 /**
@@ -604,15 +620,18 @@ export function handIn(
 }
 
 /** The work orders that this one still waits for: those it depends on that have not merged. */
-export function waitsFor(db: Db, orderId: string): { order: string; slug: string; title: string; state: Order["state"] }[] {
+export function waitsFor(
+  db: Db,
+  orderId: string,
+): { order: string; slug: string; title: string; state: Order["state"]; reason: string | null }[] {
   return db
     .prepare(
-      `SELECT orders.order_id AS "order", slug, title, state FROM order_dependencies
+      `SELECT orders.order_id AS "order", slug, title, state, order_dependencies.reason FROM order_dependencies
        JOIN orders ON orders.order_id = order_dependencies.depends_on
        WHERE order_dependencies.order_id = ? AND state != 'merged' ORDER BY order_dependencies.rowid`,
     )
     .all(orderId)
-    .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"] });
+    .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"]; reason: string | null });
 }
 
 /**
