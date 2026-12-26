@@ -50,7 +50,7 @@ export const allWaiting = (slugs: string[]) =>
       ),
     `the merges of ${slugs.join(" and ")} to wait in line`,
   );
-export const worktree =(slug: string) => `${repo}.sf-${slug}`;
+export const worktree = (slug: string) => `${repo}.sf-${slug}`;
 export const head = (ref: string) => git(repo, "rev-parse", ref);
 export const hasBranch = (slug: string) => git(repo, "branch", "--list", `sf/${slug}`) !== "";
 
