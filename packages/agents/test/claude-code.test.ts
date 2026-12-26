@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +21,84 @@ const files = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((f) => f.isFile())
     .map((f) => join(f.parentPath, f.name));
+
+// As Claude Code matches: a deny rule beats an allow rule, and a trailing " *" also matches the bare command.
+const matches = (rules: string[], command: string) =>
+  rules.some((rule) => {
+    const pattern = /^Bash\((.*)\)$/.exec(rule)?.[1];
+    if (pattern === undefined) return false;
+    const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/ \*$/, "( .*)?").replaceAll("*", ".*");
+    return new RegExp(`^${source}$`).test(command);
+  });
+
+// This repository's own factory.
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const live = await loadDefinition(directorySource(repo));
+assert.ok(live.ok);
+const { roles: liveRoles, checks: liveChecks } = live.definition;
+
+/** Runs the declared command of the test check on `files`, as `sf check` does. */
+function runFiles(cwd: string, files: string[]) {
+  // A test run inside a test run would report to the outer one.
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+  const command = `${liveChecks.test!.runFiles!.run.trimEnd()} "$@"`;
+  return spawnSync("sh", ["-c", command, "sh", ...files], { cwd, env, encoding: "utf8", timeout: 60_000 });
+}
+
+test("lets the live implementer run its checks, and no test command of its own", async () => {
+  const { request, adapter } = sandbox(liveRoles.implementer!);
+  const { argv } = await adapter.prepare(request);
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "dontAsk");
+  const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
+  const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
+
+  const file = "packages/journal/test/brief.test.ts";
+  for (const command of [
+    "sf check", "sf check typecheck", "sf check install", "sf check test", `sf check test ${file}`,
+  ]) assert.ok(permitted(command), command);
+  for (const command of [
+    "npm test", "npm test -w @sf/journal", "npm run test --workspaces", `node --test ${file}`,
+    `node --import tsx --test ${file}`,
+  ]) assert.ok(!permitted(command), command);
+
+  const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
+  for (const said of ["`npm ci`", "`sf check install`", "`sf check test <file>`", "The full suite runs once, at merge"]) {
+    assert.ok(instructions.includes(said), said);
+  }
+});
+
+test("runs the declared test command on files of two packages", () => {
+  const run = runFiles(repo, ["packages/contracts/test/unions.test.ts", "packages/journal/test/brief.test.ts"]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});
+
+test("runs each package's files from its folder, and stops at the first run that fails", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-run-files-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(join(repo, "node_modules"), join(root, "node_modules"));
+  const write = (path: string, body: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), `import { writeFileSync } from "node:fs";\nimport { test } from "node:test";\n${body}\n`);
+  };
+  const first = "packages/a/test/first $x.test.ts";
+  const second = "packages/b/test/deep/second.test.ts";
+  write(first, `test("first", () => writeFileSync("ran-a", ""));`);
+  write(second, `test("second", () => writeFileSync("ran-b", ""));`);
+
+  const passed = runFiles(root, [first, second]);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  for (const marker of ["packages/a/ran-a", "packages/b/ran-b"]) {
+    assert.ok(existsSync(join(root, marker)), marker);
+    rmSync(join(root, marker));
+  }
+
+  write(first, `test("first breaks", () => { throw new Error("the reason it broke"); });`);
+  const failed = runFiles(root, [first, second]);
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /first breaks/);
+  assert.match(failed.stdout, /the reason it broke/);
+  assert.ok(!existsSync(join(root, "packages/b/ran-b")));
+});
 
 for (const name of ["foreman", "implementer", "planner", "reviewer"]) {
   test(`renders the ${name} role`, async (t) => {
@@ -112,14 +194,6 @@ test("lets a worker run sf check, a write role sf rm, and no other sf command", 
     const { request, adapter } = sandbox(roles[name]!);
     await adapter.prepare(request);
     const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
-    // As Claude Code matches: a deny rule beats an allow rule, and a trailing " *" also matches the bare command.
-    const matches = (rules: string[], command: string) =>
-      rules.some((rule) => {
-        const pattern = /^Bash\((.*)\)$/.exec(rule)?.[1];
-        if (pattern === undefined) return false;
-        const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/ \*$/, "( .*)?").replaceAll("*", ".*");
-        return new RegExp(`^${source}$`).test(command);
-      });
     const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
 
     for (const command of ["sf check", "sf check test"]) assert.ok(permitted(command), `${name}: ${command}`);

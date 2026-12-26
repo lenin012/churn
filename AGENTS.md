@@ -32,9 +32,19 @@ npm test            # all packages
 npm test -w @sf/wt  # one package
 ```
 
-A factory worker runs the typecheck and the tests only with `sf check`, or one of them with `sf check typecheck` or `sf check test`. It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
+A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
-The spiker is the exception (ADR 0036): it may run tests and other commands directly. Its scripts may run `sf` only against throwaway `SF_STATE_DIR` and `SF_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `sf check` before it reports.
+| Command | Runs |
+|---|---|
+| `sf check` | the typecheck, then the picked and named test files |
+| `sf check typecheck` | the typecheck |
+| `sf check test` | the picked and named test files, never the full suite |
+| `sf check test <file>...` | the same, after naming these files too |
+| `sf check install` | the install check, which `sf check` leaves out |
+
+Picked files are the test files that the order's branch or worktree adds or changes. Named files are others that the worker asks for, as paths from the repository root; they stay selected for the rest of the attempt. A test file matches `packages/*/test/**/*.test.ts`. The full suite runs only at merge.
+
+The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `sf` only against throwaway `SF_STATE_DIR` and `SF_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `sf check` before it reports.
 
 Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, and `HC_SESSION` to test values.
 

@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Supersedes: nothing. It replaces one part of [0028](0028-a-merge-lands-the-proved-commit.md), for the foreman's merge only: the required checks are only those named by a task of the order, so an order whose tasks name no check merges with no proof. The rest of 0028 stays.
+- Changed in part by [0048](0048-named-tests-at-the-station-full-checks-at-merge.md).
 
 ## Context
 

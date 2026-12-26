@@ -99,3 +99,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `sf rm` | accepted |
 | [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted |
 | [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |
+| [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |

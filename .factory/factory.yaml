@@ -30,7 +30,7 @@ x-sf:
     policy: auto
     target: main
   limits:
-    workers: 2
+    workers: 3
     attempts: 3
   protectedPaths:
     - .factory/**
@@ -46,12 +46,33 @@ x-sf:
     install:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
       timeoutMinutes: 5
+      workerDefault: false
     typecheck:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm run typecheck'
       timeoutMinutes: 5
     test:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm test'
       timeoutMinutes: 15
+      # A worker runs only its test files: one run for each package, in order, up to the first that fails.
+      runFiles:
+        files: "packages/*/test/**/*.test.ts"
+        run: |
+          export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
+          run() {
+            for package in packages/*; do
+              (
+                count=$#
+                while [ "$count" -gt 0 ]; do
+                  file=$1
+                  shift
+                  case $file in "$package"/*) set -- "$@" "${file#"$package"/}" ;; esac
+                  count=$((count - 1))
+                done
+                [ $# -eq 0 ] || { cd "./$package" && node --import tsx --test --test-concurrency=3 --test-reporter=dot "$@"; }
+              ) || return
+            done
+          }
+          run
 
 blueprint:
   worker: foreman
