@@ -276,7 +276,7 @@ test("an unknown role, a forbidden account, and an untrusted checkout start noth
 test("a worker may run no sf command", async () => {
   const before = (await terminals()).length;
   const brief = join(root, "worker.md");
-  for (const args of [["start", "implementer", "--brief", brief, "--order", "worker"], ["attempt", join(root, "nowhere")], ["report", "a/b/1", "done"]]) {
+  for (const args of [["start", "implementer", "--brief", brief, "--order", "worker"], ["attempt", join(root, "nowhere")], ["report", "a/b/1", "done"], ["move-state"]]) {
     const result = sf(args, { SF_WORKER: "1" });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /a worker may run no sf command but `sf check`/);

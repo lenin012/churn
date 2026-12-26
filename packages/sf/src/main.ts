@@ -9,6 +9,7 @@ import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./
 import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
+import { moveState } from "./move.ts";
 import { factories, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
@@ -33,6 +34,7 @@ const usage = `usage:
   sf check [name]
   sf rm <path>
   sf reconcile
+  sf move-state [--repo <path>]
   sf roster --json
   sf outbox --json [--after <seq>]`;
 
@@ -142,6 +144,8 @@ async function main() {
     rm(first);
   } else if (command === "reconcile") {
     await reconciled(false);
+  } else if (command === "move-state" && !first) {
+    await moveState(values.repo);
   } else if (command === "roster" && values.json) {
     await reconciled(true);
   } else if (command === "outbox" && values.json) {

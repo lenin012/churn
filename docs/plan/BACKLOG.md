@@ -15,7 +15,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
-- **`sf outbox` reads only the shared file**, so the outward events of a project directory are not printed.
+- **`sf outbox` reads only the shared file**, so the outward events of a project directory are not printed. After `sf move-state`, a repository's earlier events are in its project directory and are not printed either.
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.
 - **The owner hears of a blocked order only while the roster is open.** The roster is an overlay, so nothing runs after it closes.
 - **A signing key that asks for a passphrase or a touch** stops a merge or an attempt's start at the 2 minute limit.
@@ -50,6 +50,7 @@ These paths have run only in tests, or not at all. They are not a test plan: the
 
 If a work order blocks or behaves oddly, look here first. If the cause is one of these paths, fix what it shows and remove the entry. If the path simply worked, remove the entry. The evidence is the order's reason in the roster, and `wake.log` and `merge.log` under `<state>/orders/<slug>/`. `<state>` is the project's directory, or the top one for a repository that has not been moved.
 
+- `sf move-state` has run only in tests.
 - A worker that calls a memory tool. Nine real work orders ran with the memory wired (ADR 0029), their sessions were captured, and no worker asked the memory anything.
 - A worker when `ai-memory` is not on the path, or when the server is down for a whole attempt. A hook with the server down returned in 0.06 seconds in a test.
 - The Reply button. A reply sent with `sf say` reopened a blocked order and the foreman acted on it.

@@ -1,10 +1,16 @@
-import { root } from "./env.ts";
+import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, until } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
-import { copyRecords, type Db, dropRecords, moveRefusal, openDb, recordsOf, recordTables } from "../src/db.ts";
+import { copyRecords, type Db, dropRecords, lock, moveRefusal, openDb, recordsOf, recordTables } from "../src/db.ts";
+import { fakeModel, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo(foremanFactory());
 
 const newDb = () => openDb(join(mkdtempSync(join(root, "move-")), "sf.sqlite"));
 
@@ -164,6 +170,224 @@ test("a copy refuses another order under the same id and changes nothing", () =>
     assert.throws(() => copyRecords(from, to, idsOf(from, "/a"), newPath), { message: "another work order t/a is there already" });
     assert.deepEqual(dump(to), before);
   }
+});
+
+const projectDb = join(PROJECT_STATE_DIR, "sf.sqlite");
+const inShared = (...path: string[]) => join(SF_STATE_DIR!, ...path);
+const inProject = (...path: string[]) => join(PROJECT_STATE_DIR, ...path);
+
+function write(path: string, text = "x") {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function using<T>(path: string, run: (db: Db) => T): T {
+  const db = openDb(path);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+
+const rowsIn = (path: string) => using(path, dump);
+
+/** Every path under the state directory, but for SQLite's own files. */
+const listing = () =>
+  readdirSync(SF_STATE_DIR!, { recursive: true, encoding: "utf8" }).filter((path) => !/sf\.sqlite/.test(path)).sort();
+
+/** A merged work order with an ended attempt, a proof, and their files in the shared directory. */
+function addRecords(db: Db, repo: string, slug: string) {
+  const order = addOrder(db, repo, slug);
+  addTask(db, order);
+  db.prepare("UPDATE tasks SET checks = ? WHERE order_id = ?").run('["test"]', order);
+  const attempt = `${slug}/implementer/1`;
+  const runDir = inShared("orders", slug, "attempts", "implementer-1");
+  const logPath = inShared("orders", slug, "merge", "abc", "test.log");
+  write(join(runDir, "report.md"));
+  write(logPath, `log of ${slug}`);
+  insert(db, "attempts", {
+    attempt_id: attempt, order_id: order, task_id: `${order}#1`, starter_pid: 1, run_dir: runDir, head_commit: "abc",
+    result: "reported", minutes: 1, started_at: at,
+  });
+  insert(db, "proofs", {
+    order_id: order, name: "test", commit_sha: "abc", task_id: `${order}#1`, attempt_id: attempt, command: "x", passed: 1,
+    timed_out: 0, log_path: logPath, output_sha256: "s", ran_at: at,
+  });
+  insert(db, "events", {
+    event_id: `ended:${attempt}`, order_id: order, kind: "attempt_ended", payload: "{}", created_at: at, settled_at: at,
+  });
+}
+
+function addRequestWithFiles(db: Db, repo: string, id: string) {
+  addRequest(db, repo, id);
+  write(inShared("requests", id, "curate.log"));
+}
+
+/** Records of the repository and of another one, all in the shared directory. */
+function seed() {
+  rmSync(SF_STATE_DIR!, { recursive: true, force: true });
+  using(inShared("sf.sqlite"), (db) => {
+    addRecords(db, repo, "done");
+    addOrder(db, repo, "stuck", "blocked");
+    write(inShared("orders", "stuck", "wake.log"));
+    addRequestWithFiles(db, repo, "mine");
+    addRecords(db, "/other", "elsewhere");
+    addRequestWithFiles(db, "/other", "theirs");
+  });
+}
+
+function ran(args: string[]) {
+  const result = sf(args);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+const moved = (orders: number, requests: number) => ({ repo, state: PROJECT_STATE_DIR, orders, requests });
+const moveState = () => JSON.parse(ran(["move-state"]));
+const roster = () => JSON.parse(ran(["roster", "--json"]));
+const listedOrders = () => roster().repos.flatMap((r: any) => r.orders.map((o: any) => o.order)).sort();
+const allOrders = ["t/done", "t/elsewhere", "t/stuck"];
+
+function assertMoved() {
+  using(projectDb, (db) => {
+    const [attempt, ...attempts] = db.prepare("SELECT run_dir FROM attempts").all();
+    const [proof, ...proofs] = db.prepare("SELECT log_path FROM proofs").all();
+    assert.deepEqual([attempts, proofs], [[], []]);
+    for (const path of [attempt!.run_dir, proof!.log_path] as string[]) {
+      assert.ok(path.startsWith(PROJECT_STATE_DIR + sep), path);
+      assert.ok(existsSync(path), path);
+    }
+    assert.equal(readFileSync(proof!.log_path as string, "utf8"), "log of done");
+    assert.deepEqual(idsOf(db, repo), ["t/done", "t/stuck", "mine"]);
+  });
+  using(inShared("sf.sqlite"), (db) => {
+    assert.deepEqual(idsOf(db, repo), []);
+    assert.deepEqual(idsOf(db, "/other"), ["t/elsewhere", "theirs"]);
+  });
+  for (const path of ["orders/done", "orders/stuck", "requests/mine"]) {
+    assert.ok(!existsSync(inShared(path)), path);
+    assert.ok(existsSync(inProject(path)), path);
+  }
+}
+
+test("sf move-state moves one repository's records into its project directory", { timeout: TEST_LIMIT_MS }, () => {
+  seed();
+  const before = roster();
+  const other = () => using(inShared("sf.sqlite"), (db) => {
+    const rows = dump(db);
+    const mine = (row: any) => /elsewhere|theirs/.test(JSON.stringify(row));
+    return Object.fromEntries(Object.entries(rows).map(([table, all]) => [table, all.filter(mine)]));
+  });
+  const otherFiles = () => listing().filter((path) => /elsewhere|theirs/.test(path));
+  const [rows, files] = [other(), otherFiles()];
+
+  assert.deepEqual(moveState(), moved(2, 1));
+
+  assertMoved();
+  assert.deepEqual([other(), otherFiles()], [rows, files]);
+  const expected = JSON.stringify(before).replaceAll(inShared("orders", "done") + sep, inProject("orders", "done") + sep);
+  assert.deepEqual(roster(), JSON.parse(expected));
+  assert.ok(JSON.parse(ran(["curate", "list", "--json"])).requests.some((r: any) => r.request === "mine"));
+
+  const state = () => [rowsIn(inShared("sf.sqlite")), rowsIn(projectDb), listing()];
+  const once = state();
+  assert.deepEqual(moveState(), moved(0, 0));
+  assert.deepEqual(state(), once);
+});
+
+test("a new work order after the move is stored in the project directory", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+  seed();
+  moveState();
+  await fakeModel(SF_STATE_DIR!, HOME!);
+  const goal = join(root, "goal");
+  writeFileSync(goal, "The goal.\n");
+  ran(["order", "--title", "new", "--slug", "new", "--goal-file", goal, "--direct"]);
+
+  const state = (path: string) =>
+    using(path, (db) => db.prepare("SELECT state FROM orders WHERE order_id = 't/new'").get()?.state);
+  assert.ok(state(projectDb));
+  assert.equal(state(inShared("sf.sqlite")), undefined);
+  await until(
+    () => state(projectDb) === "blocked" && spawnSync("pgrep", ["-f", "main.ts wake-run t/new$"]).status !== 0,
+    "the wake to end",
+  );
+});
+
+test("sf move-state creates no database for a repository without records", () => {
+  rmSync(SF_STATE_DIR!, { recursive: true, force: true });
+  assert.deepEqual(moveState(), moved(0, 0));
+  assert.equal(existsSync(inShared("sf.sqlite")), false);
+
+  using(inShared("sf.sqlite"), (db) => addOrder(db, "/other", "elsewhere"));
+  assert.deepEqual(moveState(), moved(0, 0));
+  assert.equal(existsSync(projectDb), false);
+});
+
+const refusals: [name: string, add: (db: Db) => void | (() => void), reason: string][] = [
+  ["an open order", (db) => void addOrder(db, repo, "open", "open"), "work order t/open is open"],
+  ["a running request", (db) => addRequest(db, repo, "run", "running"), "the curator is running on request run"],
+  ["a live merge", (db) => addMerge(db, "t/done", process.pid), "work order t/done has a merge that has not ended"],
+  ["a held wake.lock", () => lock(inShared("orders", "done", "wake.lock")), "work order t/done has a wake or a merge at work"],
+  [
+    "an order of another factory id",
+    (db) => void db.prepare("UPDATE orders SET factory = 'u' WHERE order_id = 't/done'").run(),
+    "work order t/done is not of the factory t",
+  ],
+];
+for (const [name, add, reason] of refusals) {
+  test(`sf move-state refuses ${name} and changes nothing`, () => {
+    seed();
+    const release = using(inShared("sf.sqlite"), add);
+    try {
+      const state = () => [rowsIn(inShared("sf.sqlite")), listing()];
+      const before = state();
+      const result = sf(["move-state"]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.equal(result.stderr.trim(), `cannot move ${repo}: ${reason}`);
+      assert.equal(existsSync(projectDb), false);
+      assert.deepEqual(state(), before);
+    } finally {
+      release?.();
+    }
+  });
+}
+
+test("a stopped move is finished by the next run", { timeout: TEST_LIMIT_MS }, () => {
+  seed();
+  // The run fails here, after it has moved the folders of the orders.
+  write(inProject("requests"));
+  assert.equal(sf(["move-state"]).status, 1);
+  assert.ok(existsSync(inProject("orders", "done")));
+  using(inShared("sf.sqlite"), (db) => assert.deepEqual(idsOf(db, repo), ["t/done", "t/stuck", "mine"]));
+  assert.deepEqual(listedOrders(), allOrders);
+
+  // What `sf` wrote meanwhile, into directories that the new place has too.
+  write(inShared("orders", "done", "attempts", "implementer-2", "report.md"), "later");
+  symlinkSync(join(root, "nowhere"), inShared("orders", "done", "dangling"));
+  rmSync(inProject("requests"));
+
+  assert.deepEqual(moveState(), moved(2, 1));
+  assertMoved();
+  assert.equal(readFileSync(inProject("orders", "done", "attempts", "implementer-2", "report.md"), "utf8"), "later");
+  assert.ok(lstatSync(inProject("orders", "done", "dangling")).isSymbolicLink());
+  assert.deepEqual(listedOrders(), allOrders);
+});
+
+test("a folder that another repository's order uses too is copied", () => {
+  seed();
+  using(inShared("sf.sqlite"), (db) => {
+    insert(db, "orders", {
+      order_id: "u/done", factory: "u", repo: "/other", slug: "done", title: "done", goal: "g", state: "merged",
+      branch: "sf/done", definition_hash: "h", created_at: at, updated_at: at,
+    });
+  });
+
+  assert.deepEqual(moveState(), moved(2, 1));
+  for (const dir of [inShared, inProject]) {
+    assert.equal(readFileSync(dir("orders", "done", "merge", "abc", "test.log"), "utf8"), "log of done");
+  }
+  assert.ok(!existsSync(inShared("orders", "stuck")));
 });
 
 test("moveRefusal says why a repository cannot move", () => {
