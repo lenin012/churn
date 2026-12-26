@@ -49,6 +49,163 @@ API credit: cap zero, spent zero. No test, test script or whole suite was run.
 - A commit that was merged twice keeps one log per order directory. Logs that a later attempt overwrote cannot be recovered.
 - While exploring, I also printed part of `take-tests-off-the-implementer-station/merge.log` in the state directory. The script does not read it, and no figure here comes from it.
 
+## Step 2: profiler for one test file
+
+This step builds and smoke-tests the tool. It profiles no slow file, so it says nothing yet about why the suite is slow.
+
+Rerun, from the repository root, with Node 24 as `node` (the shell here had Node 26, so the runs below used `~/.nvm/versions/node/v24.20.0/bin/node`):
+
+```sh
+node spikes/sf-tests/profile-file.mjs baseline packages/sf/test/<name>.test.ts
+node spikes/sf-tests/profile-file.mjs hooked   packages/sf/test/<name>.test.ts
+```
+
+### Method
+
+- **One file.** Exactly a mode and one existing `*.test.ts` file under `packages/sf/test`. It runs `node --import tsx --test <file>` in `packages/sf`. It never runs the package or the suite.
+- **One profile at a time.** `mkdir /tmp/sf-profile-file.lock`, shared by all worktrees. A lock left by a killed profiler is not taken over; remove it by hand. The lock does not stop other test runs on the machine.
+- **Isolation.** `HC_*`, `SF_*` (so `SF_WORKER` too), `XDG_*`, `NODE_OPTIONS` and trace variables are cleared in the child. Each run gets a new `HOME`, `SF_STATE_DIR` and `SF_CONFIG_DIR` under `/tmp/sfp-*`, a new `HC_SESSION`, and a `PATH` without the installed `sf`. The script removes only its `/tmp/sfp-*` directory and its lock. `test/env.ts` makes and removes its own `/tmp/sfs-*` root.
+- **Recorded in both modes:** elapsed (spawn to close of the child), exit code, load average before and after, test counts. The output and traces stay in a new directory under the system temporary directory.
+- **Hooks** (`profile-hooks.cjs`, through `NODE_OPTIONS`, so child Node processes get them too): `child_process` calls, requests on `hc connect`, timers, `Atomics.wait`, `node:sqlite`, module loads, and in the test process the start and end of each test and the start of teardown. Each event is appended at once. `syncBuiltinESMExports` makes the patches reach named imports. Git also writes Trace2 events (`GIT_TRACE2_EVENT`), which covers Git that `wt` or a shell starts. The profiler's own variables start with `PROF_`, which `test/env.ts` does not delete.
+
+| category | what is counted |
+| --- | --- |
+| worktree setup | `wt switch` and `git worktree add`, including the Git inside them |
+| git | other Git processes seen from Node or in Trace2 |
+| npm | `npm` and `npx` children |
+| sqlite | `exec`, `prepare`, `run`, `get`, `all` |
+| node startup | parent's spawn to preload, then preload to the last module load before the process first does anything traced |
+| sleep/polling | timers that fired and were set in `packages/` or `spikes/`, `sleep` children, `Atomics.wait` |
+| other | `hc`, `pi`, `lsof`, `wt` other than `switch`, `sf` children, timers of libraries |
+
+- **Overlap.** `sum s` adds every span. `union s` counts overlap inside a category once. `counted s` gives each instant to the first category in the table's order, so `counted` plus `unattributed` equals elapsed. That is by construction, and it is no check of the hooks. The "two or more categories" line is the overlap between categories.
+- **Coverage.** `zero`: the hooks ran and saw no span, and every Node child that was seen has a trace. `measured`: spans, all closed. `partial` or `unresolved`: a start without an end. `none seen, some unreached`: a Node child has no trace. `unreached`: no process was traced.
+
+### Smoke runs
+
+`start.test.ts` and `canary.test.ts`, one at a time. All four exited 0. The machine was busy with other work: load 47 to 50 on 12 CPUs. Earlier runs of the same commands, at load 61 to 66, took 6.5 s (baseline `canary`) and 4.8 s (hooked) against 2.7 and 2.8 s here. **These times are not a baseline, and they do not show the overhead of the hooks.**
+
+```
+$ node spikes/sf-tests/profile-file.mjs baseline packages/sf/test/start.test.ts
+file test/start.test.ts  mode baseline  node 24.20.0
+elapsed 0.288 s  exit 0  load before 50.04/26.60/14.21 after 50.04/26.60/14.21 (12 CPUs)
+tests 7 pass 7 fail 0 cancelled 0 skipped 0
+output kept in /var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T/sf-profile-start-baseline-TbWKxb
+rc=0
+
+$ node spikes/sf-tests/profile-file.mjs hooked packages/sf/test/start.test.ts
+file test/start.test.ts  mode hooked  node 24.20.0
+elapsed 0.205 s  exit 0  load before 50.04/26.60/14.21 after 50.04/26.60/14.21 (12 CPUs)
+tests 7 pass 7 fail 0 cancelled 0 skipped 0
+
+traced Node processes 2, of which 0 recorded no exit
+Git processes in Trace2 0; git spawns seen from Node 0
+Node children with no trace: 0
+
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        0           0    0.000    0.000      0.000  zero
+git                   0           0    0.000    0.000      0.000  zero
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite                0           0    0.000    0.000      0.000  zero
+node startup          4           0    0.126    0.126      0.126  measured
+sleep/polling         0           0    0.000    0.000      0.000  zero
+other                 0           0    0.000    0.000      0.000  zero
+covered by any span 0.126 s; in two or more categories (sum of unions - covered) 0.000 s
+unattributed 0.079 s
+reconciliation: counted 0.126 + unattributed 0.079 = elapsed 0.205 s
+
+largest span names (n, union s)
+      2    0.088  module load
+      2    0.038  node boot
+
+test boundaries: 7 tests seen, 0 unresolved
+  before the first test 0.181 s; tests (union) 0.003 s; after the last test 0.018 s, of it teardown 0.008 s
+     0.002 s  a short slug is unchanged in the terminal name
+     0.000 s  a slug is cut only when it does not fit
+     0.000 s  a long slug is cut and the role is whole
+     0.000 s  two long slugs that start alike have different names
+     0.000 s  two roles on the same long slug have different names
+     0.000 s  with a state directory every slug ends in a hash of both
+     0.000 s  a role that leaves no room for a slug stands alone
+output kept in /var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T/sf-profile-start-hooked-J49T9R
+rc=0
+
+$ node spikes/sf-tests/profile-file.mjs baseline packages/sf/test/canary.test.ts
+file test/canary.test.ts  mode baseline  node 24.20.0
+elapsed 2.712 s  exit 0  load before 50.04/26.60/14.21 after 50.04/26.60/14.21 (12 CPUs)
+tests 2 pass 2 fail 0 cancelled 0 skipped 0
+output kept in /var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T/sf-profile-canary-baseline-Sjhjeo
+rc=0
+
+$ node spikes/sf-tests/profile-file.mjs hooked packages/sf/test/canary.test.ts
+file test/canary.test.ts  mode hooked  node 24.20.0
+elapsed 2.775 s  exit 0  load before 50.04/26.60/14.21 after 47.07/26.37/14.21 (12 CPUs)
+tests 2 pass 2 fail 0 cancelled 0 skipped 0
+
+traced Node processes 9, of which 0 recorded no exit
+Git processes in Trace2 27; git spawns seen from Node 9
+Node children with no trace: 0
+unresolved: sf wake-run (other)
+
+category          spans  unresolved    sum s  union s  counted s  coverage
+worktree setup        0           0    0.000    0.000      0.000  zero
+git                  36           0    0.233    0.197      0.197  measured
+npm                   0           0    0.000    0.000      0.000  zero
+sqlite              196           0    0.378    0.376      0.376  measured
+node startup         18           0    0.976    0.825      0.825  measured
+sleep/polling         0           0    0.000    0.000      0.000  zero
+other                18           1    2.985    2.300      1.217  partial
+covered by any span 2.615 s; in two or more categories (sum of unions - covered) 1.084 s
+unattributed 0.160 s
+reconciliation: counted 2.615 + unattributed 0.160 = elapsed 2.775 s
+
+largest span names (n, union s)
+      5    1.270  pi
+      9    0.686  module load
+      1    0.637  sf wake-run
+     57    0.374  sqlite exec
+      1    0.296  sf order
+      5    0.157  wt config
+      9    0.147  node boot
+      1    0.130  lsof
+      1    0.125  hc terminal.list
+      3    0.051  git config
+     27    0.038  git (trace2)
+      1    0.037  git init
+      2    0.034  node
+      2    0.034  git ls-files
+      1    0.032  git commit
+
+test boundaries: 2 tests seen, 0 unresolved
+  before the first test 0.533 s; tests (union) 1.926 s; after the last test 0.315 s, of it teardown 0.005 s
+     1.272 s  nothing planted where pi looks reaches the foreman's model
+     0.654 s  nothing planted or hidden reaches the curator's model
+output kept in /var/folders/q5/jwy1zxvn3r7gyh7wsgtrbm3r0000gp/T/sf-profile-canary-hooked-KhkgBN
+rc=0
+
+```
+
+- `sf wake-run (other)` is unresolved because one is started detached (`packages/sf/src/detach.ts`) and its parent ends without seeing it exit. The `sf wake-run` process has its own trace ("recorded no exit" is 0).
+- "zero" for worktree setup, npm and sleeps holds for these two files only. Neither reaches `wt switch`.
+
+### Checks of the tool
+
+- **Nonzero sleeps, npm and worktree setup.** No smoke file reaches them, so a scratch script (not kept) under a `spikes/` path was run with the hooks: `await sleep(100)`, `setTimeout(…, 100)`, `Atomics.wait`, `spawnSync("sleep")`, `git worktree add`, `execFileSync("npm", ["--version"])`, SQLite. The trace held: `timer 100 spikes/probe.mjs:5`, `timer 100 spikes/probe.mjs:6`, both `fired`, `span atomics-wait`, `spawn sleep`, `spawn git worktree add`, `spawn npm`, `span sqlite exec|prepare|all`, and a second `start` for `npm --version`.
+- **Refusals** (each exit 2): no arguments, a mode only, an unknown mode, `test/*.test.ts`, `test/st?rt.test.ts`, the `test` directory, a missing file, `env.ts`, a `packages/wt` test file, two files, a file and `--watch`.
+- **Lock:** with `/tmp/sf-profile-file.lock` made by hand, a run printed `refused: another profile holds /tmp/sf-profile-file.lock (pid 12345)`. No second profile was started beside a running one.
+
+### Not verified, and limits
+
+- `wt switch` was not traced in any run. Trace2 of Git nested in `wt` is not shown either: the 27 Trace2 processes of `canary` were not checked for their parents.
+- Node processes inside `hc` terminals (`sf attempt`, the stub agent) depend on the terminal inheriting `NODE_OPTIONS`. No smoke file starts a terminal.
+- Signals to the profiler, and a test file that is killed, were not tried.
+- Not timed: `statement.iterate`, shell built-ins and `sleep` inside `sh -c`, waits that are not timers (on a pipe or a process). The last show only as the process they wait for.
+- Module load is an estimate: a module loaded after the first traced action is not in it.
+- The hooks cost time (one synchronous append for each event, a stack for each timer). The cost was not measured.
+- The tracer started from `spikes/sf-test-runtime/measure.mjs` in the worktree of `sf/profile-the-slow-sf-sf-test-suite`, which was read and not changed.
+
+API credit for step 2: cap zero, spent zero. `canary.test.ts` uses the fake model on this machine.
+
 ## Script output
 
 ## Runs (44)
