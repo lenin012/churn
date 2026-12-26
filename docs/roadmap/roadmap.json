@@ -292,6 +292,16 @@
       "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone."
     },
     {
+      "id": "block-says-what-to-do",
+      "title": "A blocked order says what you must do, and offers the merge first",
+      "stage": "next",
+      "theme": "desk",
+      "kind": "fix",
+      "summary": "A block names your next step. When only you can merge an order, its reason gives `sf merge <order id>`, the desk shows Merge before the reply box, and a reply no longer sends the foreman to try its own merge again.",
+      "detail": "On 26 Dec the review order blocked with \"only the owner merges it\" and no command. Two replies, \"approved\" and \"merge is approved\", each reopened the order, woke the foreman, and ended in the same block. A reply is never taken as approval of a merge. Sent to the curator on 26 Dec; it goes after the six orders of the feature line.",
+      "waitsFor": ["feature-line"]
+    },
+    {
       "id": "cancel-order",
       "title": "A command stops a work order",
       "stage": "later",
