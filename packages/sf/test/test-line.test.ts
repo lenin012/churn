@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { statePaths } from "@sf/journal";
 import { type Check, runCheck } from "../src/checks.ts";
 import {
-  alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, setTicketGroup,
-  transaction,
+  alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, rosterRows,
+  setTicketGroup, transaction,
 } from "../src/db.ts";
 import { repoLockPath, takeTurn } from "../src/test-line.ts";
 import { git, makeRepo, PROJECT_STATE_DIR, repo, root, sf, TEST_LIMIT_MS, until } from "./env.ts";
@@ -294,17 +294,33 @@ test("a turn keeps its group until it has ended, between checks and at release",
   await (await taken).release();
 });
 
-/** Orders of the test repository with a passed task, each on a branch of its own that adds the file of its name. */
-function passedOrders(slugs: string[]) {
-  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+test("the roster counts only tickets that hold a place, and changes none", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, db, orders } = state("places", ["/a", "/a", "/a"]);
+  joinLine(db, { ...orders[0]!, pid: deadPid() });
+  const group = await deadTicket(db, orders[1]!, dir);
+  joinLine(db, { ...orders[2]!, pid: process.pid });
+  const before = lineTickets(db, "/a");
+
+  const places = new Map(rosterRows(db).map((row: any) => [row.order_id, row.linePlace]));
+  assert.deepEqual(orders.map((order) => places.get(order.orderId)), [null, 1, 2]);
+  assert.deepEqual(lineTickets(db, "/a"), before);
+  // Throws if it was killed.
+  process.kill(group.member, 0);
+  group.kill();
+  await group.exitLeader();
+});
+
+/** Orders of a repository with a passed task, each on a branch of its own that adds the file of its name. */
+function passedOrders(slugs: string[], { dir = repo, factory = "t" } = {}) {
+  const db = openDb(join(PROJECT_STATE_DIR, "..", factory, "sf.sqlite"));
   for (const slug of slugs) {
-    const worktree = `${repo}.sf-${slug}`;
-    git(repo, "worktree", "add", "-q", "-b", `sf/${slug}`, worktree);
+    const worktree = `${dir}.sf-${slug}`;
+    git(dir, "worktree", "add", "-q", "-b", `sf/${slug}`, worktree);
     writeFileSync(join(worktree, slug), "yes\n");
     git(worktree, "add", slug);
     git(worktree, "commit", "-q", "-m", `add ${slug}`);
     const claimed = claimAttempt(db, {
-      factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h", role: "implementer", checks: ["fixed"],
+      factory, repo: dir, slug, title: slug, goal: "g", definitionHash: "h", role: "implementer", checks: ["fixed"],
       minutes: 1, lastRunDir: 0, runDir: () => join(root, "runs", slug),
     });
     assert.ok("attemptId" in claimed);
@@ -391,4 +407,69 @@ test("a killed landing's check is stopped before the next, and its restart joins
   assert.equal(sf(["reconcile"]).status, 0);
   assert.deepEqual(inLine(db), []);
   db.close();
+});
+
+/** A second project: a repository of its own, whose factory has the id `u`. */
+function secondProject() {
+  const dir = join(root, "repo2");
+  const factory = { ...files, ".factory/factory.yaml": files[".factory/factory.yaml"]!.replace("id: t\n", "id: u\n") };
+  for (const [name, text] of Object.entries(factory)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.name", "test");
+  git(dir, "config", "user.email", "test@example.invalid");
+  git(dir, "config", "commit.gpgsign", "false");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "factory");
+  return dir;
+}
+
+/** The place in line of each order that `sf roster` shows, by slug. */
+function places(): Record<string, number | null> {
+  const result = sf(["roster", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const orders = JSON.parse(result.stdout).repos.flatMap((shown: any) => shown.orders);
+  return Object.fromEntries(orders.map((order: any) => [order.slug, order.linePlace]));
+}
+
+test("the roster shows each project's own places, and one project lands while another is held", { timeout: TEST_LIMIT_MS }, async () => {
+  rmSync(ledger);
+  rmSync(join(root, "prior"));
+  const other = secondProject();
+  const db = passedOrders(["ant2", "bee2", "cat2"]);
+  const db2 = passedOrders(["gnu"], { dir: other, factory: "u" });
+  const base = git(repo, "rev-parse", "main");
+  for (const slug of ["ant2", "bee2", "gnu"]) writeFileSync(hold(slug), "");
+  accept("ant2");
+  await checking("ant2");
+  accept("bee2");
+  accept("cat2");
+  const merged = sf(["merge", "u/gnu"]);
+  assert.equal(merged.status, 0, merged.stderr);
+  await checking("gnu");
+
+  const shown = places();
+  assert.deepEqual([shown.ant2, shown.bee2, shown.cat2, shown.gnu], [1, 2, 3, 1]);
+
+  rmSync(hold("gnu"));
+  await until(() => !db2.prepare("SELECT 1 FROM merges").get(), "the other project's merge to end");
+  assert.equal(db2.prepare("SELECT state FROM orders WHERE slug = 'gnu'").get()!.state, "merged");
+  assert.equal(git(other, "show", "main:gnu"), "yes");
+  assert.equal(git(repo, "rev-parse", "main"), base);
+  assert.equal(places().gnu, null);
+
+  rmSync(hold("ant2"));
+  await checking("bee2");
+  await until(() => inLine(db)[0] === "bee2", "bee2 to have the turn alone");
+  const advanced = places();
+  assert.deepEqual([advanced.ant2, advanced.bee2, advanced.cat2], [null, 1, 2]);
+
+  rmSync(hold("bee2"));
+  await assertLanded(db, base, ["ant2", "bee2", "cat2"]);
+  const cleared = places();
+  assert.deepEqual([cleared.ant2, cleared.bee2, cleared.cat2], [null, null, null]);
+  db.close();
+  db2.close();
 });

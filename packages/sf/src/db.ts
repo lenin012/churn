@@ -656,10 +656,19 @@ export function rosterRows(db: Db) {
   const lateReplies = db.prepare(
     "SELECT event_id FROM events WHERE order_id = ? AND kind = 'input' AND (settled_at IS NULL OR settled_at > ?)",
   );
+  const lines = new Map<string, Ticket[]>();
+  /** The order's lowest place in its repository's line, from 1. A ticket that a sweep would remove holds none. */
+  const linePlace = (repo: string, orderId: string) => {
+    let line = lines.get(repo);
+    if (!line) lines.set(repo, (line = lineTickets(db, repo).filter(occupies)));
+    const at = line.findIndex((ticket) => ticket.orderId === orderId);
+    return at < 0 ? null : at + 1;
+  };
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
       ...order,
+      linePlace: linePlace(order.repo as string, order.order_id as string),
       mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
       queued: Boolean(queued.get(order.order_id!)),
       waitsFor: waitsFor(db, order.order_id as string),
@@ -1176,6 +1185,9 @@ export interface Ticket {
 }
 
 export const runnerLives = ({ pid, started }: Ticket) => started !== null && startTime(pid) === started;
+
+/** Whether the ticket is still in the line: its runner lives, or something of its check may still run. */
+const occupies = (ticket: Ticket) => runnerLives(ticket) || (ticket.group !== null && alive(-ticket.group));
 
 /** Whether the process of this id is the recorded leader of the ticket's group. */
 export const isLeader = ({ group, groupStarted }: Ticket) => groupStarted !== null && startTime(group!) === groupStarted;
@@ -1948,9 +1960,7 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
     // A dead merge too, because a reconcile starts it again.
     const merge = db.prepare("SELECT order_id FROM merges JOIN orders USING (order_id) WHERE repo = ?").get(repo);
     if (merge) return `work order ${merge.order_id} has a merge that has not ended`;
-    const ticket = lineTickets(db, repo).find(
-      (ticket) => runnerLives(ticket) || (ticket.group !== null && alive(-ticket.group)),
-    );
+    const ticket = lineTickets(db, repo).find(occupies);
     if (ticket) return `work order ${ticket.orderId} is in the test line`;
     const request = db
       .prepare("SELECT request_id, runner_pid FROM requests WHERE repo = ? AND state = 'running'")

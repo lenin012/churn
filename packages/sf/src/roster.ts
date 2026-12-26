@@ -23,6 +23,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       queued: order.queued,
       waitsFor: order.waitsFor,
       merge: order.merge,
+      linePlace: order.linePlace,
       mergeFailure: order.mergeFailure,
       unreadReply: order.unreadReply,
       foreman: order.foreman,
