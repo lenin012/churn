@@ -2,7 +2,7 @@
 description: Decides which unstarted work orders wait for which. Changes nothing else.
 harness:
   type: pi
-  model: anthropic/claude-haiku-5-5
+  model: openai-codex/gpt-6-luna
 # pi has no Claude Code hooks and no MCP, so the lead takes neither.
 hooks: []
 mcpServers: {}

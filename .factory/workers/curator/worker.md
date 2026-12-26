@@ -2,7 +2,7 @@
 description: Turns the owner's request into a work order or a feature, or asks the owner. Changes nothing.
 harness:
   type: pi
-  model: anthropic/claude-sonnet-5-6
+  model: openai-codex/gpt-6.2-sol
 # pi has no Claude Code hooks and no MCP, so the curator takes neither.
 hooks: []
 mcpServers: {}

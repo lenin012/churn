@@ -45,7 +45,7 @@ test("this repository's definition declares the curator", async () => {
   assert.ok(result.ok);
   const curator = result.definition.roles.curator!;
   assert.equal(curator.kind, "curator");
-  assert.deepEqual(curator.harness, { type: "pi", model: "anthropic/claude-sonnet-5-6" });
+  assert.deepEqual(curator.harness, { type: "pi", model: "openai-codex/gpt-6.2-sol" });
   assert.deepEqual(curator.hooks, []);
   assert.deepEqual(curator.mcpServers, {});
   assert.deepEqual(curator.guidance.map((g) => g.path), ["AGENTS.md", "docs/adr/README.md"]);
@@ -65,7 +65,7 @@ test("this repository's definition declares the lead", async () => {
   assert.ok(result.ok);
   const lead = result.definition.roles.lead!;
   assert.equal(lead.kind, "lead");
-  assert.deepEqual(lead.harness, { type: "pi", model: "anthropic/claude-haiku-5-5" });
+  assert.deepEqual(lead.harness, { type: "pi", model: "openai-codex/gpt-6-luna" });
   assert.deepEqual(lead.hooks, []);
   assert.deepEqual(lead.mcpServers, {});
   assert.deepEqual(lead.guidance, []);
