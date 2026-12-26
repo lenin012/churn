@@ -479,17 +479,17 @@
       "theme": "speed",
       "kind": "feature",
       "summary": "An implementer runs no test and hands off after the typecheck. A reviewer reads each order's change and sends findings to a new implementer. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests in a project, one run at a time.",
-      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. Handed in on 26 Dec as six work orders: the review, tests off the station, the test line, the feature branch, the tester-fixer, and the roster with ADR 0049. A factory floor is one project, so each project has its own test line. These six land on main through the gate of ADR 0048, one suite run each. The review merged first, so the other five are each read by the reviewer before they land. Merged on 26 Dec: the review (ADR 0049), the test line (ADR 0050) and tests off the station (ADR 0051), so the last order takes the next free ADR number.",
-      "progress": { "done": 3, "of": 6 }
+      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. Handed in on 26 Dec as six work orders: the review, tests off the station, the test line, the feature branch, the tester-fixer, and the roster with ADR 0049. A factory floor is one project, so each project has its own test line. These six land on main through the gate of ADR 0048, one suite run each. The review merged first, so the other five are each read by the reviewer before they land. Merged on 26 Dec: the review (ADR 0049), the test line (ADR 0050) and tests off the station (ADR 0051), so the last order takes the next free ADR number. The feature branch (ADR 0052) merged on 26 Dec as the fourth. Its first merge failed ten of its own new tests, which no implementer had run; a fix and a second suite run landed it.",
+      "progress": { "done": 4, "of": 6 }
     },
     {
       "id": "review-survives-rebase",
       "title": "A review still counts after the merge rebases the change",
-      "stage": "next",
+      "stage": "done",
       "theme": "proof",
       "kind": "fix",
       "summary": "The merge rebases an order onto main and then asks whether the reviewer approved this change. If main changed lines next to the order's edits, the answer is no, and the order needs a second review of the same edits.",
-      "detail": "Seen on 26 Dec on `sf/take-tests-off-the-implementer-station`: the reviewer approved, the owner's merge rebased the branch, and the merge refused with \"the change needs a new review\". A third reviewer attempt approved the same edits and the second merge landed. The cause is in `changeId` in `packages/sf/src/review.ts`: it hashes the diff with `git patch-id --verbatim`, which counts the unchanged lines around each edit. Decided on 26 Dec: the identity is the added and removed lines of each file, so a clean rebase keeps the approval and any edit of the change still needs a new review. The full suite at the merge proves the change against its new neighbours. An approval stored under the old identity is read once more. Sent to the curator on 26 Dec.",
+      "detail": "Seen on 26 Dec on `sf/take-tests-off-the-implementer-station`: the reviewer approved, the owner's merge rebased the branch, and the merge refused with \"the change needs a new review\". A third reviewer attempt approved the same edits and the second merge landed. The cause is in `changeId` in `packages/sf/src/review.ts`: it hashes the diff with `git patch-id --verbatim`, which counts the unchanged lines around each edit. Decided on 26 Dec: the identity is the added and removed lines of each file, so a clean rebase keeps the approval and any edit of the change still needs a new review. The full suite at the merge proves the change against its new neighbours. An approval stored under the old identity is read once more. Sent to the curator on 26 Dec. Merged on 26 Dec, nine minutes after hand-in.",
       "sources": [{ "label": "ADR 0049", "path": "../adr/0049-a-review-approves-each-change.md" }]
     },
     {
@@ -533,6 +533,16 @@
       "detail": "Each factory declares which setup it is, and that decides the sign-in and the models for its workers and for the pi roles. Personal: Claude Code on the subscription, and pi on the Codex login. Work: LiteLLM and API credits, where Fable is not offered. The factories also share one memory server and one state directory today, and a personal sign-in must never be used in a work tree. Until this lands, no work repository gets a factory or a memory marker. Yours to give: the LiteLLM address and which models it serves. Keys stay out of the repository.",
       "needsOwner": true,
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+    },
+    {
+      "id": "loader-warnings",
+      "title": "The factory says which declared settings it does not act on",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "fix",
+      "summary": "A `.factory/` may declare gates and `setupCommands` that this runtime never runs, and the loader's warnings are never shown. `sf start` shows the warnings, warns about gates, and either runs `setupCommands` in a new worktree or refuses them.",
+      "detail": "From the Open Factory Spec spike of 26 Dec, its first two recommendations. This factory declares no gate, so nothing is wrong today; the risk is a factory that expects a human pause and gets none. Needs an ADR to record that the gates of ADR 0007 are not active.",
+      "sources": [{"label":"Spike report","path":"../../spikes/open-factory-spec/REPORT.md"}]
     },
     {
       "id": "register-factory",
@@ -594,12 +604,13 @@
     },
     {
       "id": "open-factory-spec-check",
+      "sources": [{ "label": "Spike report", "path": "../../spikes/open-factory-spec/REPORT.md" }],
       "title": "Check the factory against the Open Factory Spec",
-      "stage": "evaluate",
+      "stage": "done",
       "theme": "setup",
       "kind": "evaluation",
       "summary": "Read the spec's repository again and compare it with what this runtime does: which parts of the spec it uses, which it leaves out, and which of its `x-sf` settings the spec now has a field for.",
-      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle. Handed in on 26 Dec as the spike `sf/compare-the-runtime-and-factory-with-the`, which reports to `spikes/open-factory-spec/REPORT.md`.",
+      "detail": "The schemas in `packages/definition/schemas` are copied from the spec's commit of 18 Dec, its newest on 26 Dec, and the spec is still at 0.2.0. That commit added hosting your own shared factory components. The copied schemas also cover imports, settings, automations, webhooks and benchmarks. The review task, the feature branch and the tester-fixer now being built are places to check against the spec's blueprint before they settle. Handed in on 26 Dec as the spike `sf/compare-the-runtime-and-factory-with-the`, which reports to `spikes/open-factory-spec/REPORT.md`. Merged on 26 Dec. The spec has not moved since the copy and nothing in it forces a change. The report found that the blueprint is declared more than it is run: gates and `setupCommands` have no reader at run time and loader warnings are never shown. Review fits the spec with `x-sf`; the feature branch, the always-run tester-fixer and the test line are outside it.",
       "sources": [
         { "label": "Open Factory Spec", "path": "https://github.com/warpdotdev/open-factory-spec" },
         { "label": "ADR 0004", "path": "../adr/0004-open-factory-spec.md" }
