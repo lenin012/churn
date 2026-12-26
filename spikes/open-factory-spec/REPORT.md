@@ -1,6 +1,6 @@
 # Spike: Open Factory Spec
 
-Step 1 of the comparison: has the spec moved since our copy? Static inspection of the public repository https://github.com/warpdotdev/open-factory-spec only. `sf` and the definition loader were not run for evidence, and no tests were run for it. API credit spent: none.
+Step 2 adds both inventories, at the end of this file. Step 1 of the comparison: has the spec moved since our copy? Static inspection of the public repository https://github.com/warpdotdev/open-factory-spec only. `sf` and the definition loader were not run for evidence, and no tests were run for it. API credit spent: none.
 
 Rerun:
 
@@ -32,7 +32,7 @@ Below, **B** is commit `131a6e04ef01c287967a0470a55a9cf48b05b907`, both the base
 - Branches other than `main`, and pull request refs: their changes are unmerged and were not compared.
 - Releases and tags are read live; a pinned run does not fix them.
 - The helper's paths for a tip other than B (commit list, changed files, diff, `YES` results, a tagged release) have not run, because upstream has nothing newer.
-- How this runtime reads or departs from the spec. That is not part of this step.
+- Step 1 did not look at how this runtime reads the spec. Step 2 does, by static inspection only.
 - That nothing outside this repository ever published the local schemas.
 
 ## Checks
@@ -150,3 +150,212 @@ spec or schemas changed: NO
 Neither upstream nor the spec and schemas changed.
 no tagged release found to distinguish from the tip
 ```
+
+## Step 2: inventories of the spec and of `x-sf`
+
+Static inspection. No loader, `sf` command or test was run for this evidence. API credit spent: none. Upstream was cloned read-only into a temporary directory, with no local data sent.
+
+**Citations.** Upstream citations are `file:line` at commit B, `131a6e04ef01c287967a0470a55a9cf48b05b907`. `F`, `C`, `W`, `R` are `schemas/factory`, `common`, `worker` and `runner.schema.json`. Local paths are from the repository root; a bare `*.ts` is in `packages/definition/src/` unless it starts with `sf/` or `agents/` (short for `packages/sf/src/` and `packages/agents/src/`).
+
+### Main results
+
+1. **The blueprint graph is not executed.** No code outside the loader reads `start`, stage `prompt`, `inputs`, `outputs`, `gate`, `action`, edge `when` or stage `attempts`. Stages are read only for the checks of each role (`sf/start.ts:317`, `sf/wake.ts:38`) and to find the review role from edge outcomes (`sf/review.ts:16-22`). The foreman's instructions do the routing.
+2. **Gates do nothing at run time.** They are validated and stored (`blueprint.ts:58-111`); no reader exists.
+3. **`setupCommands` are never run.** They are copied to each role (`roles.ts:141`) and have no other reader. ADR 0004 says they run once in each new worktree. The root factory gets its `npm ci` from a check and from worker instructions instead.
+4. **Benchmarks are built and then unused, silently.** A suite with a `stage` gets no warning (`benchmarks.ts:85-87`) and `definition.suites` has no reader.
+5. **Loader warnings are never shown.** The only caller that prints problems does so when loading fails (`sf/start.ts:110-113`), and `sf` has no `validate` command (`sf/main.ts:22-40`). So each "warning" status below is silent in a factory that otherwise loads.
+6. **Some valid fields are silently ignored**, among them factory-level `secrets`, `scorerDefaults` and `harness.auth.source: environment`.
+7. **`hooks.path` has another meaning here.** The spec requires an absolute path when `repository` is absent (`SPEC.md:171`); the loader refuses an absolute path and reads it from the repository root (`hooks.ts:19-23`), while it rejects `repository` (`unsupported.ts:22`).
+8. **`sf start` applies neither `limits.workers` nor `limits.attempts`** (`sf/start.ts:319-332`, `sf/db.ts:373-409`). The foreman's and queued claims apply both (`sf/db.ts:1667-1672`).
+
+### Status words
+
+- **supported**: validated and used at run time.
+- **partial**: only some of the native meaning is used.
+- **warning**: accepted, inactive, with a loader warning (see result 5).
+- **error**: the loader refuses it.
+- **ignored**: valid, or an unrecognised file, and dropped with no message.
+- **inert**: loaded into the definition, with no reader afterwards.
+
+"Vendored" is yes for every upstream schema (finding 4 above). "Invoked" says whether the loader validates against it (`documents.ts:14-23,62`). `settings`, `import` and `component-exports` are only registered with the validator (`schemas.ts:7-9`) and never invoked. `common` is used through `$ref`.
+
+### Table A: every upstream part
+
+"Root" is this repository's `.factory/`; `fy` is `.factory/factory.yaml`.
+
+| # | Part | Native meaning, or absence (at B) | Schema invoked | Loader rules beyond the schema | Status | Run-time use | Root use |
+|---|---|---|---|---|---|---|---|
+| A1 | tree layout, file formats, identity | `SPEC.md:18-72` | n/a | UTF-8 read, BOM and CRLF normalised (`parse.ts:8-10`); symlinks skipped (`sources.ts:28-42,69`); names from paths (`documents.ts:14-23`) | partial: a file that matches no pattern (`*.yml` resources, `routers/<name>.yaml`, `settings/`, the export manifest) is ignored | whole definition | yes |
+| A2 | `schemaVersion`, `x-` extensions | `SPEC.md:11-12` | factory, `F:39-43` | only `x-sf` is read, and only in the places of Table B (`documents.ts:66-76`); other `x-` keys are ignored | supported for 0.2.0 only | none after load | `fy:1` |
+| A3 | factory `name` | `F:44-47` | factory | none | inert | no reader of `definition.name` | `fy:2` |
+| A4 | `description` (factory, worker, stage, runner, suite, scorer), stage and automation `displayName` | labels, `F:48-51,542-549` | yes | none | ignored | none | factory, all workers, runner |
+| A5 | `repositories`, `codeForge`, `deferred` | `SPEC.md:182-185`, `F:60-94` | factory | exactly one (`unsupported.ts:43-44`); `codeForge` needed with several forges (`load.ts:42-43`) | partial: `deferred` ignored | only compared with benchmark refs (`benchmarks.ts:69`); not matched to the checkout's remote | `fy:6-8` |
+| A6 | `codeForges` | `F:52-59` | factory | A5 rule only | ignored otherwise | none | `fy:5` |
+| A7 | `workerDefaults` | `F:190-223`, `SPEC.md:79-95` | factory | cascade in `roles.ts:13-19,86-141` | supported, per field below | roles | `fy:10-24` |
+| A8 | `agentDefaults` | deprecated alias, `F:158-162` | factory | rejected (`unsupported.ts:32`) | error | none | no |
+| A9 | `model`, `harness.type`, `harness.model` | `C:443-572` | factory, worker | `model` means `claude-code` (`roles.ts:14`); types `claude-code` and `stub`, `pi` only for foreman, curator, lead, driver (`roles.ts:8,30-35`); a model is required (`roles.ts:27-29`), so an empty string fails | partial: other types error | `agents/claude-code.ts:171`, `sf/pi.ts:39`, `sf/lead-pi.ts:62`, `sf/curator-pi.ts:55`, adapter choice `sf/start.ts:135` | yes |
+| A10 | `harness.reasoningLevel` | `C:465-468` | yes | pi levels checked (`roles.ts:10,32-33`) | supported | `agents/claude-code.ts:172`, `sf/pi.ts:40` | planner |
+| A11 | `harness.auth` | `C:372-442` | yes | `secret` rejected (`roles.ts:36`) | `secret`: error; `environment`: ignored | none | no |
+| A12 | routers (`router:<alias>/<name>`, `routers/@…`) | `SPEC.md:41,94`; no router schema in `schemas/` at B (list above) | none | `router:` model rejected (`roles.ts:29`); `routers/@…` rejected (`documents.ts:46-48`) | error; local `routers/<name>.yaml` ignored | none | no |
+| A13 | `runner` reference | `C:573-576`, `SPEC.md:198` | yes | must name a local runner (`roles.ts:113-117`) | partial | only picks `setupCommands` | `fy:14` |
+| A14 | runner `platform` | `R:65-124`, `SPEC.md:252-256` | runner | macOS only, arch must match (`unsupported.ts:52-56`) | partial: other OS error; `mac.version` ignored | load check only | `mac.yaml:2-4` |
+| A15 | runner `setupCommands` | `R:18-27` | runner | nulls dropped (`roles.ts:141`) | inert | none | `mac.yaml:5-6` |
+| A16 | runner `instanceShape` | `R:28-49` | runner | none | ignored | none | no |
+| A17 | runner `capabilities.computerUse` | `R:50-64` | runner | `true` rejected (`unsupported.ts:57`) | error when true | none | no |
+| A18 | `secrets` on workerDefaults and worker | `C:225-231`, `SPEC.md:88,187` | yes | worker list replaces default (`roles.ts:134`) | supported for claude-code; ignored for pi roles | `sf/start.ts:251`, `agents/launch.ts:55` | no |
+| A19 | factory-level `secrets` | "available at the Factory level", `C:232-239` | factory | none | ignored | none | no |
+| A20 | `mcpServers` | `C:240-344`, `SPEC.md:88` | yes | `x-` keys stripped (`roles.ts:44-51`); factory-level map is always merged in, so a worker's `{}` does not clear it (`roles.ts:137`); the spec does not say how the two levels compose | supported for claude-code; ignored for pi roles (`sf/pi.ts:22`) | `agents/claude-code.ts:112-114` | `fy:19-22`; `{}` in 3 pi workers |
+| A21 | skills | `SPEC.md:25-26,97-99` | none (convention) | `SKILL.md` required, frontmatter parsed; worker skill wins (`roles.ts:53-76,138`) | supported for claude-code; ignored for pi roles | `agents/claude-code.ts:128-138` | `durable-tasks` |
+| A22 | `hooks` sources | `C:604-672`, `SPEC.md:165-175` | factory, worker; local `hooks-json` for the file (`hooks.ts:39`) | format `claude-code` only; `repository`, `allowDeferred`, `strict: true`, `onAsk: fail_run` rejected (`unsupported.ts:19-28`); claude-code harness only (`roles.ts:123-124`); factory list appended (`roles.ts:122`); a missing file fails even when not strict (`hooks.ts:25-28`) | partial (ADR 0029 replaces the "unsupported" of ADR 0004); path meaning differs (result 7) | `agents/claude-code.ts:80-86,110` | `fy:16-18`; `[]` in 3 pi workers |
+| A23 | `networkPolicy` | `C:345-371`, `SPEC.md:188` | yes | rejected on factory and worker (`unsupported.ts:32,48`), `null` too | error | none | no |
+| A24 | `cloudProviders` | `F:224-275` | factory | rejected (`unsupported.ts:32`) | error | none | no |
+| A25 | `integrations` | `F:111-137` | factory | warning (`unsupported.ts:45`) | warning | none | no |
+| A26 | `scorerDefaults` | `F:163-184`, `SPEC.md:80` | factory | none | ignored, no warning | none | no |
+| A27 | `requiredRepos` | `C:577-603`, `SPEC.md:89,186` | yes | rejected on worker and automation (`unsupported.ts:48,51`) | error | none | no |
+| A28 | worker files, body | `SPEC.md:68,190-198` | worker | exactly one foreman (`load.ts:49-50`); `curator`, `lead`, `driver` folders are local roles (`roles.ts:92-95`) | supported | body: `agents/claude-code.ts:119`, `sf/pi.ts:37`, `sf/lead-pi.ts:59`, `sf/curator-pi.ts:52` | 7 workers |
+| A29 | `workerRole` | `C:204-220` | worker | `spec`, `implement`, `review`, `foreman` change behavior; others do not | partial | `sf/start.ts:185,190,222`, `sf/review.ts:19` | `foreman`, `implement`, `spec`, `review`, `custom` |
+| A30 | `spawnableBy` | `SPEC.md:193-197` | worker | refused with a blueprint (`roles.ts:118-119`), and a blueprint is required | error | none | no |
+| A31 | worker `params`, `extends` | `W:11-23`, `SPEC.md:200-206` | worker | `extends` rejected (`unsupported.ts:30`); `params` requires it (`W:64-68`) | error | none | no |
+| A32 | blueprint, root `worker` | `SPEC.md:208-224`, `F:289-348` | factory | blueprint required (`blueprint.ts:23-26`), though the spec makes it optional; worker is the foreman (`:27`) | partial | see result 1 | `fy:78-79` |
+| A33 | `start` | `F:454-470`, `SPEC.md:222-224` | factory | one entry, exists, reaches `end` (`blueprint.ts:138-150`) | inert | none | `fy:80-81` |
+| A34 | stages, `worker`, names | `F:276-288,443-453,531-566`, `SPEC.md:215` | factory | worker exists; no curator, lead, driver; foreman only on a merge stage (`blueprint.ts:40-45`) | partial | role/check map and review role (result 1) | 5 stages, `fy:82-131` |
+| A35 | stage `prompt` (text or file), `stages/*.md` | `F:577-600`, `SPEC.md:212` | factory | file must be inside the tree (`blueprint.ts:47-52`) | inert | none | `fy:86-87,95,105,115,128` |
+| A36 | stage `inputs`, `outputs` | `F:569-576`, `SPEC.md:219` | factory | copied (`blueprint.ts:120-121`) | inert | none | `fy:85,92-93,103-104,112-113` |
+| A37 | edges `to`, `stage`, `when` | `F:471-504`, `SPEC.md:223` | factory | target exists; one edge per outcome; `x-sf.outcomes` required on list edges (`blueprint.ts:74-96`) | partial: order and `when` unused | outcomes: `sf/review.ts:20` only | `fy:116-124` |
+| A38 | gates: `when`, `prompt`, `outputs` | `F:505-530,601-611`, `SPEC.md:225` | factory | one per stage (`blueprint.ts:59`); `x-sf.openOn` and `answers` required | inert; `when` and `outputs` ignored | none | no |
+| A39 | nested scopes (`start`, `stages` in a stage) | `SPEC.md:213,221` | factory | rejected (`unsupported.ts:39-41`) | error | none | no |
+| A40 | blueprint and stage `extends`, `params`, `staffing`, `workers`, `gateOverrides` | `F:297-311,554-568`, `SPEC.md:227-243` | factory | `extends` rejected (`unsupported.ts:35,38`); the others need it (`F:323-347,622-643`) | error | none | no |
+| A41 | factory and runner `extends` | `F:138-153`, `R:11-14` | factory, runner | rejected on every document (`unsupported.ts:30`) | error | none | no |
+| A42 | `imports/<alias>.yaml`, `@<alias>/<name>` overrides | `SPEC.md:118-163` | `import` never invoked | any `imports/` file or `@` resource rejected (`documents.ts:46-48`) | error | none | no |
+| A43 | component exports, shared `settings/<name>.yaml` | `SPEC.md:122-130`; `component-exports` and `settings` schemas | never invoked | not in the layout | ignored | none | no |
+| A44 | automations, triggers, schedules, `enabled`, `filter` | `SPEC.md:245-250` | automation | warning; worker and stage must exist (`benchmarks.ts:100-115`); unique schedule names not checked; `extends` and `requiredRepos` rejected | warning | none | no |
+| A45 | webhooks | `SPEC.md:258-262` | webhook | warning; the credential-header rule of `SPEC.md:262` is not checked | warning | none | no |
+| A46 | scorers, labels, `samplingRate`, `output` | `SPEC.md:264-269` | scorer | warning; targets, unique name, rubric and labels checked (`benchmarks.ts:99-125`) | warning | none | no |
+| A47 | benchmark suites and configurations | `SPEC.md:271-274`, `benchmark-suite.schema.json` | suite | tasks listed and present, unique names, workers exist, harness checked (`benchmarks.ts:36-63`) | stage suites inert with no warning; `worker` and `scopeMode` suites warning and dropped (`:85`); `correctnessScorer` ignored | none | no |
+| A48 | benchmark tasks | `SPEC.md:275`, `benchmark-task.schema.json` | task | exactly one `startingRepoRefs` entry, of this repository (`benchmarks.ts:68-72`), which is stricter than the spec | inert; `tags` ignored | none | no |
+| A49 | checks | none: no such property in `F`, `W`, `R`; a search for `check` finds only prose (`SPEC.md:172-231`, `F:89`) | local x-sf only | Table B | local | Table B | `fy:45-76` |
+| A50 | limits (workers, attempts, minutes, diff) | none: no match for `limit`, `attempt` or `timeout` in `SPEC.md` or `schemas/` | local x-sf only | Table B | local | Table B | `fy:32-34`, implementer, spiker |
+| A51 | merge, account, permissions, guidance, protected paths, curator | none: no property for them in the schemas; `merge` appears only as list or harness merging (`SPEC.md:88,202`); `permission` is only about shared components, hooks and spawning (`SPEC.md:105,171`, `W:36`) | local x-sf only | Table B | local | Table B | Table B |
+
+### Table B: every `x-sf` key
+
+Schema: `packages/definition/schemas/x-sf.schema.json` (`x:` lines). Placements (`documents.ts:26-37`): factory, `workerDefaults`, stage, gate, list edge, worker, runner, task. `x-sf` anywhere else in a parsed resource is an error (`:72-73`). An absent `x-sf` is checked as `{}` (`:79-80`), so required keys are enforced. The key is not read on suites, scorers, automations or webhooks, and is refused there.
+
+| # | Key | Placement | Loader | Run-time reader | Root use | Exact native field | Partial analogue and gap |
+|---|---|---|---|---|---|---|---|
+| B1 | `id` (`x:10`) | factory | required, pattern | `sf/start.ts:269,305,320`, `sf/order.ts:30`, `sf/move.ts:75` | `fy:27` | none | `name` is a display name, not a stable id |
+| B2 | `account` (`x:11`) | factory | required; `account.ts:16-29` at start | `sf/start.ts:117,134,250`, `agents/launch.ts:39,50`; pi runs do not use it (`sf/pi.ts:63-83`) | `fy:28` | none | `harness.auth` says where one harness gets credentials, not which login or directory trees |
+| B3 | `merge.policy` (`x:16`) | factory | default `manual` (`load.ts:76`); edge rules (`blueprint.ts:31,83,144`) | `sf/wake.ts:52` (foreman gets `merge`) | `fy:30` auto | none | a gate could ask before a merge, but gates do not run |
+| B4 | `merge.target` (`x:17`) | factory | default `main`; must be the default branch (`load.ts:55-60`) | `sf/start.ts:197-201`, `sf/merge.ts:62,113`, `sf/checks.ts:90` | `fy:31` | none | none |
+| B5 | `limits.workers` (`x:24`) | factory | default 3 (`load.ts:77`) | `sf/wake.ts:149`, `sf/db.ts:1671-1672`; not `sf start`; counted per project database. User config's `maxWorkers` has no reader | `fy:33` | none | `instanceShape` sizes one sandbox, not concurrency |
+| B6 | `limits.attempts` (`x:25`) | factory | default 3 (`load.ts:77`, `blueprint.ts:30`) | `sf/wake.ts:148`, `sf/db.ts:1667`, `sf/merge.ts:187`; not `sf start` | `fy:34` | none | none |
+| B7 | `protectedPaths` (`x:28`) | factory | default `[]` | foreman merges only (`sf/merge.ts:123-126`) | `fy:35-43` | none | none |
+| B8 | `curator.mustAsk` (`x:33`) | factory | default `public_name`, `breaking` (`load.ts:79`) | `sf/curator-pi.ts:42,48` | default | none | none |
+| B9 | `curator.publicNames` (`x:38`) | factory | each must compile (`load.ts:61-68`) | `sf/curator-pi.ts:43` | unused | none | none |
+| B10 | `checks.<name>` (`x:103-109`) | factory | a name with ` -- ` may not have `runFiles` (`x:106`); `setup-<n>` reserved (`blueprint.ts:133`) | `sf/start.ts:185-187` | install, typecheck, test | none | hooks run commands on agent events, give no exit-code proof |
+| B11 | `…run` (`x:115`) | factory, task | required | `sf/checks.ts:188`, `sf/merge.ts:86` | 3 | none | `setupCommands` is setup, not a verdict, and is not run |
+| B12 | `…timeoutMinutes` (`x:116`) | factory, task | default 15 (`benchmarks.ts:10`) | `sf/checks.ts:241` | 3 | none | none |
+| B13 | `…required` (`x:117`) | factory, task | default true; a required check must be on some stage (`blueprint.ts:130-136`) | **load-time only**: nothing reads it at run time, and a full merge runs non-required checks too (`sf/merge.ts:66-71`) | unused | none | none |
+| B14 | `…workerDefault` (`x:118`) | factory, task | kept only if declared | `sf/check.ts:18`, `sf/attempt.ts:157`, `sf/merge.ts:63` | install `false` | none | none |
+| B15 | `…runFiles.run` (`x:123`) | factory, task | required with `runFiles` | `sf/checks.ts:139,188` | test | none | none |
+| B16 | `…runFiles.files` (`x:123`) | factory, task | required with `runFiles` | `sf/checks.ts:74,91` | test | none | none |
+| B17 | `guidance` (`x:48`) | worker, `workerDefaults` | unique; files read at load, inside the repository (`guidance.ts:10-29`); a worker's list replaces the default (`roles.ts:104,133`) | `agents/claude-code.ts:118`, `sf/lead-pi.ts:56`, `sf/curator-pi.ts:47`; **not the foreman** (`sf/pi.ts:34-45`) | `fy:24`; curator, lead | none | skills and the worker body hold text inside `.factory/`, not repository files |
+| B18 | `limits.minutes` (`x:53`) | worker, `workerDefaults` | default 60; merged by key (`roles.ts:136`) | `sf/attempt.ts:56`, `agents/claude-code.ts:100`, `sf/start.ts:277,329`; pi runs have fixed limits (`sf/pi.ts:12`) | implementer 30, spiker 120 | none | none |
+| B19 | `limits.diffLines` (`x:54`) | worker, `workerDefaults` | merged by key | `sf/attempt.ts:189` | implementer 400 | none | none |
+| B20 | `permissions.access` (`x:61`) | worker, `workerDefaults` | default `read`; merged by key (`roles.ts:105-112`) | `agents/claude-code.ts:26-27,44,53,62,121` | 4 workers | none | `computerUse` and `networkPolicy` limit a sandbox, not tools |
+| B21 | `permissions.unlisted` (`x:62`) | worker, `workerDefaults` | default `deny` | `agents/claude-code.ts:26-34` | 4 workers | none | `hooks.onAsk` covers only a hook's unanswered question |
+| B22 | `permissions.allow` (`x:63`) | worker, `workerDefaults` | default `[]`; lists replace | `agents/claude-code.ts:47` | 4 workers | none | a strict hook can deny, not grant |
+| B23 | `permissions.deny` (`x:64`) | worker, `workerDefaults` | default `[]` | `agents/claude-code.ts:58`, `sf/curator-pi.ts:34,41` | curator, spiker | none | hooks, as above |
+| B24 | `action` (`x:73`) | stage | default `work`; a merge stage has no checks or gate (`blueprint.ts:69-72`) | **none** outside the loader | `fy:130` | none | the stage's `prompt` is prose only |
+| B25 | `checks` (`x:74`) | stage | unique, declared (`blueprint.ts:54-56`) | unioned by role, not by stage (`sf/start.ts:317`, `sf/wake.ts:38`); a review runs none, an implementer only `typecheck` (`sf/start.ts:185-195`) | `fy:97,107` | none | stage `outputs` is prose |
+| B26 | `attempts` (`x:75`) | stage | default is `limits.attempts` (`blueprint.ts:123`) | **none**: inert | unused | none | none |
+| B27 | `openOn` (`x:83`) | gate | required; reserved and clashing words refused (`blueprint.ts:99-107`) | **none** | unused | none | gate `when` is prose |
+| B28 | `answers` (`x:84`) | gate | required; each must lead to an edge (`blueprint.ts:108-110`) | **none** | unused | none | gate `outputs` is prose vocabulary |
+| B29 | `outcomes` (`x:91`) | list edge | required; `needs_input`, `failed` reserved | `sf/review.ts:20` only | `fy:120,124` | none | edge `when` is prose that the scope's worker judges |
+| B30 | `machine` (`x:96`) | runner | **not required**; only value `local` | **none** | `mac.yaml:8` | none | `platform` describes the machine's OS, not that it is this one |
+| B31 | `checks` (`x:101`) | task | same definitions as B10-B16 | `hiddenChecks` (`benchmarks.ts:80`); **no reader** | unused | none | `successCriteria` is prose |
+
+The two leads are confirmed: a check's `required` acts only at load, and `runner.x-sf.machine` is neither required nor read.
+
+### Cross-reference for completeness
+
+Upstream `SPEC.md` headings to rows:
+
+| Heading (line) | Rows |
+|---|---|
+| Title (1), §1 Versioning (9) | A2 |
+| §2 Layout (16), Resource Identity (43) | A1 |
+| §3 File Formats (50), YAML (52), Markdown (55) | A1, A28 |
+| §4 Inheritance (75), Field override rules (82) | A7, A9, A11, A18, A20 |
+| Skills Precedence (97) | A21 |
+| 4.1 Shared Components (101), Warp hosted (107) | A31, A40, A41 |
+| Hosting your own (118), Export manifest (122) | A43 |
+| Import files (132), References and overrides (144), Materialization (159) | A42, A12 |
+| Hook sources (165) | A22 |
+| §5 (179), 5.1 Factory (181) | A3, A5-A8, A19, A23 |
+| 5.2 Workers (190), Extending a shared worker (200) | A28-A31 |
+| 5.3 Blueprint (208), Extending a shared blueprint (227) | A32-A40 |
+| 5.4 Automations (245) | A44 |
+| 5.5 Runners (252) | A13-A17 |
+| 5.6 Webhooks (258) | A45 |
+| 5.7 Scorers (264) | A46 |
+| 5.8 Benchmarks (271) | A47, A48 |
+
+Upstream schemas to rows: `factory` A2-A8, A19, A23-A26, A32-A41; `common` A9-A13, A18, A20, A22, A23, A27, A29; `worker` A28-A31; `runner` A13-A17, A41; `settings` A43; `import` A42; `component-exports` A43; `automation` A44; `webhook` A45; `scorer` A46; `benchmark-suite` A47; `benchmark-task` A48. A49-A51 record absences.
+
+Nested upstream properties and `common` definitions to rows:
+
+| Names | Row |
+|---|---|
+| `owner`, `codeForge`, `deferred`; `codeForge` def | A5, A6, A27 |
+| `type`, `model`, `reasoningLevel`; `harnessCommon`, `harnessDefault`, `harnessOverride`, `modelDefault`, `modelOverride`, `modelXorHarness*` | A9, A10 |
+| `auth`, `source`, `secretName`; `harnessAuth` | A11 |
+| `runnerRef` | A13 |
+| `os`, `arch`, `linux`, `dockerImage`, `registryCredentialSecretName`, `mac`, `version` | A14 |
+| `vcpus`, `memoryGb` | A16 |
+| `secretName`, `secrets`, `uniqueSecrets` | A18, A19 |
+| `command`, `args`, `env`, `url`, `headers`; `mcpServerEntry` | A20 |
+| `format`, `path`, `repository`, `strict`, `onAsk`, `allowDeferred`; `hookSource` | A22 |
+| `allowedHosts`, `deniedHosts`; `networkPolicy` | A23 |
+| `gcp`, `projectNumber`, `serviceAccountEmail`, `workloadIdentityFederationPoolId`, `workloadIdentityFederationProviderId`, `aws`, `roleArn` | A24 |
+| `requiredRepos` | A27 |
+| `workerRole` | A29 |
+| `promptParam` | A31, A40 |
+| `nonEmptyString`, `nullableNonEmptyString`, `clearableString`, `optionalText` | value types |
+| `sharedPlainName`, `sharedComponentName`, `sharedImportRef`, `sharedSettingsImportRef`, `sharedSourceRef`, `sharedSettingsSourceRef`, `sharedComponentExtends`, `sharedBlueprintRef`, `sharedWorkerRef`, `sharedWorkerName` | A31, A40-A43 |
+| `source`, `repo`, `ref`, `bundles`, `include`, `exclude`; selectors `blueprints`, `workers`, `settings`, `runners`, `automations`, `scorers`, `routers`, `skills` | A42, A43 |
+| `triggers`, `provider`, `event`, `filter`, `schedule`, `name`, `cron` | A44 |
+| `authMode`, `signatureScheme`, `secretName`, `deliveryIdHeader`, `enabled` | A45 |
+| `labels`, `value`, `score`, `passingScore`, `samplingRate`, `output`; `taskScopeMode` | A46, A47 |
+| `tasks`, `configurations`, `correctnessScorer`, `scopeMode`, `worker`, `stage` | A47 |
+| `title`, `prompt`, `successCriteria`, `tags`, `startingRepoRefs` | A48 |
+
+`x-sf` definitions to rows: `factory` B1-B10; `checks`, `check` B10-B16, B31; `worker` B17-B23; `stage` B24-B26; `gate` B27, B28; `edge` B29; `runner` B30; `task` B31. `text`, `texts`, `words` and `count` are value types with no key. Object keys `merge`, `limits`, `curator`, `permissions` and `runFiles` are covered by their children.
+
+### Rerun
+
+The absence claims ("no reader") rest on these searches, from the repository root. Each shows matches only in `packages/definition` and `packages/contracts`, except where a row names a reader.
+
+```sh
+S='packages/*/src'
+grep -rnE '\.prompt\b|\.inputs\b|\.outputs\b|\.gates?\b|openOn|\.answers\b' $S   # sf matches are the curator's own prompt and answers
+grep -rnE '\.to\b|\.when\b|\bstage\.' $S
+grep -rnE '\.action\b|setupCommands|\.suites\b|hiddenChecks|\.machine\b|instanceShape' $S
+grep -rnE '\.required\b' $S                  # sf/merge.ts:72 and sf/curator.ts:45 are other things, not the check's flag
+grep -rnE 'definition\.(start|name)\b|stage\.attempts|maxWorkers|\.problems\b' $S
+```
+
+Upstream absences, in a clone at B:
+
+```sh
+git grep -n -i -w -E '(check|limit|permission|merge|account|attempt|timeout|protect|guidance|machine|curator)[a-z]*' 131a6e04ef01c287967a0470a55a9cf48b05b907 -- SPEC.md schemas
+```
+
+### Not verified
+
+- Nothing was run through the loader, so no status was observed as behavior. In particular, the rejection of duplicate YAML keys (`SPEC.md:53`) rests on the `yaml` library's default and was not checked.
+- Readers were found by text search and by reading the callers. A reader that reaches a field by a computed name would be missed.
+- What the agents and pi do with the flags they receive.
+- Code outside `packages/*/src`, such as programs that read `sf roster` or `sf outbox`.
+- Whether each departure from ADR 0004 or the plan is intended.
+- Upstream cross-file rules not listed in `SPEC.md` or a schema description.
