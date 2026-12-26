@@ -1,0 +1,19 @@
+{
+  "name": "pi-driver-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc && node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}
