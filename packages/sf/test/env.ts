@@ -38,9 +38,34 @@ after(async () => {
   } finally {
     // HC_SESSION is the one made above, so this stops only the server this file started.
     execFileSync("hc", ["server", "stop"], { stdio: "ignore" });
+    await stopStragglers();
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/**
+ * A detached `sf wake`, `merge-run`, or `curate-run` outlives whatever started it, and would make the database again
+ * while the root is removed. Each process of a test works inside the root, so one that does is stopped.
+ */
+async function stopStragglers() {
+  await until(() => {
+    const { error, stdout } = spawnSync("lsof", ["-a", "-d", "cwd", "-Fpn"], { encoding: "utf8", maxBuffer: Infinity });
+    if (error) throw error;
+    let pid = 0;
+    let found = false;
+    for (const line of stdout.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      if (!line.startsWith(`n${root}/`) || pid === process.pid) continue;
+      found = true;
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    return !found;
+  }, `the processes in ${root} to end`);
+}
 
 export const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
 
