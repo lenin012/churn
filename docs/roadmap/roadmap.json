@@ -451,6 +451,16 @@
       "progress": { "done": 0, "of": 2 }
     },
     {
+      "id": "feature-line",
+      "title": "Implementers write code only, and one test line proves each feature",
+      "stage": "next",
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "An implementer runs no test and hands off after the typecheck. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests, one run at a time.",
+      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. The request goes to the curator when the move of the full suite to the merge is on main.",
+      "waitsFor": ["end-of-line-checks"]
+    },
+    {
       "id": "task-cache-spike",
       "title": "Measure a package task cache at the merge",
       "stage": "evaluate",
