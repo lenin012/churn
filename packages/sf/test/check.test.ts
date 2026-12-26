@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { excerpt } from "../src/check-log.ts";
 import {
   claimAttempt, type Claimed, createOrder, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof,
   removeTicket, unstartedAttempt,
@@ -172,6 +173,99 @@ test("`sf check` runs in order, stops at a failure or timeout, and shows the end
   const slow = withChecks(["slow", "sleep 30", 0.01], ["after", "true"]);
   assert.equal(slow.status, 1, slow.stderr);
   assert.match(slow.stdout, /^slow timed out, log .*slow\.log\nnot run: after\n$/);
+});
+
+test("a named `sf check test` shows an early failure before the end of its log", async () => {
+  const { runDir } = await run("implementer", "early", "write a.txt a");
+  const command = "printf '✖ failing tests:\\n\\n✖ adds numbers\\n  expected 2\\n'; seq 1 30; exit 1";
+  const record = json(runDir, "attempt.json");
+  const checks = [{ name: "test", run: command, timeoutMinutes: 1 }];
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks }));
+
+  const failed = check(runDir, "test");
+  assert.equal(failed.status, 1, failed.stderr);
+  const logPath = /^test failed, log (.*)$/m.exec(failed.stdout)![1]!;
+  const numbers = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  const output = ["✖ failing tests:", "", "✖ adds numbers", "  expected 2", ...numbers];
+  assert.equal(readFileSync(logPath, "utf8"), `${output.join("\n")}\n`);
+  const shown = failed.stdout.split("\n").slice(1, -1);
+  assert.deepEqual(shown.slice(0, 4), output.slice(0, 4));
+  assert.deepEqual(shown.slice(-20), numbers.slice(-20));
+});
+
+test("an excerpt bounds its early lines, line lengths and characters, and keeps the end", () => {
+  const path = join(root, "excerpt.log");
+  const tail = Array.from({ length: 20 }, (_, i) => `end ${i}`);
+  const noisy = Array.from({ length: 50 }, (_, i) => [`not ok ${i}`, "x".repeat(500), "a", "b", "c", "d"]).flat();
+  const output = `${[...noisy, "\x1b[31m✖ failing tests:\x1b[39m", "the broken one", ...tail].join("\n")}\n`;
+  writeFileSync(path, output);
+
+  const shown = excerpt(path, 20).split("\n");
+  assert.equal(shown.filter((line) => line !== "…").length, 40 + 20);
+  assert.ok(shown.every((line) => line.length <= 200));
+  assert.ok(shown.includes("the broken one") && shown.includes("not ok 0") && shown.includes("…"));
+  assert.deepEqual(shown.slice(-20), tail);
+  assert.equal(new Set(shown.slice(-22)).size, 22);
+
+  const capped = excerpt(path, 20, 300);
+  assert.ok(capped.length <= 300);
+  assert.ok(capped.includes("✖ failing tests:"));
+  assert.ok(capped.endsWith(tail.join("\n")));
+  assert.equal(excerpt(path, 20, 12), "end 19");
+  assert.equal(excerpt(path, 20, 3), "end");
+  assert.equal(readFileSync(path, "utf8"), output);
+
+  writeFileSync(path, `${["early", ...tail].join("\n")}\n`);
+  assert.equal(excerpt(path, 20), tail.join("\n"));
+});
+
+test("an excerpt shows two early summaries that passing output separates", () => {
+  const path = join(root, "two-summaries.log");
+  const passing = (name: string) => Array.from({ length: 45 }, (_, i) => `${name} passed ${i}`);
+  const tail = passing("last").slice(-20);
+  const first = ["✖ failing tests:", "", "first-broken-test"];
+  const second = ["✖ failing tests:", "", "second-broken-test"];
+  writeFileSync(path, `${[...first, ...passing("b"), ...second, ...passing("last")].join("\n")}\n`);
+
+  const shown = excerpt(path, 20);
+  assert.match(shown, /first-broken-test\n[\s\S]*second-broken-test\n[\s\S]*\n…\n/);
+  assert.ok(shown.endsWith(tail.join("\n")));
+});
+
+test("an excerpt finds the early failures of several runners, and no passing line", () => {
+  const path = join(root, "cues.log");
+  const tail = Array.from({ length: 20 }, (_, i) => `end ${i}`);
+  const show = (line: string) => {
+    writeFileSync(path, `${[line, ...tail].join("\n")}\n`);
+    return excerpt(path, 20);
+  };
+  for (const line of [
+    "src/x.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "failing tests:",
+    "Failing tests:",
+    "FAIL src/x.test.ts",
+    "test_adds FAILED",
+    "  ✖ adds numbers",
+    "✗ adds numbers",
+    "✘ adds numbers",
+    "× adds numbers",
+    "not ok 1 - adds numbers",
+  ]) {
+    assert.equal(show(line), [line, ...tail].join("\n"), line);
+  }
+  for (const line of ["✔ a failing check", "ℹ fail 0"]) assert.equal(show(line), tail.join("\n"), line);
+});
+
+test("a long tail leaves room for the early failures", () => {
+  const path = join(root, "long-tail.log");
+  const cue = "src/x.ts(3,1): error TS2322: wrong type";
+  const tail = Array.from({ length: 40 }, (_, i) => `${i} ${"x".repeat(500)}`);
+  writeFileSync(path, `${[cue, ...tail].join("\n")}\n`);
+
+  const shown = excerpt(path, 40, 8_000);
+  assert.ok(shown.length <= 8_000);
+  assert.ok(shown.startsWith(`${cue}\n`));
+  assert.ok(shown.endsWith(tail.at(-1)!.slice(0, 200)));
 });
 
 test("a merge needs a proof of its own, and failed files of one run are named together", () => {

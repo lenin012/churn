@@ -1,11 +1,12 @@
 // `sf wake` starts a background `sf wake-run`, unless a wake or a merge is at work on the order. `sf wake-run` handles
 // the events of the order, then exits (ADR 0026).
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
+import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead,
   isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb, type Order, orderById,
@@ -23,6 +24,7 @@ import { pathsOfOrder } from "./state.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
+const LOG_CHARS = 32_000;
 
 function log(text: string) {
   for (const line of text.split("\n")) console.log(`${new Date().toISOString()} ${line}`);
@@ -67,9 +69,8 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   }
 }
 
-const tail = (path: string) => readFileSync(path, "utf8").replace(/\n$/, "").split("\n").slice(-LOG_LINES).join("\n");
-
-const failedCheck = (what: string, logPath: string) => `## ${what}. The end of its log:\n\n~~~~\n${tail(logPath)}\n~~~~`;
+const failedCheck = (what: string, logPath: string, maxChars: number) =>
+  `## ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
 
 /** Whether the event ended a landing order's work with every task passed, which leaves nothing to decide. */
 const landingDone = (db: Db, orderId: string, { kind, payload }: Event) =>
@@ -104,6 +105,9 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       ? newestCheckFailure(db, order.orderId)
       : event.kind === "merge_failed" ? event.payload : undefined;
     const { target } = factory.definition.merge;
+    const mergeChecks = merge?.cause === "check" ? merge.checks : [];
+    // Shared by every log excerpt of the brief.
+    const logChars = Math.floor(LOG_CHARS / (attempt.failedChecks.length + mergeChecks.length));
     const brief = [
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
@@ -111,12 +115,15 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       ...(attempt.findings && role !== reviewRole(factory.definition)
         ? [`## The review asked for changes. Its findings:\n\n${attempt.findings}`]
         : []),
-      ...attempt.failedChecks.map((check) => failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath)),
+      ...attempt.failedChecks.map((check) =>
+        failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath, logChars),
+      ),
       ...(merge?.cause === "check" ? merge.checks.map((check) =>
         failedCheck(
           `The merge failed the check \`${check.name}\` on the commit \`${merge.commit}\` rebased onto ${target} ` +
             `(full log: \`${check.logPath}\`)`,
           check.logPath,
+          logChars,
         ),
       ) : []),
     ].join("\n\n");

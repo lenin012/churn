@@ -1,6 +1,7 @@
 // `sf check`: the checks of a running attempt's task, asked for by its worker (ADR 0033).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { excerpt } from "./check-log.ts";
 import { assertNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection } from "./checks.ts";
 import { lock, openDb, orderOfAttempt } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
@@ -8,7 +9,6 @@ import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
 
 const TAIL_LINES = 20;
-const TAIL_CHARS = 200;
 
 export async function check(name?: string, files: string[] = []): Promise<void> {
   const { SF_ATTEMPT: runDir, SF_CHECK_ENV: checkEnv } = process.env;
@@ -59,8 +59,8 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       const failed = results.find((result) => !result.passed);
       if (!failed) continue;
       // The whole output would fill the worker's context; the log has it all.
-      const output = readFileSync(failed.logPath, "utf8").replace(/\n$/, "");
-      if (output) console.log(output.split("\n").slice(-TAIL_LINES).map((line) => line.slice(0, TAIL_CHARS)).join("\n"));
+      const output = excerpt(failed.logPath, TAIL_LINES);
+      if (output) console.log(output);
       const rest = checks.slice(i + 1).map((c) => c.name);
       if (rest.length) console.log(`not run: ${rest.join(", ")}`);
       process.exitCode = 1;

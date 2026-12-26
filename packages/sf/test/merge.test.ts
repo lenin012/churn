@@ -378,7 +378,7 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     assert.deepEqual([failure.cause, failure.checks.map((c: { name: string }) => c.name)], ["check", ["fixed"]]);
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
-    assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. The end of its log:\n\n~~~~\nBROKEN-FILE\n~~~~/);
+    assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. From its log:\n[\s\S]*?\n~~~~\nBROKEN-FILE\n~~~~/);
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
     await until(() => idle("told"), "told to settle");
@@ -467,7 +467,9 @@ const withoutChecks = (factory: string) =>
 const ledger = join(root, "ledger");
 const failSuite = join(root, "fail-suite");
 const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`;
-const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || echo BROKEN-SUITE; ${note("end")}; exit $code`;
+// A failed suite names its failure early, and then a later package passes with more lines than a tail holds.
+const brokenSuite = `printf '✖ failing tests:\\n\\nearly-broken-test\\n'; seq 1 100 | sed 's/^/later package passed /'; echo BROKEN-SUITE`;
+const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || { ${brokenSuite}; }; ${note("end")}; exit $code`;
 const fullChecks = `    setup: { run: ${JSON.stringify(note("setup"))}, workerDefault: false }
     fixed: { run: ${JSON.stringify(note("fixed"))} }
     suite: { run: ${JSON.stringify(suite)}, runFiles: { run: "ls", files: "full*" }, required: false }
@@ -1111,7 +1113,14 @@ test("a full suite that fails the merge reaches the foreman's repair brief", wit
     assert.equal(head("main"), main);
     assert.deepEqual(mergeFailures("mend")[0].checks.map((c: { name: string }) => c.name), ["suite"]);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
-    assert.match(told, /## The merge failed the check `suite` [^\n]*\n\n~~~~\nBROKEN-SUITE\n~~~~/);
+    const [{ logPath }] = mergeFailures("mend")[0].checks;
+    assert.match(told, /## The merge failed the check `suite` /);
+    assert.ok(told.includes(`Whole log: ${logPath}\n`), told);
+    assert.match(told, /may show only the last package/);
+    // The early failure comes before the end of the log, and the lines between are only in the whole log.
+    assert.match(told, /✖ failing tests:\n\nearly-broken-test\n[\s\S]*\n…\n[\s\S]*later package passed 100\nBROKEN-SUITE\n~~~~/);
+    assert.doesNotMatch(told, /later package passed 50\n/);
+    assert.match(readFileSync(logPath, "utf8"), /later package passed 50\n/);
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
     await until(() => idle("mend"), "mend to settle");

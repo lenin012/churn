@@ -141,6 +141,9 @@ test("a failed check leads to a second attempt that is told why", options, async
   const told = readFileSync(join(second.run_dir, "brief.md"), "utf8");
   assert.match(told, /## Note\n\nTry the other way\./);
   assert.match(told, /failed the check `fixed`[\s\S]*MISSING-FIXED-FILE/);
+  const [proof] = rows("SELECT log_path FROM proofs WHERE attempt_id = ? AND name = 'fixed' AND NOT passed", "twice/implementer/1");
+  assert.ok(told.includes(`Whole log: ${proof.log_path}\n`), told);
+  assert.match(told, /may show only the last package/);
   assert.equal(json(second.run_dir, "attempt.json").limits.minutes, 60);
 });
 
