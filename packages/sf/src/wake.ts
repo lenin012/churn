@@ -7,9 +7,9 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  addMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided, type MergeFailure,
-  nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
-  unstartedAttempt, waitsFor, wasDecided,
+  addForemanRun, addMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided,
+  type MergeFailure, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, removeForemanRun, setNotStarted, setStarter,
+  setTerminal, settleEvent, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -50,7 +50,12 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     merge: definition.merge.policy === "auto",
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, { roles: Object.keys(roles), attempts });
-  return runPi(definition.roles[definition.foreman]!, context, prompt);
+  addForemanRun(db, order.orderId);
+  try {
+    return await runPi(definition.roles[definition.foreman]!, context, prompt);
+  } finally {
+    removeForemanRun(db, order.orderId);
+  }
 }
 
 const tail = (path: string) => readFileSync(path, "utf8").replace(/\n$/, "").split("\n").slice(-LOG_LINES).join("\n");

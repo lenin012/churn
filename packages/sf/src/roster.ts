@@ -23,6 +23,7 @@ export function roster(db: Db) {
       waitsFor: order.waitsFor,
       merge,
       autoMerge: merge?.by === "foreman" ? { askedAt: merge.askedAt, doing: merge.doing } : null,
+      foreman: order.foreman,
       mergedCommit: short(order.merged_commit),
       updatedAt: order.updated_at,
       tasks: order.tasks.map((task: any) => ({

@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { cli, configure, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
-import { lock } from "../src/db.ts";
+import { lock, openDb } from "../src/db.ts";
+import { roster } from "../src/roster.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -282,6 +283,90 @@ test("a wake killed between the tool's row and the terminal is finished by the n
   assert.equal(attempts("killed").length, 1);
   assert.equal((await terminals()).filter((t) => t.labels["sf.order"] === "killed").length, 1);
   assert.equal(model.prompts.killed!.length, 2);
+});
+
+/** Not `sf roster`, which would first wake an order whose wake was killed. */
+function shown(slug: string): any {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    return roster(db).repos.flatMap((r) => r.orders).find((o: any) => o.slug === slug);
+  } finally {
+    db.close();
+  }
+}
+
+function held<T>(value: T) {
+  let release!: (reply?: T | "fail") => void;
+  const reply = new Promise<T | "fail">((resolve) => (release = (other = value) => resolve(other)));
+  return { reply, release };
+}
+
+const asked = (slug: string, n: number) => until(() => model.prompts[slug]?.length === n, `ask ${n} of ${slug}`);
+const foremanRows = (slug: string) => rows("SELECT * FROM foreman_runs WHERE order_id = ?", `t/${slug}`);
+
+test("the roster shows a running foreman, with and without tasks", options, async () => {
+  const first = held<Call[]>([add("implementer", brief("write fixed yes", "sleep 2")), startTask(1)]);
+  const second = held<Call[]>([]);
+  model.scripts.shown = (prompt) => (prompt.includes("a new work order") ? first.reply : second.reply);
+  try {
+    handIn("shown");
+    await asked("shown", 1);
+    assert.deepEqual(tasks("shown"), []);
+    const { foreman } = shown("shown");
+    assert.deepEqual(Object.keys(foreman), ["askedAt"]);
+    assert.ok(Date.parse(foreman.askedAt));
+
+    first.release();
+    await until(() => tasks("shown")[0] === "implementer running" && shown("shown").foreman === null, "the worker alone");
+
+    await asked("shown", 2);
+    assert.deepEqual(tasks("shown"), ["implementer passed"], wakeLog("shown"));
+    assert.ok(Date.parse(shown("shown").foreman.askedAt) > Date.parse(foreman.askedAt));
+  } finally {
+    first.release();
+    second.release();
+  }
+  await settled("shown");
+  assert.equal(shown("shown").foreman, null);
+});
+
+test("a failed foreman run is not shown", options, async () => {
+  const answer = held<Call[]>([]);
+  model.scripts.failing = () => answer.reply;
+  try {
+    handIn("failing");
+    await asked("failing", 1);
+    assert.ok(shown("failing").foreman);
+  } finally {
+    answer.release("fail");
+  }
+  await settled("failing");
+  assert.equal(order("failing").state, "blocked", wakeLog("failing"));
+  assert.equal(shown("failing").foreman, null);
+});
+
+test("a foreman whose wake was killed is not shown", options, async () => {
+  const answer = held<Call[]>([]);
+  let first = true;
+  model.scripts.dead = () => {
+    if (!first) return [];
+    first = false;
+    return answer.reply;
+  };
+  try {
+    handIn("dead");
+    await asked("dead", 1);
+    assert.ok(shown("dead").foreman);
+    for (const pid of wakes("dead")) process.kill(pid, "SIGKILL");
+    await until(() => wakes("dead").length === 0, "the wake to die");
+    assert.equal(foremanRows("dead").length, 1);
+    assert.equal(shown("dead").foreman, null);
+  } finally {
+    answer.release("fail");
+  }
+  await wake("dead");
+  await settled("dead");
+  assert.deepEqual(foremanRows("dead"), []);
 });
 
 test("a worker that cannot be started blocks the order", options, async () => {

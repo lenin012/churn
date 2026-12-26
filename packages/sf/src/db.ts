@@ -201,6 +201,11 @@ export const migrations = [
    );
    INSERT OR REPLACE INTO merges (order_id, pid, asked_at, doing, asked_by)
      SELECT order_id, pid, asked_at, doing, 'foreman' FROM foreman_merges ORDER BY asked_at;`,
+  `CREATE TABLE foreman_runs (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     pid INTEGER NOT NULL,
+     asked_at TEXT NOT NULL
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -590,6 +595,7 @@ export function rosterRows(db: Db) {
       queued: Boolean(queued.get(order.order_id!)),
       waitsFor: waitsFor(db, order.order_id as string),
       merge: mergeUnderWay(db, order.order_id as string) ?? null,
+      foreman: foremanRun(db, order.order_id as string) ?? null,
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -1148,6 +1154,22 @@ export function setMergeChecking(db: Db, orderId: string, pid: number) {
 
 export function removeMerge(db: Db, orderId: string, pid: number) {
   db.prepare("DELETE FROM merges WHERE order_id = ? AND pid = ?").run(orderId, pid);
+}
+
+/** A killed wake leaves its row, which the next one replaces. */
+export function addForemanRun(db: Db, orderId: string) {
+  db.prepare("INSERT OR REPLACE INTO foreman_runs (order_id, pid, asked_at) VALUES (?, ?, ?)").run(orderId, process.pid, now());
+}
+
+export function removeForemanRun(db: Db, orderId: string) {
+  db.prepare("DELETE FROM foreman_runs WHERE order_id = ? AND pid = ?").run(orderId, process.pid);
+}
+
+/** The live foreman run of the order. */
+export function foremanRun(db: Db, orderId: string): { askedAt: string } | undefined {
+  const row = db.prepare("SELECT pid, asked_at FROM foreman_runs WHERE order_id = ?").get(orderId);
+  if (!row || !alive(row.pid as number)) return undefined;
+  return { askedAt: row.asked_at as string };
 }
 
 /** Every check named by a task of the order. */
