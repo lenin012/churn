@@ -46,8 +46,9 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
     allow: [
       ...role.permissions.allow,
       // ADR 0033 and ADR 0045: the only `sf` commands a worker may run, `sf rm` for write roles. The CLI refuses the others.
-      "Bash(sf check)",
-      "Bash(sf check *)",
+      // A review runs no check. An implementer runs only the bare command, so that it can name no check and no test file.
+      ...(role.kind === "review" ? [] : ["Bash(sf check)"]),
+      ...(role.kind === "review" || role.kind === "implement" ? [] : ["Bash(sf check *)"]),
       ...(write ? ["Bash(sf rm *)"] : []),
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,

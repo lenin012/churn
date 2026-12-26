@@ -45,26 +45,45 @@ function runFiles(cwd: string, files: string[]) {
   return spawnSync("sh", ["-c", command, "sh", ...files], { cwd, env, encoding: "utf8", timeout: 60_000 });
 }
 
-test("lets the live implementer run its checks, and no test command of its own", async () => {
-  const { request, adapter } = sandbox(liveRoles.implementer!);
+const testFile = "packages/journal/test/brief.test.ts";
+const checkForms = [
+  "sf check typecheck", "sf check install", "sf check unit", "sf check test", `sf check test ${testFile}`,
+];
+const testCommands = [
+  "npm test", `npm test ${testFile}`, "npm test -w @sf/journal", "npm run test --workspaces", "node --test",
+  `node --test ${testFile}`, `node --import tsx --test ${testFile}`,
+];
+
+/** Prepares a live role and says which commands its rules permit. */
+async function livePermissions(name: string) {
+  const { request, adapter } = sandbox(liveRoles[name]!);
   const { argv } = await adapter.prepare(request);
-  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "dontAsk");
   const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
   const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
+  return { request, permitted, mode: argv[argv.indexOf("--permission-mode") + 1] };
+}
 
-  const file = "packages/journal/test/brief.test.ts";
-  for (const command of [
-    "sf check", "sf check typecheck", "sf check install", "sf check test", `sf check test ${file}`,
-  ]) assert.ok(permitted(command), command);
-  for (const command of [
-    "npm test", "npm test -w @sf/journal", "npm run test --workspaces", `node --test ${file}`,
-    `node --import tsx --test ${file}`,
-  ]) assert.ok(!permitted(command), command);
+test("lets the live implementer run setup and the bare check, and no named check or test command", async () => {
+  const { request, permitted, mode } = await livePermissions("implementer");
+  assert.equal(mode, "dontAsk");
+  for (const command of ["npm ci", "sf check"]) assert.ok(permitted(command), command);
+  for (const command of ["npm ci --force", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
 
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
   for (const said of ["`npm ci`", "`sf check install`", "`sf check test <file>`", "The full suite runs once, at merge"]) {
     assert.ok(instructions.includes(said), said);
   }
+});
+
+test("lets the live reviewer run no check", async () => {
+  const { permitted, mode } = await livePermissions("reviewer");
+  assert.equal(mode, "dontAsk");
+  for (const command of ["sf check", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
+});
+
+test("lets the live spiker run every check form, on named files too", async () => {
+  const { permitted } = await livePermissions("spiker");
+  for (const command of ["npm ci", "sf check", ...checkForms]) assert.ok(permitted(command), command);
 });
 
 test("runs the declared test command on files of two packages", () => {
@@ -190,18 +209,21 @@ test("denies .env files by name and leaves .env.example readable", async () => {
 });
 
 test("lets a worker run sf check, a write role sf rm, and no other sf command", async () => {
-  for (const name of ["implementer", "reviewer"]) {
+  for (const [name, bare, named] of [
+    ["implementer", true, false], ["reviewer", false, false], ["planner", true, true],
+  ] as const) {
     const { request, adapter } = sandbox(roles[name]!);
     await adapter.prepare(request);
     const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
     const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
 
-    for (const command of ["sf check", "sf check test"]) assert.ok(permitted(command), `${name}: ${command}`);
+    assert.equal(permitted("sf check"), bare, `${name}: sf check`);
+    assert.equal(permitted("sf check test"), named, `${name}: sf check test`);
     for (const command of ["sf", "sf merge x", "sf start implementer", "sf checkout", `${request.sfPath} merge x`]) {
       assert.ok(!permitted(command), `${name}: ${command}`);
     }
     assert.equal(permitted("sf rm a.txt"), name === "implementer", `${name}: sf rm`);
-    assert.equal(matches(deny, "sf rm a.txt"), name === "reviewer", `${name}: sf rm denied`);
+    assert.equal(matches(deny, "sf rm a.txt"), name !== "implementer", `${name}: sf rm denied`);
   }
 });
 
