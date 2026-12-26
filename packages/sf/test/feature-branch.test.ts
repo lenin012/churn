@@ -13,7 +13,8 @@ import { pathsOfRequest } from "../src/state.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
-// The typecheck waits while this file exists, and the test check leaves a mark and fails.
+// The typecheck waits while this file exists, and the test check leaves a mark and fails. No stage runs the test check:
+// it makes the factory a full gate, under which every other landing would run it.
 const hold = join(root, "hold");
 const marker = join(root, "tested");
 makeRepo({
@@ -39,7 +40,7 @@ x-sf:
     workers: 4
   checks:
     typecheck: { run: "while test -e ${hold}; do sleep 0.1; done" }
-    test: { run: "touch ${marker}; exit 1" }
+    test: { run: "touch ${marker}; exit 1", required: false, workerDefault: false }
 blueprint:
   worker: foreman
   start:
@@ -193,7 +194,11 @@ test("independent slices run together from one base on the feature branch", opti
       "both independent slices to start",
     );
     for (const slug of ["pair-one", "pair-two"]) {
-      assert.deepEqual(attemptsOf(slug), [{ result: "running", base_commit: main }]);
+      // The task runs until its check ends. The attempt's result is set as soon as the agent exits.
+      const running = rows(
+        `SELECT tasks.state, base_commit FROM attempts JOIN tasks USING (task_id) WHERE attempts.order_id = 't/${slug}'`,
+      );
+      assert.deepEqual(running, [{ state: "running", base_commit: main }]);
     }
     assert.deepEqual(attemptsOf("pair-three"), []);
     assert.deepEqual(rows(`SELECT base_commit FROM features WHERE request_id = '${requestId}'`), [{ base_commit: main }]);
@@ -395,7 +400,9 @@ test("a merge killed after the feature branch moves is recorded once by reconcil
   const delivered = deliver(slug);
   model.scripts[slug] = (prompt) => (prompt.includes("The review approved the change.") ? [] : delivered(prompt));
   const { target, main } = await enrolled("A replayed feature", [slice("s1", slug, []), slice("s2", "replay-b", ["s1"])]);
-  await until(() => orderOf(slug).state === "blocked", "the reviewed slice to wait");
+  // An approved order stays open until it is merged.
+  const settled = `SELECT 1 FROM events WHERE order_id = 't/${slug}' AND kind = 'attempt_ended' AND settled_at IS NOT NULL`;
+  await until(() => rows(settled).length === 2, "the reviewed slice to wait");
   const tip = git(repo, "rev-parse", `sf/${slug}`);
 
   const running = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
@@ -415,7 +422,7 @@ test("a merge killed after the feature branch moves is recorded once by reconcil
   }
   await until(() => !running(`${repo}.sf-${slug} step push`), "wt to end");
   assert.equal(git(repo, "rev-parse", target), tip);
-  assert.equal(orderOf(slug).state, "blocked");
+  assert.equal(orderOf(slug).state, "open");
 
   const reconciled = sf(["reconcile"]);
   assert.equal(reconciled.status, 0, reconciled.stderr);

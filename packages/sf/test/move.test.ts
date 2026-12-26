@@ -139,6 +139,7 @@ test("a feature's slices keep its base and landing commits, and their merges do 
   assert.deepEqual(featureOf(db, first!.orderId), { ...feature, base: "b1", landingCommit: "l", merged: true });
   assert.deepEqual(featureOf(db, second!.orderId), { ...feature, base: "b1", merged: true });
 
+  addTask(db, second!.orderId);
   assert.equal(addSfMerge(db, second!.orderId, "owner", () => process.pid), undefined);
   assert.deepEqual(lineTickets(db, "/a"), []);
   db.prepare("UPDATE merges SET pid = ?").run(spawnSync("true").pid!);
