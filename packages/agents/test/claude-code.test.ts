@@ -72,7 +72,7 @@ test("lets the live implementer run setup and the bare check, and no named check
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
   for (const said of [
     "without running any test: tests run at landing", "exactly `npm ci`", "exactly `sf check`, which for you runs only the typecheck",
-    "the typecheck passes, hand off", "applies to other roles, not to you",
+    "the typecheck passes, hand off",
   ]) {
     assert.ok(instructions.includes(said), said);
   }

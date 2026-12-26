@@ -24,7 +24,7 @@ x-sf:
   merge:
     target: main
   checks:
-    fine: { run: "true" }
+    typecheck: { run: "true" }
 blueprint:
   worker: foreman
   start:
@@ -33,11 +33,11 @@ blueprint:
     work:
       worker: implementer
       prompt: Do the work.
-      x-sf: { checks: [fine] }
+      x-sf: { checks: [typecheck] }
       to: end
 `,
   ".factory/workers/foreman/worker.md": worker("foreman"),
-  ".factory/workers/implementer/worker.md": worker("custom"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/unchecked/worker.md": worker("custom"),
 });
 

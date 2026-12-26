@@ -34,6 +34,10 @@ npm test -w @sf/wt  # one package
 
 A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
+An implementer writes tests and runs none: they run at merge. It runs only `npm ci` and the bare `sf check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
+
+For any other role that runs checks, such as the spiker:
+
 | Command | Runs |
 |---|---|
 | `sf check` | the typecheck, then the picked and named test files |

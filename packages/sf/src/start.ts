@@ -188,6 +188,11 @@ export async function launchAttempt(
     });
     // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test.
     const checks = role.kind === "implement" ? declared.filter((check) => check.name === "typecheck") : declared;
+    // With no check left, the attempt would pass with no proof.
+    if (declared.length && !checks.length) {
+      const names = declared.map((check) => check.name).join(", ");
+      throw new Error(`an implementer runs only the check "typecheck", and this task has none of that name, only: ${names}`);
+    }
     const branch = `sf/${order}`;
     const worktree = await wtDriver.ensure(repo, branch, definition.merge.target);
     assertAccount(worktree.path);
@@ -199,7 +204,7 @@ export async function launchAttempt(
       const why = conflict ? "an unresolved conflict" : "uncommitted changes";
       throw new Error(`cannot review ${branch}: its worktree has ${why}`);
     }
-    if (declared.length && !conflict && !worktree.dirty) {
+    if (checks.length && !conflict && !worktree.dirty) {
       // Tests set this, so that they need not wait the 2 minutes.
       const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || undefined;
       const rebased = await wtDriver.rebase(worktree.path, target, limitMs);

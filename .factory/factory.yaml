@@ -53,7 +53,8 @@ x-sf:
     test:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm test'
       timeoutMinutes: 15
-      # A worker runs only its test files: one run for each package, in order, up to the first that fails.
+      # The spiker runs only its test files: one run for each package, in order, up to the first that fails.
+      # An implementer runs no test.
       runFiles:
         files: "packages/*/test/**/*.test.ts"
         run: |

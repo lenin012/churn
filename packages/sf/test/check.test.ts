@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { claimAttempt, type Claimed, fileProof, hasPassingProof, openDb, recordProof, unstartedAttempt } from "../src/db.ts";
-import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, started, until, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, start, started, until, worker } from "./env.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}
@@ -364,24 +364,24 @@ test("an implementer runs and proves only the typecheck, and the merge still run
   assert.equal(full(), `${atMerge}typecheck\ntest\ninstall\nunit\nextra\n`);
 });
 
-test("an implementer left with no check is still rebased, and a reviewer has no check to run", async () => {
+test("an implementer with no typecheck among its checks does not start", () => {
   const before = full();
-  await run("tester", "untyped", "write a.txt a");
-  writeFileSync(join(repo, "moved.txt"), "moved\n");
-  git(repo, "add", "moved.txt");
-  git(repo, "commit", "-q", "-m", "moved");
+  const refused = start("tester", "untyped", "write a.txt a");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /runs only the check "typecheck", and this task has none of that name, only: test, unit/);
+  assert.deepEqual(proofs("untyped"), []);
+  assert.equal(full(), before);
+});
 
-  const coder = await run("tester", "untyped", "write b.txt b\nsf check");
-  git(repo, "merge-base", "--is-ancestor", "main", "sf/untyped");
-  const critic = await run("critic", "read", "sf check\nsf check test");
+test("a reviewer has no check to run", async () => {
+  const before = full();
+  const { runDir } = await run("critic", "read", "sf check\nsf check test");
 
-  for (const { runDir } of [coder, critic]) {
-    assert.deepEqual(json(runDir, "attempt.json").checks, []);
-    for (const args of [[], ["test"], ["unit", "test/thing.t"]]) {
-      assert.match(check(runDir, ...args).stderr, /the task of this attempt has no checks/);
-    }
+  assert.deepEqual(json(runDir, "attempt.json").checks, []);
+  for (const args of [[], ["test"], ["unit", "test/thing.t"]]) {
+    assert.match(check(runDir, ...args).stderr, /the task of this attempt has no checks/);
   }
-  assert.deepEqual([...proofs("untyped"), ...proofs("read")], []);
+  assert.deepEqual(proofs("read"), []);
   assert.equal(full(), before);
 });
 

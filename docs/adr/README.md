@@ -105,3 +105,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |
 | [0049](0049-a-review-approves-each-change.md) | A change lands only after a review approves it | proposed |
 | [0050](0050-each-project-has-one-test-line.md) | Each project has one test line | proposed |
+| [0051](0051-an-implementer-runs-only-the-typecheck.md) | An implementer runs only the typecheck, and a reviewer runs no check | accepted |

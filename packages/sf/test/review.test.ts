@@ -32,7 +32,7 @@ x-sf:
     target: dev
     policy: auto
   checks:
-    fixed: { run: "test -e fixed" }
+    typecheck: { run: "test -e fixed" }
 blueprint:
   worker: foreman
   start:
@@ -45,7 +45,7 @@ blueprint:
     work:
       worker: implementer
       prompt: Do the work.
-      x-sf: { checks: [fixed] }
+      x-sf: { checks: [typecheck] }
       to: review
     review:
       worker: reviewer
@@ -60,7 +60,7 @@ blueprint:
 `,
   ".factory/workers/foreman/worker.md": foremanWorker,
   ".factory/workers/planner/worker.md": worker("spec"),
-  ".factory/workers/implementer/worker.md": worker("custom"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/reviewer/worker.md": worker("review"),
 });
 // The target differs from main, so that a diff against main would show this file.
@@ -206,7 +206,7 @@ test("only the approved change lands, through a clean rebase of it", { timeout: 
   await merge("gate");
   assert.deepEqual(stateOf("gate"), { state: "blocked", reason: "merge: the change needs a new review" }, mergeLog("gate"));
   assert.equal(git(repo, "rev-parse", "dev"), target);
-  assert.doesNotMatch(mergeLog("gate"), /running fixed/);
+  assert.doesNotMatch(mergeLog("gate"), /running typecheck/);
   assert.deepEqual(ledger(), proofs);
 
   await approve("gate");

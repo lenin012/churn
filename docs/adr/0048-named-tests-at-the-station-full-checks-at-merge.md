@@ -6,6 +6,7 @@
   - Of [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md): bare `sf check` runs every check of the task; workers run the declared checks in full; a worker cannot run one test file; a pass of a worker's run counts at the merge.
   - Of [0041](0041-an-unchecked-order-is-proved-by-every-check.md): which checks a merge requires, and that the owner's merge runs only those the tasks name.
   - Of [0028](0028-a-merge-lands-the-proved-commit.md): the required checks are those named by a task of the order.
+- Changed in part by [0051](0051-an-implementer-runs-only-the-typecheck.md).
 
 ## Context
 
