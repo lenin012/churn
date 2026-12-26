@@ -11,6 +11,7 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Known gaps
 
+- **A kept hc terminal comes back as a shell unless its program reported a resume command.** hc follows the Program Resume Protocol (OSC 7577): it gives each terminal `OSC7577_TOKEN`, and a program reports the command and folder that bring it back, signed with that token, and clears the report on a normal quit. The driver does not report yet, so after a loss `sf driver start` must be run again. The npm package `osc7577` implements the report; it is three weeks old with one maintainer. The token must not reach child processes.
 - **Two orders written at the same time can pick the same ADR number.** The number is fixed when the order is written. In the 26-order queue one order was told 0038, which another had taken, and fell back to 0039, which a third held. The index itself merges by union (`.gitattributes`), so new rows no longer conflict.
 - **Six of 86 attempts in the 26-order queue ended `lost`**, one ended `no_report` and one `over_minutes`. Each was retried and passed. Why they were lost was not examined.
 - **The spiker's role file predates `sf rm`.** It names `sf check` as the one `sf` command to run outside throwaway state.
