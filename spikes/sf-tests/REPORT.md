@@ -591,7 +591,7 @@ The single-file figures are from a later tree than `b68146f` and from other load
 | A s | 357 | 240 | 225 | 218 | 217 |
 | B s | 254 | 226 | 220 | 218 | 218 |
 
-More slots save under 1 s. Fewer lose 2 to 139 s, so the selected-file value of 3 does not belong on the merge. After all the steps below, 16 slots model at 76 s (A) or 114 s (B) against 122 or 121 s at 11. That is more files than cores, beyond anything fitted. No change to concurrency is recommended. It would edit `packages/sf/package.json`, which only the owner merges.
+More slots save under 1 s. Fewer lose 2 to 139 s, so the selected-file value of 3 does not belong on the merge. After all the steps below, 16 slots model at 76 s (A) or 115 s (B) against 122 s at 11 under both. That is more files than cores, beyond anything fitted. No change to concurrency is recommended. It would edit `packages/sf/package.json`, which only the owner merges.
 
 ### Ranked fixes
 
@@ -601,20 +601,31 @@ Seconds of package time at `b68146f`, from 218. Each line is applied after the o
 | --- | --- | --- | --- | --- |
 | 1 | split `merge.test.ts` in 3 | 84.8 / 133.2 | 85.1 / 132.9 | recorded test durations |
 | 2 | make the longest files start first | 25.7 / 107.5 | 7.1 / 125.8 | recorded; assumes a perfect order |
-| 3 | replace or shorten fixed waits | 14.0 / 93.5 | 8.3 / 117.5 | source values, not measured |
-| 4 | one CLI start fewer in each test | 2.0 / 91.6 | 3.3 / 114.2 | 0.13 s measured; that each test can lose one is **assumed** |
-| 5 | cheaper shared setup (`pi --version` once) | 0.1 / 91.4 | 0.2 / 114.1 | 0.13 s measured |
-| 6 | split the next long files (`proofs`, `sf`) | 3.6 / 87.9 | −0.1 / 114.1 | recorded |
+| 3 | replace or shorten fixed waits (work orders 3 and 4) | 1.0 / 106.5 | 7.5 / 118.3 | source values, not measured |
+| 4 | one CLI start fewer in each test | 2.3 / 104.2 | 3.3 / 115.0 | 0.13 s measured; that each test can lose one is **assumed** |
+| 5 | cheaper shared setup (`pi --version` once) | 0.0 / 104.2 | 0.2 / 114.8 | 0.13 s measured |
+| 6 | split the next long files (`proofs`, `sf`) | 15.4 / 88.8 | −0.1 / 114.9 | recorded |
 
-**Reconciliation:** 218.0 − 84.8 − 25.7 − 14.0 − 2.0 − 0.1 − 3.6 = 87.8 (A; 87.9 before rounding). 218.0 − 85.1 − 7.1 − 8.3 − 3.3 − 0.2 + 0.1 = 114.1 (B). The model's baseline is 0.3 s under the recorded 218.3 s.
+**Reconciliation:** 218.0 − 84.8 − 25.7 − 1.0 − 2.3 − 0.0 − 15.4 = 88.8 (A). 218.0 − 85.1 − 7.1 − 7.5 − 3.3 − 0.2 + 0.1 = 114.9 (B). The model's baseline is 0.3 s under the recorded 218.3 s.
 
-**Without fix 2** (files keep name order), `wake.test.ts` ends last after the split, and the sequence is: split 133.2 / 132.9, waits 127.4 / 124.6, CLI starts 120.0 / 117.6, setup 119.7 / 117.3, more splits 122.0 / 121.3 (A / B). Splitting more files then **costs** 2 to 4 s, because the parts push later files back. Alone, on the unsplit tree, fixes 3, 4 and 5 save at most 8, 5 and 0.3 s, and 6 saves nothing.
+**The wait values in fix 3** (`WAITS` in `merge-timings.mjs`): written seconds removed from each file, taken as removed in full.
 
-**The newer trees** rank the same first fix. Later ones vary much more: fix 2 saves 28 / 10 s at `7f09347` and 65 / 22 s at `6432197`; fix 6 saves 0 and 12 / 4 s after the others, and 12 / 2 and 44 / 7 s in name order.
+| file | change | written s | order |
+| --- | --- | --- | --- |
+| `proofs.test.ts` | `SF_COMMIT_LIMIT_MS` 10 s to 2 s in the two hung-signing tests | 2 × 8 = 16 | 3 |
+| `merge.test.ts` | `sleep 2` in two checks, two merges each, replaced by a wait | 4 × 2 = 8 | 3 |
+| `wake.test.ts` | stub `sleep 2` in two tests replaced by a wait | 2 × 2 = 4 | 3 |
+| `sf.test.ts` | `STOPPED_GRACE_MS` 5 s to 1 s in four tests | 4 × 4 = 16 | 4 |
+
+A wait on a file still takes as long as the state it waits for, so 8 and 4 are upper bounds. The `sleep 2` of `proofs.test.ts:411` is replaced too but not counted. `memory.test.ts` is not counted: its 15 s limit stays (see order 4).
+
+**Without fix 2** (files keep name order), `wake.test.ts` ends last after the split, and the sequence is: split 133.2 / 132.9, waits 127.4 / 125.3, CLI starts 122.1 / 119.9, setup 122.0 / 119.7, more splits 122.0 / 122.0 (A / B). Splitting more files then saves nothing under A and **costs** 2.3 s under B, because the parts push later files back. Alone, on the unsplit tree, fixes 3, 4 and 5 save at most 8, 5 and 0.3 s, and 6 saves nothing.
+
+**The newer trees** rank the same first fix. Later ones vary much more: fix 2 saves 28 / 10 s at `7f09347` and 65 / 22 s at `6432197`; fix 6 saves 8 / 0 and 11 / 4 s after the others, and 12 / 2 and 57 / 10 s in name order (A / B).
 
 **Parts of the split.** Three is the choice. Two parts model at 118 (A) but 146 s (B), and four at 130 / 134 s at `b68146f`; at both newer trees three beats four.
 
-**Signals.** Fix 3 is the replacement of fixed waits by signals. A wait on something that never happens cannot become a signal: the three stub sleeps in `sf.test.ts:135–139` (13 s) must outlast the 5 s stopped grace to prove anything, and are not counted. The test-only changes are the `sleep 2` of `merge`, `wake` and `proofs`, and a lower `SF_COMMIT_LIMIT_MS`. `memory` (15 s limit) and `sf` (5 s stopped grace) need a new override in product code.
+**Signals.** Fix 3 replaces fixed sleeps by signals and shortens limits that a test waits out. A wait on something that never happens cannot become a signal: the three stub sleeps in `sf.test.ts:135–139` (13 s) must outlast the 5 s stopped grace to prove anything, and are not counted. The `merge` sleeps are shell commands in the test file. The stub sleeps of `wake` and `proofs` are carried out by `packages/agents/src/stub-agent.ts`, which has no command that waits on a file, so that needs a new command there. The lower `SF_COMMIT_LIMIT_MS` is test-only. A shorter stopped grace needs a new override in product code.
 
 ### Target
 
@@ -639,24 +650,34 @@ In this order. Each keeps every test name and assertion. Timing proof is the `@s
 - Accept: a rerun of the model on the post-split log names the files to move; after the merge, same test count and a lower `duration_ms` ÷ summed test seconds than the order 1 merge.
 - This is the least certain saving: the model assumes perfect longest-first, and names go stale as tests grow. Skip it if a naming rule for ordering is unwanted.
 
-**3. Test-only waits.** Part of fix 3.
-- Files: `test/merge.test.ts` (or its parts, `sleep 2` at old lines 22 and 470), `test/wake.test.ts:206,316`, `test/proofs.test.ts:16,411`.
-- Replace each `sleep 2` with a wait on a file that the test removes once it has seen the state it needs; lower the hung-commit limit from 10 s only as far as a loaded machine allows.
-- Saves up to 28 s of written waits (8 + 4 + 16). Package effect: a few seconds; the model's 8 to 14 s for fix 3 includes order 4.
-- Accept: assertions unchanged; each test still fails when the behaviour it guards is removed, shown in the order's report; the changed files' summed test seconds drop.
-- Risk: the 10 s limit may be there to let a slow commit pass before the hang. Not verified.
+**3. Waits on a signal, and a shorter commit limit for hung commits.** Part of fix 3. Not test-only: it adds a command to the stub agent.
+- Files: `packages/agents/src/stub-agent.ts`, `packages/agents/test/stub.test.ts`, and `packages/sf/test/merge.test.ts` (or its parts after order 1), `wake.test.ts`, `proofs.test.ts`.
+- Stub: add the line `wait <path>`, which returns once the path exists: `while (!existsSync(first!)) await setTimeout(50);`. Add one test of it to `stub.test.ts`.
+- `wake.test.ts:206`: `sleep 2` becomes `wait <release>`; write the release file after `await wake("race")` (:209). `:316`: the same, written after the `until` for "the worker alone" (:328). In both, also write it in a `finally`.
+- `proofs.test.ts:411`: `sleep 2` becomes `wait <release>`; write the file once both `sf start` processes have closed, then await `finished` for both.
+- `merge.test.ts:271`: create `hold` in place of `slow`; remove it once one of the two merge logs contains ` waiting for the merges of ` (a log may not exist yet). Drop the `slow` clause of the check at :22 and fix the comment above it.
+- `merge.test.ts:470` and `:1084`: the suite runs `while test -e ${slow}; do sleep 0.1; done`; remove `slow` on the same log line.
+- `proofs.test.ts`: in `withHungSigning` (:282), set `process.env.SF_COMMIT_LIMIT_MS = "2000"` and put `"10000"` back in its `finally`; the file-wide value at :16 stays. After the two `process.kill` calls (:315–316), add `assert.ok(signing())`, so that a limit that passed before the signals fails the test and does not pass unnoticed.
+- Saves up to 28 s of written waits (8 + 4 + 16). The model's 1 to 8 s of package time for fix 3 includes order 4.
+- Accept: no `sleep 2` remains at the places above; existing test names and assertions unchanged; `@sf/agents` has one more test, `@sf/sf` the same count; each of the two hung-signing tests is recorded under 10 s in the merge log, which the 10 s limit does not allow. The reviewer checks that each release comes after the state the old sleep was there to keep.
+- Risk: 2 s also bounds the rebase and commit of `sf start` in those two tests, and the signalled test must see the signing and signal within it. Neither was run under load. Where each release belongs is read from the source, not run.
 
-**4. Shorter product waits under test.** The rest of fix 3; optional.
-- Files: `packages/sf/src/attempt.ts:19`, `packages/sf/src/memory.ts:41`, `test/sf.test.ts`, `test/memory.test.ts`.
-- Add an environment override, as `SF_COMMIT_LIMIT_MS` does, and use it in the tests that only wait the grace out. Saves up to 29 s of written waits (16 + 13).
-- Accept: defaults unchanged; at least one test still runs each default; assertions unchanged.
+**4. A shorter stopped grace under test.** The rest of fix 3; optional.
+- Files: `packages/sf/src/attempt.ts`, `packages/sf/src/start.ts`, `packages/sf/test/sf.test.ts`.
+- `attempt.ts:19`: `const STOPPED_GRACE_MS = Number(process.env.SF_STOPPED_GRACE_MS) || 5_000;`.
+- `start.ts:64`: add `SF_STOPPED_GRACE_MS` to the names that `writeShim` exports, and name it in the comment above. A terminal need not inherit the caller's environment, so without this the wrapper may not get the value.
+- `sf.test.ts`: in the three tests of the loop at :108 and the test at :124, set `process.env.SF_STOPPED_GRACE_MS = "1000"` around `started` and delete it afterwards. In one of them, also assert that `<SF_STATE_DIR>/bin/sf` has the export. The test at :131 keeps the 5 s default, which its `sleep 1` between `done` and `working` needs.
+- Saves up to 16 s of written waits (4 × 4).
+- Accept: the default stays 5 s and the test at :131 still runs it; existing test names and assertions unchanged; the new assertion on the shim passes in the merge. The four tests' recorded seconds are expected to drop; load varies, so that is read and not gated.
+- The `ai-memory` write limit (`memory.ts:41`, 15 s) gets no override. `memory.test.ts:120` is the only test that reaches it, so a shorter value there would leave the default untested. Its 13 s are not claimed.
 
 Not proposed as orders: fewer CLI starts (no count outside three files, and no identified call to remove), shared setup (under 1 s), more splits (measure again after order 1), and concurrency.
 
-**Owner-only and ADR.** Orders 1 to 4 touch no `package.json`, no `.factory/**` and no other protected path, and alter no ADR decision that I found (`docs/adr` mentions concurrency only in 0048, as a reason against one file at a time). A concurrency change, or a reporter that records file durations, would edit `packages/sf/package.json`: owner only. Recorded file durations would remove this model's largest gap.
+**Owner-only and ADR.** Orders 1 to 4 touch no `package.json`, no `.factory/**` and no other protected path (`x-sf.merge.protectedPaths` in `.factory/factory.yaml`), and alter no ADR decision that I found (`docs/adr` mentions concurrency only in 0048, as a reason against one file at a time). A concurrency change, or a reporter that records file durations, would edit `packages/sf/package.json`: owner only. Recorded file durations would remove this model's largest gap.
 
 ### Audit
 
+- **Review fixes (spiker attempt 8):** orders 3 and 4 and fix 3 were revised from source reading, and the model was rerun with the three `--commit` values above and the new `WAITS`. No test ran. API spend: cap zero, spent zero. `sf check` afterwards: `typecheck passed`, `test passed: no files to run`. Only this result line changed after it.
 - **Invocations in this step:** the model script, the step 1 script, the Node source print, and the one `start.test.ts` run above. No multi-file benchmark, package run or suite run.
 - **API spend:** cap zero, spent zero, in this step and in each earlier step as recorded.
 - **Scope:** `spikes/sf-tests/` holds the four files of the work order: `REPORT.md`, `merge-timings.mjs`, `profile-file.mjs` and `profile-hooks.cjs`. No existing file of the repository changes.

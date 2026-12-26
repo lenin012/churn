@@ -202,8 +202,13 @@ const testsByFile = (run) => {
 const total = (xs) => xs.reduce((sum, x) => sum + x, 0);
 const durations = (byFile, overhead = OVERHEAD) => [...byFile].map(([name, tests]) => [name, total(tests) + overhead]);
 
-// Wall seconds of fixed waits that a later order could remove, from the inventory of step 4. Source values, not measured.
-const WAITS = { "sf.test.ts": 16, "proofs.test.ts": 16, "memory.test.ts": 13, "merge.test.ts": 8, "wake.test.ts": 4 };
+// Wall seconds of written waits that work orders 3 and 4 remove, from the inventory of step 4. Source values, not measured.
+const WAITS = {
+  "sf.test.ts": 4 * (5 - 1), // STOPPED_GRACE_MS 5 s to 1 s in four tests
+  "proofs.test.ts": 2 * (10 - 2), // SF_COMMIT_LIMIT_MS 10 s to 2 s in the two hung-signing tests
+  "merge.test.ts": 4 * 2, // `sleep 2` in two checks, two merges each
+  "wake.test.ts": 2 * 2, // `sleep 2` in two stub scripts
+};
 
 /**
  * Elapsed seconds after each step in turn. A step changes the list of files; under contention `a` the work was
@@ -235,7 +240,7 @@ const split = (parts) => (files, full) =>
       part,
     ]);
   });
-/** Takes wall seconds, as at full load, off the file, or off its part with the most work. */
+/** Takes wall seconds, as at full load, off the file; a split file gives an equal share from each part. */
 const less = (seconds) => (files, full) => {
   const out = files.map((f) => [...f]);
   for (const [name, s] of Object.entries(seconds)) {
