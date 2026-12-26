@@ -1,8 +1,25 @@
 # Spike: Open Factory Spec
 
-Step 2 adds both inventories, at the end of this file. Step 1 of the comparison: has the spec moved since our copy? Static inspection of the public repository https://github.com/warpdotdev/open-factory-spec only. `sf` and the definition loader were not run for evidence, and no tests were run for it. API credit spent: none.
+## Summary
 
-Rerun:
+- **The spec has not moved.** Upstream `main` is still the commit our schemas were copied from, and the copies are byte-identical (step 1). Only `SOURCE` is incomplete.
+- **Our blueprint is declared, not executed.** Gates, `setupCommands` and most graph fields have no run-time reader, and loader warnings are never shown (step 2).
+- **Orchestration verdicts** (step 3):
+
+| Item | Shipped? | Verdict |
+|---|---|---|
+| Review | yes | native with `x-sf` for the graph; change-bound approval and the rework limit are outside the spec |
+| Feature-branch landing | no; slices are separate orders that land on `main` in turn | outside spec |
+| Tester-fixer | no | failure-triggered, one order: native with `x-sf`; always-for-feature: outside spec |
+| Per-project test line | yes, for final merges only | outside spec |
+
+- **Nothing in the spec forces a change.** The five recommendations at the end are about this runtime.
+
+## Step 1: has the spec moved since our copy?
+
+Steps 2 and 3 follow below. Static inspection of the public repository https://github.com/warpdotdev/open-factory-spec only. `sf` and the definition loader were not run for evidence, and no tests were run for it. API credit spent: none.
+
+Rerun the upstream measurements of all steps (the local searches of steps 2 and 3 are in their own Rerun parts):
 
 ```sh
 bash spikes/open-factory-spec/inspect-upstream.sh                                            # tip of the default branch
@@ -53,7 +70,7 @@ test passed: no files to run
 ## Output of the pinned run
 
 ```
-date (UTC): 2026-12-26T21:25:04Z
+date (UTC): 2026-12-26T21:31:42Z
 source: https://github.com/warpdotdev/open-factory-spec
 default branch: main (head 131a6e04ef01c287967a0470a55a9cf48b05b907)
 baseline: 131a6e04ef01c287967a0470a55a9cf48b05b907
@@ -143,6 +160,16 @@ local origin:
     (no title)
   packages/definition/schemas/x-sf.schema.json added by a10a0eaf4e823dcc75d3a56f3318f7444bea0f4e feat(definition): load, validate, hash, and diff factory definitions
   "title": "x-sf: the local runtime's settings, one definition per object that carries them",
+
+== step 3: orchestration terms in the spec and schemas at 131a6e04ef01c287967a0470a55a9cf48b05b907
+131a6e04ef01c287967a0470a55a9cf48b05b907:SPEC.md:88:- **Lists & maps (`secrets`, `mcpServers`):** Declaring the field at a lower level **replaces** the inherited list or map completely (it does not me
+131a6e04ef01c287967a0470a55a9cf48b05b907:SPEC.md:139:- **Ref pinning:** `ref` (or `@<ref>`) pins the import to a 40-character lowercase hexadecimal commit SHA, a tag, or a branch (a branch wins over a
+131a6e04ef01c287967a0470a55a9cf48b05b907:SPEC.md:170:- **Runtime profiles.** `format` names the profile that defines the files in the hook directory. A runtime that supports hooks MUST document the fo
+131a6e04ef01c287967a0470a55a9cf48b05b907:SPEC.md:175:- **Unanswered requests.** If a hook asks for approval but nobody can answer, both `onAsk` values MUST deny the action. `deny` lets the run continu
+131a6e04ef01c287967a0470a55a9cf48b05b907:schemas/common.schema.json:649:          "description": "When no person can answer a request for approval, deny the action and either continue or fail the run.
+131a6e04ef01c287967a0470a55a9cf48b05b907:schemas/factory.schema.json:515:      "description": "A human-in-the-loop pause point. The stage does not advance until a person's response satisfies outputs."
+131a6e04ef01c287967a0470a55a9cf48b05b907:schemas/factory.schema.json:610:          "description": "Ordered human-approval gates evaluated for this stage."
+131a6e04ef01c287967a0470a55a9cf48b05b907:schemas/import.schema.json:120:      "description": "40-character lowercase hexadecimal commit SHA, branch name, or tag name; a branch wins over a tag with the
 
 == result
 upstream moved since baseline: NO
@@ -359,3 +386,111 @@ git grep -n -i -w -E '(check|limit|permission|merge|account|attempt|timeout|prot
 - Code outside `packages/*/src`, such as programs that read `sf roster` or `sf outbox`.
 - Whether each departure from ADR 0004 or the plan is intended.
 - Upstream cross-file rules not listed in `SPEC.md` or a schema description.
+
+## Step 3: review, feature branch, tester-fixer and test line
+
+Static inspection. No loader, `sf` command or test was run for this evidence, and no existing test was read as proof. API credit spent: none. Citations are as in step 2; a bare `db.ts`, `merge.ts`, `review.ts`, `test-line.ts`, `attempt.ts`, `start.ts`, `wake.ts`, `reconcile.ts` or `curate.ts` is in `packages/sf/src/`. ADRs are in `docs/adr/`. ADRs 0049 and 0050 are `proposed`; 0004, 0029, 0036, 0048 and 0051 are `accepted`.
+
+**The native graph, for all four.** A blueprint is a graph of stages in a scope that a worker drives (`SPEC.md:208-219`). An edge list carries prose `when` conditions, "evaluated in order" by that worker (`SPEC.md:223`, `F:471-504`). Stages may be disconnected and entered by automations (`SPEC.md:224`, `:248`). A search of `SPEC.md` and `schemas/` for join, parallel, queue, serial, retry, loop, attempt and merge finds no orchestration field: only the hits of the helper's last section.
+
+### Review
+
+**Shipped.**
+
+- The review stage is the first stage whose role has kind `review` and whose edges hold both `approve` and `changes_requested` (`review.ts:15-22`). Edge targets and `when` are not read.
+- A reviewer gets the goal, the plan, the whole diff and no check (`start.ts:185,219-226`). It may report `approve`, `changes_requested`, `needs_input` or `failed` (`review.ts:8-13`). Either verdict passes the task, unless the worktree has uncommitted changes or `HEAD` moved (`review.ts:63-70`, `attempt.ts:210-216`).
+- A merge needs the latest completed review to be `approve` with no attempt after it (`db.ts:1254-1265`), and its stored identity to equal `changeId` after the rebase (`merge.ts:128-134`). The identity is `git patch-id --verbatim` of the diff against the target (`review.ts:31-37`).
+- The third `changes_requested` since the owner's last input blocks the order with the findings (`db.ts:1598-1627`). The limit is the constant 3 (`db.ts:1607`). It is separate from `limits.attempts`, which bounds the attempts of one task.
+- The foreman's instructions, not the edges, send findings back to the implementer or spiker (`.factory/workers/foreman/worker.md:36-40`). Code adds the findings to the fixing task's brief (`wake.ts:98-101`).
+
+**Against ADR 0049.** The rejection limit and the identity match it. Three things differ:
+
+| ADR 0049 | Code |
+|---|---|
+| "The runtime does not enforce it yet" (`0049-*.md:17`) | enforced, `db.ts:1254-1283` and `merge.ts:128-134` |
+| a stale **or missing** approval is a `merge_failed` event (`:29`) | only a stale identity is (`merge.ts:131-132`). A missing review, a rejection or a later attempt is a refusal with no event (`merge.ts:175-176`) |
+| the latest review approved and the identity matches (`:25`) | also refuses after any later attempt (`db.ts:1258-1264`), which is stricter |
+
+**Intent.** The roadmap item `review-survives-rebase` (`docs/roadmap/roadmap.json:486-494`, stage `next`) records that a clean merge rebase has voided an approval, and plans an identity of added and removed lines only. The code still uses `patch-id`.
+
+**Graph.** `implement -> review`; `review -> implement` when changes are requested; `review -> merge` when approved. That is `.factory/factory.yaml:116-124`, with `x-sf.outcomes` on each edge.
+
+**Native semantics and gaps.** The stages, the back edge and the prose conditions are native. A gate is not an equivalent: it waits for a person's response (`F:505-530`), not a model's verdict. The spec has no machine-readable outcome, no approval tied to a change, no rework limit and no merge action.
+
+**Verdict: native with `x-sf`** for the graph and outcome matching. The change-bound approval and the limit of 3 are **outside the spec**: the graph shape switches them on, and no setting declares them.
+
+### Feature-branch landing
+
+**Shipped.** A curator feature becomes one work order for each slice, with `after` as its waits (`curate.ts:146-168`, `db.ts:795`). An order may wait for several (`db.ts:144-148`), and the lead may add waits (`0037-*.md:42`). A wait ends only when the other order has merged (`db.ts:820-836`). Each order has its own branch `sf/<slug>` (`db.ts:383`, `start.ts:196-197`) and lands by itself on the one target. So the "join" only holds back a start: no step joins branches, and `main` holds part of a feature until the last slice lands. A blocked slice holds its dependents. The state `cancelled` exists (`db.ts:18`), and a search found no code that sets it.
+
+`x-sf.merge.target` must be the default branch (`packages/definition/src/load.ts:55-60`, ADR 0023). A feature draft is a proposal by the curator, not an execution of a feature branch.
+
+**Intent.** Roadmap item `feature-line` (`roadmap.json:476-485`, 3 of 6 done): slices land on a feature's branch, and the line runs the full suite once for the feature. It needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. `0050-*.md:19` already names "a landing only on a branch".
+
+**Graph.** For each slice, `plan -> implement -> review -> land-on-feature-branch`; then, once all slices are in, `test-feature -> land-on-main`.
+
+**Native semantics and gaps.** The per-slice chain is native. The second half is not: the spec has no object that groups several work items, no join of their runs, and no branch or target field for a landing (`repositories` names an owner and a repository, `F:60-94`). Nested scopes compose stages inside one run (`SPEC.md:213`, `:216-219`), and this loader refuses them (step 2, A39). `x-sf.merge.target` is one fixed name for the factory, so it cannot name a branch for each feature.
+
+**Verdict: outside spec.** An `x-sf` key could switch the policy on; the feature, its branch and its join stay runtime state.
+
+### Tester-fixer
+
+**Shipped: none.** No source file under `packages/*/src` mentions a tester or a fixer. The nearest loop is failure-triggered: a merge whose check or rebase fails records `merge_failed` (`merge.ts:178-189`), at most `limits.attempts` times since the owner's last input (`db.ts:1301-1317`). The foreman then adds an ordinary implementer task (`foreman/worker.md:27-32`), which runs only the typecheck (`start.ts:189-190`, ADR 0051), so it cannot rerun the failed test. It then needs a new review and a new merge. A spike goes to the spiker, which may run tests (ADR 0036), outside the line.
+
+**Intent.** The tester-fixer "always runs for a feature and runs for a standalone order only when the line fails" (`roadmap.json:482`). `0050-*.md:15,19`: its runs will share the line and do not yet.
+
+**Graph, failure-triggered, one order.** `merge -> tester-fixer` when the landing's checks fail; `tester-fixer -> review`; `review -> merge`.
+
+**Native semantics and gaps.** A `tester-fixer` stage with its own worker, `x-sf.checks` and a conditional edge is valid syntax. Missing behaviour: the runtime reads no edge of the merge stage, so the foreman's instructions would have to route it; no role kind means tester-fixer; and a worker's `sf check` runs only picked and named test files, never the full suite (ADR 0048), and takes no turn in the line.
+
+**Graph, always for a feature.** `all slices landed -> tester-fixer -> review -> land feature`.
+
+**Native semantics and gaps.** The stage itself is native, and an automation may enter it directly with a runtime-defined `provider` and `event` (`SPEC.md:247-249`, `schemas/automation.schema.json:161-182`). This runtime only warns about automations (step 2, A44). The spec cannot say "when all these work items are done", or give the stage their shared branch.
+
+**Verdict: failure-triggered: native with `x-sf`. Always-for-feature: outside spec.**
+
+### Per-project test line
+
+**Shipped.** A table in the project's database (`db.ts:217-225`). `sf merge` and the foreman's merge take a ticket when they ask (`db.ts:1340-1341`), and `merge.ts:164` waits until the ticket is first and the repository lock is free (`test-line.ts:69-85`). The sequence number only grows, so different orders of a project are served first in, first out. The turn covers the whole landing: rebase, checks, fast-forward and retries.
+
+**Coverage.** `takeTurn` has one caller, `merge.ts:164`. So a worker's `sf check`, the spiker's runs and the install at a worktree stay outside. This matches `0050-*.md:19`, and not yet the roadmap's "Only that line runs tests in a project" (`roadmap.json:481`).
+
+**Recovery.** A dead runner's ticket stays until its check's process group has ended. A group led by the recorded process is killed; one without that proof is waited for, with no time limit (`test-line.ts:19-47`, `db.ts:1194-1202`). Each waiting merge sweeps as it polls (`test-line.ts:77-81`). The dead merge itself is started again only when something reconciles: a wake, `sf start`, `sf reconcile` or `sf roster` (`wake.ts:181`, `start.ts:310`, `packages/sf/src/main.ts:43-51`, `reconcile.ts:21-25`), since there is no daemon (ADR 0025). The new one joins at the back (`db.ts:1372-1373`). If it dies too while checking, the order is blocked (`db.ts:1359-1371`).
+
+**Intent.** `0050-*.md:19`: tester-fixer runs will share the line.
+
+**Graph.** None: it is a resource that the `merge` stages of different runs wait for, not an edge in one run.
+
+**Native semantics and gaps.** The spec has no queue, concurrency or lock field. `runner.instanceShape` sizes one sandbox (`R:28-49`), and `x-sf.limits.workers` counts workers, not test runs. No setting turns the line off or widens it.
+
+**Verdict: outside spec.** It is runtime behaviour, and needs no declaration.
+
+### Rerun
+
+```sh
+grep -rn 'takeTurn' packages/*/src              # test-line.ts, and merge.ts as the only caller
+grep -rniE 'tester|fixer' packages/*/src        # no output, exit 1
+grep -rn 'cancelled' packages/sf/src            # the schema, the type and two refusals; no write
+grep -rn 'reconcile(' packages/sf/src           # the callers
+```
+
+After step 3 added a section to the helper, its default and pinned runs were compared again (same output apart from the date), and the output block of step 1 was replaced with the new pinned run. The standing factory check, separate from this evidence, was bare `sf check`: `typecheck passed`, `test passed: no files to run`.
+
+## Recommendations
+
+Ranked. Each is one work order. None comes from a change in the spec.
+
+1. **Refuse `gates`, and show loader warnings.** Gain: a factory can no longer declare a human pause that silently does not happen (step 2, results 2 and 5). Files: `packages/definition/src/unsupported.ts`, `packages/sf/src/start.ts`, `packages/sf/src/main.ts`, tests. This factory declares no gate. ADR: yes, since ADR 0007 promises gates.
+2. **Make the review's identity and ADR 0049 match what is wanted.** Gain: a clean rebase keeps an approval, and no one reads that the gate is off. Files: `packages/sf/src/review.ts`, its tests, `docs/adr/0049-*.md`, `docs/adr/README.md`. This is the roadmap item `review-survives-rebase`, plus the three differences above. ADR: amend 0049 while it is `proposed`; a new one if it has been accepted.
+3. **Run `setupCommands` in a new worktree, as ADR 0004 says, or refuse them.** Gain: a declared setup no longer does nothing (step 2, result 3). Files: `packages/sf/src/start.ts`, tests; or `packages/definition/src/unsupported.ts` and `.factory/runners/mac.yaml`, a protected path. ADR: none to run them; one that supersedes that row of 0004 to refuse them.
+4. **Build the feature branch with the policy in `x-sf`.** Gain: `main` never holds part of a feature, and one full suite proves it. Files: `packages/definition` (`load.ts`, `schemas/x-sf.schema.json`), `packages/sf/src` (`curate.ts`, `db.ts`, `start.ts`, `merge.ts`). Say what a blocked or cancelled slice does to the feature. ADR: yes, superseding parts of 0023, 0030, 0032 and 0048, as the roadmap says.
+5. **Build the tester-fixer as a stage, after 4.** Gain: a break found at landing goes to a worker that can rerun it. Files: `.factory/factory.yaml` and `.factory/workers/` (protected), `packages/sf/src` (`start.ts`, `check.ts`, `test-line.ts`, `foreman.ts`). Its test runs take a turn in the line. ADR: yes, for who may run the full suite and for the line's new users (0048, 0050).
+
+## Not verified, step 3
+
+- Nothing was run: each behaviour is read from the code, including FIFO order, recovery and the refusals.
+- The existing tests were not read, so whether they cover the three differences from ADR 0049 is unknown.
+- That no code sets `cancelled` or calls the line otherwise rests on text search.
+- Whether the foreman model follows its instructions.
+- Whether the roadmap's "done" items are complete beyond the code cited here.
+- The graphs that are not shipped were not loaded, so their validity against the schema and the loader was not checked.

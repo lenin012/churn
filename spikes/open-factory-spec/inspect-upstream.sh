@@ -124,6 +124,10 @@ for name in user-config hooks-json x-sf; do
 done
 
 echo
+echo "== step 3: orchestration terms in the spec and schemas at $tip"
+up grep -n -i -w -E 'join|parallel|queue|serial|fifo|retry|retries|loop|approval|approve|attempts?|merge|branch' "$tip" -- "${spec[@]}" | cut -c1-200
+
+echo
 echo "== result"
 if [ "$tip" = "$base" ]; then echo "upstream moved since baseline: NO"; else echo "upstream moved since baseline: YES"; fi
 if up diff --quiet "$base" "$tip" -- "${spec[@]}"; then echo "spec or schemas changed: NO"; else echo "spec or schemas changed: YES"; fi
