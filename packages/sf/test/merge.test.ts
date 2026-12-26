@@ -50,8 +50,8 @@ function commitOnMain(file: string, text: string) {
 }
 
 /** Runs one stub worker to its end. It writes a file and commits it under the subject `add <file>`. */
-async function task(slug: string, file: string, text = "yes") {
-  const { terminal } = started("implementer", slug, `write ${file} ${text}\nsay Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`);
+async function task(slug: string, file: string, text = "yes", role = "implementer", then = "") {
+  const { terminal } = started(role, slug, `write ${file} ${text}\n${then}say Did it.\\nCOMMIT: add ${file}\\nOUTCOME: done`);
   await finished(terminal);
   await hc.rm(terminal);
 }
@@ -463,6 +463,36 @@ const withExtra = (factory: string) =>
 const withoutChecks = (factory: string) =>
   factory.replace(/ {2}checks:\n {4}fixed: .*\n/, "").replace("      x-sf: { checks: [fixed] }\n", "");
 
+// The checks of a factory that opts into the full gate write here what ran, and on which commit.
+const ledger = join(root, "ledger");
+const failSuite = join(root, "fail-suite");
+const note = (what: string) => `echo ${what} $(git rev-parse HEAD) >> ${ledger}`;
+const suite = `${note("start")}; if test -e ${slow}; then sleep 2; fi; test ! -e ${failSuite}; code=$?; test $code = 0 || echo BROKEN-SUITE; ${note("end")}; exit $code`;
+const fullChecks = `    setup: { run: ${JSON.stringify(note("setup"))}, workerDefault: false }
+    fixed: { run: ${JSON.stringify(note("fixed"))} }
+    suite: { run: ${JSON.stringify(suite)}, runFiles: { run: "ls", files: "full*" }, required: false }
+`;
+// The task names the checks in another order than the factory declares them.
+const withFull = (factory: string) =>
+  factory.replace(/ {4}fixed: .*\n/, () => fullChecks).replace("checks: [fixed] }", "checks: [suite, fixed, setup] }");
+
+async function underFull(run: () => Promise<void>) {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, withFull(manual));
+  try {
+    await run();
+  } finally {
+    writeFileSync(factory, manual);
+    rmSync(failSuite, { force: true });
+  }
+}
+
+const noted = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean) : []);
+/** What a merge that ran every check on `commit` writes. */
+const everyCheck = (commit: string) => ["setup", "fixed", "start", "end"].map((what) => `${what} ${commit}`);
+const ran = (slug: string) => [...mergeLog(slug).matchAll(/ running (\S+) on /g)].map((match) => match[1]);
+
 /** The model adds one task of the planner, which names no check, and does `then` on each later event. */
 function unchecked(slug: string, work: string, then: (prompt: string) => Call[] = () => [["merge", {}]]) {
   model.scripts[slug] = (prompt): Call[] =>
@@ -535,7 +565,7 @@ test("without a declared check, an unchecked order is left for the owner to merg
 });
 
 test("an order with nothing to land is merged without a check", withPi, async () => {
-  for (const [slug, change] of [["void", withExtra], ["void-bare", withoutChecks]] as const) {
+  for (const [slug, change] of [["void", withExtra], ["void-bare", withoutChecks], ["void-full", withFull]] as const) {
     await underAuto(change, async () => {
       let main = "";
       unchecked(slug, "Look.\n\nstub:\nsay Did it.\\nOUTCOME: done", () => {
@@ -975,4 +1005,115 @@ test("a reply that was read before the merge is not reported unread", withPi, as
   await merge("early");
   assert.equal(order("early").state, "merged", mergeLog("early"));
   assert.equal(rosterOrder("early").unreadReply, false);
+});
+
+test("a full gate takes no worker proof, keeps the target on a failed suite, and reuses its own passes", options, async () => {
+  await underFull(async () => {
+    for (const file of ["full-a", "full-b"]) await task("full", file, "yes", "implementer", "sf check setup\n");
+    const [main, tip] = [head("main"), head("sf/full")];
+    // What the worker of the second task proved on the very commit that is to land.
+    assert.deepEqual(
+      proofs("full", tip).sort((a, b) => a.name.localeCompare(b.name)),
+      ["fixed", "setup", "suite -- full-a", "suite -- full-b"].map((name) => ({ name, passed: 1 })),
+    );
+
+    rmSync(ledger, { force: true });
+    writeFileSync(failSuite, "");
+    await merge("full");
+    assert.equal(order("full").reason, `merge: suite failed on ${tip.slice(0, 7)}`, mergeLog("full"));
+    assert.equal(head("main"), main);
+    assert.deepEqual(noted(), everyCheck(tip));
+
+    rmSync(failSuite);
+    rmSync(ledger);
+    await merge("full");
+    assert.deepEqual(order("full"), { state: "merged", reason: null, merged_commit: tip }, mergeLog("full"));
+    assert.equal(head("main"), tip);
+    assert.deepEqual(noted(), [`start ${tip}`, `end ${tip}`]);
+    assert.deepEqual(ran("full"), ["setup", "fixed", "suite", "suite"]);
+  });
+});
+
+test("a full gate runs every declared check for an owner's order that names none", options, async () => {
+  await underFull(async () => {
+    await task("plain", "plain-a", "yes", "planner");
+    commitOnMain("before-plain", "x\n");
+    rmSync(ledger, { force: true });
+    await merge("plain");
+
+    assert.equal(order("plain").state, "merged", mergeLog("plain"));
+    assert.equal(order("plain").merged_commit, head("main"));
+    assert.deepEqual(noted(), everyCheck(head("main")));
+  });
+});
+
+test("a full gate runs every declared check for a foreman's order that names none", withPi, async () => {
+  await underAuto(withFull, async () => {
+    rmSync(ledger, { force: true });
+    unchecked("led", brief("led-a"));
+    await ended("led");
+
+    assert.equal(order("led").state, "merged", mergeLog("led"));
+    assert.equal(order("led").merged_commit, head("main"));
+    assert.deepEqual(noted(), everyCheck(head("main")));
+  });
+});
+
+test("a full gate runs no check when nothing lands", options, async () => {
+  await underFull(async () => {
+    const { terminal } = started("implementer", "idle", "say Did it.\\nOUTCOME: done");
+    await finished(terminal);
+    await hc.rm(terminal);
+    commitOnMain("before-idle", "x\n");
+    const main = head("main");
+    rmSync(ledger, { force: true });
+    await merge("idle");
+
+    assert.equal(order("idle").state, "merged", mergeLog("idle"));
+    assert.equal(head("main"), main);
+    assert.deepEqual(noted(), []);
+    assert.deepEqual(ran("idle"), []);
+  });
+});
+
+test("the full checks of two orders of one repository do not interleave", options, async () => {
+  await underFull(async () => {
+    const slugs = ["lane", "lane-two"];
+    for (const slug of slugs) await task(slug, `${slug}-a`, "yes", "planner");
+    rmSync(ledger, { force: true });
+    writeFileSync(slow, "");
+    try {
+      for (const slug of slugs) accepted(slug);
+      await until(() => slugs.every((slug) => !running("merge-run", slug)), "both merges");
+    } finally {
+      rmSync(slow);
+    }
+
+    for (const slug of slugs) assert.equal(order(slug).state, "merged", mergeLog(slug));
+    const last = head("main");
+    const first = slugs.map((slug) => order(slug).merged_commit).find((commit) => commit !== last);
+    assert.deepEqual(noted(), [...everyCheck(first), ...everyCheck(last)]);
+  });
+});
+
+test("a full suite that fails the merge reaches the foreman's repair brief", withPi, async () => {
+  await underFull(async () => {
+    await passed("mend", [
+      ["add_task", { role: "implementer", brief: "Mend it.\n\nstub:\nsleep 30" }],
+      ["start_attempt", { task: 2 }],
+    ]);
+    const main = head("main");
+    writeFileSync(failSuite, "");
+    await merge("mend");
+    const attempt = () => sql("SELECT run_dir, terminal FROM attempts WHERE attempt_id = 'mend/implementer/2'")[0];
+    await until(() => attempt()?.terminal && idle("mend"), "the second attempt");
+
+    assert.equal(head("main"), main);
+    assert.deepEqual(mergeFailures("mend")[0].checks.map((c: { name: string }) => c.name), ["suite"]);
+    const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
+    assert.match(told, /## The merge failed the check `suite` [^\n]*\n\n~~~~\nBROKEN-SUITE\n~~~~/);
+    await hc.kill(attempt().terminal);
+    await finished(attempt().terminal);
+    await until(() => idle("mend"), "mend to settle");
+  });
 });

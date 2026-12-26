@@ -39,27 +39,37 @@ export async function merge(orderId: string): Promise<void> {
 }
 
 /**
- * Runs each required check that has no passing proof for `head`. Returns those still without one. The owner's merge,
- * and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed
- * before, and every declared check when the tasks name none.
+ * Runs each required check that has no passing proof for `head`. Returns those still without one. A factory opts into
+ * the full gate by giving any check `workerDefault: false` or `runFiles`: what lands then needs a merge's own proof of
+ * every declared check, and a merge that lands nothing needs none. Otherwise the owner's merge, and one that lands
+ * nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
+ * declared check when the tasks name none.
  */
 async function prove(db: Db, paths: StatePaths, order: Order, by: Merger, worktree: string, head: string) {
   const { definition, assertAccount } = await loadFactory(order.repo);
   assertAccount(worktree);
   let required = requiredChecks(db, order.orderId);
   const target = await wtDriver.resolve(order.repo, `refs/heads/${definition.merge.target}`);
-  if (by === "foreman" && head !== target) {
+  const full = Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
+  if (full && head === target) return [];
+  if (head !== target && (full || by === "foreman")) {
     const declared = Object.keys(definition.checks);
     if (!required.length && !declared.length) {
       throw new Error("no check proved it: its tasks name none and the factory declares none; only the owner merges it");
     }
-    const wanted = [...(required.length ? required : declared), ...failedChecks(db, order.orderId)];
+    const wanted = [
+      ...(full || !required.length ? declared : []),
+      ...required,
+      ...(by === "foreman" ? failedChecks(db, order.orderId) : []),
+    ];
     // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
   }
+  // A worker runs only a part of such a factory's checks, so its proofs do not count.
+  const proved = (name: string) => hasPassingProof(db, order.orderId, name, head, full ? "merge" : undefined);
   const logOf = (name: string) => join(paths.order(order.slug), "merge", head.slice(0, 7), `${name}.log`);
   for (const name of required) {
-    if (hasPassingProof(db, order.orderId, name, head)) continue;
+    if (proved(name)) continue;
     if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
     log(`running ${name} on ${head.slice(0, 7)}`);
     const logPath = logOf(name);
@@ -67,7 +77,7 @@ async function prove(db: Db, paths: StatePaths, order: Order, by: Merger, worktr
     recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
   }
   return required
-    .filter((name) => !hasPassingProof(db, order.orderId, name, head))
+    .filter((name) => !proved(name))
     .map((name) => ({ name, logPath: logOf(name) }));
 }
 

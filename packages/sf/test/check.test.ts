@@ -34,7 +34,7 @@ x-sf:
   checks:
     counted: { run: "echo counted $(git branch --show-current) >> ${root}/ran && echo counted ok" }
     seen: { run: "echo key=\${AGENT_KEY-unset} worker=\${SF_WORKER-unset} attempt=\${SF_ATTEMPT-unset}" }
-    failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; exit 1" }
+    failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; test -e ${root}/mended" }
     install: { run: "echo install >> ${root}/full", workerDefault: false }
     lint: { run: "echo lint ok" }
     unit: { run: "echo unit >> ${root}/full", runFiles: { run: "printf 'ran %s\\\\n'", files: "test/**/*.t" } }
@@ -225,8 +225,19 @@ test("a worker's picked files are proved step by step, and the merge runs the wh
   assert.match(readFileSync(found[1].log_path, "utf8"), /^tree [0-9a-f]+\nfiles .*\nran test\/one\.t\nran test\/two\.t\n$/);
   assert.equal(full(), "");
 
-  assert.equal(sf(["merge", "t/steps"]).status, 0);
-  await until(() => git(repo, "rev-parse", "main") === head, "the merge");
+  // The merge runs every declared check, also those that no task of the order names.
+  writeFileSync(join(root, "mended"), "");
+  try {
+    assert.equal(sf(["merge", "t/steps"]).status, 0);
+    await until(() => git(repo, "rev-parse", "main") === head, "the merge");
+  } finally {
+    rmSync(join(root, "mended"));
+  }
+  const log = readFileSync(join(PROJECT_STATE_DIR, "orders/steps/merge.log"), "utf8");
+  assert.deepEqual(
+    [...log.matchAll(/ running (\S+) on /g)].map((match) => match[1]),
+    ["counted", "seen", "failing", "install", "lint", "unit", "extra"],
+  );
   assert.equal(full(), "install\nunit\nextra\n");
 });
 
