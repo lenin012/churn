@@ -3,6 +3,7 @@
 // sources at each logged commit (through git), and writes only to stdout.
 //
 //   node spikes/sf-tests/merge-timings.mjs <state dir> [--commit <commit>]... [--top <n>]
+// With --model it prints the file scheduling model of step 5 instead of the tables.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import { parseArgs } from "node:util";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { commit: { type: "string", multiple: true }, top: { type: "string", default: "25" } },
+  options: { commit: { type: "string", multiple: true }, top: { type: "string", default: "25" }, model: { type: "boolean" } },
 });
 const [stateDir] = positionals;
 if (!stateDir) throw new Error("give the state directory");
@@ -127,6 +128,225 @@ const table = (head, rows) =>
   console.log([head, head.map(() => "---"), ...rows].map((r) => `| ${r.join(" | ")} |`).join("\n") + "\n");
 const cell = (text) => text.replaceAll("|", "\\|");
 
+// --- Step 5: the model of Node's file scheduling ---
+
+// Node 24 sorts the files and runs them in that order, availableParallelism() - 1 at once: 11 on 12 cores.
+const SLOTS = 11;
+// Seconds of a file outside its tests. Single-file runs of step 3: elapsed minus summed tests was 0.4 to 1.0.
+const OVERHEAD = 0.7;
+// Quiet single-file elapsed seconds of step 3, less OVERHEAD: the medians used to fit the contention.
+const SINGLE = { "state.test.ts": 17.7 - OVERHEAD, "queue.test.ts": 29.9 - OVERHEAD, "conflict.test.ts": 32.6 - OVERHEAD };
+
+const byName = ([x], [y]) => (x < y ? -1 : 1);
+const longestFirst = ([, x], [, y]) => y - x;
+
+/** Runs `files` ([name, work]) in name order in `slots` slots. With n files running, each takes 1 + a(n-1) as long. */
+function simulate(files, slots = SLOTS, a = 0, order = byName) {
+  const queue = [...files].sort(order).map(([name, work]) => ({ name, left: work }));
+  const running = [];
+  const spans = [];
+  let t = 0;
+  while (queue.length || running.length) {
+    while (queue.length && running.length < slots) running.push({ ...queue.shift(), start: t });
+    const slow = 1 + a * (running.length - 1);
+    const step = Math.min(...running.map((f) => f.left));
+    spans.push({ t, end: t + step * slow, n: running.length, names: running.map((f) => f.name) });
+    t += step * slow;
+    for (const f of running) f.left -= step;
+    for (let i = running.length - 1; i >= 0; i--) if (running[i].left < 1e-9) running.splice(i, 1);
+  }
+  return { elapsed: t, spans };
+}
+
+/** The work of each file, such that the recorded durations come out again under contention `a`. */
+function calibrate(files, a) {
+  const { spans } = simulate(files);
+  return files.map(([name]) => [
+    name,
+    spans.filter((s) => s.names.includes(name)).reduce((sum, s) => sum + (s.end - s.t) / (1 + a * (s.n - 1)), 0),
+  ]);
+}
+
+/** The `a` at which the three files measured alone have, in total, their measured work. */
+function fit(files) {
+  const names = Object.keys(SINGLE);
+  const measured = names.reduce((sum, n) => sum + SINGLE[n], 0);
+  let [low, high] = [0, 2];
+  for (let i = 0; i < 60; i++) {
+    const a = (low + high) / 2;
+    const work = calibrate(files, a).filter(([n]) => names.includes(n));
+    if (work.reduce((sum, [, w]) => sum + w, 0) > measured) low = a;
+    else high = a;
+  }
+  return low;
+}
+
+/** Consecutive tests in `k` parts whose largest sum is as small as it can be. */
+function cut(tests, k) {
+  if (k === 1) return [tests];
+  let best;
+  for (let i = 1; i <= tests.length - k + 1; i++) {
+    const parts = [tests.slice(0, i), ...cut(tests.slice(i), k - 1)];
+    const max = Math.max(...parts.map((p) => p.reduce((s, x) => s + x, 0)));
+    if (!best || max < best.max) best = { max, parts };
+  }
+  return best.parts;
+}
+
+const testsByFile = (run) => {
+  const found = new Map();
+  for (const t of run.sf.tests)
+    if (t.files.length === 1) found.set(t.files[0], [...(found.get(t.files[0]) ?? []), t.seconds]);
+  return found;
+};
+const total = (xs) => xs.reduce((sum, x) => sum + x, 0);
+const durations = (byFile, overhead = OVERHEAD) => [...byFile].map(([name, tests]) => [name, total(tests) + overhead]);
+
+// Wall seconds of fixed waits that a later order could remove, from the inventory of step 4. Source values, not measured.
+const WAITS = { "sf.test.ts": 16, "proofs.test.ts": 16, "memory.test.ts": 13, "merge.test.ts": 8, "wake.test.ts": 4 };
+
+/**
+ * Elapsed seconds after each step in turn. A step changes the list of files; under contention `a` the work was
+ * calibrated on the unchanged list, and a split shares a file's work in the proportion of its tests.
+ */
+function scenario(byFile, a, steps, slots = SLOTS, order = byName) {
+  const work = new Map(calibrate(durations(byFile), a));
+  // [name, work, test durations]
+  let files = [...byFile].map(([name, tests]) => [name, work.get(name), tests]);
+  const full = 1 + a * (SLOTS - 1);
+  const results = [];
+  for (const [label, step] of steps) {
+    files = step(files, full);
+    const run = simulate(files.map(([n, w]) => [n, w]), slots, a, order);
+    // The files still running at the end.
+    results.push([label, run.elapsed, run.spans.at(-1).names.join(", ")]);
+  }
+  return results;
+}
+
+const split = (parts) => (files, full) =>
+  files.flatMap(([name, work, tests]) => {
+    const k = parts[name];
+    if (!k) return [[name, work, tests]];
+    return cut(tests, k).map((part, i) => [
+      `${name}#${i + 1}`,
+      // Each new file pays the overhead again.
+      (work * total(part)) / total(tests) + (i ? OVERHEAD / full : 0),
+      part,
+    ]);
+  });
+/** Takes wall seconds, as at full load, off the file, or off its part with the most work. */
+const less = (seconds) => (files, full) => {
+  const out = files.map((f) => [...f]);
+  for (const [name, s] of Object.entries(seconds)) {
+    const parts = out.filter(([n]) => n === name || n.startsWith(`${name}#`));
+    for (const part of parts) part[1] -= s / parts.length / full;
+  }
+  return out;
+};
+
+function printModel() {
+  console.log("### Calibration on every run: fixed durations, 11 slots\n");
+  table(
+    ["commit", "recorded s", "modelled s", "error s", "longest file", "its summed s", "all summed s / 11"],
+    runs.map((r) => {
+      const byFile = testsByFile(r);
+      const [name, d] = durations(byFile, 0).sort((x, y) => y[1] - x[1])[0];
+      const modelled = simulate(durations(byFile)).elapsed;
+      return [r.commit, s(r.elapsed), s(modelled), s(modelled - r.elapsed), name, s(d), s(r.summed / SLOTS)];
+    }),
+  );
+
+  for (const commit of values.commit ?? ["b68146f", runs.at(-1).commit]) {
+    const run = runs.find((r) => r.commit === commit);
+    if (!run) throw new Error(`no run of ${commit}`);
+    const byFile = testsByFile(run);
+    const a = fit(durations(byFile));
+    console.log(`## Model of ${commit}: recorded ${s(run.elapsed)} s, ${byFile.size} files\n`);
+    console.log(`Fitted a = ${a.toFixed(4)}: a file takes ${(1 + a * 10).toFixed(2)} times as long among 11 as alone.\n`);
+    const work = new Map(calibrate(durations(byFile), a));
+    table(
+      ["file", "recorded sum s", "fitted alone s", "measured alone s"],
+      Object.keys(SINGLE).map((n) => [n, s(total(byFile.get(n))), s(work.get(n)), s(SINGLE[n])]),
+    );
+
+    const same = (files) => files;
+    console.log("### Sensitivity to the overhead per file (fixed durations)\n");
+    table(["overhead s", "modelled s"], [0, 0.7, 2].map((o) => [o, s(simulate(durations(byFile, o)).elapsed)]));
+
+    console.log("### Concurrency, files unchanged\n");
+    table(
+      ["slots", "A: fixed durations s", "B: contention s"],
+      [3, 6, 8, 11, 16].map((c) => [c, s(simulate(durations(byFile), c).elapsed), s(scenario(byFile, a, [["", same]], c)[0][1])]),
+    );
+
+    // Steps in the order of the work orders; each is applied to the result of the ones before.
+    const steps = [
+      ["baseline", same],
+      ["1 split merge.test.ts in 3", split({ "merge.test.ts": 3 })],
+      ["2 remove fixed waits", less(WAITS)],
+      // 0.13 s is one bare CLI start. That each test can lose one is an assumption.
+      ["3 one CLI start fewer in each test", (files, full) => files.map(([n, w, t]) => [n, w - (0.13 * t.length) / full, t])],
+      // 0.13 s of `pi --version` in each process that imports fake.ts; 16 files at step 3.
+      ["4 one `pi --version` fewer in 16 files", (files, full) => files.map(([n, w, t], i) => [n, w - (i < 16 ? 0.13 / full : 0), t])],
+      [
+        "5 split the next long files in 2",
+        split(Object.fromEntries([...byFile].filter(([n, t]) => n !== "merge.test.ts" && total(t) > 80).map(([n]) => [n, 2]))),
+      ],
+    ];
+    const A = scenario(byFile, 0, steps);
+    const B = scenario(byFile, a, steps);
+    console.log("### Steps applied in turn, 11 slots\n");
+    table(
+      ["step", "A: s", "A: saved s", "B: s", "B: saved s", "A: last to end"],
+      steps.map(([label], i) => [label, s(A[i][1]), i ? s(A[i - 1][1] - A[i][1]) : "", s(B[i][1]), i ? s(B[i - 1][1] - B[i][1]) : "", A[i][2]]),
+    );
+    console.log(`Files split by step 5: ${[...byFile].filter(([n, t]) => n !== "merge.test.ts" && total(t) > 80).map(([n]) => n).join(", ")}\n`);
+    console.log("### Ranked plan: name order until merge.test.ts is split, then the longest files first\n");
+    const lA = scenario(byFile, 0, steps, SLOTS, longestFirst);
+    const lB = scenario(byFile, a, steps, SLOTS, longestFirst);
+    const [split1, ...later] = steps.slice(1);
+    const plan = [
+      ["baseline", A[0][1], B[0][1]],
+      [split1[0], A[1][1], B[1][1]],
+      ["then start the longest files first", lA[1][1], lB[1][1]],
+      ...later.map(([label], i) => [label, lA[i + 2][1], lB[i + 2][1]]),
+    ];
+    table(
+      ["after step", "A: s", "A: saved s", "B: s", "B: saved s"],
+      plan.map(([label, x, y], i) => [label, s(x), i ? s(plan[i - 1][1] - x) : "", s(y), i ? s(plan[i - 1][2] - y) : ""]),
+    );
+    console.log("### Each step alone, 11 slots\n");
+    table(
+      ["step", "A: saved s", "B: saved s"],
+      steps.slice(1).map((step) => [
+        step[0],
+        s(A[0][1] - scenario(byFile, 0, [step])[0][1]),
+        s(B[0][1] - scenario(byFile, a, [step])[0][1]),
+      ]),
+    );
+    console.log("### Parts of a split merge.test.ts\n");
+    table(
+      ["parts", "tests in each", "summed s in each", "A: s", "B: s"],
+      [2, 3, 4].map((k) => {
+        const parts = cut(byFile.get("merge.test.ts"), k);
+        const one = [["", split({ "merge.test.ts": k })]];
+        return [k, parts.map((p) => p.length).join(", "), parts.map((p) => s(total(p))).join(", "), s(scenario(byFile, 0, one)[0][1]), s(scenario(byFile, a, one)[0][1])];
+      }),
+    );
+    console.log("### Slots after all steps\n");
+    table(
+      ["slots", "A: s", "B: s"],
+      [3, 8, 11, 16].map((c) => [c, s(scenario(byFile, 0, steps, c).at(-1)[1]), s(scenario(byFile, a, steps, c).at(-1)[1])]),
+    );
+  }
+}
+
+if (values.model) {
+  printModel();
+  process.exit(0);
+}
+
 console.log(`## Runs (${runs.length})\n`);
 console.log(`Logs are ${ordersDir}/<order>/merge/<commit>/test.log. The date is the log's mtime, a proxy for the run date.\n`);
 table(
@@ -138,9 +358,9 @@ const unavailable = runs.filter((r) => !r.available);
 console.log(`Unavailable commits: ${unavailable.length}${unavailable.map((r) => ` ${r.commit}`).join("")}`);
 const mismatched = runs.filter((r) => r.sf.tests.length !== r.sf.counts.tests);
 console.log(`Runs whose rows differ from the recorded test count: ${mismatched.length}${mismatched.map((r) => ` ${r.commit}`).join("")}`);
-const total = (f) => runs.reduce((sum, r) => sum + f(r), 0);
+const overRuns = (f) => runs.reduce((sum, r) => sum + f(r), 0);
 console.log(
-  `All runs: recorded ${total((r) => r.sf.counts.tests)}, rows ${total((r) => r.sf.tests.length)} = mapped ${total((r) => r.mapped)} + ambiguous ${total((r) => r.ambiguous.length)} + unmapped ${total((r) => r.unmapped.length)}\n`,
+  `All runs: recorded ${overRuns((r) => r.sf.counts.tests)}, rows ${overRuns((r) => r.sf.tests.length)} = mapped ${overRuns((r) => r.mapped)} + ambiguous ${overRuns((r) => r.ambiguous.length)} + unmapped ${overRuns((r) => r.unmapped.length)}\n`,
 );
 for (const kind of ["ambiguous", "unmapped"])
   for (const r of runs)
