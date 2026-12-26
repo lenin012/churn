@@ -42,7 +42,7 @@
     {
       "id": "no-proof-merge",
       "title": "An order with no check does not merge by itself",
-      "stage": "running",
+      "stage": "done",
       "theme": "proof",
       "kind": "fix",
       "summary": "Under automatic merges, an order whose tasks ran no check can land on main with nothing proving it.",
@@ -52,36 +52,31 @@
     {
       "id": "reply-during-merge",
       "title": "A reply sent during a merge is not lost in silence",
-      "stage": "running",
+      "stage": "done",
       "theme": "recovery",
       "kind": "fix",
       "summary": "A reply sent with `sf say` while a merge runs is dropped if the merge succeeds, and nothing tells you.",
       "detail": "Decided: the merge lands. `sf say` warns that a merge is running, and a merged order with a reply nobody read says so in both rosters.",
-      "progress": { "done": 0, "of": 3 },
-      "waitsFor": ["merge-asked-twice"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "merge-dies-in-line",
       "title": "A merge that dies in line starts again",
-      "stage": "running",
+      "stage": "done",
       "theme": "recovery",
       "kind": "fix",
       "summary": "If a merge's process dies while it waits its turn, for example at a reboot, the order stays open until you give the command by hand.",
       "detail": "Decided: a dead merge starts again by itself, as the one who asked. One that died during its checks restarts once, then blocks the order. ADR 0040.",
-      "waitsFor": ["merge-asked-twice", "killed-wrapper"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "merge-asked-twice",
       "title": "A merge cannot be asked for twice",
-      "stage": "running",
+      "stage": "done",
       "theme": "desk",
       "kind": "fix",
       "summary": "An order stays mergeable while its merge runs, so a reopened roster offers Merge again.",
       "detail": "Decided: every merge is recorded with who asked, `autoMerge` becomes `merge` in the roster JSON, and `sf merge` refuses while one is under way. ADR 0039.",
-      "progress": { "done": 0, "of": 2 },
-      "waitsFor": ["no-proof-merge"],
       "sources": [
         { "label": "Backlog", "path": "../plan/BACKLOG.md" },
         { "label": "ADR 0034", "path": "../adr/0034-the-roster-shows-a-foremans-merge.md" }
@@ -90,41 +85,37 @@
     {
       "id": "merging-mark",
       "title": "The roster says when a merge failed",
-      "stage": "running",
+      "stage": "done",
       "theme": "desk",
       "kind": "fix",
       "summary": "After a failed merge the mark \"Merging\" stays, and nothing says the merge failed or why.",
       "detail": "Decided: the roster carries `mergeFailure` with the cause, and the mods offer no Merge until the fix attempt starts.",
-      "waitsFor": ["merge-asked-twice"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "foreman-deciding",
       "title": "The roster shows a foreman at work",
-      "stage": "running",
+      "stage": "done",
       "theme": "desk",
       "kind": "fix",
       "summary": "Between the end of one task and the start of the next, a working order looks the same as a stuck one.",
       "detail": "Decided: the roster carries `foreman` with the time it was asked, and both mods show the line only while a foreman really runs. ADR 0042.",
-      "progress": { "done": 0, "of": 2 },
-      "waitsFor": ["wake-returns"],
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "killed-wrapper",
       "title": "A killed wrapper does not leave an order idle",
-      "stage": "running",
+      "stage": "done",
       "theme": "recovery",
       "kind": "fix",
       "summary": "A wrapper ended with exit code 143 before it woke the foreman, and the order sat idle for almost six hours.",
       "detail": "Decided: a wrapper signalled after its agent has exited finishes its work, and `sf reconcile` wakes lost attempts and orders with an unhandled event. No timer.",
-      "progress": { "done": 0, "of": 2 },
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "flaky-tests",
       "title": "Three tests stop failing on a loaded machine",
-      "stage": "running",
+      "stage": "done",
       "theme": "proof",
       "kind": "fix",
       "summary": "Tests in `memory.test.ts`, `wake.test.ts` and `waits.test.ts` depend on timing and have cost real attempts.",
@@ -134,7 +125,7 @@
     {
       "id": "background-command",
       "title": "A worker waits for its own background command",
-      "stage": "running",
+      "stage": "done",
       "theme": "floor",
       "kind": "fix",
       "summary": "A worker that ends its turn while a command it started still runs is recorded as giving no report. The Bun spike lost two attempts and 50 minutes this way.",
@@ -144,33 +135,31 @@
     {
       "id": "implementer-delete",
       "title": "An implementer can delete a file",
-      "stage": "running",
+      "stage": "done",
       "theme": "floor",
       "kind": "fix",
       "summary": "No rule lets an implementer remove a file, so it cannot drop dead code or resolve a conflict with a deletion.",
-      "detail": "Decided: `sf rm <path>` deletes one file inside the worktree, tracked or not. No git command is allowed to a worker. ADR 0038.",
+      "detail": "Decided: `sf rm <path>` deletes one file inside the worktree, tracked or not. No git command is allowed to a worker. ADR 0045.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
       "id": "wake-returns",
       "title": "`sf wake` returns at once",
-      "stage": "running",
+      "stage": "done",
       "theme": "driver",
       "kind": "feature",
       "summary": "A wake blocks its caller until the foreman is done. A driver that calls it must not wait.",
       "detail": "`sf wake` starts a background `sf wake-run` and prints whether it started one.",
-      "progress": { "done": 0, "of": 2 },
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
     {
       "id": "repeat-key",
       "title": "A repeated command does not run twice",
-      "stage": "running",
+      "stage": "done",
       "theme": "driver",
       "kind": "feature",
       "summary": "In the driver spike, a model that repeated an interrupted call ran `sf curate new` twice. A repeat key on `curate new`, `curate answer` and `say` makes the second call a no-op.",
       "detail": "An optional `--key` on `sf curate new`, `sf curate answer` and `sf say`. A repeat prints what the first call printed. ADR 0044.",
-      "waitsFor": ["outbox"],
       "sources": [
         { "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" },
         { "label": "Driver spike", "path": "../../spikes/pi-driver/driver.ts" }
@@ -179,7 +168,7 @@
     {
       "id": "outbox",
       "title": "An outbox of outward events",
-      "stage": "running",
+      "stage": "done",
       "theme": "driver",
       "kind": "feature",
       "summary": "A table written in the same transaction as each state change. It replaces the driver's 15 second poll and is what MCP Events would serve.",
@@ -192,13 +181,12 @@
     {
       "id": "per-project-state",
       "title": "Each project gets its own state",
-      "stage": "running",
+      "stage": "done",
       "theme": "driver",
       "kind": "feature",
       "summary": "Today one SQLite file holds every repository. Each project gets its own factory records and its own driver database.",
-      "detail": "State moves to `projects/<factory id>/` under the same root. No order moves your live records: `sf move-state` is yours to run when no order is open. The lead holds it behind the orders that touch the same files.",
-      "progress": { "done": 0, "of": 7 },
-      "waitsFor": ["flaky-tests", "implementer-delete", "wake-returns"],
+      "detail": "State lives in `projects/<factory id>/` under the same root, and a repository with no shared records starts there. This repository's records are still in the shared file: `sf move-state` is yours to run when no order is open. `sf outbox` does not read a project directory yet.",
+      "needsOwner": true,
       "sources": [{ "label": "ADR 0035", "path": "../adr/0035-one-long-lived-driver-per-project.md" }]
     },
 

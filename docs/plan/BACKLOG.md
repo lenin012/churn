@@ -11,6 +11,9 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 
 ## Known gaps
 
+- **Two orders written at the same time can pick the same ADR number.** The number is fixed when the order is written. In the 26-order queue one order was told 0038, which another had taken, and fell back to 0039, which a third held. The index itself merges by union (`.gitattributes`), so new rows no longer conflict.
+- **Six of 86 attempts in the 26-order queue ended `lost`**, one ended `no_report` and one `over_minutes`. Each was retried and passed. Why they were lost was not examined.
+- **The spiker's role file predates `sf rm`.** It names `sf check` as the one `sf` command to run outside throwaway state.
 - **A waiting draft can be revised only from the command line**, with `sf curate answer`.
 - **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
 - **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
