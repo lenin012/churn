@@ -97,7 +97,9 @@ export function page(db: Db, paths: StatePaths, orderId: string): string {
             .map((f) =>
               f.cause === "conflict"
                 ? `- conflict: ${f.files.join(", ")}`
-                : `- check: ${f.checks.map((check) => check.name).join(", ")}`,
+                : f.cause === "review"
+                  ? "- review: the change needs a new review"
+                  : `- check: ${f.checks.map((check) => check.name).join(", ")}`,
             )
             .join("\n"),
         ]

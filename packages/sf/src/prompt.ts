@@ -56,7 +56,9 @@ function describe(
     const why =
       failure.cause === "conflict"
         ? `the branch conflicts with the target in ${failure.files.join(", ")}`
-        : `the checks ${failure.checks.map((check) => check.name).join(", ")} failed on the commit rebased onto the target`;
+        : failure.cause === "review"
+          ? "the change needs a new review"
+          : `the checks ${failure.checks.map((check) => check.name).join(", ")} failed on the commit rebased onto the target`;
     return `the merge failed: ${why}. Nothing was merged. Every task has passed, so fixing it needs a new task.`;
   }
   const attemptId = eventId.slice("ended:".length);

@@ -26,7 +26,7 @@ const waitLine = (waitsFor) =>
     })
     .join(", ")}`;
 
-const FAILURE_LINE = { conflict: "conflict with the target", check: "a check failed" };
+const FAILURE_LINE = { conflict: "conflict with the target", check: "a check failed", review: "the change needs a new review" };
 
 // A merge failed and no attempt, so no fix, has started since. `sf merge` still works then, but the roster offers none.
 const awaitingFix = ({ mergeFailure, tasks }) =>

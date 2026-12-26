@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, addMerge, blockIfIdle, blockOrder, createOrder, longestQueued, type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent,
-  openDb, orderById, queuedStart, recordDecision, recordMergeFailure, settleEvent, wasDecided,
+  addInput, addMerge, addTask, blockIfIdle, blockOrder, claimTask, createOrder, finishAttempt, longestQueued,
+  type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedStart, recordDecision,
+  recordMergeFailure, recordResult, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 
@@ -103,6 +104,45 @@ test("merge exists only when the policy lets the foreman merge, and says why it 
   assert.equal(await merge({}), "the merge starts when you stop");
   set("UPDATE orders SET state = 'blocked' WHERE order_id = ?", order);
   assert.equal(await merge({}), "refused: the work order is blocked");
+});
+
+test("with a review stage, a merge needs an approval that no task has run since", async () => {
+  const order = orderFor("reviewed");
+  const { merge } = tools(order, "e", { merge: true, review: true });
+  const run = (role: string, outcome: string, change?: string) => {
+    const claimed = claimTask(db, {
+      orderId: order,
+      n: addTask(db, order, { role, brief: "b", checks: [] }),
+      eventId: `${order} ${Math.random()}`,
+      starterPid: process.pid,
+      attempts: 2,
+      workers: 9,
+      minutes: { [role]: 5 },
+      lastRunDir: () => 0,
+      runDir: (id) => join(state, id),
+    });
+    assert.ok("attemptId" in claimed);
+    recordResult(db, claimed.attemptId, { result: "reported", outcome, changedLines: 0, endedAt: "at" });
+    finishAttempt(db, claimed.attemptId, true, undefined, change);
+  };
+  const refusedBoth = async (reason: string) => {
+    assert.equal(await merge({}), `refused: ${reason}`);
+    for (const by of ["owner", "foreman"] as const) {
+      assert.equal(addMerge(db, order, by, () => assert.fail("a merge process started"), { review: true }), reason);
+    }
+  };
+
+  run("implementer", "done");
+  await refusedBoth("the change has no review");
+  // Without the definition, as the roster asks, and in a factory with no review stage, nothing changes.
+  assert.equal(mergeRefusal(db, order, "owner"), undefined);
+  run("reviewer", "changes_requested", "c1");
+  await refusedBoth("the latest review asked for changes");
+  run("reviewer", "approve", "c1");
+  assert.equal(await merge({}), "the merge starts when you stop");
+  assert.equal(mergeRefusal(db, order, "owner", true), undefined);
+  run("implementer", "done");
+  await refusedBoth("a task ran after the latest review");
 });
 
 test("a second merge is refused while the first lives, and a killed one leaves its row", async () => {

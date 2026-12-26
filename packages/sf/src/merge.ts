@@ -6,13 +6,14 @@ import type { StatePaths } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
-  addMerge, blockOrder, type Db, failedChecks, foremanOrder, hasMerge, hasPassingProof, lock, type Merger, type MergeFailure,
-  mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure, recordProof, removeMerge, requiredChecks,
-  setMerged, setMergeChecking,
+  addMerge, blockOrder, type Db, failedChecks, foremanOrder, hasMerge, hasPassingProof, latestReview, lock, type Merger,
+  type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById, recordMergeFailure, recordProof,
+  removeMerge, requiredChecks, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
+import { changeId, reviewRole } from "./review.ts";
 import { loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 
@@ -30,7 +31,8 @@ export async function merge(orderId: string): Promise<void> {
     const order = orderById(db, orderId);
     // A merge killed before it removed the branch is finished by running it again.
     const leftover = order.state === "merged" && Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
-    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover });
+    const review = Boolean(reviewRole((await loadFactory(order.repo)).definition));
+    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review });
     if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
   } finally {
@@ -114,6 +116,13 @@ async function land(
       const changed = await protectedChanges(worktree.path, target, definition.protectedPaths);
       if (changed.length) throw new Error(`changes protected paths ${changed.join(", ")}; only the owner merges it`);
     }
+    // On every try, and before the checks: what lands is what was approved.
+    if (reviewRole(definition)) {
+      const review = latestReview(db, order.orderId);
+      if (review?.outcome !== "approve" || review.change !== changeId(worktree.path, target)) {
+        return { failure: { cause: "review" } };
+      }
+    }
     const checks = await prove(db, paths, order, by, worktree.path, head);
     if (checks.length) return { failure: { cause: "check", commit: head, checks } };
     // Otherwise the checks may have run on something other than the commit.
@@ -153,16 +162,18 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
     if (order.state !== "merged") {
       // The order may have changed since `sf merge` or the foreman asked. That is no failure of the merge.
-      const refusal = mergeRefusal(db, orderId, by);
+      const { definition } = await loadFactory(order.repo);
+      const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
       if (refusal) return log(`not merged: ${refusal}`);
       const landed = await land(db, paths, order, by);
       if ("failure" in landed) {
         const { failure } = landed;
-        const { definition } = await loadFactory(order.repo);
         const what =
           failure.cause === "conflict"
             ? `conflict with ${definition.merge.target} in ${failure.files.join(", ")}`
-            : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
+            : failure.cause === "review"
+              ? "the change needs a new review"
+              : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
         const foreman = foremanOrder(db, newestAttempt(db, orderId));
         if (!foreman || !recordMergeFailure(db, orderId, failure, definition.limits.attempts)) throw new Error(what);
         wakeDetached(paths, foreman);

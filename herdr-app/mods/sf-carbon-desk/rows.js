@@ -83,7 +83,9 @@ function foremanLine(foreman, t) {
 
 function mergeFailureLine(order, t) {
   if (!order.mergeFailure || order.merge) return null;
-  const why = order.mergeFailure.cause === "conflict" ? "conflict with the target" : "a check failed";
+  const why = { conflict: "conflict with the target", check: "a check failed", review: "the change needs a new review" }[
+    order.mergeFailure.cause
+  ];
   return div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(`The merge failed: ${why}`);
 }
 

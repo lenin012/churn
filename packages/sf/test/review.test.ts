@@ -1,10 +1,11 @@
-import { finished, git, json, makeRepo, repo, root, start, started, TEST_LIMIT_MS, worker } from "./env.ts";
+import { finished, git, json, makeRepo, repo, root, sf, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@sf/journal";
-import { latestReview, openDb } from "../src/db.ts";
+import { addMerge, latestReview, openDb } from "../src/db.ts";
+import { mergeRun } from "../src/merge.ts";
 import { changeId } from "../src/review.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
@@ -88,8 +89,8 @@ const ledger = () => [
   rows("SELECT * FROM check_passes ORDER BY rowid"),
 ];
 
-async function run(role: string, script: string) {
-  const { terminal, runDir } = started(role, "change", `stub ${role}:\n${script}`);
+async function run(role: string, script: string, order = "change") {
+  const { terminal, runDir } = started(role, order, `stub ${role}:\n${script}`);
   await finished(terminal);
   return runDir;
 }
@@ -144,6 +145,99 @@ test("a review reads the goal, the plan, and the whole diff, and records its ver
   const refused = start("reviewer", "change", "stub reviewer:\nsay OUTCOME: approve");
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /its worktree has uncommitted changes/);
+});
+
+const implement = (slug: string, file: string) =>
+  run("implementer", `write fixed yes\nwrite ${file} mine\nsay OUTCOME: done`, slug);
+const approve = (slug: string) => run("reviewer", "say OUTCOME: approve", slug);
+const stateOf = (slug: string) => rows(`SELECT state, reason FROM orders WHERE slug = '${slug}'`)[0]!;
+const worktreeOf = (slug: string) => `${repo}.sf-${slug}`;
+const mergeLog = (slug: string) => readFileSync(join(statePaths(process.env, "t").order(slug), "merge.log"), "utf8");
+
+function commitOnDev(file: string, text: string) {
+  git(repo, "switch", "-q", "dev");
+  writeFileSync(join(repo, file), text);
+  git(repo, "add", file);
+  git(repo, "commit", "-q", "-m", `dev: ${file}`);
+  git(repo, "switch", "-q", "main");
+}
+
+async function merge(slug: string) {
+  const result = sf(["merge", `t/${slug}`]);
+  assert.equal(result.status, 0, result.stderr);
+  await until(() => !rows("SELECT * FROM merges").length, `the merge of ${slug}`);
+}
+
+/** The owner's merge and the foreman's both refuse to start. */
+function refusedBoth(slug: string, reason: string) {
+  const result = sf(["merge", `t/${slug}`]);
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(reason), result.stderr);
+  const db = database();
+  try {
+    const start = () => assert.fail("a merge process started");
+    assert.equal(addMerge(db, `t/${slug}`, "foreman", start, { review: true }), reason);
+  } finally {
+    db.close();
+  }
+}
+
+test("only the approved change lands, through a clean rebase of it", { timeout: TEST_LIMIT_MS }, async () => {
+  await implement("gate", "gate-a");
+  const target = git(repo, "rev-parse", "dev");
+  refusedBoth("gate", "the change has no review");
+  await run("reviewer", "say No.\\nOUTCOME: changes_requested", "gate");
+  refusedBoth("gate", "the latest review asked for changes");
+  await approve("gate");
+  await implement("gate", "gate-b");
+  refusedBoth("gate", "a task ran after the latest review");
+  await approve("gate");
+
+  // A commit by hand runs no task, so only the merge itself can see it.
+  const worktree = worktreeOf("gate");
+  writeFileSync(join(worktree, "gate-a"), "changed by hand\n");
+  git(worktree, "commit", "-q", "-a", "-m", "by hand");
+  const proofs = ledger();
+  await merge("gate");
+  assert.deepEqual(stateOf("gate"), { state: "blocked", reason: "merge: the change needs a new review" }, mergeLog("gate"));
+  assert.equal(git(repo, "rev-parse", "dev"), target);
+  assert.doesNotMatch(mergeLog("gate"), /running fixed/);
+  assert.deepEqual(ledger(), proofs);
+
+  await approve("gate");
+  commitOnDev("moved", "x\n");
+  await merge("gate");
+  assert.equal(stateOf("gate").state, "merged", mergeLog("gate"));
+  assert.equal(git(repo, "show", "dev:gate-a"), "changed by hand");
+});
+
+test("a resolved conflict needs a new approval, for the foreman's merge too", { timeout: TEST_LIMIT_MS }, async () => {
+  await implement("clash", "clash-file");
+  await approve("clash");
+  commitOnDev("clash-file", "theirs\n");
+  const worktree = worktreeOf("clash");
+  assert.throws(() => git(worktree, "rebase", "-q", "dev"));
+  writeFileSync(join(worktree, "clash-file"), "both\n");
+  git(worktree, "add", "clash-file");
+  git(worktree, "-c", "core.editor=true", "rebase", "--continue");
+  const target = git(repo, "rev-parse", "dev");
+
+  const db = database();
+  try {
+    assert.equal(addMerge(db, "t/clash", "foreman", () => process.pid, { review: true }), undefined);
+  } finally {
+    db.close();
+  }
+  await mergeRun("t/clash", "foreman");
+  // The refused merge sets it, which would fail this file.
+  process.exitCode = 0;
+  assert.deepEqual(stateOf("clash"), { state: "blocked", reason: "merge: the change needs a new review" });
+  assert.equal(git(repo, "rev-parse", "dev"), target);
+
+  await approve("clash");
+  await merge("clash");
+  assert.equal(stateOf("clash").state, "merged", mergeLog("clash"));
+  assert.equal(git(repo, "show", "dev:clash-file"), "both");
 });
 
 test("a change keeps its identity through a clean rebase only", () => {

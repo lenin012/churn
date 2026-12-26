@@ -1124,7 +1124,9 @@ export type Merger = "owner" | "foreman";
 /** Why a merge that a worker can fix did not land. */
 export type MergeFailure =
   | { cause: "conflict"; files: string[] }
-  | { cause: "check"; commit: string; checks: { name: string; logPath: string }[] };
+  | { cause: "check"; commit: string; checks: { name: string; logPath: string }[] }
+  // The change is not the one that the latest review approved.
+  | { cause: "review" };
 
 const newestKind = (db: Db, orderId: string) =>
   db.prepare("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.kind;
@@ -1165,8 +1167,25 @@ export function mergeUnderWay(
   return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
 }
 
-/** Why the order may not be merged, or nothing if it may. */
-export function mergeRefusal(db: Db, orderId: string, by: Merger): string | undefined {
+/** Why the reviews do not allow a merge. Whether the change is still the approved one is for the merge to see. */
+function reviewRefusal(db: Db, orderId: string): string | undefined {
+  const review = latestReview(db, orderId);
+  if (!review) return "the change has no review";
+  if (review.outcome !== "approve") return "the latest review asked for changes";
+  const later = db
+    .prepare(
+      `SELECT 1 FROM attempts WHERE order_id = ? AND result != 'not_started'
+       AND rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?)`,
+    )
+    .get(orderId, review.attemptId);
+  return later && "a task ran after the latest review";
+}
+
+/**
+ * Why the order may not be merged, or nothing if it may. `review` says that the factory has a review stage; a caller
+ * without the definition leaves it out, and the merge itself refuses.
+ */
+export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false): string | undefined {
   const { state } = orderById(db, orderId);
   // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
   if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
@@ -1176,7 +1195,8 @@ export function mergeRefusal(db: Db, orderId: string, by: Merger): string | unde
   }
   if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
   const task = db.prepare("SELECT n, state FROM tasks WHERE order_id = ? AND state != 'passed' ORDER BY n").get(orderId);
-  return task && `task ${task.n} is ${task.state}`;
+  if (task) return `task ${task.n} is ${task.state}`;
+  return review ? reviewRefusal(db, orderId) : undefined;
 }
 
 /** Whether the foreman asked for a merge on this event and was not refused. */
@@ -1222,12 +1242,12 @@ export function addMerge(
   orderId: string,
   by: Merger,
   start: () => number | undefined,
-  { leftover = false } = {},
+  { leftover = false, review = false } = {},
 ): string | undefined {
   // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
   // callers at once wait for each other in the same way.
   return transaction(db, () => {
-    const refusal = mergeRefusal(db, orderId, by);
+    const refusal = mergeRefusal(db, orderId, by, review);
     if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
     const pid = start();
     if (pid === undefined) throw new Error("the merge process did not start");

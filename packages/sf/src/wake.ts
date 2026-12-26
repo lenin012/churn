@@ -16,6 +16,7 @@ import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { reconcile } from "./reconcile.ts";
+import { reviewRole } from "./review.ts";
 import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 
@@ -49,6 +50,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     attempts,
     workers,
     merge: definition.merge.policy === "auto",
+    review: Boolean(reviewRole(definition)),
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, { roles: Object.keys(roles), attempts });
   addForemanRun(db, order.orderId);
@@ -197,7 +199,8 @@ export async function wakeRun(orderId: string): Promise<void> {
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
       if (mergeDecided(db, event.eventId)) {
-        const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"));
+        const review = Boolean(reviewRole((await loadFactory(order.repo)).definition));
+        const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
         if (refusal) log(`no merge: ${refusal}`);
       }
       settleEvent(db, event.eventId);

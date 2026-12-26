@@ -16,6 +16,8 @@ export interface ForemanContext {
   workers: number;
   /** Whether the factory's merge policy lets the foreman merge. */
   merge: boolean;
+  /** Whether the factory has a review stage, so that a merge needs an approval. */
+  review?: boolean;
 }
 
 // The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
@@ -113,7 +115,7 @@ export default function foreman(pi: Pi) {
 
   if (context.merge) {
     tool("merge", "Merge the finished work order into the target branch.", schema({}, []), () => {
-      const refused = mergeRefusal(db, context.order, "foreman");
+      const refused = mergeRefusal(db, context.order, "foreman", context.review);
       return refused ? `refused: ${refused}` : "the merge starts when you stop";
     });
   }

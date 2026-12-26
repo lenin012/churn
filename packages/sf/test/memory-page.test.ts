@@ -75,6 +75,7 @@ test("the page of an order with replies, attempts, and failed merges", () => {
   settleLost(db, claim(order, 2));
   recordMergeFailure(db, order, { cause: "conflict", files: ["a.ts", "b.ts"] }, 5);
   recordMergeFailure(db, order, { cause: "check", commit: "c1", checks: [{ name: "unit", logPath: "/logs/unit.log" }] }, 5);
+  recordMergeFailure(db, order, { cause: "review" }, 5);
   const merged = merge(order);
 
   assert.equal(
@@ -129,6 +130,7 @@ Result: lost. Outcome: none.
 
 - conflict: a.ts, b.ts
 - check: unit
+- review: the change needs a new review
 `,
   );
 });
