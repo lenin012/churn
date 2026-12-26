@@ -1,0 +1,10 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/unions.test.ts:
+(pass) error classes keep their fields [0.67ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [7.00ms]
+[exit 0]

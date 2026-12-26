@@ -16,9 +16,10 @@ Evidence only. Nothing is ported.
 ```sh
 npm ci
 sh spikes/bun-port/measure.sh start   # or no argument for every section
+sh spikes/bun-port/measure.sh tests-small   # about half an hour; PACKAGES="hc wt" narrows it
 ```
 
-`WARMUP` and `RUNS` override the 3 warm-up and 20 timed runs. Every run is appended to `results/start.tsv`, so a rerun adds rows.
+`WARMUP` and `RUNS` override the 3 warm-up and 20 timed runs. Every run is appended to `results/start.tsv` or `results/tests-small.tsv`, so a rerun adds rows.
 
 | File | Does |
 |---|---|
@@ -26,6 +27,8 @@ sh spikes/bun-port/measure.sh start   # or no argument for every section
 | `time.mjs` | the timing loop, run by Node 24, alternating the runtimes |
 | `lock.mjs` | lock handling in `packages/sf/src/db.ts` on each runtime |
 | `synth.mjs` | a synthetic factory database of a given size |
+| `tests.mjs` | runs each package's tests three ways, times them, stops what each run leaves |
+| `children.mjs` | child process behaviour on each runtime |
 
 ## Safe environment
 
@@ -92,10 +95,101 @@ processes naming /tmp/bp.YU3fot or this worktree's sf: none
 order or request directories: none
 ```
 
+## Tests of the six small packages
+
+`sh spikes/bun-port/measure.sh tests-small`. Same safe environment, except that `$T/bin` links the real `hc` and `wt`. Each way is run from the package's directory:
+
+- **Node:** `node --import tsx --test "test/**/*.test.ts"`
+- **`bun test`** (Bun 1.5.0)
+- **`bun <file>`** (Bun 1.5.0), once per test file, times added
+
+20 timed runs each, after 3 warm-ups, alternating the three ways. Times are median (min) in ms. Counts were the same on every run, warm-ups included.
+
+| Package | Test files | Node passed / failed, time | `bun test` passed / failed, time | `bun <file>` passed / failed, time | 1-min load |
+|---|---|---|---|---|---|
+| `agents` | 4 | 26 / 0, 1280 (1263) | 21 / 5, 1288 (1247) | 0 / 0, 252 (249) | 2.4–3.7 |
+| `contracts` | 1 | 1 / 0, 79 (76) | 1 / 0, 14 (13) | 0 / 0, 13 (12) | 3.3–3.4 |
+| `definition` | 4 | 117 / 0, 1000 (976) | 117 / 0, 1043 (1011) | 0 / 0, 192 (189) | 3.6–6.1 |
+| `hc` | 2 | 22 / 0, 6505 (6461) | 21 / 1, 12904 (12794) | 0 / 0, 31 (30) | 2.4–7.9 |
+| `journal` | 2 | 6 / 0, 82 (81) | 6 / 0, 17 (17) | 0 / 0, 25 (24) | 2.4 |
+| `wt` | 1 | 26 / 0, 26289 (25545) | 26 / 0, 26027 (25440) | 0 / 0, 16 (14) | 2.0–4.8 |
+
+- No run hit its time limit (three times Node's first run, at least 60 s).
+- The `bun <file>` times are the time to fail, not to test.
+- The `hc` times under `bun test` include one test that waits for Bun's 5000 ms test limit.
+- After every `hc` run, on Node and on `bun test`, the script stopped 2 leftover processes. No other set left any.
+- `wt` was timed in a later invocation (`PACKAGES=wt`) than the other five, because an earlier attempt ended while it was running. Its partial warm-up rows were removed from the `.tsv`.
+- The first output of each distinct result is in `results/tests-small/<package>-<way>.txt`.
+
+### Causes of failure
+
+| Cause | Tests | Files a fix touches | Places |
+|---|---|---|---|
+| `bun <file>` cannot run `node:test` | all 198, in every package | none if `bun test` is used instead; then 6 `package.json` `test` scripts | 6 |
+| Snapshots: `t.assert.snapshot` missing under `bun test` | 5, in `agents` | 2 test files, plus possibly their 2 `.snapshot` files (5 entries) | 2 calls |
+| A failed spawn does not end the child's stdout | 1, in `hc` | 1 source file, `packages/hc/src/index.ts` | 2 readers of `connect()`'s lines |
+| `node:sqlite` | 0 (no file in the six packages names it) | | |
+| A child that names `node` or passes Node flags | 0 | | |
+
+**`bun <file>`.** A missing `node:test` feature. Every file stops at its first `test` or `after`:
+
+```
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+```
+
+**Snapshots.** `agents/test/claude-code.test.ts:31` (4 tests) and `agents/test/direction.test.ts:19` (1 test):
+
+```
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+```
+
+**Failed spawn.** `hc/test/fake.test.ts`, "a missing hc program rejects calls":
+
+```
+(fail) a missing hc program rejects calls [5001.06ms]
+  ^ this test timed out after 5000ms, before its done callback was called.
+```
+
+It is not only slow: with `--timeout 30000` it still failed, after 30001 ms. `children.mjs` shows why:
+
+| | Node | Bun |
+|---|---|---|
+| events after `spawn("/nonexistent/hc")` and one write | child error `ENOENT`, stdout end, readline close, child close | child error `ENOENT`, child close |
+| driver `hc.list`, missing program | rejected, kind `disconnected` | still pending after 10000 ms |
+| driver `hc.events().next()`, missing program | still pending after 10000 ms | still pending after 10000 ms |
+
+`connect()` in `packages/hc/src/index.ts` ignores the child's `error` and relies on stdout ending. The call path waits for `lines.on("close")` (line 109) and the event path for `for await` over the same lines (line 146). This is a fault in the product under Bun, not only in the test: with no `hc` program, a call would hang instead of failing.
+
+### Likely places that did not fail
+
+- `matchesGlob` in `claude-code.test.ts`: the test that uses it passed under `bun test`.
+- `--import tsx` passed to `process.execPath` (`agents/test/launch.test.ts:32`, `hc/test/hc.test.ts:94`): those tests passed under `bun test`, where `process.execPath` is Bun.
+- A change to `process.env` reached a child given no `env` on both runtimes (`execFileSync`, `spawnSync`, `spawn`, `execFile`).
+
+### Isolation
+
+A run of the whole section with `WARMUP=0 RUNS=1` exited 0, printed all 18 sets with the same passed and failed counts as above, and ended:
+
+```
+stand-ins: no call
+processes naming /tmp/bp.6Wot4L or this worktree's sf: none
+order or request directories: none
+```
+
+That run's rows were not kept in `results/`. The script also fails if the tests change a file outside `spikes/bun-port/`; it did not. No model call was made.
+
+### Project check
+
+`sf check` passed: install, typecheck and test. On Node, the six packages passed all their tests, and `@sf/sf` had 242 passed, 0 failed and 0 skipped.
+
 ## Not verified
 
 - Bun 1.4.4.
 - The owner's database: its size, its row mix and any data in it that the synthetic rows do not resemble.
-- Anything beyond these commands: writing commands, detached wakes, `hc`, `wt`, the curator, the foreman, tests, install and typecheck.
+- Anything beyond these commands: writing commands, detached wakes, the curator, the foreman, the tests of `sf`, install and typecheck.
 - A first run with an empty Bun cache, and timings on an idle machine.
 - Why the start times differ. Nothing was profiled.
+- Any fix. No test or source file was changed, so the file and place counts are read from the code, not tried. Other failures may sit behind the ones seen.
+- The event path with a missing `hc` program: it does not settle on either runtime, so whether Bun's `for await` there ever ends, and restarts `hc`, was not shown.
+- Why Bun does not end stdout after a failed spawn, and whether 1.4.4 does.
+- What the 2 processes left by each `hc` run are.

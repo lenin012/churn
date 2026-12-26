@@ -1,0 +1,17 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/files.test.ts:
+(pass) paths follow the state directory layout [0.69ms]
+(pass) a write replaces the file by rename, in 0700 directories [1.74ms]
+
+test/brief.test.ts:
+(pass) the brief holds the owner's text and asks for an outcome line [1.10ms]
+(pass) the report is the last OUTCOME line and the rest of the message [0.34ms]
+(pass) the outcome line may be set in bold or code [0.04ms]
+(pass) the commit subject is the last COMMIT line and is not in the summary [0.08ms]
+
+ 6 pass
+ 0 fail
+Ran 6 tests across 2 files. [11.00ms]
+[exit 0]

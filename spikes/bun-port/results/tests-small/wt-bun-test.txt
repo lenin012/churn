@@ -1,0 +1,35 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/wt.test.ts:
+(pass) ensure twice gives the same worktree; find reports it [809.87ms]
+(pass) ensure adopts a branch that has no worktree and ignores base [357.64ms]
+(pass) ensure recovers a deleted worktree directory and keeps the branch [886.76ms]
+(pass) commit takes everything not ignored under the given message [669.97ms]
+(pass) commit with nothing to commit returns the same head [416.55ms]
+(pass) rebase reports unchanged, then rebased [728.69ms]
+(pass) a conflict returns the files and leaves no rebase open [674.60ms]
+(pass) rebase leaves alone a rebase it did not start [501.17ms]
+(pass) leaveConflict puts the branch on the target as one unsigned commit that holds the markers [607.90ms]
+(pass) commit refuses a marker that is left, and names the file [588.92ms]
+(pass) commit takes a lone divider line, which is no marker [595.20ms]
+(pass) commit refuses an opening marker that follows a lone divider line [589.94ms]
+(pass) commit turns a resolved conflict into one commit that lists what it replaces [648.59ms]
+(pass) a resolution equal to the target returns the branch to the target [587.47ms]
+(pass) a signing failure in the commit of a resolution keeps the conflict commit and the edits [700.29ms]
+(pass) a rebase past its time limit throws and leaves no rebase open [3602.50ms]
+(pass) a signing failure in commit or rebase is a WtError that says so [885.82ms]
+(pass) a commit past its time limit is stopped with everything it started [3778.07ms]
+(pass) fastForward lands the branch's own commits, and a moved or dirty target stays [998.15ms]
+(pass) remove succeeds twice for a merged branch [960.16ms]
+(pass) remove succeeds twice for an unmerged branch, which is kept [932.57ms]
+(pass) remove throws for a dirty worktree [558.73ms]
+(pass) resolve, isAncestor, changedPaths, and diff read the branch [511.98ms]
+(pass) creation hooks come from the base, not from the checkout wt is called in [560.01ms]
+(pass) a failed pre-start makes ensure throw [351.50ms]
+(pass) a .config/wt.toml written on the branch never runs [3075.05ms]
+
+ 26 pass
+ 0 fail
+Ran 26 tests across 1 file. [25.75s]
+[exit 0]

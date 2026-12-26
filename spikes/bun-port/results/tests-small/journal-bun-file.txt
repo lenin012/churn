@@ -1,0 +1,28 @@
+$ bun test/brief.test.ts
+3 | import { join } from "node:path";
+4 | import test from "node:test";
+5 | import { readReport, writeBrief } from "../src/index.ts";
+6 | import { temporaryState } from "./state.ts";
+7 | 
+8 | test("the brief holds the owner's text and asks for an outcome line", async (t) => {
+    ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/journal/test/brief.test.ts:8:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/files.test.ts
+ 5 | import { statePaths, writeFileAtomic } from "../src/index.ts";
+ 6 | import { temporaryState } from "./state.ts";
+ 7 | 
+ 8 | const mode = async (path: string) => (await stat(path)).mode & 0o777;
+ 9 | 
+10 | test("paths follow the state directory layout", () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/journal/test/files.test.ts:10:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

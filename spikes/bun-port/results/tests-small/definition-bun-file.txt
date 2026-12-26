@@ -1,0 +1,56 @@
+$ bun test/diff.test.ts
+1 | import assert from "node:assert/strict";
+2 | import test from "node:test";
+3 | import { diffDefinitions } from "../src/index.ts";
+4 | import { definitionOf, exampleFiles } from "./helpers.ts";
+5 | 
+6 | test("diff names what was added, changed and removed", async () => {
+    ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/definition/test/diff.test.ts:6:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/load.test.ts
+13 | 
+14 | const inFactory = (from: string, to: string) => (files: Files) => replace(files, factory, from, to);
+15 | const add = (path: string, text: string) => (files: Files) => ({ ...files, [path]: text });
+16 | const edit = (path: string, from: string, to: string) => (files: Files) => replace(files, path, from, to);
+17 | 
+18 | test("the PLAN section 3 example loads with no problems", async () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/definition/test/load.test.ts:18:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/sources.test.ts
+27 |   git("init", "-q", "-b", "main");
+28 |   git("add", ".");
+29 |   git("commit", "-qm", "example");
+30 | }
+31 | 
+32 | test("neither source follows a symlink", async (t) => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/definition/test/sources.test.ts:32:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/user-config.test.ts
+11 |   const directory = await realpath(await mkdtemp(join(tmpdir(), "sf-config-")));
+12 |   t.after(() => rm(directory, { recursive: true, force: true }));
+13 |   return directory;
+14 | }
+15 | 
+16 | test("a missing config gives the defaults", async (t) => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/definition/test/user-config.test.ts:16:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

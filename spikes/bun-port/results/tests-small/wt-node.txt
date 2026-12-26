@@ -1,0 +1,36 @@
+$ node --import tsx --test test/**/*.test.ts
+✔ ensure twice gives the same worktree; find reports it (813.443125ms)
+✔ ensure adopts a branch that has no worktree and ignores base (348.4105ms)
+✔ ensure recovers a deleted worktree directory and keeps the branch (844.664958ms)
+✔ commit takes everything not ignored under the given message (705.007916ms)
+✔ commit with nothing to commit returns the same head (426.178ms)
+✔ rebase reports unchanged, then rebased (723.774958ms)
+✔ a conflict returns the files and leaves no rebase open (647.749833ms)
+✔ rebase leaves alone a rebase it did not start (509.040792ms)
+✔ leaveConflict puts the branch on the target as one unsigned commit that holds the markers (619.170834ms)
+✔ commit refuses a marker that is left, and names the file (640.256542ms)
+✔ commit takes a lone divider line, which is no marker (602.201875ms)
+✔ commit refuses an opening marker that follows a lone divider line (590.982792ms)
+✔ commit turns a resolved conflict into one commit that lists what it replaces (630.114833ms)
+✔ a resolution equal to the target returns the branch to the target (596.899917ms)
+✔ a signing failure in the commit of a resolution keeps the conflict commit and the edits (766.910708ms)
+✔ a rebase past its time limit throws and leaves no rebase open (3599.049583ms)
+✔ a signing failure in commit or rebase is a WtError that says so (876.357041ms)
+✔ a commit past its time limit is stopped with everything it started (3753.123375ms)
+✔ fastForward lands the branch's own commits, and a moved or dirty target stays (1033.998625ms)
+✔ remove succeeds twice for a merged branch (967.910292ms)
+✔ remove succeeds twice for an unmerged branch, which is kept (914.353833ms)
+✔ remove throws for a dirty worktree (585.483458ms)
+✔ resolve, isAncestor, changedPaths, and diff read the branch (539.695875ms)
+✔ creation hooks come from the base, not from the checkout wt is called in (602.126667ms)
+✔ a failed pre-start makes ensure throw (364.09575ms)
+✔ a .config/wt.toml written on the branch never runs (3072.043334ms)
+ℹ tests 26
+ℹ suites 0
+ℹ pass 26
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 26043.013417
+[exit 0]

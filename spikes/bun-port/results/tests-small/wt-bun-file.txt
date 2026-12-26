@@ -1,0 +1,15 @@
+$ bun test/wt.test.ts
+13 | process.env.WORKTRUNK_CONFIG_PATH = join(TMP, "user.toml");
+14 | process.env.WORKTRUNK_APPROVALS_PATH = join(TMP, "approvals.toml");
+15 | process.env.WORKTRUNK_SYSTEM_CONFIG_PATH = join(TMP, "system.toml");
+16 | process.env.GIT_CONFIG_GLOBAL = join(TMP, "gitconfig");
+17 | process.env.GNUPGHOME = mkdtempSync(join(TMP, "gpg-"));
+18 | after(() => rmSync(TMP, { recursive: true, force: true, maxRetries: 5 }));
+     ^
+error: Cannot use afterAll() outside of the test runner. Run "bun test" to run tests.
+      at registerAfterAll (node:test:1378:21)
+      at after (node:test:1856:19)
+      at <repo>/packages/wt/test/wt.test.ts:18:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

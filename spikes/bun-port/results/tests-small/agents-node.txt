@@ -1,0 +1,36 @@
+$ node --import tsx --test test/**/*.test.ts
+✔ renders the foreman role (2.968625ms)
+✔ renders the implementer role (1.171459ms)
+✔ renders the planner role (1.046667ms)
+✔ renders the reviewer role (1.032708ms)
+✔ renders guidance, MCP servers, and skills (1.33875ms)
+✔ warns only a dontAsk role not to write files through the shell (5.681667ms)
+✔ merges the hooks of every source into settings.json, in order (2.274792ms)
+✔ denies .env files by name and leaves .env.example readable (2.853875ms)
+✔ lets a worker run sf check and no other sf command (2.456834ms)
+✔ gives the shell the role's whole time limit (1.296667ms)
+✔ maps unlisted to a permission mode (3.676167ms)
+✔ puts no secret value in any file, argument, or variable (1.275792ms)
+✔ resumes exactly when the transcript exists (2.210875ms)
+✔ finds the transcript under the account's folder, through a symlink, and when the name is hashed (2.289375ms)
+✔ reads folder trust without writing it (0.807333ms)
+✔ reads the direction from a real session (3.960584ms)
+✔ lists calls a permission rule refused (0.940875ms)
+✔ ignores a line that is still being written (0.736667ms)
+✔ gives undefined for a damaged or missing transcript (0.712125ms)
+✔ replaces itself with the agent on the account's variables only (514.03025ms)
+✔ a check gets the environment without the agent's login, secrets, and mark (0.150458ms)
+✔ starts nothing when it may not (664.207459ms)
+✔ carries out the lines after stub: (59.981625ms)
+✔ says nothing when the body has no script (59.417417ms)
+✔ picks the most specific script for the role and attempt (215.480709ms)
+✔ runs sf with the arguments and goes on when it fails (332.944167ms)
+ℹ tests 26
+ℹ suites 0
+ℹ pass 26
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1374.090459
+[exit 0]

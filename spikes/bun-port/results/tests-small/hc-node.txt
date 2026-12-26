@@ -1,0 +1,32 @@
+$ node --import tsx --test test/**/*.test.ts
+✔ run asks for a terminal with no parent, no notes, and no keep (28.390792ms)
+✔ errors carry hc's kind, and a missing terminal is undefined (25.562458ms)
+✔ a lost call connection fails the call in flight and serves the next one (334.102ms)
+✔ kill resolves only once the terminal is finished (81.817167ms)
+✔ a missing hc program rejects calls (1.365166ms)
+✔ events are merged, and every gap ends in a new snapshot (938.252917ms)
+✔ a given env is the whole environment of calls and events (62.226834ms)
+✔ abort ends the events, and no call is served after close (25.929208ms)
+✔ close ends the events, and no call is served after close (27.128542ms)
+✔ run, read, and exit code (276.231583ms)
+✔ label sets some labels and keeps the others (15.105083ms)
+✔ a live name is name_taken (10.98325ms)
+✔ a finished terminal is found by label (20.005125ms)
+✔ env reaches the program (19.645917ms)
+✔ a terminal outlives the Node process that started it (634.092208ms)
+✔ killing the event child loses no final state (426.373292ms)
+✔ a finished terminal appears in the first snapshot (78.560292ms)
+✔ merged events agree with get, and a blocked program is not typed into (913.409584ms)
+✔ sendWhileWorking to a program without that status types nothing (1663.082084ms)
+✔ sendWhileWorking types into a working program (1106.690792ms)
+✔ kill waits for a program that ignores hangup and terminate, and may be repeated (1093.99325ms)
+✔ interrupt reports what was observed (70.163833ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6574.703167
+[exit 0]

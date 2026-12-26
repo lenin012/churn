@@ -1,0 +1,56 @@
+$ bun test/claude-code.test.ts
+17 |   readdirSync(dir, { recursive: true, withFileTypes: true })
+18 |     .filter((f) => f.isFile())
+19 |     .map((f) => join(f.parentPath, f.name));
+20 | 
+21 | for (const name of ["foreman", "implementer", "planner", "reviewer"]) {
+22 |   test(`renders the ${name} role`, async (t) => {
+       ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/agents/test/claude-code.test.ts:22:3
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/direction.test.ts
+13 |   const path = join(mkdtempSync(join(tmpdir(), "sf-agents-")), "session.jsonl");
+14 |   writeFileSync(path, text);
+15 |   return path;
+16 | }
+17 | 
+18 | test("reads the direction from a real session", async (t) => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/agents/test/direction.test.ts:18:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/launch.test.ts
+36 |     });
+37 |   const started = () => (existsSync(join(root, "started")) ? JSON.parse(readFileSync(join(root, "started"), "utf8")) : undefined);
+38 |   return { root, work, run, started };
+39 | }
+40 | 
+41 | test("replaces itself with the agent on the account's variables only", () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/agents/test/launch.test.ts:41:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]
+$ bun test/stub.test.ts
+21 |   const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : undefined);
+22 |   const messages = () => read("transcript.jsonl")?.trim().split("\n").map((line) => JSON.parse(line).message.content[0].text);
+23 |   return { status, read, stdout, messages };
+24 | }
+25 | 
+26 | test("carries out the lines after stub:", async () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/agents/test/stub.test.ts:26:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

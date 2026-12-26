@@ -1,0 +1,14 @@
+$ bun test/unions.test.ts
+25 |   itemStatus: "queued" satisfies ItemStatus,
+26 |   reservedOutcome: "failed" satisfies ReservedOutcome,
+27 |   attention: { kind: "blocked", reason: "setup failed" } satisfies Attention,
+28 | };
+29 | 
+30 | test("error classes keep their fields", () => {
+     ^
+error: Cannot use test outside of the test runner. Run "bun test" to run tests.
+      at addTest (node:test:1758:9)
+      at <repo>/packages/contracts/test/unions.test.ts:30:1
+
+Bun v1.5.0 (macOS arm64)
+[exit 1]

@@ -8,7 +8,7 @@ NODE_DIR=/Users/bpallam2/.nvm/versions/node/v24.20.0/bin
 NODE="$NODE_DIR/node"
 BUN=/Users/bpallam2/.bun/bin/bun
 SF="$repo/packages/sf/src/main.ts"
-sections="start"
+sections="start tests-small"
 
 T=$(mktemp -d /tmp/bp.XXXXXX)
 trap 'rm -rf "$T"' EXIT
@@ -68,6 +68,30 @@ section_start() {
   assert_isolated
 }
 
+# The tests of the six small packages need the real hc and wt. PACKAGES narrows the set.
+section_tests_small() {
+  echo "node $("$NODE" --version), bun $("$BUN" --version)"
+  rm "$T/bin/hc"
+  ln -s "$(command -v hc)" "$(command -v wt)" "$T/bin/"
+  mkdir -p "$T/tmp"
+  outside=$(git -C "$repo" status --porcelain -- . ':!spikes/bun-port')
+  safe tests env TMPDIR="$T/tmp" T="$T" "$NODE" "$here/tests.mjs" "$NODE" "$BUN" ${PACKAGES:-}
+  for runtime in "$NODE" "$BUN"; do
+    echo "== child processes, ${runtime##*/}"
+    safe tests "$runtime" "$here/children.mjs"
+  done
+  # Bun's test limit is 5000 ms. This tells a slow test from one that never ends.
+  echo "== bun test --timeout 30000, the hc test with no hc program"
+  safe tests sh -c 'cd "$1" && "$2" test --timeout 30000 -t "a missing hc program" test/fake.test.ts 2>&1 || true' \
+    sh "$repo/packages/hc" "$BUN" | grep -E '^\(pass\)|^\(fail\)|timed out| pass$| fail$' | sort -u
+  if [ "$(git -C "$repo" status --porcelain -- . ':!spikes/bun-port')" != "$outside" ]; then
+    echo "FAIL: the tests changed files outside spikes/bun-port"
+    git -C "$repo" status --porcelain
+    exit 1
+  fi
+  assert_isolated
+}
+
 assert_isolated() {
   echo "== isolation"
   if [ -f "$T/calls.log" ]; then
@@ -92,7 +116,7 @@ assert_isolated() {
 
 for section in ${1:-$sections}; do
   case " $sections " in
-    *" $section "*) "section_$section" ;;
+    *" $section "*) "section_$(echo "$section" | tr - _)" ;;
     *) echo "unknown section: $section (have: $sections)" >&2; exit 2 ;;
   esac
 done

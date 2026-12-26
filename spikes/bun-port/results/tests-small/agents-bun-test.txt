@@ -1,0 +1,118 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/direction.test.ts:
+14 |   writeFileSync(path, text);
+15 |   return path;
+16 | }
+17 | 
+18 | test("reads the direction from a real session", async (t) => {
+19 |   t.assert.snapshot(await direction(sample));
+                ^
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+ code: "ERR_NOT_IMPLEMENTED"
+
+      at snapshot (node:test:855:22)
+      at <anonymous> (<repo>/packages/agents/test/direction.test.ts:19:12)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) reads the direction from a real session [1.42ms]
+(pass) lists calls a permission rule refused [0.42ms]
+(pass) ignores a line that is still being written [0.34ms]
+(pass) gives undefined for a damaged or missing transcript [0.46ms]
+
+test/stub.test.ts:
+(pass) carries out the lines after stub: [15.08ms]
+(pass) says nothing when the body has no script [10.67ms]
+(pass) picks the most specific script for the role and attempt [43.04ms]
+(pass) runs sf with the arguments and goes on when it fails [293.72ms]
+
+test/launch.test.ts:
+(pass) replaces itself with the agent on the account's variables only [370.49ms]
+(pass) a check gets the environment without the agent's login, secrets, and mark [0.19ms]
+(pass) starts nothing when it may not [308.62ms]
+
+test/claude-code.test.ts:
+26 |       files(request.runDir).sort().map((f) => [f.slice(request.runDir.length + 1), readFileSync(f, "utf8")]),
+27 |     );
+28 |     delete rendered["brief.md"];
+29 |     // The sandbox and its transcript folder are named at random.
+30 |     const slug = root.replace(/[^a-zA-Z0-9]/g, "-");
+31 |     t.assert.snapshot(JSON.parse(JSON.stringify({ launch, rendered }).replaceAll(root, "<root>").replaceAll(slug, "<slug>")));
+                  ^
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+ code: "ERR_NOT_IMPLEMENTED"
+
+      at snapshot (node:test:855:22)
+      at <anonymous> (<repo>/packages/agents/test/claude-code.test.ts:31:14)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) renders the foreman role [1.67ms]
+26 |       files(request.runDir).sort().map((f) => [f.slice(request.runDir.length + 1), readFileSync(f, "utf8")]),
+27 |     );
+28 |     delete rendered["brief.md"];
+29 |     // The sandbox and its transcript folder are named at random.
+30 |     const slug = root.replace(/[^a-zA-Z0-9]/g, "-");
+31 |     t.assert.snapshot(JSON.parse(JSON.stringify({ launch, rendered }).replaceAll(root, "<root>").replaceAll(slug, "<slug>")));
+                  ^
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+ code: "ERR_NOT_IMPLEMENTED"
+
+      at snapshot (node:test:855:22)
+      at <anonymous> (<repo>/packages/agents/test/claude-code.test.ts:31:14)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) renders the implementer role [0.96ms]
+26 |       files(request.runDir).sort().map((f) => [f.slice(request.runDir.length + 1), readFileSync(f, "utf8")]),
+27 |     );
+28 |     delete rendered["brief.md"];
+29 |     // The sandbox and its transcript folder are named at random.
+30 |     const slug = root.replace(/[^a-zA-Z0-9]/g, "-");
+31 |     t.assert.snapshot(JSON.parse(JSON.stringify({ launch, rendered }).replaceAll(root, "<root>").replaceAll(slug, "<slug>")));
+                  ^
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+ code: "ERR_NOT_IMPLEMENTED"
+
+      at snapshot (node:test:855:22)
+      at <anonymous> (<repo>/packages/agents/test/claude-code.test.ts:31:14)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) renders the planner role [0.79ms]
+26 |       files(request.runDir).sort().map((f) => [f.slice(request.runDir.length + 1), readFileSync(f, "utf8")]),
+27 |     );
+28 |     delete rendered["brief.md"];
+29 |     // The sandbox and its transcript folder are named at random.
+30 |     const slug = root.replace(/[^a-zA-Z0-9]/g, "-");
+31 |     t.assert.snapshot(JSON.parse(JSON.stringify({ launch, rendered }).replaceAll(root, "<root>").replaceAll(slug, "<slug>")));
+                  ^
+NotImplementedError: snapshot() is not yet implemented in Bun. Track the status & thumbs up the issue: https://github.com/oven-sh/bun/issues/5090. Use `bun:test` in the interim.
+ code: "ERR_NOT_IMPLEMENTED"
+
+      at snapshot (node:test:855:22)
+      at <anonymous> (<repo>/packages/agents/test/claude-code.test.ts:31:14)
+      at async <anonymous> (node:test:1543:25)
+      at async executeTestNode (node:test:1546:63)
+(fail) renders the reviewer role [0.78ms]
+(pass) renders guidance, MCP servers, and skills [0.81ms]
+(pass) warns only a dontAsk role not to write files through the shell [4.26ms]
+(pass) merges the hooks of every source into settings.json, in order [1.51ms]
+(pass) denies .env files by name and leaves .env.example readable [1.09ms]
+(pass) lets a worker run sf check and no other sf command [2.35ms]
+(pass) gives the shell the role's whole time limit [1.08ms]
+(pass) maps unlisted to a permission mode [3.04ms]
+(pass) puts no secret value in any file, argument, or variable [1.01ms]
+(pass) resumes exactly when the transcript exists [1.72ms]
+(pass) finds the transcript under the account's folder, through a symlink, and when the name is hashed [2.10ms]
+(pass) reads folder trust without writing it [0.60ms]
+
+5 tests failed:
+(fail) reads the direction from a real session [1.42ms]
+(fail) renders the foreman role [1.67ms]
+(fail) renders the implementer role [0.96ms]
+(fail) renders the planner role [0.79ms]
+(fail) renders the reviewer role [0.78ms]
+
+ 21 pass
+ 5 fail
+Ran 26 tests across 4 files. [1191.00ms]
+[exit 1]

@@ -1,0 +1,38 @@
+$ bun test
+bun test v1.5.0 (9749a871a)
+
+test/hc.test.ts:
+(pass) run, read, and exit code [244.69ms]
+(pass) label sets some labels and keeps the others [12.07ms]
+(pass) a live name is name_taken [9.52ms]
+(pass) a finished terminal is found by label [19.60ms]
+(pass) env reaches the program [19.99ms]
+(pass) a terminal outlives the Node process that started it [599.92ms]
+(pass) killing the event child loses no final state [431.68ms]
+(pass) a finished terminal appears in the first snapshot [98.00ms]
+(pass) merged events agree with get, and a blocked program is not typed into [923.88ms]
+(pass) sendWhileWorking to a program without that status types nothing [1657.61ms]
+(pass) sendWhileWorking types into a working program [1099.29ms]
+(pass) kill waits for a program that ignores hangup and terminate, and may be repeated [1092.31ms]
+(pass) interrupt reports what was observed [68.34ms]
+
+test/fake.test.ts:
+(pass) run asks for a terminal with no parent, no notes, and no keep [40.57ms]
+(pass) errors carry hc's kind, and a missing terminal is undefined [20.59ms]
+(pass) a lost call connection fails the call in flight and serves the next one [303.66ms]
+(pass) kill resolves only once the terminal is finished [68.94ms]
+(fail) a missing hc program rejects calls [5001.06ms]
+  ^ this test timed out after 5000ms, before its done callback was called. If a done callback was not intended, remove the last parameter from the test callback function
+(pass) events are merged, and every gap ends in a new snapshot [942.64ms]
+(pass) a given env is the whole environment of calls and events [43.85ms]
+(pass) abort ends the events, and no call is served after close [16.26ms]
+(pass) close ends the events, and no call is served after close [16.17ms]
+
+1 tests failed:
+(fail) a missing hc program rejects calls [5001.06ms]
+  ^ this test timed out after 5000ms, before its done callback was called. If a done callback was not intended, remove the last parameter from the test callback function
+
+ 21 pass
+ 1 fail
+Ran 22 tests across 2 files. [12.97s]
+[exit 1]

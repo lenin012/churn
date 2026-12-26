@@ -1,0 +1,16 @@
+$ node --import tsx --test test/**/*.test.ts
+✔ the brief holds the owner's text and asks for an outcome line (4.604083ms)
+✔ the report is the last OUTCOME line and the rest of the message (0.502042ms)
+✔ the outcome line may be set in bold or code (0.105ms)
+✔ the commit subject is the last COMMIT line and is not in the summary (0.118667ms)
+✔ paths follow the state directory layout (0.3595ms)
+✔ a write replaces the file by rename, in 0700 directories (4.309667ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 87.138166
+[exit 0]
