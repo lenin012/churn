@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@sf/contracts";
+import { statePaths } from "@sf/journal";
 import { runCurator } from "../src/curator-pi.ts";
 import curator, { type CuratorContext } from "../src/curator.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
@@ -269,7 +270,7 @@ const role: Role = {
 };
 const rules: CuratorRules = { mustAsk: ["public_name", "breaking"], publicNames: ["ERR_[A-Z]+"] };
 const state = join(temp, "state");
-const request = { state, id: "r1", repo: app, prompt: "Request from the owner:\n\n@fix the answer", answers: [] as string[] };
+const request = { paths: statePaths({ SF_STATE_DIR: state }), id: "r1", repo: app, prompt: "Request from the owner:\n\n@fix the answer", answers: [] as string[] };
 
 /** One launch against the stand-in, and what the stand-in saw. */
 async function launch(script: object, more: Partial<typeof request> = {}, as = role, asked = rules, limitMs?: number) {

@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
-import { hasOrder, openDb } from "./db.ts";
+import { type Db, hasOrder, hasRequest, openDb } from "./db.ts";
 
 /** The top directory first, then each project's. */
 export function stateDirs(): StatePaths[] {
@@ -17,20 +17,32 @@ export function dbDirs(): StatePaths[] {
   return stateDirs().filter((paths) => existsSync(paths.db));
 }
 
-/** `otherwise` is for an order that no directory holds. */
-export function pathsOfOrder(orderId: string, otherwise?: StatePaths): StatePaths {
-  const factory = orderId.split("/")[0];
-  // Only its own project's, so that one project's database is never opened for another's order.
-  for (const paths of dbDirs().filter((paths) => paths.root === paths.top || basename(paths.root) === factory)) {
+function firstHolding(dirs: StatePaths[], holds: (db: Db) => boolean): StatePaths | undefined {
+  for (const paths of dirs) {
     const db = openDb(paths.db);
     try {
-      if (hasOrder(db, orderId)) return paths;
+      if (holds(db)) return paths;
     } finally {
       db.close();
     }
   }
-  if (otherwise) return otherwise;
+}
+
+/** `otherwise` is for an order that no directory holds. */
+export function pathsOfOrder(orderId: string, otherwise?: StatePaths): StatePaths {
+  const factory = orderId.split("/")[0];
+  // Only its own project's, so that one project's database is never opened for another's order.
+  const dirs = dbDirs().filter((paths) => paths.root === paths.top || basename(paths.root) === factory);
+  const found = firstHolding(dirs, (db) => hasOrder(db, orderId)) ?? otherwise;
+  if (found) return found;
   throw new Error(`no work order ${orderId}`);
+}
+
+/** A request id names no factory. `otherwise` is for a request that no directory holds. */
+export function pathsOfRequest(requestId: string, otherwise?: StatePaths): StatePaths {
+  const found = firstHolding(dbDirs(), (db) => hasRequest(db, requestId)) ?? otherwise;
+  if (found) return found;
+  throw new Error(`no request ${requestId}`);
 }
 
 export function pathsOfRun(runDir: string): StatePaths {

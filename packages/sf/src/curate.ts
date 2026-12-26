@@ -11,6 +11,7 @@ import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
+import { dbDirs, pathsOfRequest } from "./state.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
@@ -58,7 +59,8 @@ export async function curateNew(options: { textFile: string; repo?: string; key?
 
 export function curateAnswer(requestId: string, textFile: string, key?: string): void {
   const text = readFileSync(textFile, "utf8");
-  const paths = statePaths(process.env);
+  // The top directory for an unknown request: a repeated key still prints its first result.
+  const paths = pathsOfRequest(requestId, statePaths(process.env));
   const db = openDb(paths.db);
   // So that a request whose run was killed can be answered.
   failKilled(db);
@@ -86,12 +88,11 @@ function promptFor(text: string, entries: RequestRow["entries"]): string {
 }
 
 export async function curateRun(requestId: string): Promise<void> {
-  const paths = statePaths(process.env);
+  // Throws for an unknown request before the lock, which would make a folder for it.
+  const paths = pathsOfRequest(requestId);
   const db = openDb(paths.db);
   let unlock: (() => void) | undefined;
   try {
-    // Before the lock, which would make a folder for an unknown request.
-    requestById(db, requestId);
     unlock = lock(join(paths.request(requestId), "curate.lock"));
     const { repo, text, state } = requestById(db, requestId);
     if (state !== "running") return log(`request ${requestId} is ${state}`);
@@ -101,7 +102,7 @@ export async function curateRun(requestId: string): Promise<void> {
       const { definition, role } = await curatorOf(repo);
       const entries = requestEntries(db, requestId);
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
-      const run = { state: paths.root, id: requestId, repo, prompt: promptFor(text, entries), answers };
+      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries), answers };
       // Only tests set SF_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       result = await runCurator(role, definition.curator, run, { command: process.env.SF_PI });
       finishRequest(db, requestId, result);
@@ -188,7 +189,7 @@ async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
 }
 
 export async function curateHandIn(requestId: string): Promise<void> {
-  const paths = statePaths(process.env);
+  const paths = pathsOfRequest(requestId);
   const db = openDb(paths.db);
   const orders = await handInDraft(paths, db, requestId);
   db.close();
@@ -196,11 +197,17 @@ export async function curateHandIn(requestId: string): Promise<void> {
 }
 
 export function curateList(): void {
-  const db = openDb(statePaths(process.env).db);
-  failKilled(db);
-  const requests = requestRows(db).map(({ requestId, repo, text, state, reason, createdAt, updatedAt, entries }) => (
+  const rows = dbDirs().flatMap((paths) => {
+    const db = openDb(paths.db);
+    failKilled(db);
+    const found = requestRows(db);
+    db.close();
+    return found;
+  });
+  // Stable, so that requests of one database made in the same millisecond keep its order.
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const requests = rows.map(({ requestId, repo, text, state, reason, createdAt, updatedAt, entries }) => (
     { request: requestId, repo, name: basename(repo), text, state, reason, createdAt, updatedAt, entries }
   ));
-  db.close();
   console.log(JSON.stringify({ requests }));
 }

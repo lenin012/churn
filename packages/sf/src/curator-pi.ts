@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@sf/contracts";
-import { statePaths } from "@sf/journal";
+import type { StatePaths } from "@sf/journal";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
 import { KINDS } from "./draft.ts";
 import { agentDir, isolation, spawnPi } from "./pi.ts";
@@ -25,7 +25,7 @@ If the work order depends on one of these, call ask_owner about it, with your re
 export async function runCurator(
   role: Role,
   rules: CuratorRules,
-  run: { state: string; id: string; repo: string; prompt: string; answers: string[] },
+  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[] },
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
@@ -33,7 +33,7 @@ export async function runCurator(
   // A rule that cannot be applied, or a folder without git, fails here and not inside pi.
   reader(repo, role.permissions.deny).files();
 
-  const sessionDir = statePaths({ SF_STATE_DIR: run.state }).request(run.id);
+  const sessionDir = run.paths.request(run.id);
   const runs = join(sessionDir, "runs");
   const context: CuratorContext = {
     repo,
@@ -54,7 +54,7 @@ export async function runCurator(
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.state),
+    "--agent-dir", agentDir(run.paths.top),
     "--session-dir", sessionDir,
     "--session-id", run.id,
     run.prompt,

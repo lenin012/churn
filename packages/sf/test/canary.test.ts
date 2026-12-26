@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { statePaths } from "@sf/journal";
 import { runCurator } from "../src/curator-pi.ts";
 import { loadFactory } from "../src/start.ts";
 import { cli, HOME, makeRepo, repo, SF_STATE_DIR } from "./env.ts";
@@ -124,7 +125,7 @@ test("nothing planted or hidden reaches the curator's model", { skip: withoutPi,
         ]
       : [["ask_owner", { questions: [question] }]];
   const run = (prompt: string, answers: string[]) =>
-    runCurator(definition.roles.curator!, definition.curator, { state: SF_STATE_DIR!, id: "r1", repo, prompt, answers });
+    runCurator(definition.roles.curator!, definition.curator, { paths: statePaths({ SF_STATE_DIR }), id: "r1", repo, prompt, answers });
   const messages = () => JSON.parse(model.bodies.at(-1)!).messages as { role: string; content: unknown }[];
 
   await assert.rejects(run("Request from the owner:\n\nChange the thing.", []), /ended without a draft or a question/);

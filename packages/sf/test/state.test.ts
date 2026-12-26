@@ -5,12 +5,24 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { createOrder, nextEvent, openDb, settleEvent } from "../src/db.ts";
+import { createOrder, createRequest, finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
+import type { OrderDraft } from "../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+makeRepo({
+  ...foremanFactory(),
+  "src/a.ts": "export const answer = 42;\n",
+  ".factory/workers/curator/worker.md": `---
+description: The curator of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the curator of the test factory.
+`,
+});
 const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
 
 const project = (id: string) => join(SF_STATE_DIR!, "projects", id);
@@ -188,6 +200,84 @@ test("a work order kept in a project directory runs to merged", options, async (
     for (const table of ["orders", "tasks", "attempts", "proofs", "events"]) {
       assert.deepEqual(rows(SF_STATE_DIR!, `SELECT * FROM ${table} WHERE order_id = 't/kept'`), [], table);
     }
+  }
+});
+
+/** A request that a run has left `asked`. */
+function seedRequest(dir: string, text: string, repo: string): string {
+  const db = openDb(join(dir, "sf.sqlite"));
+  const id = createRequest(db, { repo, text });
+  finishRequest(db, id, {
+    kind: "questions",
+    questions: [{ field: "name", question: "Which name?", options: ["a", "b"], default: "a", blocks: true }],
+  });
+  db.close();
+  return id;
+}
+
+const requests = () => JSON.parse(ran(["curate", "list", "--json"]).stdout).requests as any[];
+
+test("the list of requests covers every state directory, newest first", () => {
+  const dirs = [project("t"), SF_STATE_DIR!, project("u")];
+  const ids = dirs.map((dir, i) => {
+    const id = seedRequest(dir, `request ${i}`, "/repo");
+    const db = openDb(join(dir, "sf.sqlite"));
+    db.prepare("UPDATE requests SET created_at = ? WHERE request_id = ?").run(`2026-01-0${3 - i}`, id);
+    db.close();
+    return id;
+  });
+  assert.deepEqual(requests().map((request) => request.request), ids);
+
+  const db = openDb(join(project("u"), "sf.sqlite"));
+  const killed = createRequest(db, { repo: "/repo", text: "killed" });
+  setRunner(db, killed, spawnSync("true").pid!);
+  db.close();
+  const { state, reason } = requests().find((request) => request.request === killed);
+  assert.deepEqual({ state, reason }, { state: "failed", reason: "the curator's run ended without a result" });
+});
+
+test("a request kept in a project directory is answered and handed in there", options, async () => {
+  const model = await fakeModel(SF_STATE_DIR!, HOME!);
+  const own = project("t");
+  const id = seedRequest(own, "Change the answer.", repo);
+  const draft: OrderDraft = {
+    title: "Change the answer",
+    kind: "fix",
+    need: "The answer is wrong.",
+    evidence: [{ claim: "The answer is 42.", file: "src/a.ts", quote: "export const answer = 42;" }],
+    outcome: [{ id: "o1", text: "The answer is 43." }],
+    acceptance: [{ outcome: "o1", check: "inspect", where: "src/a.ts", shows: "43" }],
+    scope: { change: ["src/a.ts"], add: ["new.ts"], leave: [] },
+    decisions: { follows: [], needs_adr: null },
+    // With a guess, so that it waits for the owner.
+    assumptions: [{ field: "scope.add", kind: "internal", text: "A new file holds it." }],
+    decided: [],
+  };
+  // The curator's prompt names no work order.
+  model.scripts[""] = () => [["propose_order", draft]];
+  const state = () => requests().find((request) => request.request === id).state;
+
+  ran(["curate", "answer", id, "--text-file", file("answer", "43")]);
+  await until(() => state() === "drafted", "the draft");
+  const [made] = JSON.parse(ran(["curate", "hand-in", id]).stdout).orders;
+  assert.equal(made.order, `t/${made.slug}`);
+  await until(() => orderIn(own, made.slug).state === "blocked" && !running("wake-run", made.slug), "the order to block");
+
+  assert.ok(existsSync(join(own, "orders", made.slug, "wake.log")));
+  for (const name of ["curate.log", "runs"]) assert.ok(existsSync(join(own, "requests", id, name)), name);
+  assert.ok(!existsSync(join(own, "pi-agent")));
+  assert.ok(!existsSync(join(SF_STATE_DIR!, "requests", id)));
+  if (existsSync(join(SF_STATE_DIR!, "sf.sqlite"))) {
+    assert.deepEqual(rows(SF_STATE_DIR!, "SELECT 1 FROM requests WHERE request_id = ?", id), []);
+    assert.equal(orderIn(SF_STATE_DIR!, made.slug), undefined);
+  }
+});
+
+test("an unknown request is neither answered nor handed in", () => {
+  for (const args of [["answer", "nope", "--text-file", file("answer", "43")], ["hand-in", "nope"]]) {
+    const result = sf(["curate", ...args]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), "no request nope");
   }
 });
 

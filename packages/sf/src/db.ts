@@ -1560,6 +1560,10 @@ export function createRequest(db: Db, request: { repo: string; text: string }): 
   return requestId;
 }
 
+export function hasRequest(db: Db, requestId: string): boolean {
+  return db.prepare("SELECT 1 FROM requests WHERE request_id = ?").get(requestId) !== undefined;
+}
+
 export function requestById(db: Db, requestId: string): Request {
   const row = db.prepare("SELECT request_id AS requestId, repo, text, state FROM requests WHERE request_id = ?").get(requestId);
   if (!row) throw new Error(`no request ${requestId}`);
