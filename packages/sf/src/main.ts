@@ -23,8 +23,8 @@ const usage = `usage:
   sf wake <order id>
   sf merge <order id>
   sf factories --json
-  sf curate new --text-file <file> [--repo <path>]
-  sf curate answer <request id> --text-file <file>
+  sf curate new --text-file <file> [--repo <path>] [--key <key>]
+  sf curate answer <request id> --text-file <file> [--key <key>]
   sf curate hand-in <request id>
   sf curate list --json
   sf attempt <run directory>
@@ -109,9 +109,9 @@ async function main() {
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (command === "curate" && first === "new" && values["text-file"]) {
-    await curateNew({ textFile: values["text-file"], repo: values.repo });
+    await curateNew({ textFile: values["text-file"], repo: values.repo, key: values.key });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
-    curateAnswer(second, values["text-file"]);
+    curateAnswer(second, values["text-file"], values.key);
   } else if (command === "curate" && first === "hand-in" && second) {
     await curateHandIn(second);
   } else if (command === "curate" && first === "list" && values.json) {

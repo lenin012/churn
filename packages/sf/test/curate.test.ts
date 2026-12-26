@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import type { CuratorResult } from "../src/curator.ts";
 import {
   addAnswer, createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner,
@@ -170,10 +171,10 @@ const list = () => {
   return JSON.parse(result.stdout).requests as any[];
 };
 
-const curateNew = (script: object) => {
+const curateNew = (script: object, ...args: string[]) => {
   const file = join(root, "request.txt");
   writeFileSync(file, JSON.stringify(script));
-  return sf(["curate", "new", "--text-file", file]);
+  return sf(["curate", "new", "--text-file", file, ...args]);
 };
 
 function submit(script: object): string {
@@ -286,11 +287,11 @@ test("a second run of a request waits for the first and does not run pi again", 
 });
 
 /** `sf curate answer`, after telling the stand-in what to do with it. */
-function answer(id: string, text: string, script: object) {
+function answer(id: string, text: string, script: object, ...args: string[]) {
   writeFileSync(join(root, `${id}.json`), JSON.stringify(script));
   const file = join(root, "answer.txt");
   writeFileSync(file, text);
-  return sf(["curate", "answer", id, "--text-file", file]);
+  return sf(["curate", "answer", id, "--text-file", file, ...args]);
 }
 
 async function answered(id: string, text: string, script: object) {
@@ -638,6 +639,101 @@ test("two says with no key add two events, and an empty key is refused", async (
   assert.match(empty.stderr, /^usage:/);
   assert.equal(inputs(made.order, "empty"), 0);
   await blocked(made.slug);
+});
+
+/** Once no run of the request is left, asserts that no needless one was started: it would log that it found no work. */
+async function noSecondRun(id: string) {
+  await until(() => runners(id).length === 0, "the curator's runs to end");
+  const log = readFileSync(join(SF_STATE_DIR!, "requests", id, "curate.log"), "utf8");
+  assert.ok(!log.includes(`request ${id} is asked`), log);
+}
+
+test("a repeated curate new with the same key makes one request and one run", async () => {
+  const waitFor = join(root, "go-keyed-new");
+  const before = list().length;
+  const first = curateNew(asks(waitFor), "--key", "new-once");
+  assert.equal(first.status, 0, first.stderr);
+  const id = JSON.parse(first.stdout).request;
+
+  const running = curateNew(asks(waitFor), "--key", "new-once");
+  writeFileSync(waitFor, "");
+  await ended(id);
+  const after = curateNew(asking, "--key", "new-once");
+
+  for (const again of [running, after]) {
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, first.stdout);
+  }
+  await noSecondRun(id);
+  assert.equal(list().length, before + 1);
+  assert.equal(prompts(id).length, 1);
+});
+
+test("a repeated curate answer with the same key stores one answer and starts one run", async () => {
+  // The key of the test above, which counts apart for this command.
+  const id = submit(asking);
+  await ended(id);
+  const waitFor = join(root, "go-keyed-answer");
+  const first = answer(id, "43", asks(waitFor), "--key", "new-once");
+  assert.equal(first.status, 0, first.stderr);
+
+  const running = answer(id, "43", asks(waitFor), "--key", "new-once");
+  writeFileSync(waitFor, "");
+  await ended(id);
+  const after = answer(id, "44", asks(waitFor), "--key", "new-once");
+
+  for (const again of [running, after]) {
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, first.stdout);
+  }
+  await noSecondRun(id);
+  assert.deepEqual(kinds(listed(id)), ["questions", "answer", "questions"]);
+  assert.equal(prompts(id).length, 2);
+});
+
+test("a refused curate answer stores no key", async () => {
+  const waitFor = join(root, "go-keyed-refused");
+  const id = submit(asks(waitFor));
+  const refused = answer(id, "43", asking, "--key", "answer-refused");
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stderr.trim(), `request ${id} is running`);
+  writeFileSync(waitFor, "");
+  await ended(id);
+  await until(() => runners(id).length === 0, "the first run to end");
+
+  const result = answer(id, "43", asking, "--key", "answer-refused");
+  assert.equal(result.status, 0, result.stderr);
+  await ended(id);
+  assert.deepEqual(kinds(listed(id)), ["questions", "answer", "questions"]);
+});
+
+test("calls of curate new with one key at the same time make one request", async () => {
+  const file = join(root, "concurrent.txt");
+  writeFileSync(file, JSON.stringify(asking));
+  const before = list().length;
+  const run = () =>
+    promisify(execFile)(process.execPath, [cli, "curate", "new", "--text-file", file, "--key", "together"], { cwd: repo });
+  const results = await Promise.all(Array.from({ length: 5 }, run));
+
+  assert.equal(new Set(results.map((result) => result.stdout)).size, 1);
+  assert.equal(list().length, before + 1);
+  const id = JSON.parse(results[0]!.stdout).request;
+  await ended(id);
+  await noSecondRun(id);
+});
+
+test("two curate news with no key make two requests, and the usage shows the key", async () => {
+  const before = list().length;
+  const ids = [submit(asking), submit(asking)];
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(list().length, before + 2);
+  for (const id of ids) await ended(id);
+
+  const { stderr } = sf([]);
+  for (const command of ["sf say ", "sf curate new ", "sf curate answer "]) {
+    const line = stderr.split("\n").find((line) => line.includes(command));
+    assert.ok(line?.endsWith("[--key <key>]"), stderr);
+  }
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

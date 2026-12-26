@@ -4,8 +4,8 @@ import { basename, join } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, openDb, requestById,
-  requestEntries, type RequestRow, requestRows, setRunner,
+  addAnswer, createRequest, type Db, type DraftOrder, failRequest, finishRequest, handIn, lock, once, openDb,
+  requestById, requestEntries, type RequestRow, requestRows, setRunner,
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
@@ -44,28 +44,31 @@ function failKilled(db: Db) {
   }
 }
 
-export async function curateNew(options: { textFile: string; repo?: string }): Promise<void> {
+export async function curateNew(options: { textFile: string; repo?: string; key?: string }): Promise<void> {
   const repo = mainCheckout(options.repo ?? process.cwd());
   await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
 
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
-  const requestId = createRequest(db, { repo, text });
-  console.log(JSON.stringify({ request: requestId }));
-  startRun(paths, db, requestId);
+  const { result, repeated } = once(db, "curate new", options.key, () => ({ request: createRequest(db, { repo, text }) }));
+  console.log(JSON.stringify(result));
+  if (!repeated) startRun(paths, db, result.request);
   db.close();
 }
 
-export function curateAnswer(requestId: string, textFile: string): void {
+export function curateAnswer(requestId: string, textFile: string, key?: string): void {
   const text = readFileSync(textFile, "utf8");
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
   // So that a request whose run was killed can be answered.
   failKilled(db);
-  addAnswer(db, requestId, text);
-  console.log(JSON.stringify({ request: requestId }));
-  startRun(paths, db, requestId);
+  const { result, repeated } = once(db, "curate answer", key, () => {
+    addAnswer(db, requestId, text);
+    return { request: requestId };
+  });
+  console.log(JSON.stringify(result));
+  if (!repeated) startRun(paths, db, result.request);
   db.close();
 }
 
