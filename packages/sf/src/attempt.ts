@@ -16,7 +16,8 @@ import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
-const STOPPED_GRACE_MS = 5_000;
+// Only tests set the override.
+const STOPPED_GRACE_MS = Number(process.env.SF_STOPPED_GRACE_MS) || 5_000;
 const KILL_GRACE_MS = 5_000;
 
 type AgentEnd = { exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean };
