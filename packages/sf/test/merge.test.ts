@@ -1,22 +1,25 @@
 // `sf merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { wtDriver } from "@sf/wt";
+import { lock } from "../src/db.ts";
 import { protectedChanges } from "../src/merge.ts";
 import { finished, git, hc, makeRepo, repo, root, SF_STATE_DIR, sf, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const files = foremanFactory();
-// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, or make the
-// check slow with a file `slow`.
+// A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, make the
+// check slow with a file `slow`, or keep it running with a file `hold`.
 const slow = join(root, "slow");
 const move = join(root, "move");
-const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; if test -e ${slow}; then sleep 2; fi; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
+const hold = join(root, "hold");
+const check = `if test -e ${move}; then rm ${move}; git -C ${repo} commit -q --allow-empty -m moved; fi; if test -e ${slow}; then sleep 2; fi; while test -e ${hold}; do sleep 0.1; done; test ! -e broken || { echo BROKEN-FILE; exit 1; }`;
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(/fixed: \{ run: .*\}/, `fixed: { run: "${check}" }`);
 makeRepo(files);
 const model = await fakeModel(SF_STATE_DIR!, join(root, "h"));
@@ -240,6 +243,7 @@ test("with policy manual the foreman is given no merge tool", withPi, async () =
   for (const body of model.bodies) assert.deepEqual(toolNames(body).sort(), ["add_task", "block", "start_attempt"]);
   assert.equal(order("manual").state, "open");
   assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/manual/merge.log")));
+  assert.equal(rosterOrder("manual").autoMerge, null);
 });
 
 test("with policy auto an order goes from sf order to merged with no other command", withPi, async () => {
@@ -325,6 +329,7 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
     assert.equal(order("guard").reason, "merge: changes protected paths guard-a; only the owner merges it", mergeLog("guard"));
     assert.equal(head("main"), main);
     assert.equal(rosterOrder("guard").mergeable, true);
+    assert.equal(rosterOrder("guard").autoMerge, null);
 
     await merge("guard");
     assert.equal(order("guard").state, "merged", mergeLog("guard"));
@@ -427,4 +432,97 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   assert.equal(head("main^"), moved);
   assert.match(git(repo, "log", "-1", "--format=%b", "main"), /^- change shared$/m);
   assert.equal(git(repo, "show", "main:shared"), "both");
+});
+
+/** Holds the lock that the merges of the repository wait in line on. */
+function holdMerges() {
+  const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
+  return lock(join(SF_STATE_DIR!, "merge", `${key}.lock`));
+}
+
+const autoMerge = (slug: string) => rosterOrder(slug)?.autoMerge;
+const doing = (slug: string, what: string) =>
+  until(() => autoMerge(slug)?.doing === what && autoMerge(slug), `the merge of ${slug} to be ${what}`);
+
+/** Runs `run` under policy auto, with the repository's merges held until it calls the function it is given. */
+async function heldAuto(run: (release: () => void) => Promise<void>) {
+  const factory = join(repo, ".factory/factory.yaml");
+  const manual = readFileSync(factory, "utf8");
+  writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
+  let unlock: (() => void) | undefined = holdMerges();
+  const release = () => {
+    unlock?.();
+    unlock = undefined;
+  };
+  try {
+    await run(release);
+  } finally {
+    rmSync(hold, { force: true });
+    release();
+    writeFileSync(factory, manual);
+  }
+}
+
+test("the roster shows a foreman's merge as waiting, then checking, until it ends", withPi, async () => {
+  await heldAuto(async (release) => {
+    script("shown");
+    const waiting = await doing("shown", "waiting");
+    assert.ok(Date.parse(waiting.askedAt));
+    // The rebased commit needs a check run of its own.
+    commitOnMain("before-shown", "x\n");
+    writeFileSync(hold, "");
+    release();
+    assert.deepEqual(await doing("shown", "checking"), { askedAt: waiting.askedAt, doing: "checking" });
+    rmSync(hold);
+    await until(() => order("shown").state === "merged" && idle("shown"), "shown to merge");
+    assert.equal(autoMerge("shown"), null);
+  });
+});
+
+test("a foreman's merge that failed is no longer on the roster", withPi, async () => {
+  await heldAuto(async (release) => {
+    model.scripts.sunk = (prompt): Call[] => {
+      if (prompt.includes("a new work order")) return firstTask("sunk-a");
+      return prompt.includes("Event: the merge failed") ? [] : [["merge", {}]];
+    };
+    handIn("sunk");
+    await doing("sunk", "waiting");
+    commitOnMain("broken", "x\n");
+    try {
+      release();
+      await until(() => order("sunk").state === "blocked" && idle("sunk"), "sunk to be blocked");
+      assert.equal(mergeFailures("sunk").length, 1, mergeLog("sunk"));
+      assert.equal(autoMerge("sunk"), null);
+    } finally {
+      git(repo, "rm", "-q", "broken");
+      git(repo, "commit", "-q", "-m", "mended after sunk");
+    }
+  });
+});
+
+test("a foreman's merge that was killed is no longer on the roster", withPi, async () => {
+  await heldAuto(async () => {
+    script("slain");
+    await doing("slain", "waiting");
+    const [{ pid }] = sql("SELECT pid FROM foreman_merges WHERE order_id = 't/slain'");
+    process.kill(pid, "SIGKILL");
+    await until(() => autoMerge("slain") === null, "the killed merge to leave the roster");
+    assert.equal(order("slain").state, "open");
+  });
+});
+
+test("the owner's merge is not on the roster as a foreman's", options, async () => {
+  await task("mine", "mine-a");
+  commitOnMain("before-mine", "x\n");
+  writeFileSync(hold, "");
+  try {
+    accepted("mine");
+    const log = join(SF_STATE_DIR!, "orders/mine/merge.log");
+    await until(() => existsSync(log) && mergeLog("mine").includes("running fixed"), "the check of mine");
+    assert.equal(autoMerge("mine"), null);
+  } finally {
+    rmSync(hold, { force: true });
+  }
+  await until(() => !running("merge-run", "mine"), "the merge of mine");
+  assert.equal(order("mine").state, "merged", mergeLog("mine"));
 });

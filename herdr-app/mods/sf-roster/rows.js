@@ -22,6 +22,8 @@ export const undecided = (order) => order.state === "open" && !order.tasks.lengt
 const waitLine = (waitsFor) =>
   `Waits for ${waitsFor.map((w) => `${w.title || w.slug}${w.state === "open" ? "" : ` (${w.state})`}`).join(", ")}`;
 
+const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+
 function ended(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -117,7 +119,9 @@ export function orderRow(view, order, repo, t) {
   const refused = view.refused.get(key);
   // The roster gives no creation time. Before the foreman answers an order, only the merge of one that it waits for
   // changes its updatedAt, so this counts from that merge.
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(order.updatedAt)) / 1000));
+  const seconds = secondsSince(order.updatedAt);
+  const merge = order.autoMerge;
+  const mergeLine = merge && `${merge.doing === "checking" ? "Running checks" : "Waiting in line"} · ${secondsSince(merge.askedAt)} s`;
   return v_flex()
     .gap(4)
     .child(
@@ -140,5 +144,6 @@ export function orderRow(view, order, repo, t) {
     .when(!!refused, (el) => el.child(div().px(8).text_color(t.blocked).child(refused)))
     .when(open && !!order.waitsFor?.length, (el) => el.child(div().px(8).text_color(t.muted).child(waitLine(order.waitsFor))))
     .when(undecided(order),(el) => el.child(div().px(8).text_color(t.working).child(`The foreman is deciding · ${seconds} s`)))
+    .when(!!merge, (el) => el.child(div().px(8).text_color(t.working).child(mergeLine)))
     .children(order.tasks.map((task) => taskRows(view, task, repo, order, t)));
 }

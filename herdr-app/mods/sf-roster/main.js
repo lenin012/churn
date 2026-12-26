@@ -41,14 +41,14 @@ export default class FactoryRoster extends View {
     this.refresh(cx);
     this.watch(cx);
     // The only clock: no refresh comes sooner than 10 seconds after the one before,
-    // or 5 while the foreman has an order to answer.
+    // or 5 while the foreman has an order to answer or an order has an autoMerge.
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
-      const waiting = this.waiting();
-      // The row counts the seconds.
-      if (waiting) cx.notify();
-      const due = waiting || this.stale || !this.watching || (this.running() && age >= 59_000);
-      if (due && age >= (waiting ? 5_000 : 10_000)) this.refresh(cx);
+      const counting = this.waiting() || this.autoMerging();
+      // The row counts the seconds. A killed merge changes no file, so only a re-read ends its count.
+      if (counting) cx.notify();
+      const due = counting || this.stale || !this.watching || (this.running() && age >= 59_000);
+      if (due && age >= (counting ? 5_000 : 10_000)) this.refresh(cx);
     });
   }
 
@@ -76,6 +76,10 @@ export default class FactoryRoster extends View {
 
   waiting() {
     return this.repos?.some((repo) => repo.orders.some(undecided));
+  }
+
+  autoMerging() {
+    return this.repos?.some((repo) => repo.orders.some((order) => order.autoMerge));
   }
 
   refresh(cx) {

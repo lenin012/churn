@@ -7,7 +7,8 @@ import { wtDriver } from "@sf/wt";
 import { runCheck } from "./checks.ts";
 import {
   blockOrder, type Db, foremanOrder, hasPassingProof, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt,
-  openDb, type Order, orderById, recordMergeFailure, recordProof, requiredChecks, setMerged,
+  openDb, type Order, orderById, recordMergeFailure, recordProof, removeForemanMerge, requiredChecks, setForemanMergeChecking,
+  setMerged,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { writeMemory } from "./memory.ts";
@@ -117,6 +118,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     const asked = Date.now();
     unlocks.push(lock(join(paths.root, "merge", `${key}.lock`)));
     unlocks.push(lock(join(paths.order(slug), "wake.lock")));
+    if (by === "foreman") setForemanMergeChecking(db, process.pid);
     const waited = Math.floor((Date.now() - asked) / 1000);
     const order = orderById(db, orderId);
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
@@ -153,6 +155,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     log(reason);
     process.exitCode = 1;
   } finally {
+    removeForemanMerge(db, process.pid);
     db.close();
     for (const unlock of unlocks.reverse()) unlock();
   }

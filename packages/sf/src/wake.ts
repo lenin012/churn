@@ -6,7 +6,7 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal,
+  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, lock, mergeDecided, type MergeFailure, mergeRefusal,
   nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
   unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
@@ -174,7 +174,10 @@ export async function wake(orderId: string): Promise<void> {
       }
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
-      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId, "foreman")) mergeDetached(paths, order, "foreman");
+      if (mergeDecided(db, event.eventId) && !mergeRefusal(db, orderId, "foreman")) {
+        const pid = mergeDetached(paths, order, "foreman");
+        if (pid) addForemanMerge(db, orderId, pid);
+      }
       settleEvent(db, event.eventId);
     }
     const reason = `foreman took no action: ${said}`;

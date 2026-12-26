@@ -154,7 +154,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
     order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, branch: "sf/good",
-    mergeable: true, queued: false, waitsFor: [], mergedCommit: null,
+    mergeable: true, queued: false, waitsFor: [], autoMerge: null, mergedCommit: null,
   });
   assert.ok(Date.parse(updatedAt));
   assert.deepEqual(tasks.map((t: any) => [t.n, t.role, t.state]), [[1, "implementer", "passed"], [2, "implementer", "passed"]]);
@@ -435,7 +435,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   old.close();
   openDb(path).close();
   const db = openDb(path);
-  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 8 });
+  assert.deepEqual({ ...db.prepare("SELECT version FROM schema_version").get() }, { version: 9 });
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 

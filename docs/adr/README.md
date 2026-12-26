@@ -80,3 +80,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0031](0031-a-work-order-waits-for-a-free-worker.md) | A work order waits for a free worker | accepted |
 | [0032](0032-the-curator-turns-a-request-into-work-orders.md) | The curator turns a request into work orders | accepted |
 | [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `sf check`, and a pass on the same files is the proof | accepted |
+| [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | accepted |

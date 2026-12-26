@@ -157,6 +157,12 @@ export const migrations = [
      ran_at TEXT NOT NULL,
      PRIMARY KEY (order_id, name, tree_sha, command)
    );`,
+  `CREATE TABLE foreman_merges (
+     pid INTEGER PRIMARY KEY,
+     order_id TEXT NOT NULL REFERENCES orders,
+     asked_at TEXT NOT NULL,
+     doing TEXT NOT NULL CHECK (doing IN ('waiting', 'checking'))
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -475,6 +481,7 @@ export function rosterRows(db: Db) {
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
   const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
+  const merges = db.prepare("SELECT pid, asked_at, doing FROM foreman_merges WHERE order_id = ? ORDER BY asked_at");
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
@@ -482,6 +489,7 @@ export function rosterRows(db: Db) {
       mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
       queued: Boolean(queued.get(order.order_id!)),
       waitsFor: waitsFor(db, order.order_id as string),
+      foremanMerges: merges.all(order.order_id!),
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
         const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
@@ -774,6 +782,20 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
     db.prepare("UPDATE orders SET state = 'open', reason = NULL, updated_at = ? WHERE order_id = ?").run(now(), orderId);
     return true;
   });
+}
+
+/** A killed merge leaves its row, and its pid can come back. */
+export function addForemanMerge(db: Db, orderId: string, pid: number) {
+  db.prepare("INSERT OR REPLACE INTO foreman_merges (pid, order_id, asked_at, doing) VALUES (?, ?, ?, 'waiting')").run(
+    pid, orderId, now());
+}
+
+export function setForemanMergeChecking(db: Db, pid: number) {
+  db.prepare("UPDATE foreman_merges SET doing = 'checking' WHERE pid = ?").run(pid);
+}
+
+export function removeForemanMerge(db: Db, pid: number) {
+  db.prepare("DELETE FROM foreman_merges WHERE pid = ?").run(pid);
 }
 
 /** Every check named by a task of the order. */
