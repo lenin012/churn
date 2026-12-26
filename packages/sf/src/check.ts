@@ -2,9 +2,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection } from "./checks.ts";
-import { lock, openDb } from "./db.ts";
+import { lock, openDb, orderOfAttempt } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
+import { takeTurn } from "./test-line.ts";
 
 const TAIL_LINES = 20;
 const TAIL_CHARS = 200;
@@ -23,9 +24,11 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   if (files.length && !checks[0]!.runFiles) throw new Error(`${name} takes no files`);
   const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
 
-  const db = openDb(pathsOfRun(runDir).db);
+  const paths = pathsOfRun(runDir);
+  const db = openDb(paths.db);
   // Two calls at once would run the same check twice.
   const unlock = lock(join(runDir, "check.lock"));
+  let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
   try {
     // Before anything runs, so that the attempt's end has the selection even when this call is cut off.
     if (name !== undefined && checks[0]!.runFiles) {
@@ -34,12 +37,17 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
     }
     const selections = readSelections(runDir);
     for (const [i, check] of checks.entries()) {
+      // Before the tree, which may change during the wait, and before the check's time limit starts.
+      if (record.testLine && check.name !== "typecheck") {
+        turn ??= await takeTurn(db, paths, { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo });
+      }
       const tree = filesTree(record.worktree, runDir);
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
       const picked = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
       const results = await passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
+        onStart: turn?.onStart,
       });
       // The files of one run share its verdict and log.
       const [ran, ...others] = results.filter((result) => result.ran);
@@ -59,6 +67,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       break;
     }
   } finally {
+    await turn?.release();
     unlock();
     db.close();
   }

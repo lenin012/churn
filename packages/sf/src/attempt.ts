@@ -152,7 +152,9 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   try {
     const env = checkEnvironment(await loadUserConfig(process.env.SF_CONFIG_DIR!), record);
     const selections = readSelections(runDir);
-    for (const check of record.checks) {
+    // What a verifier's `sf check` ran besides the typecheck is diagnostics, never a proof.
+    const proved = record.testLine ? record.checks.filter((check) => check.name === "typecheck") : record.checks;
+    for (const check of proved) {
       // One that the worker's bare `sf check` leaves out is proved only if the worker asked for it.
       if (check.workerDefault === false) {
         const asked = check.runFiles ? selections.has(check.name) : findPass(db, record.id, check.name, tree, check.run);

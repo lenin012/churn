@@ -40,6 +40,8 @@ export interface AttemptRecord {
   startedAt: string;
   /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
   review?: { outcomes: Record<string, string>; change: string };
+  /** Only of a verifier: `sf check` runs what is not the typecheck in the test line, and its end proves only that. */
+  testLine?: true;
 }
 
 export interface StartOptions {
@@ -310,6 +312,7 @@ export async function launchAttempt(
       transcriptPath: launch.transcriptPath,
       startedAt,
       review,
+      testLine: role.kind === "verify" || undefined,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
     writeShim(paths.sf);

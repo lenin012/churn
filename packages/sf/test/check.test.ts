@@ -4,7 +4,10 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { claimAttempt, type Claimed, fileProof, hasPassingProof, openDb, recordProof, unstartedAttempt } from "../src/db.ts";
+import {
+  claimAttempt, type Claimed, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof, removeTicket,
+  unstartedAttempt,
+} from "../src/db.ts";
 import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, start, started, until, worker } from "./env.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
@@ -49,7 +52,7 @@ blueprint:
   start:
     to: work
   stages:
-${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}${stage("pick", "picker", "install, lint, unit, extra")}${stage("code", "coder", "install, typecheck, test, lint, unit, extra")}${stage("untyped", "tester", "test, unit")}${stage("read", "critic", "typecheck, test")}`,
+${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}${stage("pick", "picker", "install, lint, unit, extra")}${stage("code", "coder", "install, typecheck, test, lint, unit, extra")}${stage("untyped", "tester", "test, unit")}${stage("read", "critic", "typecheck, test")}${stage("verify", "verifier", "typecheck, test")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
   ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/retrier/worker.md": worker("custom"),
@@ -57,6 +60,7 @@ ${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "fai
   ".factory/workers/coder/worker.md": worker("implement"),
   ".factory/workers/tester/worker.md": worker("implement"),
   ".factory/workers/critic/worker.md": worker("review"),
+  ".factory/workers/verifier/worker.md": worker("verify"),
   ".gitignore": "test/ignored.t\n",
   "test/old.t": "old\n",
   "test/thing.t": "thing\n",
@@ -383,6 +387,36 @@ test("a reviewer has no check to run", async () => {
   }
   assert.deepEqual(proofs("read"), []);
   assert.equal(full(), before);
+});
+
+test("a verifier's tests wait in the test line, and only its typecheck is a proof", async () => {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    const before = full();
+    const ahead = joinLine(db, { orderId: "t/ahead", repo, pid: process.pid });
+    const { terminal, runDir } = started("verifier", "verified", "write a.txt a\nsf check\nsay Done.\\nOUTCOME: done");
+    await until(() => lineTickets(db, repo).length === 2, "the verifier to join the test line");
+    assert.equal(full(), `${before}typecheck\n`);
+
+    removeTicket(db, ahead);
+    const done = await finished(terminal);
+    assert.equal(done.labels["sf.proofs"], "passed", await hc.read(terminal, 50));
+    assert.equal(json(runDir, "attempt.json").testLine, true);
+    assert.deepEqual(lineTickets(db, repo), []);
+    // The end of the attempt ran no test again.
+    assert.equal(full(), `${before}typecheck\ntest\n`);
+    assert.deepEqual(proofs("verified").map((p) => p.name), ["typecheck"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("the end of a verifier's attempt runs no test that its worker did not", async () => {
+  const before = full();
+  const { done } = await run("verifier", "unasked", "write a.txt a");
+  assert.equal(done.labels["sf.proofs"], "passed");
+  assert.equal(full(), `${before}typecheck\n`);
+  assert.deepEqual(proofs("unasked").map((p) => p.name), ["typecheck"]);
 });
 
 test("`sf check` works only inside an attempt, and a worker may run nothing else", () => {
