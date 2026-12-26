@@ -1,4 +1,5 @@
-// `sf wake` and `sf wake-run`: handles the events of one work order, then exits (ADR 0026).
+// `sf wake` starts a background `sf wake-run`, unless a wake or a merge is at work on the order. `sf wake-run` handles
+// the events of the order, then exits (ADR 0026).
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -6,11 +7,11 @@ import type { HcDriver } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths, statePaths } from "@sf/journal";
 import {
-  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, mergeDecided, type MergeFailure,
+  addForemanMerge, blockIfIdle, blockOrder, claimTask, type Db, type Event, failRun, heldForLead, lock, locked, mergeDecided, type MergeFailure,
   mergeRefusal, nextEvent, openDb, type Order, orderById, orderHistory, queuedStart, setNotStarted, setStarter, setTerminal, settleEvent,
   unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
-import { mergeDetached, wakeQueued } from "./detach.ts";
+import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
@@ -140,7 +141,17 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   await startClaimed(db, hc, paths, order, queued.event);
 }
 
-export async function wake(orderId: string): Promise<void> {
+export function wake(orderId: string): void {
+  const paths = statePaths(process.env);
+  const db = openDb(paths.db);
+  const { slug } = orderById(db, orderId);
+  db.close();
+  const started = !locked(join(paths.order(slug), "wake.lock"));
+  if (started) wakeDetached(paths, { orderId, slug });
+  console.log(JSON.stringify({ order: orderId, slug, started }));
+}
+
+export async function wakeRun(orderId: string): Promise<void> {
   const paths = statePaths(process.env);
   const db = openDb(paths.db);
   const hc = createHcDriver();

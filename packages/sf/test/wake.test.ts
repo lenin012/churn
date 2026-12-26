@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { cli, configure, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
+import { lock } from "../src/db.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -68,7 +69,7 @@ const settled = (slug: string) =>
   }, `${slug} to settle`);
 
 async function wake(slug: string) {
-  const child = spawn(process.execPath, [cli, "wake-run",`t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [cli, "wake-run", `t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
   let output = "";
   child.stdout.on("data", (chunk) => (output += chunk));
   const [code] = await once(child, "close");
@@ -202,6 +203,61 @@ test("two wakes at once ask the model once and start one worker", options, async
   assert.deepEqual(tasks("race"), ["implementer passed"], wakeLog("race"));
   assert.equal(attempts("race").length, 1);
   assert.equal(model.prompts.race!.length, 2);
+});
+
+test("sf wake starts a background wake and returns at once, unless the order's lock is held", options, async () => {
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  model.scripts.background = async (prompt) => {
+    if (!prompt.includes("a new work order")) return [];
+    await answered;
+    return [add("implementer", brief("write fixed yes")), startTask(1)];
+  };
+  // Not `sf()`: this process serves the model, so a `sf wake` that waited for it would hang a blocking call.
+  const sfWake = async () => {
+    const child = spawn(process.execPath, [cli, "wake", "t/background"], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, output);
+    assert.match(output, /^[^\n]+\n$/);
+    return JSON.parse(output);
+  };
+  const line = (started: boolean) => ({ order: "t/background", slug: "background", started });
+
+  // The test holds the lock, as a merge does, while it takes away the wake that the hand-in started.
+  const unlock = lock(join(PROJECT_STATE_DIR, "orders/background/wake.lock"));
+  try {
+    try {
+      handIn("background");
+      await until(() => wakes("background").length === 1, "the wake of the hand-in");
+      process.kill(wakes("background")[0]!, "SIGKILL");
+      await until(() => wakes("background").length === 0, "the wake to die");
+      assert.deepEqual(await sfWake(), line(false));
+      assert.deepEqual(wakes("background"), []);
+    } finally {
+      unlock();
+    }
+
+    assert.deepEqual(await sfWake(), line(true));
+    await until(() => model.prompts.background?.length === 1, "the background wake to ask");
+    const pids = wakes("background");
+    assert.equal(pids.length, 1);
+    assert.deepEqual(await sfWake(), line(false));
+    assert.deepEqual(wakes("background"), pids);
+  } finally {
+    answer();
+  }
+  await settled("background");
+
+  assert.deepEqual(tasks("background"), ["implementer passed"], wakeLog("background"));
+  assert.deepEqual(order("background"), { state: "open", reason: null });
+  assert.equal(attempts("background").length, 1);
+  assert.equal(model.prompts.background!.length, 2);
+
+  const none = sf(["wake", "t/none"]);
+  assert.deepEqual([none.status, none.stdout], [1, ""]);
+  assert.match(none.stderr, /no work order t\/none/);
 });
 
 test("a wake killed between the tool's row and the terminal is finished by the next one", options, async () => {

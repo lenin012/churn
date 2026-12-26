@@ -13,7 +13,7 @@ import { factories, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
-import { wake } from "./wake.ts";
+import { wake, wakeRun } from "./wake.ts";
 
 const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
@@ -97,10 +97,10 @@ async function main() {
   } else if (command === "release" && first) {
     release(first);
   } else if (command === "wake" && first) {
-    await wake(first);
+    wake(first);
   } else if (command === "wake-run" && first) {
-    // What `sf` starts in the background.
-    await wake(first);
+    // What `sf wake`, and `sf` itself, start in the background.
+    await wakeRun(first);
   } else if (command === "merge" && first) {
     await merge(first);
   } else if (command === "merge-run" && first) {
