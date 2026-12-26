@@ -241,6 +241,15 @@
       "waitsFor": ["driver-chat"]
     },
     {
+      "id": "driver-skill",
+      "title": "A skill that teaches a driver session the `sf` command",
+      "stage": "later",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Any session that drives a factory, in any project, can load one skill that says how to work with `sf` there: hand in work, answer questions, read the roster, and release, hold or cancel an order.",
+      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here."
+    },
+    {
       "id": "lead-question-stage",
       "title": "The lead looks at requests while they are still questions",
       "stage": "later",
