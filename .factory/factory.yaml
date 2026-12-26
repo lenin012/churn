@@ -123,6 +123,16 @@ blueprint:
           x-sf:
             outcomes: [approve]
 
+    # No edge leads here: a landing order starts here, and the foreman gives this worker a check that a merge failed.
+    finish:
+      worker: tester-fixer
+      inputs: The feature and its diff, or the failed check.
+      outputs: A short summary of what was fixed and why.
+      prompt: Make the whole change pass its checks, without weakening a test.
+      x-sf:
+        checks: [typecheck, test]
+      to: merge
+
     merge:
       worker: foreman
       prompt: Merge the approved branch into main and remove its worktree.

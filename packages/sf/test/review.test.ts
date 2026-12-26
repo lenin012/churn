@@ -9,7 +9,7 @@ import { directorySource, loadDefinition } from "@sf/definition";
 import { statePaths } from "@sf/journal";
 import { addMerge, latestReview, openDb } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";
-import { changeId, reviewRole, verdicts } from "../src/review.ts";
+import { changeId, reviewRole, verdicts, verifyRole } from "../src/review.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
@@ -451,7 +451,7 @@ test("an order whose foreman skips the review is blocked", loopOptions, async ()
   assert.deepEqual(rows("SELECT state FROM tasks WHERE order_id = 't/skip'"), [{ state: "passed" }]);
 });
 
-test("this repository's factory turns the review on", async () => {
+test("this repository's factory turns the review and the verifier on", async () => {
   const source = directorySource(fileURLToPath(new URL("../../..", import.meta.url)));
   // Asking wt for the default branch would write to this repository's git config.
   const loaded = await loadDefinition({ ...source, defaultBranch: undefined });
@@ -464,6 +464,16 @@ test("this repository's factory turns the review on", async () => {
   assert.deepEqual(stage.checks, []);
   assert.equal(definition.roles.reviewer!.permissions.access, "read");
   assert.doesNotMatch(definition.roles[definition.foreman]!.instructions, /never add a reviewer|no reviewer task/i);
+
+  assert.equal(verifyRole(definition), "tester-fixer");
+  const finish = definition.stages.finish!;
+  assert.deepEqual(finish.checks, ["typecheck", "test"]);
+  assert.deepEqual(finish.to, [{ to: "merge", outcomes: ["done"] }]);
+  assert.ok(Object.values(definition.stages).every((s) => s.to.every((edge) => edge.to !== "finish")));
+  const { harness, limits, permissions } = definition.roles["tester-fixer"]!;
+  assert.equal(harness.model, "opus");
+  assert.deepEqual(limits, { minutes: 120, diffLines: 400 });
+  assert.deepEqual([permissions.access, permissions.unlisted], ["write", "deny"]);
 });
 
 /** The identity that approvals recorded before. */

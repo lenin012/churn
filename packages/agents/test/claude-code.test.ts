@@ -94,6 +94,20 @@ test("lets the live reviewer run no check", async () => {
   for (const command of ["sf check", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
 });
 
+test("lets the live tester-fixer run the check forms, on named files too, and no test command", async () => {
+  const { request, permitted, mode } = await livePermissions("tester-fixer");
+  assert.equal(mode, "dontAsk");
+  for (const command of ["npm ci", "git show HEAD", "sf check", ...checkForms]) assert.ok(permitted(command), command);
+  for (const command of testCommands) assert.ok(!permitted(command), command);
+
+  const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
+  for (const said of [
+    "Read the whole brief", "`sf check test [file...]`", "exactly `sf check typecheck`", "Never weaken a test", "Do not commit",
+  ]) {
+    assert.ok(instructions.includes(said), said);
+  }
+});
+
 test("lets the live spiker run every check form, on named files too", async () => {
   const { permitted } = await livePermissions("spiker");
   for (const command of ["npm ci", "sf check", ...checkForms]) assert.ok(permitted(command), command);

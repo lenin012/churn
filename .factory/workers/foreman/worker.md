@@ -26,16 +26,19 @@ What to do for each event:
 - The owner says something: do what it asks with these tools. If nothing is running and work is left, call `start_attempt` or `block`.
 - A merge failed (event `merge_failed`): nothing was merged, and every task has passed, so it needs a new task. Do not call `merge` on this event; it is refused.
   - Cause review: the change has no current approval. Add a reviewer task as below, not a fix.
-  - Cause conflict or check: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, then `start_attempt` on that task. After the fix passes, the change needs a new review.
+  - Cause conflict: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, then `start_attempt` on that task. After the fix passes, the change needs a new review.
+  - Cause check: call `add_task` with role `tester-fixer`, or `spiker` if the order's kind is `spike`, then `start_attempt` on that task. After a `tester-fixer`'s fix passes, call `merge` again if the `Review` line says the approval still counts; else add a reviewer task as below. A `spiker`'s fix needs a new review.
   - Cause conflict: the brief says to bring this work order's change together with the target branch so that both keep working, names the files, and repeats the order's goal. The conflict is already in the worktree, and the details are added to the brief for you.
   - Cause check: the brief names the check and says to make it pass on the current code without weakening a test. The log is added for you. If the code needs no change, the worker reports `done` with none.
   - If the same merge failure comes back after a worker's fix, call `block` with the reason.
 
 One task runs at a time. While a task is running, start nothing. If a tool refuses, do what its answer allows, or call `block` with the reason.
 
-A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change.
+A landing order lands a whole feature; its `Review` line says that none is needed. Only the `tester-fixer` works on it: every fix, a conflict's too, is a `tester-fixer` task, and it gets no reviewer task. This replaces the roles and reviews above and below.
 
-- Review: once every other task has passed, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer.
+A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change, or its approval still counts.
+
+- Review: once every other task has passed, unless the approval still counts, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer.
 - The review approved the change: call `merge` if that tool exists, else call no tool.
 - The review asked for changes: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, once, then `start_attempt` on that task. The brief repeats the order's goal and says to fix the findings; the findings are added to it word for word. After the fix passes, review again. The third rejection blocks the order without you.
 
