@@ -17,6 +17,16 @@ export function dbDirs(): StatePaths[] {
   return stateDirs().filter((paths) => existsSync(paths.db));
 }
 
+/**
+ * The first row of each key. A killed move leaves records in two databases, and `dbDirs` lists the shared one, which
+ * stays in use, first.
+ */
+export function firstOfEach<T>(rows: T[], key: (row: T) => unknown): T[] {
+  const seen = new Map<unknown, T>();
+  for (const row of rows) if (!seen.has(key(row))) seen.set(key(row), row);
+  return [...seen.values()];
+}
+
 function firstHolding(dirs: StatePaths[], holds: (db: Db) => boolean): StatePaths | undefined {
   for (const paths of dirs) {
     const db = openDb(paths.db);

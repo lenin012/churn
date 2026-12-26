@@ -11,7 +11,7 @@ import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
-import { dbDirs, pathsForNew, pathsOfRequest } from "./state.ts";
+import { dbDirs, firstOfEach, pathsForNew, pathsOfRequest } from "./state.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
@@ -197,13 +197,14 @@ export async function curateHandIn(requestId: string): Promise<void> {
 }
 
 export function curateList(): void {
-  const rows = dbDirs().flatMap((paths) => {
+  const found = dbDirs().flatMap((paths) => {
     const db = openDb(paths.db);
     failKilled(db);
     const found = requestRows(db);
     db.close();
     return found;
   });
+  const rows = firstOfEach(found, (request) => request.requestId);
   // Stable, so that requests of one database made in the same millisecond keep its order.
   rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const requests = rows.map(({ requestId, repo, text, state, reason, createdAt, updatedAt, entries }) => (

@@ -14,7 +14,7 @@ import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
-import { dbDirs } from "./state.ts";
+import { dbDirs, firstOfEach } from "./state.ts";
 import { wake, wakeRun } from "./wake.ts";
 
 const usage = `usage:
@@ -50,7 +50,7 @@ async function reconciled(print: boolean) {
         db.close();
       }
     }
-    if (print) console.log(JSON.stringify(roster(rows)));
+    if (print) console.log(JSON.stringify(roster(firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`))));
   } finally {
     await hc.close();
   }

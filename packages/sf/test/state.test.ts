@@ -310,6 +310,26 @@ test("a request kept in a project directory is answered and handed in there", op
   }
 });
 
+test("an order and a request held by two directories are listed once, as the shared one has them", () => {
+  const own = project("t");
+  quiet(SF_STATE_DIR!, "t", "twice", "/t");
+  quiet(own, "t", "twice", "/t");
+  const id = seedRequest(SF_STATE_DIR!, "twice", "/t");
+  mkdirSync(own, { recursive: true });
+  const db = openDb(join(own, "sf.sqlite"));
+  db.prepare(
+    `INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
+     VALUES (?, '/t', 'twice', 'failed', 1, '2026-01-01', '2026-01-01')`,
+  ).run(id);
+  db.prepare("UPDATE orders SET state = 'cancelled'").run();
+  db.close();
+
+  const [{ orders }, ...others] = JSON.parse(ran(["roster", "--json"]).stdout).repos;
+  assert.equal(others.length, 0);
+  assert.deepEqual(orders.map((o: any) => [o.order, o.state]), [["t/twice", "open"]]);
+  assert.deepEqual(requests().map((request) => [request.request, request.state]), [[id, "asked"]]);
+});
+
 test("an unknown request is neither answered nor handed in", () => {
   for (const args of [["answer", "nope", "--text-file", file("answer", "43")], ["hand-in", "nope"]]) {
     const result = sf(["curate", ...args]);
