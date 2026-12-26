@@ -443,6 +443,15 @@
       "progress": { "done": 0, "of": 2 }
     },
     {
+      "id": "task-cache-spike",
+      "title": "Measure a package task cache at the merge",
+      "stage": "running",
+      "theme": "speed",
+      "kind": "evaluation",
+      "summary": "A spike replays the merges of 26 Dec through Turborepo's hashes to count how many test runs a shared cache would have skipped, and what adopting it costs.",
+      "detail": "Turborepo shares its local cache across the worktrees of one repository by default. Of the 48 orders merged on 26 Dec, 10 touched no package and would have passed the merge without a test run; the other 38 rerun `@sf/sf`, which is 218 of the suite's 261 seconds as one task. The spike also estimates what splitting that package's tests into several tasks would gain, and compares Nx on paper. It waits for the move of the full suite to the merge."
+    },
+    {
       "id": "sf-tests-102",
       "title": "Speed up the sf test suite",
       "stage": "running",
