@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { addTask, createOrder, createRequest, finishRequest, openDb, settleEvent } from "../src/db.ts";
 import type { FeatureDraft } from "../src/draft.ts";
-import { HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -27,7 +27,7 @@ You are the lead of the test factory.
 });
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: 120_000 };
-const database = join(SF_STATE_DIR!, "sf.sqlite");
+const database = join(PROJECT_STATE_DIR, "sf.sqlite");
 
 // Holds the only worker without a terminal, with a running task of an order in another repository.
 {
@@ -172,7 +172,7 @@ test("a run of the lead that fails holds nothing back", options, async () => {
   order("led-failed");
   await starts("led-failed");
   await idle();
-  assert.match(readFileSync(join(SF_STATE_DIR!, "lead", "lead.log"), "utf8"), /fake model error/);
+  assert.match(readFileSync(join(PROJECT_STATE_DIR, "lead", "lead.log"), "utf8"), /fake model error/);
 });
 
 test("the orders of a killed run of the lead start at the next reconcile", options, async () => {

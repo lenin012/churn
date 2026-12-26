@@ -10,11 +10,12 @@ import {
 } from "@sf/contracts";
 import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
-import { lastRunDir, type StatePaths, statePaths, writeBrief, writeFileAtomic } from "@sf/journal";
+import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import { attemptByEvent, claimAttempt, type Db, openDb, setBaseCommit, setNotStarted, setTerminal } from "./db.ts";
 import { reconcile } from "./reconcile.ts";
+import { pathsForNew } from "./state.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
 export interface AttemptRecord {
@@ -272,7 +273,7 @@ export async function start(options: StartOptions): Promise<void> {
   const { role } = await trustedAdapter(factory, options.role, repo);
   const brief = readFileSync(options.brief, "utf8");
 
-  const paths = statePaths(process.env);
+  const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const hc = createHcDriver();
   const print = (terminal: string | null, runDir: string) => console.log(JSON.stringify({ terminal, runDir }));

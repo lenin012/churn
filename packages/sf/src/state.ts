@@ -28,6 +28,13 @@ function firstHolding(dirs: StatePaths[], holds: (db: Db) => boolean): StatePath
   }
 }
 
+/** Where new records of a repository go: the top directory if it has some already, else its project's. */
+export function pathsForNew(repo: string, factory: string): StatePaths {
+  const top = statePaths(process.env);
+  const shared = existsSync(top.db) ? firstHolding([top], (db) => hasRecords(db, repo)) : undefined;
+  return shared ?? statePaths(process.env, factory);
+}
+
 /** `otherwise` is for an order that no directory holds. */
 export function pathsOfOrder(orderId: string, otherwise?: StatePaths): StatePaths {
   const factory = orderId.split("/")[0];

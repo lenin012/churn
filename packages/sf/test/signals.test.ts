@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cli, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -37,7 +37,7 @@ const startsOne = (prompt: string): Call[] =>
     : [];
 
 function database(readOnly = true) {
-  return new DatabaseSync(join(SF_STATE_DIR!, "sf.sqlite"), { readOnly, timeout: 5_000 });
+  return new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly, timeout: 5_000 });
 }
 
 function rows(sql: string, ...values: string[]): any[] {

@@ -5,7 +5,7 @@ import { statePaths } from "@sf/journal";
 import { addInput, createOrder, locked, once, openDb, orderById, releaseFromLead } from "./db.ts";
 import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
-import { pathsOfOrder } from "./state.ts";
+import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
 
 const isSlug = /^[a-z0-9][a-z0-9_-]*$/;
 
@@ -24,7 +24,7 @@ export async function order(options: {
   const { definition, hash } = await loadFactory(repo);
   const goal = readFileSync(options.goalFile, "utf8");
 
-  const paths = statePaths(process.env);
+  const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const made = createOrder(db, {
     factory: definition.id,
@@ -45,7 +45,10 @@ export async function order(options: {
 export function say(orderId: string, textFile: string, key?: string): void {
   const text = readFileSync(textFile, "utf8");
   // A repeated key prints the first result even if it names no order, so the key is still looked up.
-  const paths = pathsOfOrder(orderId, statePaths(process.env));
+  // Keys are stored per database, so an unknown order is looked up where its project's would be.
+  const factory = orderId.split("/")[0];
+  const own = dbDirs().find((dir) => dir.root !== dir.top && basename(dir.root) === factory);
+  const paths = pathsOfOrder(orderId, own ?? statePaths(process.env));
   const db = openDb(paths.db);
   const { result, repeated } = once(db, "say", key, () => {
     const event = addInput(db, orderId, text);

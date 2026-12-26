@@ -11,7 +11,7 @@ import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { slugOf } from "./order.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
-import { dbDirs, pathsOfRequest } from "./state.ts";
+import { dbDirs, pathsForNew, pathsOfRequest } from "./state.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
@@ -46,10 +46,10 @@ function failKilled(db: Db) {
 
 export async function curateNew(options: { textFile: string; repo?: string; key?: string }): Promise<void> {
   const repo = mainCheckout(options.repo ?? process.cwd());
-  await curatorOf(repo);
+  const { definition } = await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
 
-  const paths = statePaths(process.env);
+  const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const { result, repeated } = once(db, "curate new", options.key, () => ({ request: createRequest(db, { repo, text }) }));
   console.log(JSON.stringify(result));

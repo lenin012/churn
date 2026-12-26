@@ -111,7 +111,7 @@ If the roster cannot open yet, use the terminal:
    node packages/sf/src/main.ts roster --json
    ```
    You should see your orders as JSON. A blocked order has a `reason`.
-2. If that does not explain it, read the file `~/.local/state/software-factories/orders/first-order/wake.log`. It records what the foreman did.
+2. If that does not explain it, read the file `~/.local/state/software-factories/projects/sf/orders/first-order/wake.log`. It records what the foreman did.
 3. Fix the cause. See "Common causes" below.
 4. Write what to do next in a new text file.
 5. Send it. Put the name of your file in place of `<file>`.

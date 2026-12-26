@@ -2,7 +2,7 @@ import { git, hc, HOME, makeRepo, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, u
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
 import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
@@ -11,8 +11,14 @@ import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+const files = foremanFactory();
+// The check waits while this file exists, which holds the only worker.
+const hold = join(root, "hold");
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
+  .replace("attempts: 2\n", "attempts: 2\n    workers: 1\n")
+  .replace('fixed: { run: "', `fixed: { run: "while test -e ${hold}; do sleep 0.1; done; `);
 makeRepo({
-  ...foremanFactory(),
+  ...files,
   "src/a.ts": "export const answer = 42;\n",
   ".factory/workers/curator/worker.md": `---
 description: The curator of the test factory.
@@ -36,11 +42,12 @@ function rows(dir: string, sql: string, ...values: string[]): any[] {
   }
 }
 
-const running = (command: string, slug: string) =>
-  spawnSync("pgrep", ["-f", `main.ts ${command} t/${slug}$`]).status === 0;
-const orderIn = (dir: string, slug: string) => rows(dir, "SELECT * FROM orders WHERE order_id = ?", `t/${slug}`)[0];
-const unsettled = (dir: string, slug: string) =>
-  rows(dir, "SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
+const running = (command: string, slug: string, factory = "t") =>
+  spawnSync("pgrep", ["-f", `main.ts ${command} ${factory}/${slug}$`]).status === 0;
+const orderIn = (dir: string, slug: string, factory = "t") =>
+  rows(dir, "SELECT * FROM orders WHERE order_id = ?", `${factory}/${slug}`)[0];
+const unsettled = (dir: string, slug: string, factory = "t") =>
+  rows(dir, "SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `${factory}/${slug}`).length;
 
 function file(name: string, text: string) {
   const path = join(root, name);
@@ -311,21 +318,112 @@ test("an unknown request is neither answered nor handed in", () => {
   }
 });
 
-test("a new order goes to the shared database although the project has its own", options, async () => {
+const handIn = (slug: string, ...args: string[]) =>
+  ran(["order", "--title", slug, "--slug", slug, "--goal-file", file("goal", "The goal.\n"), "--direct", ...args]);
+/** The fake model's foreman does nothing by default, which blocks the order. */
+const blocked = (dir: string, slug: string) =>
+  until(() => orderIn(dir, slug).state === "blocked" && !running("wake-run", slug), `${slug} to block`);
+
+test("the first records of a repository go to its project's directory", options, async () => {
   await fakeModel(SF_STATE_DIR!, HOME!);
   const own = project("t");
-  openDb(join(own, "sf.sqlite")).close();
 
-  ran(["order", "--title", "other", "--goal-file", file("goal", "The goal.\n"), "--direct"]);
-  assert.ok(orderIn(SF_STATE_DIR!, "other"));
-  assert.equal(orderIn(own, "other"), undefined);
-  await until(() => orderIn(SF_STATE_DIR!, "other").state === "blocked" && !running("wake-run", "other"), "the first wake");
+  handIn("first");
+  assert.ok(orderIn(own, "first"));
+  await blocked(own, "first");
 
-  const { event } = JSON.parse(ran(["say", "t/other", "--text-file", file("more", "More.")]).stdout);
-  assert.equal(rows(SF_STATE_DIR!, "SELECT 1 FROM events WHERE event_id = ?", event).length, 1);
-  assert.deepEqual(rows(own, "SELECT * FROM events"), []);
+  const { request } = JSON.parse(ran(["curate", "new", "--text-file", file("ask", "Change it.")]).stdout);
+  assert.equal(rows(own, "SELECT 1 FROM requests WHERE request_id = ?", request).length, 1);
   await until(
-    () => unsettled(SF_STATE_DIR!, "other") === 0 && !running("wake-run", "other"),
-    "the wake of the reply",
+    () => rows(own, "SELECT state FROM requests WHERE request_id = ?", request)[0].state !== "running" &&
+      spawnSync("pgrep", ["-f", `main.ts curate-run ${request}$`]).status !== 0,
+    "the curator's run to end",
   );
+  assert.equal(existsSync(join(SF_STATE_DIR!, "sf.sqlite")), false);
+
+  quiet(SF_STATE_DIR!, "s", "elsewhere", "/s");
+  handIn("second");
+  assert.ok(orderIn(own, "second"));
+  assert.equal(orderIn(SF_STATE_DIR!, "second"), undefined);
+  await blocked(own, "second");
+});
+
+const sharedRecords = {
+  "a settled order": () => quiet(SF_STATE_DIR!, "t", "old", repo),
+  "a request": () => seedRequest(SF_STATE_DIR!, "old", repo),
+};
+for (const [name, record] of Object.entries(sharedRecords)) {
+  test(`a repository with ${name} in the shared database keeps using it`, options, async () => {
+    await fakeModel(SF_STATE_DIR!, HOME!);
+    record();
+
+    handIn("other");
+    assert.ok(orderIn(SF_STATE_DIR!, "other"));
+    await blocked(SF_STATE_DIR!, "other");
+
+    const { event } = JSON.parse(ran(["say", "t/other", "--text-file", file("more", "More.")]).stdout);
+    assert.equal(rows(SF_STATE_DIR!, "SELECT 1 FROM events WHERE event_id = ?", event).length, 1);
+    assert.equal(existsSync(join(project("t"), "sf.sqlite")), false);
+    await until(
+      () => unsettled(SF_STATE_DIR!, "other") === 0 && !running("wake-run", "other"),
+      "the wake of the reply",
+    );
+  });
+}
+
+test("two projects run one slug at once, each with its own queue", options, async () => {
+  const model = await fakeModel(SF_STATE_DIR!, HOME!);
+  const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+  model.scripts.twin = (prompt) =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]]
+      : [];
+
+  const other = join(root, "other");
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(other, name)), { recursive: true });
+    writeFileSync(join(other, name), name === ".factory/factory.yaml" ? text.replace("  id: t\n", "  id: u\n") : text);
+  }
+  git(other, "init", "-q", "-b", "main");
+  for (const [key, value] of [["user.name", "test"], ["user.email", "test@example.invalid"], ["commit.gpgsign", "false"]]) {
+    git(other, "config", key!, value!);
+  }
+  git(other, "add", ".");
+  git(other, "commit", "-q", "-m", "factory");
+
+  const twins = [["t", []], ["u", ["--repo", other]]] as const;
+  const terminals: string[] = [];
+  writeFileSync(hold, "");
+  try {
+    for (const [id, args] of twins) {
+      handIn("twin", ...args);
+      terminals.push(
+        await until(
+          () => rows(project(id), "SELECT terminal FROM attempts WHERE order_id = ?", `${id}/twin`)[0]?.terminal,
+          `the attempt of ${id}/twin`,
+        ),
+      );
+    }
+
+    const [first, second] = await Promise.all(terminals.map((address) => hc.get(address)));
+    assert.deepEqual([first?.state, second?.state], ["live", "live"]);
+    assert.equal(first!.name, "twin-implementer");
+    assert.match(second!.name!,/^twin-[0-9a-f]{6}-implementer$/);
+    for (const [id] of twins) {
+      assert.equal(orderIn(project(id), "twin", id).slug, "twin");
+      assert.deepEqual(rows(project(id), "SELECT * FROM queued_starts"), []);
+    }
+  } finally {
+    rmSync(hold);
+  }
+
+  for (const [id] of twins) {
+    await until(
+      () =>
+        rows(project(id), "SELECT state FROM tasks WHERE order_id = ?", `${id}/twin`)[0]?.state === "passed" &&
+        unsettled(project(id), "twin", id) === 0 &&
+        !running("wake-run", "twin", id),
+      `the task of ${id}/twin to pass`,
+    );
+  }
 });

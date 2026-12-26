@@ -561,7 +561,7 @@ const reopened = (orderId: string) =>
 /** How often the order has been woken, once no wake of it is left. */
 async function wakes({ order, slug }: { order: string; slug: string }) {
   await until(() => spawnSync("pgrep", ["-f", `main.ts wake-run ${order}$`]).status !== 0, `the wakes of ${slug} to end`);
-  const log = readFileSync(join(SF_STATE_DIR!, "orders", slug, "wake.log"), "utf8");
+  const log = readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"), "utf8");
   return log.split("\n").filter((line) => line.endsWith(` wake ${order}`)).length;
 }
 
@@ -644,7 +644,7 @@ test("two says with no key add two events, and an empty key is refused", async (
 /** Once no run of the request is left, asserts that no needless one was started: it would log that it found no work. */
 async function noSecondRun(id: string) {
   await until(() => runners(id).length === 0, "the curator's runs to end");
-  const log = readFileSync(join(SF_STATE_DIR!, "requests", id, "curate.log"), "utf8");
+  const log = readFileSync(join(PROJECT_STATE_DIR, "requests", id, "curate.log"), "utf8");
   assert.ok(!log.includes(`request ${id} is asked`), log);
 }
 

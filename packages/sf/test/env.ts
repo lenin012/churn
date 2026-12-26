@@ -26,7 +26,7 @@ Object.assign(process.env, {
 });
 export const { HOME, SF_STATE_DIR, SF_CONFIG_DIR } = process.env as Record<string, string>;
 /** Holds the test repository's records: the database, `orders/`, `requests/`, and `merge/`. */
-export const PROJECT_STATE_DIR = SF_STATE_DIR!;
+export const PROJECT_STATE_DIR = join(SF_STATE_DIR!, "projects", "t");
 export const repo = join(root, "repo");
 export const hc = createHcDriver();
 
