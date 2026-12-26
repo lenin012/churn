@@ -1,9 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import {
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import type { CheckSpec } from "@sf/contracts";
+import { directorySource, loadDefinition } from "@sf/definition";
+import { writeFileAtomic } from "@sf/journal";
 import { type Db, fileProof, findPass, recordPass } from "./db.ts";
 
 const KILL_GRACE_MS = 5_000;
@@ -25,9 +29,89 @@ export function filesTree(worktree: string, runDir: string): string {
   }
 }
 
+const git = (worktree: string, ...args: string[]) =>
+  execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
+
+/** The regular files that `to` has, that match the glob, and that are new or changed since `from`. */
+function changedFiles(worktree: string, from: string, to: string, glob: string): string[] {
+  const out = git(worktree, "diff-tree", "-r", "-z", "--no-renames", from, to, "--", `:(top,glob)${glob}`).split("\0");
+  const files: string[] = [];
+  // Pairs of ":<old mode> <new mode> <old hash> <new hash> <status>" and a path.
+  for (let i = 0; i + 1 < out.length; i += 2) {
+    if (out[i]!.split(" ")[1]!.startsWith("100")) files.push(out[i + 1]!);
+  }
+  return files;
+}
+
+const eligibleFiles = (worktree: string, tree: string, glob: string) =>
+  new Set(changedFiles(worktree, git(worktree, "hash-object", "-t", "tree", "/dev/null").trim(), tree, glob));
+
+/** Whether the command would take this path for one file of the worktree, not for an option or a pattern. */
+function literalFile(worktree: string, file: string): boolean {
+  if (file.startsWith("-") || /[*?[\\]/.test(file)) return false;
+  const path = join(worktree, file);
+  try {
+    // No link, at the end or on the way.
+    return lstatSync(path).isFile() && realpathSync(path) === join(realpathSync(worktree), file);
+  } catch {
+    return false;
+  }
+}
+
+function assertFiles(check: Check, files: string[], valid: (file: string) => boolean) {
+  const refused = files.filter((file) => !valid(file));
+  if (refused.length) {
+    throw new Error(`${check.name} cannot run ${refused.map((file) => JSON.stringify(file)).join(", ")}: \
+it takes paths from the repository root of regular files that match ${check.runFiles!.files}, with no leading "-" \
+and none of * ? [ \\`);
+  }
+}
+
+/** Refuses the files that a worker names, all at once, unless each one can be run on the files of `tree`. */
+export function assertNamed(check: Check, worktree: string, tree: string, files: string[]) {
+  const eligible = eligibleFiles(worktree, tree, check.runFiles!.files);
+  assertFiles(check, files, (file) => eligible.has(file) && literalFile(worktree, file));
+}
+
 /**
- * The order's earlier pass of this check on the files of `tree`, or else a run of it (ADR 0033). With `files`, each one
- * has a result and a pass of its own, and one run takes all that have no pass.
+ * The files of a `runFiles` check for an attempt: those that the branch or the worktree adds or changes since it left
+ * the merge target, and those of `named` that `tree` still has.
+ */
+export async function pickFiles(
+  check: Check,
+  { repo, worktree }: { repo: string; worktree: string },
+  tree: string,
+  named: string[],
+): Promise<string[]> {
+  const loaded = await loadDefinition(directorySource(repo));
+  if (!loaded.ok) throw new Error(`cannot read the merge target from ${join(repo, ".factory")}`);
+  // Not the attempt's base, which has the work of earlier steps.
+  const base = git(worktree, "merge-base", "HEAD", `refs/heads/${loaded.definition.merge.target}`).trim();
+  const glob = check.runFiles!.files;
+  const eligible = eligibleFiles(worktree, tree, glob);
+  const files = [...new Set([...changedFiles(worktree, base, tree, glob), ...named.filter((file) => eligible.has(file))])];
+  assertFiles(check, files, (file) => literalFile(worktree, file));
+  return files.sort();
+}
+
+const selectionPath = (runDir: string) => join(runDir, "selected-files.json");
+
+/** What the worker has asked of `runFiles` checks by name: each such check, with the files that it named. */
+export function readSelections(runDir: string): Map<string, string[]> {
+  const path = selectionPath(runDir);
+  return new Map(existsSync(path) ? Object.entries(JSON.parse(readFileSync(path, "utf8"))) : []);
+}
+
+export async function saveSelection(runDir: string, name: string, files: string[]) {
+  const selections = readSelections(runDir);
+  selections.set(name, [...new Set([...(selections.get(name) ?? []), ...files])]);
+  await writeFileAtomic(selectionPath(runDir), `${JSON.stringify(Object.fromEntries(selections))}\n`);
+}
+
+/**
+ * The order's earlier pass of this check on the files of `tree`, or else a run of it (ADR 0033). A `runFiles` check
+ * needs `files`, and any other takes none. Each file has a result and a pass of its own, and one run takes all that
+ * have no pass.
  */
 export async function passOrRun(
   db: Db,
@@ -43,8 +127,13 @@ export async function passOrRun(
     quiet?: boolean;
   },
 ) {
+  // A worker never runs the whole command of a `runFiles` check.
+  if (!files !== !check.runFiles) throw new Error(`${check.name} ${files ? "takes no" : "needs a selection of"} files`);
   // Without a file, the command of `runFiles` would run everything.
-  if (files && (!check.runFiles || !files.length)) throw new Error(`${check.name} takes no run of these files`);
+  if (files && !files.length) {
+    console.log(`${check.name} passed: no files to run`);
+    return [];
+  }
   const command = files ? check.runFiles!.run : check.run;
   const found = [...new Set(files ?? [undefined])].map((file) => {
     const name = file === undefined ? check.name : fileProof(check.name, file);
@@ -59,13 +148,16 @@ export async function passOrRun(
     const logPath = join(logDir, `${check.name}${suffix}.log`);
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
-    const ran = await runCheck(check, worktree, logPath, env, { files: named, quiet });
+    const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
+    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet });
     run = { ...ran, logPath, ranAt: new Date().toISOString() };
     held = heldBefore && filesTree(worktree, runDir) === tree;
   }
+  const cached = found.length - missing.length;
+  if (files && cached) console.log(`${check.name}: ${cached} of ${found.length} files already passed on this tree`);
   return found.map(({ name, earlier }) => {
     if (earlier) {
-      console.log(`${name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
+      if (!files) console.log(`${name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
       return { name, ...earlier, ran: false };
     }
     const result = { name, ...run!, ran: true };
@@ -83,13 +175,14 @@ export async function runCheck(
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, quiet }: { files?: string[]; quiet?: boolean } = {},
+  { files, header, quiet }: { files?: string[]; header?: string; quiet?: boolean } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
   // The files are arguments of the shell and never part of its source. A trailing newline would end the command early.
   const args = files ? ["-c", `${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", command];
   mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
   const log = openSync(logPath, "w", 0o600);
+  if (header) writeSync(log, header);
   // `env` is the wrapper's environment, never the agent's.
   const { SF_WORKER: _, ...unmarked } = env;
   // Nobody watches the terminal, so a check that asks something gets no answer.

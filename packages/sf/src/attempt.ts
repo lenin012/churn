@@ -8,8 +8,8 @@ import type { HcDriver, HcTerminal } from "@sf/contracts";
 import { createHcDriver } from "@sf/hc";
 import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
-import { passOrRun } from "./checks.ts";
-import { type Db, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
+import { passOrRun, pickFiles, readSelections } from "./checks.ts";
+import { type Db, findPass, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
@@ -150,9 +150,17 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   const unlock = lock(join(runDir, "check.lock"));
   try {
     const env = checkEnvironment(await loadUserConfig(process.env.SF_CONFIG_DIR!), record);
+    const selections = readSelections(runDir);
     for (const check of record.checks) {
+      // One that the worker's bare `sf check` leaves out is proved only if the worker asked for it.
+      if (check.workerDefault === false) {
+        const asked = check.runFiles ? selections.has(check.name) : findPass(db, record.id, check.name, tree, check.run);
+        if (!asked) continue;
+      }
       const logDir = join(runDir, "checks");
-      for (const result of await passOrRun(db, record.id, check, { worktree: record.worktree, runDir, tree, logDir, env })) {
+      const files = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
+      const of = { worktree: record.worktree, runDir, tree, logDir, env, files };
+      for (const result of await passOrRun(db, record.id, check, of)) {
         recordProof(db, record.id, { commit: head, ...result });
         passed.push(result.passed);
       }

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { claimAttempt, type Claimed, fileProof, hasPassingProof, openDb, recordProof, unstartedAttempt } from "../src/db.ts";
-import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, started, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, started, until, worker } from "./env.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}
@@ -35,15 +35,29 @@ x-sf:
     counted: { run: "echo counted $(git branch --show-current) >> ${root}/ran && echo counted ok" }
     seen: { run: "echo key=\${AGENT_KEY-unset} worker=\${SF_WORKER-unset} attempt=\${SF_ATTEMPT-unset}" }
     failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; exit 1" }
+    install: { run: "echo install >> ${root}/full", workerDefault: false }
+    lint: { run: "echo lint ok" }
+    unit: { run: "echo unit >> ${root}/full", runFiles: { run: "printf 'ran %s\\\\n'", files: "test/**/*.t" } }
+    extra:
+      run: "echo extra >> ${root}/full"
+      workerDefault: false
+      runFiles: { run: "printf 'extra %s\\\\n'", files: "extra/*" }
 blueprint:
   worker: foreman
   start:
     to: work
   stages:
-${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}`,
+${stage("work", "implementer", "counted, seen")}${stage("retry", "retrier", "failing, counted")}${stage("pick", "picker", "install, lint, unit, extra")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
   ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/retrier/worker.md": worker("custom"),
+  ".factory/workers/picker/worker.md": worker("custom"),
+  ".gitignore": "test/ignored.t\n",
+  "test/old.t": "old\n",
+  "test/thing.t": "thing\n",
+  "test/gone.t": "gone\n",
+  "test/guess.t": "guess\n",
+  "src/guess.js": "guess\n",
 });
 // The agent gets a key that the checks must not get.
 writeFileSync(
@@ -183,6 +197,122 @@ test("a merge needs a proof of its own, and failed files of one run are named to
     { name: "lint", logPath: join(first.runDir, "checks/lint.log") },
   ]);
   db.close();
+});
+
+/** The files that the run of a log was given. */
+const ranOn = (logPath: string): string[] => JSON.parse(/^files (.*)$/m.exec(readFileSync(logPath, "utf8"))![1]!);
+const full = () => (existsSync(join(root, "full")) ? readFileSync(join(root, "full"), "utf8") : "");
+const proofsAt = (order: string, commit: string) => proofs(order).filter((p) => p.commit_sha === commit);
+
+test("a worker's picked files are proved step by step, and the merge runs the whole checks", async () => {
+  await run("picker", "steps", "write test/one.t 1\nsf check");
+  const first = git(repo, "rev-parse", "sf/steps");
+  assert.deepEqual(proofsAt("steps", first).map((p) => p.name), ["lint", "unit -- test/one.t"]);
+
+  const script = "write test/two.t 2\nwrite src/guess.js changed\nsf check\nsf check unit test/thing.t";
+  const { runDir } = await run("picker", "steps", script);
+  const head = git(repo, "rev-parse", "sf/steps");
+  const found = proofsAt("steps", head);
+  assert.deepEqual(found.map((p) => p.name), [
+    "lint", "unit -- test/one.t", "unit -- test/thing.t", "unit -- test/two.t",
+  ]);
+  // The end ran nothing again: each proof has the log of the worker's run, which had only the files without a pass.
+  const logs = join(runDir, "checks", git(repo, "rev-parse", "sf/steps^{tree}").slice(0, 7));
+  assert.ok(found.every((p) => p.log_path.startsWith(`${logs}/`)));
+  assert.deepEqual(found.slice(1).map((p) => ranOn(p.log_path)), [
+    ["test/one.t", "test/two.t"], ["test/thing.t"], ["test/one.t", "test/two.t"],
+  ]);
+  assert.match(readFileSync(found[1].log_path, "utf8"), /^tree [0-9a-f]+\nfiles .*\nran test\/one\.t\nran test\/two\.t\n$/);
+  assert.equal(full(), "");
+
+  assert.equal(sf(["merge", "t/steps"]).status, 0);
+  await until(() => git(repo, "rev-parse", "main") === head, "the merge");
+  assert.equal(full(), "install\nunit\nextra\n");
+});
+
+test("the pick is what the branch and the worktree add or change", async () => {
+  const { done, runDir } = await run("picker", "picked", "say Nothing.");
+  assert.equal(done.labels["sf.result"], "reported");
+  const { worktree } = json(runDir, "attempt.json");
+  const before = full();
+
+  const empty = check(runDir);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.match(empty.stdout, /unit passed: no files to run\n$/);
+  assert.deepEqual(proofs("picked").map((p) => p.name), ["lint"]);
+
+  writeFileSync(join(worktree, "test/committed.t"), "c\n");
+  git(worktree, "add", ".");
+  git(worktree, "commit", "-q", "-m", "committed");
+  writeFileSync(join(worktree, "test/old.t"), "edited\n");
+  writeFileSync(join(worktree, "test/new.t"), "n\n");
+  rmSync(join(worktree, "test/gone.t"));
+  // Changed on the target only.
+  writeFileSync(join(repo, "test/thing.t"), "target\n");
+  git(repo, "commit", "-q", "-am", "target");
+
+  const picked = check(runDir, "unit");
+  assert.equal(picked.status, 0, picked.stderr);
+  const log = /^unit passed on 3 files, log (.*)$/m.exec(picked.stdout)![1]!;
+  assert.deepEqual(ranOn(log), ["test/committed.t", "test/new.t", "test/old.t"]);
+  const again = check(runDir, "unit");
+  assert.equal(again.stdout, "unit: 3 of 3 files already passed on this tree\n");
+  assert.equal(full(), before);
+});
+
+test("a named file stays in the pick until it is deleted, and an explicit pass is proved", async () => {
+  const script = "write extra/a x\nsf check unit test/thing.t\nsf check extra\nsf check install";
+  const { runDir } = await run("picker", "asked", `${script}`);
+  const head = git(repo, "rev-parse", "sf/asked");
+  assert.deepEqual(proofsAt("asked", head).map((p) => p.name), [
+    "install", "lint", "unit -- test/thing.t", "extra -- extra/a",
+  ]);
+
+  const { worktree } = json(runDir, "attempt.json");
+  const bare = check(runDir);
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stdout, /unit: 1 of 1 files already passed/);
+  assert.doesNotMatch(bare.stdout, /install|extra/);
+  rmSync(join(worktree, "test/thing.t"));
+  assert.match(check(runDir).stdout, /unit passed: no files to run/);
+});
+
+test("only regular files that the glob takes are run, each as it is written", async () => {
+  const { runDir } = await run("picker", "names", "say Nothing.");
+  const { worktree } = json(runDir, "attempt.json");
+  writeFileSync(join(worktree, "test/ignored.t"), "i\n");
+  symlinkSync("thing.t", join(worktree, "test/link.t"));
+  symlinkSync(".", join(worktree, "test/dir"));
+
+  const good = "test/thing.t";
+  for (const bad of [
+    "test/../test/thing.t", join(worktree, good), "test/missing.t", "test", "test/ignored.t", "src/guess.js",
+    "test/link.t", "test/dir/thing.t", "-x.t", "test/*.t",
+  ]) {
+    const refused = check(runDir, "unit", good, "--", bad);
+    assert.equal(refused.status, 1, bad);
+    assert.match(refused.stderr, /unit cannot run /, bad);
+    assert.equal(refused.stdout, "");
+  }
+  for (const args of [["unit", "--json"], ["lint", good], ["install", "--", good]]) {
+    assert.equal(check(runDir, ...args).status, 1, args.join(" "));
+  }
+  assert.ok(!existsSync(join(runDir, "selected-files.json")));
+  rmSync(join(worktree, "test/link.t"));
+
+  const odd = `test/a 'b' "c";$(touch pwned) $HOME.t`;
+  writeFileSync(join(worktree, odd), "o\n");
+  const literal = check(runDir, "unit", odd);
+  assert.equal(literal.status, 0, literal.stderr);
+  const log = /, log (.*)$/m.exec(literal.stdout)![1]!;
+  assert.ok(readFileSync(log, "utf8").endsWith(`\nran ${odd}\n`));
+  assert.ok(!existsSync(join(worktree, "pwned")));
+
+  // A name that reads as a pattern is refused, picked or named.
+  writeFileSync(join(worktree, "test/[x].t"), "x\n");
+  for (const args of [["unit"], ["unit", "test/[x].t"]]) {
+    assert.match(check(runDir, ...args).stderr, /unit cannot run "test\/\[x\]\.t"/);
+  }
 });
 
 test("`sf check` works only inside an attempt, and a worker may run nothing else", () => {

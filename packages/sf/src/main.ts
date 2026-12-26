@@ -32,7 +32,7 @@ const usage = `usage:
   sf curate hand-in <request id>
   sf curate list --json
   sf attempt <run directory>
-  sf check [name]
+  sf check [name [file...]]
   sf rm <path>
   sf reconcile
   sf move-state [--repo <path>]
@@ -154,8 +154,8 @@ async function main() {
     await leadRun(first, { again: values.again });
   } else if (command === "attempt" && first) {
     await attempt(resolve(first));
-  } else if (command === "check" && !second) {
-    await check(first);
+  } else if (command === "check" && !Object.keys(values).length) {
+    await check(first, positionals.slice(2));
   } else if (command === "rm" && first && !second) {
     rm(first);
   } else if (command === "reconcile") {

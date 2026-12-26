@@ -35,7 +35,9 @@ export interface CheckSpec {
   workerDefault?: boolean;
   runFiles?: {
     run: string; // shell command; each file is added after it as one literal argument
-    files: string; // glob, from the repository root, of the files it takes
+    // Of the files it takes. A git glob from the repository root: "*" and "?" stop at "/", "**/" spans directories,
+    // and a directory takes everything under it.
+    files: string;
   };
 }
 
