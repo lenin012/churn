@@ -1,4 +1,7 @@
 // The repository, fake model, and helpers that the merge tests share; each test process that imports it gets its own.
+// The three files are cut in declaration order from the test times in this log, relative to the sf project state
+// directory: orders/show-early-check-failures-in-fix-briefs/merge/368077c/test.log
+// Estimated sums: tests 1–11 94.5 s, 12–24 91.3 s, 25–43 93.7 s; 279.6 s in total before per-part rounding.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
