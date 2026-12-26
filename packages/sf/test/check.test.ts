@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
-  claimAttempt, type Claimed, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof, removeTicket,
-  unstartedAttempt,
+  claimAttempt, type Claimed, createOrder, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof,
+  removeTicket, unstartedAttempt,
 } from "../src/db.ts";
 import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, sf, start, started, until, worker } from "./env.ts";
 
@@ -393,7 +393,12 @@ test("a verifier's tests wait in the test line, and only its typecheck is a proo
   const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
   try {
     const before = full();
-    const ahead = joinLine(db, { orderId: "t/ahead", repo, pid: process.pid });
+    // A ticket names a work order. A cancelled one is never woken.
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug: "ahead", title: "Ahead", goal: "Hold the line.", direct: true, definitionHash: "",
+    });
+    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
+    const ahead = joinLine(db, { orderId, repo, pid: process.pid });
     const { terminal, runDir } = started("verifier", "verified", "write a.txt a\nsf check\nsay Done.\\nOUTCOME: done");
     await until(() => lineTickets(db, repo).length === 2, "the verifier to join the test line");
     assert.equal(full(), `${before}typecheck\n`);
