@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { groundFeature, groundOrder, type FeatureDraft, type OrderDraft, type Rules } from "../src/draft.ts";
+import { featureDraft, groundFeature, groundOrder, orderDraft, type FeatureDraft, type OrderDraft, type Rules } from "../src/draft.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "sf-draft-"));
 after(() => rmSync(repo, { recursive: true }));
@@ -31,6 +31,12 @@ const many = (count: number) => Array.from({ length: count }, (_, i) => `new-${i
 
 test("a grounded draft has no problem", () => {
   assert.deepEqual(problems(good), []);
+});
+
+test("a work order and a slice may be of kind spike", () => {
+  const kinds = (schema: any): string[] => schema.properties.kind.enum;
+  assert.ok(kinds(orderDraft).includes("spike"));
+  assert.ok(kinds((featureDraft as any).properties.slices.items).includes("spike"));
 });
 
 test("a draft that names 10 files has no problem", () => {

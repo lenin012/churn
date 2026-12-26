@@ -21,7 +21,11 @@ const text = (description: string) => ({ type: "string", minLength: 1, descripti
 const paths = (description: string) => ({ type: "array", items: { type: "string", minLength: 1 }, description });
 
 const title = { type: "string", minLength: 1, maxLength: 70, description: "A plain sentence that names the change." };
-const kind = { type: "string", enum: ["feat", "fix", "refactor", "docs", "test", "chore"], description: "The kind of change." };
+const kind = {
+  type: "string",
+  enum: ["feat", "fix", "refactor", "docs", "test", "chore", "spike"],
+  description: "The kind of change. A spike's result is evidence for a decision, not a change to the product.",
+};
 const need = text("What is wrong or missing today, in the owner's terms, with no solution in it.");
 const evidence = {
   type: "array",
@@ -101,7 +105,7 @@ export const orderDraft = object({
 
 export interface OrderDraft {
   title: string;
-  kind: "feat" | "fix" | "refactor" | "docs" | "test" | "chore";
+  kind: "feat" | "fix" | "refactor" | "docs" | "test" | "chore" | "spike";
   need: string;
   evidence: { claim: string; file: string; quote: string }[];
   outcome: { id: string; text: string }[];
