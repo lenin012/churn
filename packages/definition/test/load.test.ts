@@ -59,6 +59,18 @@ test("this repository's definition declares the curator", async () => {
   assert.ok(Object.values(result.definition.stages).every((s) => s.role !== "curator"));
 });
 
+test("this repository's definition declares the lead", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const lead = result.definition.roles.lead!;
+  assert.equal(lead.kind, "lead");
+  assert.deepEqual(lead.harness, { type: "pi", model: "anthropic/claude-haiku-5-5" });
+  assert.deepEqual(lead.hooks, []);
+  assert.deepEqual(lead.mcpServers, {});
+  assert.deepEqual(lead.guidance, []);
+});
+
 test("this repository's definition declares the spiker", async () => {
   const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
