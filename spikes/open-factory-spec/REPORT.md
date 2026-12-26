@@ -186,7 +186,7 @@ Static inspection. No loader, `sf` command or test was run for this evidence. AP
 
 ### Main results
 
-1. **The blueprint graph is not executed.** No code outside the loader reads `start`, stage `prompt`, `inputs`, `outputs`, `gate`, `action`, edge `when` or stage `attempts`. Stages are read only for the checks of each role (`sf/start.ts:317`, `sf/wake.ts:38`) and to find the review role from edge outcomes (`sf/review.ts:16-22`). The foreman's instructions do the routing.
+1. **The blueprint graph is not executed.** No code outside the loader reads `start`, stage `prompt`, `inputs`, `outputs`, `gate`, `action`, edge `when` or stage `attempts`. Stages are read only for the checks of each role (`sf/start.ts:317`, `sf/wake.ts:38`) and to find the review role from edge outcomes (`sf/review.ts:16-23`). The foreman's instructions do the routing.
 2. **Gates do nothing at run time.** They are validated and stored (`blueprint.ts:58-111`); no reader exists.
 3. **`setupCommands` are never run.** They are copied to each role (`roles.ts:141`) and have no other reader. ADR 0004 says they run once in each new worktree. The root factory gets its `npm ci` from a check and from worker instructions instead.
 4. **Benchmarks are built and then unused, silently.** A suite with a `stage` gets no warning (`benchmarks.ts:85-87`) and `definition.suites` has no reader.
@@ -240,7 +240,7 @@ Static inspection. No loader, `sf` command or test was run for this evidence. AP
 | A26 | `scorerDefaults` | `F:163-184`, `SPEC.md:80` | factory | none | ignored, no warning | none | no |
 | A27 | `requiredRepos` | `C:577-603`, `SPEC.md:89,186` | yes | rejected on worker and automation (`unsupported.ts:48,51`) | error | none | no |
 | A28 | worker files, body | `SPEC.md:68,190-198` | worker | exactly one foreman (`load.ts:49-50`); `curator`, `lead`, `driver` folders are local roles (`roles.ts:92-95`) | supported | body: `agents/claude-code.ts:119`, `sf/pi.ts:37`, `sf/lead-pi.ts:59`, `sf/curator-pi.ts:52` | 7 workers |
-| A29 | `workerRole` | `C:204-220` | worker | `spec`, `implement`, `review`, `foreman` change behavior; others do not | partial | `sf/start.ts:185,190,222`, `sf/review.ts:19` | `foreman`, `implement`, `spec`, `review`, `custom` |
+| A29 | `workerRole` | `C:204-220` | worker | `spec`, `implement`, `review`, `foreman` change behavior; others do not | partial | `sf/start.ts:185,190,222`, `sf/review.ts:20` | `foreman`, `implement`, `spec`, `review`, `custom` |
 | A30 | `spawnableBy` | `SPEC.md:193-197` | worker | refused with a blueprint (`roles.ts:118-119`), and a blueprint is required | error | none | no |
 | A31 | worker `params`, `extends` | `W:11-23`, `SPEC.md:200-206` | worker | `extends` rejected (`unsupported.ts:30`); `params` requires it (`W:64-68`) | error | none | no |
 | A32 | blueprint, root `worker` | `SPEC.md:208-224`, `F:289-348` | factory | blueprint required (`blueprint.ts:23-26`), though the spec makes it optional; worker is the foreman (`:27`) | partial | see result 1 | `fy:78-79` |
@@ -248,7 +248,7 @@ Static inspection. No loader, `sf` command or test was run for this evidence. AP
 | A34 | stages, `worker`, names | `F:276-288,443-453,531-566`, `SPEC.md:215` | factory | worker exists; no curator, lead, driver; foreman only on a merge stage (`blueprint.ts:40-45`) | partial | role/check map and review role (result 1) | 5 stages, `fy:82-131` |
 | A35 | stage `prompt` (text or file), `stages/*.md` | `F:577-600`, `SPEC.md:212` | factory | file must be inside the tree (`blueprint.ts:47-52`) | inert | none | `fy:86-87,95,105,115,128` |
 | A36 | stage `inputs`, `outputs` | `F:569-576`, `SPEC.md:219` | factory | copied (`blueprint.ts:120-121`) | inert | none | `fy:85,92-93,103-104,112-113` |
-| A37 | edges `to`, `stage`, `when` | `F:471-504`, `SPEC.md:223` | factory | target exists; one edge per outcome; `x-sf.outcomes` required on list edges (`blueprint.ts:74-96`) | partial: order and `when` unused | outcomes: `sf/review.ts:20` only | `fy:116-124` |
+| A37 | edges `to`, `stage`, `when` | `F:471-504`, `SPEC.md:223` | factory | target exists; one edge per outcome; `x-sf.outcomes` required on list edges (`blueprint.ts:74-96`) | partial: order and `when` unused | outcomes: `sf/review.ts:21` only | `fy:116-124` |
 | A38 | gates: `when`, `prompt`, `outputs` | `F:505-530,601-611`, `SPEC.md:225` | factory | one per stage (`blueprint.ts:59`); `x-sf.openOn` and `answers` required; with `merge.policy: manual` every edge into a merge stage accepts only this stage's gate answers (`:83-84`) | inert; `when` and `outputs` ignored | none | no |
 | A39 | nested scopes (`start`, `stages` in a stage) | `SPEC.md:213,221` | factory | rejected (`unsupported.ts:39-41`) | error | none | no |
 | A40 | blueprint and stage `extends`, `params`, `staffing`, `workers`, `gateOverrides` | `F:297-311,554-568`, `SPEC.md:227-243` | factory | `extends` rejected (`unsupported.ts:35,38`); the others need it (`F:323-347,622-643`) | error | none | no |
@@ -298,7 +298,7 @@ Schema: `packages/definition/schemas/x-sf.schema.json` (`x:` lines). Placements 
 | B26 | `attempts` (`x:75`) | stage | default is `limits.attempts` (`blueprint.ts:123`) | **none**: inert | unused | none | none |
 | B27 | `openOn` (`x:83`) | gate | required; reserved and clashing words refused (`blueprint.ts:99-107`) | **none** | unused | none | gate `when` is prose |
 | B28 | `answers` (`x:84`) | gate | required; each must lead to an edge (`blueprint.ts:108-110`) | **none** | unused | none | gate `outputs` is prose vocabulary |
-| B29 | `outcomes` (`x:91`) | list edge | required; `needs_input`, `failed` reserved | `sf/review.ts:20` only | `fy:120,124` | none | edge `when` is prose that the scope's worker judges |
+| B29 | `outcomes` (`x:91`) | list edge | required; `needs_input`, `failed` reserved | `sf/review.ts:21` only | `fy:120,124` | none | edge `when` is prose that the scope's worker judges |
 | B30 | `machine` (`x:96`) | runner | **not required**; only value `local` | **none** | `mac.yaml:8` | none | `platform` describes the machine's OS, not that it is this one |
 | B31 | `checks` (`x:101`) | task | same definitions as B10-B16 | `hiddenChecks` (`benchmarks.ts:80`); **no reader** | unused | none | `successCriteria` is prose |
 
@@ -361,7 +361,7 @@ Nested upstream properties and `common` definitions to rows:
 
 ### Rerun
 
-The absence claims ("no reader") rest on these searches, from the repository root. Each shows matches only in `packages/definition` and `packages/contracts`, except where a row names a reader.
+The absence claims ("no reader") rest on these searches, run in bash from the repository root (zsh does not expand the glob held in `$S`). Each shows matches only in `packages/definition` and `packages/contracts`, except where a row names a reader.
 
 ```sh
 S='packages/*/src'
@@ -397,9 +397,9 @@ Static inspection. No loader, `sf` command or test was run for this evidence, an
 
 **Shipped.**
 
-- The review stage is the first stage whose role has kind `review` and whose edges hold both `approve` and `changes_requested` (`review.ts:15-22`). Edge targets and `when` are not read.
-- A reviewer gets the goal, the plan, the whole diff and no check (`start.ts:185,219-226`). It may report `approve`, `changes_requested`, `needs_input` or `failed` (`review.ts:8-13`). Either verdict passes the task, unless the worktree has uncommitted changes or `HEAD` moved (`review.ts:63-70`, `attempt.ts:210-216`).
-- A merge needs the latest completed review to be `approve` with no attempt after it (`db.ts:1254-1265`), and its stored identity to equal `changeId` after the rebase (`merge.ts:128-134`). The identity is `git patch-id --verbatim` of the diff against the target (`review.ts:31-37`).
+- The review stage is the first stage whose role has kind `review` and whose edges hold both `approve` and `changes_requested` (`review.ts:16-23`). Edge targets and `when` are not read.
+- A reviewer gets the goal, the plan, the whole diff and no check (`start.ts:185,219-226`). It may report `approve`, `changes_requested`, `needs_input` or `failed` (`review.ts:6-14`). Either verdict passes the task, unless the worktree has uncommitted changes or `HEAD` moved (`review.ts:94-103`, `attempt.ts:210-216`).
+- A merge needs the latest completed review to be `approve` with no attempt after it (`db.ts:1254-1265`), and its stored identity to equal `changeId` after the rebase (`merge.ts:128-134`). The identity is `edits:` plus a SHA-256 over each file's header and its removed and added lines, in the diff from the target (`review.ts:28-69`). It leaves out unchanged lines and positions; a text file's blob IDs are dropped, a binary file's are kept. An approval stored under the earlier `git patch-id` identity does not match and needs a new review (`review.ts:32`).
 - The third `changes_requested` since the owner's last input blocks the order with the findings (`db.ts:1598-1627`). The limit is the constant 3 (`db.ts:1607`). It is separate from `limits.attempts`, which bounds the attempts of one task.
 - The foreman's instructions, not the edges, send findings back to the implementer or spiker (`.factory/workers/foreman/worker.md:36-40`). Code adds the findings to the fixing task's brief (`wake.ts:98-101`).
 
@@ -411,7 +411,7 @@ Static inspection. No loader, `sf` command or test was run for this evidence, an
 | a stale **or missing** approval is a `merge_failed` event (`:29`) | only a stale identity is (`merge.ts:131-132`). A missing review, a rejection or a later attempt is a refusal with no event (`merge.ts:175-176`) |
 | the latest review approved and the identity matches (`:25`) | also refuses after any later attempt (`db.ts:1258-1264`), which is stricter |
 
-**Intent.** The roadmap item `review-survives-rebase` (`docs/roadmap/roadmap.json:486-494`, stage `next`) records that a clean merge rebase has voided an approval, and plans an identity of added and removed lines only. The code still uses `patch-id`.
+**Intent, and a roadmap that lags.** The edits-only identity is shipped (commit `3aa6228`, `review.ts:34-69`) and ADR 0049 records it (`0049-*.md:27`, commit `a2c9c5e`). The roadmap item `review-survives-rebase` (`docs/roadmap/roadmap.json:486-494`) still has stage `next` and still describes `patch-id`. It is stale, not a description of the code.
 
 **Graph.** `implement -> review`; `review -> implement` when changes are requested; `review -> merge` when approved. That is `.factory/factory.yaml:116-124`, with `x-sf.outcomes` on each edge.
 
@@ -481,10 +481,10 @@ After step 3 added a section to the helper, its default and pinned runs were com
 Ranked. Each is one work order. None comes from a change in the spec.
 
 1. **Show loader warnings, and add one for `gates`.** Gain: a factory is told that a declared human pause will not happen (step 2, results 2 and 5). Files: `packages/definition/src/unsupported.ts`, `packages/sf/src/start.ts`, `packages/sf/src/main.ts`, and tests, including `packages/definition/test/load.test.ts:20`, which expects no problems from an example that declares a gate. Do not refuse gates on their own: under `merge.policy: manual`, the default (`load.ts:76`), ADR `0007-*.md:23` and `blueprint.ts:83-84,144` let work reach a merge stage only through a gate answer, as the example fixture does (`packages/definition/test/fixtures/example/.factory/factory.yaml:20,66-82`). Refusing them would also mean changing that rule and the fixture. This factory declares no gate. ADR: yes, to record that ADR 0007's gates are not active.
-2. **Make the review's identity and ADR 0049 match what is wanted.** Gain: a clean rebase keeps an approval, and no one reads that the gate is off. Files: `packages/sf/src/review.ts`, its tests, `docs/adr/0049-*.md`, `docs/adr/README.md`. This is the roadmap item `review-survives-rebase`, plus the three differences above. ADR: amend 0049 while it is `proposed`; a new one if it has been accepted.
-3. **Run `setupCommands` in a new worktree, as ADR 0004 says, or refuse them.** Gain: a declared setup no longer does nothing (step 2, result 3). Files: `packages/sf/src/start.ts`, tests; or `packages/definition/src/unsupported.ts` and `.factory/runners/mac.yaml`, a protected path. ADR: none to run them; one that supersedes that row of 0004 to refuse them.
-4. **Build the feature branch with the policy in `x-sf`.** Gain: `main` never holds part of a feature, and one full suite proves it. Files: `packages/definition` (`load.ts`, `schemas/x-sf.schema.json`), `packages/sf/src` (`curate.ts`, `db.ts`, `start.ts`, `merge.ts`). Say what a blocked or cancelled slice does to the feature. ADR: yes, superseding parts of 0023, 0030, 0032 and 0048, as the roadmap says.
-5. **Build the tester-fixer as a stage, after 4.** Gain: a break found at landing goes to a worker that can rerun it. Files: `.factory/factory.yaml` and `.factory/workers/` (protected), `packages/sf/src` (`start.ts`, `check.ts`, `test-line.ts`, `foreman.ts`). Its test runs take a turn in the line. ADR: yes, for who may run the full suite and for the line's new users (0048, 0050).
+2. **Run `setupCommands` in a new worktree, as ADR 0004 says, or refuse them.** Gain: a declared setup no longer does nothing (step 2, result 3). Files: `packages/sf/src/start.ts`, tests; or `packages/definition/src/unsupported.ts` and `.factory/runners/mac.yaml`, a protected path. ADR: none to run them; one that supersedes that row of 0004 to refuse them.
+3. **Build the feature branch with the policy in `x-sf`.** Gain: `main` never holds part of a feature, and one full suite proves it. Files: `packages/definition` (`load.ts`, `schemas/x-sf.schema.json`), `packages/sf/src` (`curate.ts`, `db.ts`, `start.ts`, `merge.ts`). Say what a blocked or cancelled slice does to the feature. ADR: yes, superseding parts of 0023, 0030, 0032 and 0048, as the roadmap says.
+4. **Build the tester-fixer as a stage, after 3.** Gain: a break found at landing goes to a worker that can rerun it. Files: `.factory/factory.yaml` and `.factory/workers/` (protected), `packages/sf/src` (`start.ts`, `check.ts`, `test-line.ts`, `foreman.ts`). Its test runs take a turn in the line. ADR: yes, for who may run the full suite and for the line's new users (0048, 0050).
+5. **Bring ADR 0049 and the roadmap in line with the shipped review gate.** Gain: no one reads that the gate is off or that the identity is still to be built, and the two stricter or different behaviours are either recorded or changed (step 3, the table under Review). The identity itself needs no work. Say that the gate is enforced (`0049-*.md:17`), that a missing review, a rejection or a later attempt refuses the merge without a `merge_failed` event (`:29`), and that a later attempt voids an approval (`:25`). Files: `docs/adr/0049-*.md`, `docs/roadmap/roadmap.json` (`review-survives-rebase`). This records the code as it is; wanting line 29's event instead is a change to `packages/sf/src/merge.ts`, `db.ts` and their tests. Ranked last: it changes no behaviour. ADR: amend 0049 while it is `proposed`; a new one if it has been accepted.
 
 ## Not verified, step 3
 
