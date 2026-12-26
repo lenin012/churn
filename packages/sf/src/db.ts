@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { CuratorResult } from "./curator.ts";
+import type { FeatureDraft } from "./draft.ts";
 
 export const migrations = [
   `CREATE TABLE orders (
@@ -222,6 +223,23 @@ export const migrations = [
      started TEXT,
      group_pid INTEGER,
      group_started TEXT
+   );`,
+  // A feature's slices land on its branch. base_commit and landing_commit stay NULL until they are known.
+  `CREATE TABLE features (
+     request_id TEXT PRIMARY KEY REFERENCES requests,
+     repo TEXT NOT NULL,
+     title TEXT NOT NULL,
+     target TEXT NOT NULL,
+     base_commit TEXT,
+     brief TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     UNIQUE (repo, target)
+   );
+   CREATE TABLE feature_slices (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     feature_id TEXT NOT NULL REFERENCES features,
+     slice_id TEXT NOT NULL,
+     landing_commit TEXT
    );`,
 ];
 
@@ -788,27 +806,84 @@ export interface DraftOrder {
   files: string[];
 }
 
+/** What the completion of a feature needs from its draft. */
+export type FeatureBrief = Pick<FeatureDraft, "need" | "decisions" | "assumptions"> & {
+  slices: Pick<FeatureDraft["slices"][number], "id" | "title" | "change" | "outcome" | "proof" | "after">[];
+};
+
+/** A feature to make from a draft, whose work orders are its slices. */
+export interface DraftFeature {
+  title: string;
+  target: string;
+  brief: FeatureBrief;
+}
+
+/** The feature that the order is a slice of, if any. */
+export function featureOf(db: Db, orderId: string) {
+  const row = db
+    .prepare(
+      `SELECT feature_id, target, base_commit, landing_commit,
+         EXISTS (SELECT 1 FROM feature_slices other JOIN orders USING (order_id)
+           WHERE other.feature_id = feature_slices.feature_id AND orders.state = 'merged') AS merged
+       FROM feature_slices JOIN features ON features.request_id = feature_id WHERE order_id = ?`,
+    )
+    .get(orderId);
+  return row && {
+    featureId: row.feature_id as string,
+    target: row.target as string,
+    base: row.base_commit as string | null,
+    landingCommit: row.landing_commit as string | null,
+    merged: Boolean(row.merged),
+  };
+}
+
+/** Sets the base commit of a feature that has none, and returns the one it then has. */
+export function setFeatureBase(db: Db, featureId: string, commit: string): string {
+  return transaction(db, () => {
+    db.prepare("UPDATE features SET base_commit = ? WHERE request_id = ? AND base_commit IS NULL").run(commit, featureId);
+    const row = db.prepare("SELECT base_commit FROM features WHERE request_id = ?").get(featureId);
+    if (!row) throw new Error(`no feature ${featureId}`);
+    return row.base_commit as string;
+  });
+}
+
+export function setLanding(db: Db, orderId: string, commit: string) {
+  const { changes } = db.prepare("UPDATE feature_slices SET landing_commit = ? WHERE order_id = ?").run(commit, orderId);
+  if (!changes) throw new Error(`work order ${orderId} is not a slice of a feature`);
+}
+
 /**
  * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
- * `ordersOf` must list an order after those it waits for.
+ * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
+ * that it gives.
  */
 export function handIn(
   db: Db,
   requestId: string,
   factory: { id: string; hash: string; leadPid?: number },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
+  featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
 ): { orderId: string; slug: string; waits: boolean }[] {
   return transaction(db, () => {
     const { repo, state } = requestById(db, requestId);
     if (state === "handed_in") return [];
     if (state !== "drafted") throw new Error(`request ${requestId} is ${state}`);
     const made = new Map<string, string>();
-    const orders = ordersOf(requestEntries(db, requestId)).map(({ id, after, ...order }) => {
+    const entries = requestEntries(db, requestId);
+    const feature = featureOfDraft?.(entries);
+    if (feature) {
+      db.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        requestId, repo, feature.title, feature.target, JSON.stringify(feature.brief), now());
+    }
+    const orders = ordersOf(entries).map(({ id, after, ...order }) => {
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
       });
       made.set(id, orderId);
+      if (feature) {
+        db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(orderId, requestId, id);
+      }
       return { orderId, slug, waits: dependsOn.length > 0 };
     });
     db.prepare("UPDATE requests SET state = 'handed_in', updated_at = ? WHERE request_id = ?").run(now(), requestId);
@@ -1337,8 +1412,8 @@ export function addMerge(
     db.prepare(
       "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
     ).run(orderId, pid, startTime(pid) ?? null, now(), by);
-    // The place in line is the order of asking, not of when the process gets to run.
-    joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
+    // The place in line is the order of asking, not of when the process gets to run. A slice lands without the line.
+    if (!featureOf(db, orderId)) joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
     return undefined;
   });
 }
@@ -1370,7 +1445,7 @@ export function restartMerge(db: Db, orderId: string, start: (by: Merger) => num
     db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
       .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
     // At the back of the line. The dead runner's ticket stays until nothing of its check runs.
-    joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
+    if (!featureOf(db, orderId)) joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
     return false;
   });
 }
@@ -1927,6 +2002,8 @@ export const recordTables: [table: string, where: string][] = [
   ),
   ["requests", isMoved("request_id")],
   ["request_entries", isMoved("request_id")],
+  ["features", isMoved("request_id")],
+  ["feature_slices", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
 ];

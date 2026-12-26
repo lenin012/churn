@@ -7,7 +7,8 @@ import {
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import {
-  copyRecords, type Db, dropRecords, joinLine, lock, moveRefusal, openDb, recordsOf, recordTables,
+  addMerge as addSfMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, lineTickets, lock, moveRefusal,
+  openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
 } from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -79,6 +80,11 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "test_line", { repo, order_id: order, pid });
   addRequest(db, repo, `${name}-request`);
   insert(db, "request_entries", { request_id: `${name}-request`, kind: "answer", body: "{}", at });
+  insert(db, "features", {
+    request_id: `${name}-request`, repo, title: name, target: `sf/feature-${name}`, base_commit: "b", brief: "{}",
+    created_at: at,
+  });
+  insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
   insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
   insert(db, "outbox", { name: "attempt.ended", data: JSON.stringify({ id: attempt, orderId: order }), at });
   insert(db, "outbox", { name: "request.drafted", data: JSON.stringify({ id: `${name}-request` }), at });
@@ -111,6 +117,33 @@ test("recordTables has every table of the database", () => {
     .all()
     .map((row) => row.name as string);
   assert.deepEqual(recordTables.map(([table]) => table).toSorted(), tables.toSorted());
+});
+
+test("a feature's slices keep its base and landing commits, and their merges do not join the test line", () => {
+  const db = newDb();
+  addRequest(db, "/a", "q");
+  const slice = (id: string, after: string[]) => ({ id, title: id, slug: id, goal: "g", after, kind: "fix", need: "n", files: [] });
+  const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [] };
+  const [first, second] = handIn(
+    db, "q", { id: "t", hash: "h" }, () => [slice("s1", []), slice("s2", ["s1"])],
+    () => ({ title: "f", target: "sf/f", brief }),
+  );
+  const feature = { featureId: "q", target: "sf/f", base: null, landingCommit: null, merged: false };
+  assert.deepEqual(featureOf(db, second!.orderId), feature);
+  assert.equal(featureOf(db, addOrder(db, "/a", "own")), undefined);
+
+  assert.equal(setFeatureBase(db, "q", "b1"), "b1");
+  assert.equal(setFeatureBase(db, "q", "b2"), "b1");
+  setLanding(db, first!.orderId, "l");
+  setMerged(db, first!.orderId, "l");
+  assert.deepEqual(featureOf(db, first!.orderId), { ...feature, base: "b1", landingCommit: "l", merged: true });
+  assert.deepEqual(featureOf(db, second!.orderId), { ...feature, base: "b1", merged: true });
+
+  assert.equal(addSfMerge(db, second!.orderId, "owner", () => process.pid), undefined);
+  assert.deepEqual(lineTickets(db, "/a"), []);
+  db.prepare("UPDATE merges SET pid = ?").run(spawnSync("true").pid!);
+  restartMerge(db, second!.orderId, () => process.pid);
+  assert.deepEqual(lineTickets(db, "/a"), []);
 });
 
 test("recordsOf says which slugs another repository has too", () => {
