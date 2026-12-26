@@ -634,6 +634,82 @@ export function waitsFor(
     .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"]; reason: string | null });
 }
 
+const isUnfinished = `state IN ('open', 'blocked')`;
+/** Whether the order in the row of `orders` has started. */
+const hasStarted = `EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = orders.order_id AND result != 'not_started')`;
+
+/** What the lead is told about a repository's unfinished work orders, oldest first. */
+export function queueDigest(db: Db, repo: string) {
+  return transaction(db, () =>
+    db
+      .prepare(
+        `SELECT order_id, title, state, goal, kind, need, files, ${hasStarted} AS started FROM orders
+         WHERE repo = ? AND ${isUnfinished} ORDER BY created_at, rowid`,
+      )
+      .all(repo)
+      .map((row) => ({
+        id: row.order_id as string,
+        title: row.title as string,
+        state: row.state as Order["state"],
+        kind: row.kind as string | null,
+        need: (row.need as string | null) ?? (row.goal as string).trim().slice(0, 300),
+        files: JSON.parse((row.files as string | null) ?? "[]") as string[],
+        started: Boolean(row.started),
+        waits: waitsFor(db, row.order_id as string).map(({ order, reason }) => ({ order, reason })),
+      })),
+  );
+}
+
+/**
+ * Replaces the lead's waits of a repository's unstarted work orders. An empty `waitsFor` lets the order start now. An
+ * order that the owner released is left alone, and so are the waits between slices. A refusal changes nothing.
+ */
+export function setLeadWaits(db: Db, repo: string, waits: { order: string; waitsFor: string[]; reason: string }[]) {
+  transaction(db, () => {
+    // A wait whose dependency has merged holds nothing, and releasedOrders needs its row to recover a lost wake.
+    db.prepare(
+      `DELETE FROM order_dependencies WHERE reason IS NOT NULL
+       AND order_id IN (SELECT order_id FROM orders WHERE repo = ? AND ${isUnfinished} AND NOT ${hasStarted})
+       AND depends_on IN (SELECT order_id FROM orders WHERE state != 'merged')`,
+    ).run(repo);
+    const find = db.prepare(
+      `SELECT owner_released, ${hasStarted} AS started FROM orders WHERE order_id = ? AND repo = ? AND ${isUnfinished}`,
+    );
+    const insert = db.prepare(
+      "INSERT INTO order_dependencies (order_id, depends_on, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+    );
+    for (const wait of waits) {
+      const order = find.get(wait.order, repo);
+      if (!order) throw new Error(`${wait.order} is not an unfinished work order of ${repo}`);
+      if (order.owner_released) continue;
+      if (order.started && wait.waitsFor.length) throw new Error(`${wait.order} has started and cannot be made to wait`);
+      for (const dependency of wait.waitsFor) {
+        if (!find.get(dependency, repo)) {
+          throw new Error(`${wait.order} cannot wait for ${dependency}, which is not an unfinished work order of ${repo}`);
+        }
+        insert.run(wait.order, dependency, wait.reason);
+      }
+    }
+    // UNION drops a pair it has already seen, so this ends on a cycle too.
+    const cycle = db
+      .prepare(
+        `WITH RECURSIVE
+           edges (waiter, dependency) AS (
+             SELECT order_dependencies.order_id, depends_on FROM order_dependencies
+             JOIN orders ON orders.order_id = depends_on WHERE repo = ? AND state != 'merged'
+           ),
+           reaches (waiter, dependency) AS (
+             SELECT waiter, dependency FROM edges
+             UNION
+             SELECT reaches.waiter, edges.dependency FROM reaches JOIN edges ON edges.waiter = reaches.dependency
+           )
+         SELECT waiter FROM reaches WHERE waiter = dependency LIMIT 1`,
+      )
+      .get(repo);
+    if (cycle) throw new Error(`the waits make a cycle through ${cycle.waiter}`);
+  });
+}
+
 /**
  * The open orders whose dependencies have all merged and that no wake has handled yet. Without that last part, a
  * reconcile would also wake the orders that are already under way.
