@@ -62,8 +62,8 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 function writeShim(path: string) {
   const script = [
     "#!/bin/sh",
-    // A terminal need not inherit the caller's environment. Only tests set the commit limit.
-    ...["SF_STATE_DIR", "SF_CONFIG_DIR", "SF_COMMIT_LIMIT_MS"]
+    // A terminal need not inherit the caller's environment. Only tests set the commit limit and the stopped grace.
+    ...["SF_STATE_DIR", "SF_CONFIG_DIR", "SF_COMMIT_LIMIT_MS", "SF_STOPPED_GRACE_MS"]
       .filter((name) => process.env[name] !== undefined)
       .map((name) => `export ${name}=${quoted(process.env[name]!)}`),
     `exec ${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("./main.ts", import.meta.url)))} "$@"`,
