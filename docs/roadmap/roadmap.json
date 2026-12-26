@@ -443,22 +443,22 @@
     {
       "id": "end-of-line-checks",
       "title": "Run the full test suite once, at the merge",
-      "stage": "running",
+      "stage": "done",
       "theme": "speed",
       "kind": "feature",
       "summary": "A worker proves its step with the typecheck and the test files it names. The full suite runs once for each order, at the merge, one order at a time.",
-      "detail": "Measured on 26 Dec: 121 full-suite runs for 51 orders, 95 of them by workers. Implementers ran for 10.7 hours and 6.5 of those were the suite. Up to four suites ran at once on 12 cores, the load average reached 101, and timing tests then failed from load. Two orders carry the change and every other open order waits for them. A break found at the merge costs a fresh implementer attempt.",
-      "progress": { "done": 0, "of": 2 }
+      "detail": "Measured on 26 Dec: 121 full-suite runs for 51 orders, 95 of them by workers. Implementers ran for 10.7 hours and 6.5 of those were the suite. Up to four suites ran at once on 12 cores, the load average reached 101, and timing tests then failed from load. Both orders merged on 26 Dec, with ADR 0048. A break found at the merge costs a fresh implementer attempt.",
+      "progress": { "done": 2, "of": 2 },
+      "sources": [{ "label": "ADR 0048", "path": "../adr/0048-named-tests-at-the-station-full-checks-at-merge.md" }]
     },
     {
       "id": "feature-line",
-      "title": "Implementers write code only, and one test line proves each feature",
+      "title": "Implementers write code only, a reviewer reads each order, and one test line proves each feature",
       "stage": "next",
       "theme": "speed",
       "kind": "feature",
-      "summary": "An implementer runs no test and hands off after the typecheck. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests, one run at a time.",
-      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. The request goes to the curator when the move of the full suite to the merge is on main.",
-      "waitsFor": ["end-of-line-checks"]
+      "summary": "An implementer runs no test and hands off after the typecheck. A reviewer reads each order's change and sends findings to a new implementer. Slices land on a feature's branch, a tester-fixer ends the feature, and the merge line runs the full suite once for it. Only that line runs tests, one run at a time.",
+      "detail": "Decided on 26 Dec. That day an order took 84 minutes from hand-in to merge, 60 of them waiting for a first worker, because the limit of two workers guards against overlapping suites. Of the recorded test proofs, 120 passed and 3 failed; the typecheck takes under a second. The reviewer only reads, so it costs inference and not the machine's compute, which is the bottleneck. The tester-fixer always runs for a feature and runs for a standalone order only when the line fails. Features that are ready at once wait for each other in the merge queue. Costs: a break is found later and across several slices, and nothing of a feature reaches main until all of it does. Needs an ADR that supersedes parts of 0023, 0030, 0032 and 0048. The request went to the curator on 26 Dec."
     },
     {
       "id": "task-cache-spike",
