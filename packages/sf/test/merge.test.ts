@@ -371,6 +371,9 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     await until(() => attempt()?.terminal && idle("told"), "the second attempt");
 
     assert.equal(order("told").state, "open", mergeLog("told"));
+    const [{ created_at }] = sql("SELECT created_at FROM events WHERE order_id = 't/told' AND kind = 'merge_failed'");
+    assert.deepEqual(rosterOrder("told").mergeFailure, { cause: "check", at: created_at });
+    assert.equal(new Date(created_at).toISOString(), created_at);
     const [failure] = mergeFailures("told");
     assert.deepEqual([failure.cause, failure.checks.map((c: { name: string }) => c.name)], ["check", ["fixed"]]);
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
@@ -394,6 +397,7 @@ test("a conflict goes to the foreman with the files, and a foreman that does not
   assert.deepEqual(mergeFailures("torn"), [{ cause: "conflict", files: ["torn-a"] }]);
   assert.equal(order("torn").reason, "foreman took no action: That is all.", mergeLog("torn"));
   assert.match(model.prompts.torn!.at(-1)!, /the merge failed: the branch conflicts with the target in torn-a\. Nothing was merged/);
+  assert.equal(rosterOrder("torn").mergeFailure, null);
 });
 
 test("with policy auto a conflict goes back to a worker, and the order ends merged", withPi, async () => {
@@ -406,6 +410,8 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
     ["start_attempt", { task: n }],
   ];
   let moved = "";
+  // The roster once the fix attempt has ended, so after a later event than the failure.
+  let fixed: any;
   try {
     model.scripts.knot = (prompt): Call[] => {
       if (prompt.includes("a new work order")) return work(1, "branch", "change shared");
@@ -414,6 +420,8 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
       if (!moved) {
         commitOnMain("shared", "main\n");
         moved = head("main");
+      } else {
+        fixed = rosterOrder("knot");
       }
       return [["merge", {}]];
     };
@@ -425,6 +433,9 @@ test("with policy auto a conflict goes back to a worker, and the order ends merg
   }
 
   assert.equal(order("knot").state, "merged", mergeLog("knot"));
+  assert.deepEqual([fixed.state, fixed.mergeFailure.cause], ["open", "conflict"]);
+  assert.equal(new Date(fixed.mergeFailure.at).toISOString(), fixed.mergeFailure.at);
+  assert.equal(rosterOrder("knot").mergeFailure, null);
   assert.deepEqual(mergeFailures("knot"), [{ cause: "conflict", files: ["shared"] }]);
   const [{ run_dir }] = sql("SELECT run_dir FROM attempts WHERE attempt_id = 'knot/implementer/2'");
   assert.match(readFileSync(join(run_dir, "brief.md"), "utf8"), /## Resolve the conflict first[\s\S]*\n- shared\n/);

@@ -591,6 +591,10 @@ export function rosterRows(db: Db) {
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
   const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
+  const failed = db.prepare(
+    `SELECT json_extract(payload, '$.cause') AS cause, created_at AS at FROM events
+     WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
+  );
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => ({
@@ -599,6 +603,7 @@ export function rosterRows(db: Db) {
       queued: Boolean(queued.get(order.order_id!)),
       waitsFor: waitsFor(db, order.order_id as string),
       merge: mergeUnderWay(db, order.order_id as string) ?? null,
+      mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,
       foreman: foremanRun(db, order.order_id as string) ?? null,
       tasks: tasks.all(order.order_id!).map((task) => {
         const own = attempts.all(task.task_id!);
