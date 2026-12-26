@@ -34,6 +34,8 @@ npm test -w @sf/wt  # one package
 
 A factory worker runs the typecheck and the tests only with `sf check`, or one of them with `sf check typecheck` or `sf check test`. It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
+The spiker is the exception (ADR 0036): it may run tests and other commands directly. Its scripts may run `sf` only against throwaway `SF_STATE_DIR` and `SF_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `sf check` before it reports.
+
 Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, and `HC_SESSION` to test values.
 
 ## Decisions
