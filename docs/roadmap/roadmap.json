@@ -425,11 +425,12 @@
     },
     {
       "id": "sf-tests-102",
-      "title": "The sf tests take 102 seconds of every check",
-      "stage": "later",
+      "title": "Speed up the sf test suite",
+      "stage": "next",
       "theme": "speed",
       "kind": "fix",
-      "summary": "The tests of `packages/sf` are most of every check, in the worker's `sf check` and again at the merge. Nobody has looked at why.",
+      "summary": "The tests of `packages/sf` are most of every check. Each order runs them twice, in the worker's `sf check` and again at the merge, and merges wait in line behind each other's run.",
+      "detail": "Measured at about 102 s alone on Node. The suite has since grown to 387 tests, and with three workers busy single tests take 16 to 32 s: on 26 Dec one merge waited 462 s in line and then spent more than 7 minutes in the tests. Nobody has looked at why they are slow. Places to look: tests that start real `hc` and `git` processes, tests that run one after another, and whether a merge must rerun a suite that passed on the same files.",
       "sources": [{ "label": "Bun spike report", "path": "../../spikes/bun-port/REPORT.md" }]
     },
     {
