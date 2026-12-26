@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { createOrder, openDb } from "../src/db.ts";
+import { createOrder, nextEvent, openDb, settleEvent } from "../src/db.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -42,9 +42,9 @@ function ran(args: string[]) {
   return result;
 }
 
-function seed(dir: string, factory: string, slug: string): string {
+function seed(dir: string, factory: string, slug: string, repo = "/repo"): string {
   const db = openDb(join(dir, "sf.sqlite"));
-  const { orderId } = createOrder(db, { factory, repo: "/repo", slug, title: slug, goal: "g", direct: false, definitionHash: "h" });
+  const { orderId } = createOrder(db, { factory, repo, slug, title: slug, goal: "g", direct: false, definitionHash: "h" });
   db.close();
   return orderId;
 }
@@ -81,6 +81,50 @@ test("pathsOfRun gives the directory that the run directory is inside", () => {
   const run = (dir: string) => join(dir, "orders", "a", "attempts", "implementer-1");
   assert.equal(pathsOfRun(run(project("tt"))).root, project("tt"));
   assert.equal(pathsOfRun(run(SF_STATE_DIR!)).root, SF_STATE_DIR);
+});
+
+/** Seeds an order whose first event is settled, so that nothing wakes it. */
+function quiet(dir: string, factory: string, slug: string, repo: string) {
+  seed(dir, factory, slug, repo);
+  const db = openDb(join(dir, "sf.sqlite"));
+  settleEvent(db, nextEvent(db, `${factory}/${slug}`)!.eventId);
+  db.close();
+}
+
+const listed = () =>
+  Object.fromEntries(
+    JSON.parse(ran(["roster", "--json"]).stdout).repos.map((r: any) => [r.repo, r.orders.map((o: any) => o.order)]),
+  );
+
+test("the roster lists the orders of every state directory, one entry per repository", () => {
+  quiet(SF_STATE_DIR!, "s", "one", "/s");
+  quiet(project("t"), "t", "two", "/t");
+  quiet(project("u"), "u", "three", "/u");
+  assert.deepEqual(listed(), { "/s": ["s/one"], "/t": ["t/two"], "/u": ["u/three"] });
+
+  quiet(SF_STATE_DIR!, "t", "four", "/t");
+  for (const [dir, slug, at] of [[project("t"), "two", "2026-01-01"], [SF_STATE_DIR!, "four", "2026-01-02"]]) {
+    const db = openDb(join(dir!, "sf.sqlite"));
+    db.prepare("UPDATE orders SET created_at = ? WHERE slug = ?").run(at!, slug!);
+    db.close();
+  }
+  assert.deepEqual(listed(), { "/s": ["s/one"], "/t": ["t/four", "t/two"], "/u": ["u/three"] });
+});
+
+test("reconcile wakes an order kept in a project directory", options, async () => {
+  const own = project("t");
+  seed(own, "t", "lost", join(root, "no-such-repo"));
+
+  ran(["reconcile"]);
+  await until(() => orderIn(own, "lost").state === "blocked" && !running("wake-run", "lost"), "the order to block");
+  assert.ok(existsSync(join(own, "orders/lost/wake.log")));
+  assert.ok(!existsSync(join(SF_STATE_DIR!, "orders/lost")));
+});
+
+test("the roster creates no database", () => {
+  mkdirSync(project("t"), { recursive: true });
+  assert.deepEqual(JSON.parse(ran(["roster", "--json"]).stdout), { repos: [] });
+  assert.equal(existsSync(join(project("t"), "sf.sqlite")), false);
 });
 
 test("a work order kept in a project directory runs to merged", options, async () => {

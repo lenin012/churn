@@ -1,12 +1,14 @@
 import { basename } from "node:path";
-import { type Db, rosterRows } from "./db.ts";
+import type { rosterRows } from "./db.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
 
-/** The shape that herdr-app's roster mod reads. */
-export function roster(db: Db) {
+/** The shape that herdr-app's roster mod reads. `rows` are those of every database. */
+export function roster(rows: ReturnType<typeof rosterRows>) {
   const repos = new Map<string, { repo: string; name: string; running: number; orders: object[] }>();
-  for (const order of rosterRows(db) as any[]) {
+  // The sort is stable, so equal times keep each database's own order.
+  const newestFirst = (rows as any[]).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
+  for (const order of newestFirst) {
     let repo = repos.get(order.repo);
     if (!repo) repos.set(order.repo, (repo = { repo: order.repo, name: basename(order.repo), running: 0, orders: [] }));
     repo.running += order.tasks.filter((task: any) => task.state === "running").length;

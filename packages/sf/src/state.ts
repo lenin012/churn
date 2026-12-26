@@ -12,14 +12,16 @@ export function stateDirs(): StatePaths[] {
   return [top, ...entries.filter((entry) => entry.isDirectory()).map((entry) => statePaths(process.env, entry.name))];
 }
 
+/** Those of `stateDirs` that have a database. `openDb` would create a missing one. */
+export function dbDirs(): StatePaths[] {
+  return stateDirs().filter((paths) => existsSync(paths.db));
+}
+
 /** `otherwise` is for an order that no directory holds. */
 export function pathsOfOrder(orderId: string, otherwise?: StatePaths): StatePaths {
   const factory = orderId.split("/")[0];
-  const [top, ...projects] = stateDirs();
   // Only its own project's, so that one project's database is never opened for another's order.
-  for (const paths of [top!, ...projects.filter((paths) => basename(paths.root) === factory)]) {
-    // openDb would create it.
-    if (!existsSync(paths.db)) continue;
+  for (const paths of dbDirs().filter((paths) => paths.root === paths.top || basename(paths.root) === factory)) {
     const db = openDb(paths.db);
     try {
       if (hasOrder(db, orderId)) return paths;

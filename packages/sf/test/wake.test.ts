@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { cli, configure, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
-import { lock, openDb } from "../src/db.ts";
+import { lock, openDb, rosterRows } from "../src/db.ts";
 import { roster } from "../src/roster.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -289,7 +289,7 @@ test("a wake killed between the tool's row and the terminal is finished by the n
 function shown(slug: string): any {
   const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
   try {
-    return roster(db).repos.flatMap((r) => r.orders).find((o: any) => o.slug === slug);
+    return roster(rosterRows(db)).repos.flatMap((r) => r.orders).find((o: any) => o.slug === slug);
   } finally {
     db.close();
   }

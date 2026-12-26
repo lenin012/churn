@@ -579,7 +579,7 @@ export function settleLost(db: Db, attemptId: string): boolean {
 /** Everything the roster shows, newest work order first. */
 export function rosterRows(db: Db) {
   const orders = db.prepare(
-    `SELECT order_id, repo, slug, title, state, reason, branch, merged_commit, updated_at FROM orders
+    `SELECT order_id, repo, slug, title, state, reason, branch, merged_commit, created_at, updated_at FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
   const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");

@@ -6,7 +6,7 @@ import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
-import { openDb, outboxAfter } from "./db.ts";
+import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { factories, order, release, say } from "./order.ts";
@@ -14,6 +14,7 @@ import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
 import { start } from "./start.ts";
+import { dbDirs } from "./state.ts";
 import { wake, wakeRun } from "./wake.ts";
 
 const usage = `usage:
@@ -37,15 +38,21 @@ const usage = `usage:
 
 /** `sf reconcile` and `sf roster`, which first reconciles. */
 async function reconciled(print: boolean) {
-  const paths = statePaths(process.env);
-  const db = openDb(paths.db);
   const hc = createHcDriver();
   try {
-    await reconcile(db, hc, paths, { unhandled: true });
-    if (print) console.log(JSON.stringify(roster(db)));
+    const rows: ReturnType<typeof rosterRows> = [];
+    for (const paths of dbDirs()) {
+      const db = openDb(paths.db);
+      try {
+        await reconcile(db, hc, paths, { unhandled: true });
+        if (print) rows.push(...rosterRows(db));
+      } finally {
+        db.close();
+      }
+    }
+    if (print) console.log(JSON.stringify(roster(rows)));
   } finally {
     await hc.close();
-    db.close();
   }
 }
 
