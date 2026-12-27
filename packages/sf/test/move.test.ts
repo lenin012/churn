@@ -87,6 +87,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     created_at: at, landing_order_id: first,
   });
   insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
+  insert(db, "one_order_features", { order_id: order, request_id: `${name}-request`, reviewer: "r", verifier: "v" });
   insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
   insert(db, "outbox", { name: "attempt.ended", data: JSON.stringify({ id: attempt, orderId: order }), at });
   insert(db, "outbox", { name: "request.drafted", data: JSON.stringify({ id: `${name}-request` }), at });

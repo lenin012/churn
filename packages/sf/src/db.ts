@@ -7,6 +7,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { AllowanceRejection } from "@sf/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { FeatureDraft } from "./draft.ts";
+import { TOO_LARGE } from "./review.ts";
 
 export const migrations = [
   `CREATE TABLE orders (
@@ -338,6 +339,13 @@ export const migrations = [
    );`,
   // The Claude session that the attempt ran in, which the next step of its order may resume (ADR 0063).
   `ALTER TABLE attempts ADD COLUMN session_id TEXT;`,
+  // A feature that is one work order (ADR 0063), with the roles that end it as they were at hand-in.
+  `CREATE TABLE one_order_features (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     request_id TEXT NOT NULL UNIQUE REFERENCES requests,
+     reviewer TEXT NOT NULL,
+     verifier TEXT NOT NULL
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -2145,6 +2153,8 @@ export function mergeUnderWay(
  */
 function reviewRefusal(db: Db, orderId: string): string | undefined {
   if (isLanding(db, orderId)) return undefined;
+  const whole = oneOrderFeature(db, orderId);
+  if (whole) return unverified(db, orderId, whole.verifier);
   const review = latestReview(db, orderId);
   if (!review) return "the change has no review";
   if (review.outcome !== "approve") return "the latest review asked for changes";
@@ -2480,6 +2490,15 @@ export function addReviewedTask(
     const found = (row: Record<string, SQLOutputValue>) => ({ n: row.n as number, role: row.role as string, added: false });
     const add = () => ({ n: addTask(db, orderId, task), role: task.role, added: true });
     const landing = isLanding(db, orderId);
+    const whole = oneOrderFeature(db, orderId);
+    if (whole) {
+      const refused = endingRefusal(db, orderId, task.role, whole, eventId);
+      if (refused) return { refused };
+      const unfinished = db
+        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' AND NOT ${isSettled}`)
+        .get(orderId, task.role);
+      return unfinished && [whole.reviewer, whole.verifier].includes(task.role) ? found(unfinished) : add();
+    }
 
     if (task.role === verifyRole) {
       const unfinished = db
@@ -2573,12 +2592,16 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
   return transaction(db, () => {
     const review = db
       .prepare(
-        `SELECT summary FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ? AND reviewed_change IS NOT NULL
-         AND outcome = 'changes_requested'`,
+        `SELECT summary, outcome FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ?
+         AND reviewed_change IS NOT NULL AND outcome != 'approve'`,
       )
       .get(orderId, eventId);
-    if (!review || reviewState(db, orderId).rejections < REJECTIONS) return undefined;
-    const reason = `the review asked for changes ${REJECTIONS} times. Its latest findings:\n\n${review.summary}`;
+    const tooLarge = review?.outcome === TOO_LARGE;
+    if (!review || (!tooLarge && reviewState(db, orderId).rejections < REJECTIONS)) return undefined;
+    const why = tooLarge
+      ? "the review says that its findings do not fit one task. Its findings"
+      : `the review asked for changes ${REJECTIONS} times. Its latest findings`;
+    const reason = `${why}:\n\n${review.summary}`;
     block(db, orderId, reason, replyStep(orderId));
     settleEvent(db, eventId);
     return reason;
@@ -2858,6 +2881,7 @@ export function orderHistory(db: Db, orderId: string) {
       ...reviewState(db, orderId),
       approvalCounts: !reviewRefusal(db, orderId),
       landing: isLanding(db, orderId),
+      verifier: oneOrderFeature(db, orderId)?.verifier,
       commit,
       proofs: db
         .prepare("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY rowid")
@@ -2978,6 +3002,7 @@ export const recordTables: [table: string, where: string][] = [
   ["request_entries", isMoved("request_id")],
   ["features", isMoved("request_id")],
   ["feature_slices", isMoved("order_id")],
+  ["one_order_features", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
 ];
@@ -3168,4 +3193,67 @@ export function previousAttempt(db: Db, attemptId: string, skip: string[] = []) 
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
   });
+}
+
+export function setOneOrderFeature(db: Db, orderId: string, requestId: string, roles: { reviewer: string; verifier: string }) {
+  db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES (?, ?, ?, ?)").run(
+    orderId, requestId, roles.reviewer, roles.verifier);
+}
+
+/** The feature that the order is the whole of, if it is one. */
+export function oneOrderFeature(db: Db, orderId: string): { reviewer: string; verifier: string } | undefined {
+  const row = db.prepare("SELECT reviewer, verifier FROM one_order_features WHERE order_id = ?").get(orderId);
+  return row && { reviewer: row.reviewer as string, verifier: row.verifier as string };
+}
+
+/** Why a one-order feature may not merge: its one review, and then the tester-fixer's pass, must have happened. */
+function unverified(db: Db, orderId: string, verifier: string): string | undefined {
+  const review = latestReview(db, orderId);
+  if (!review) return "the change has no review";
+  const last = db
+    .prepare(
+      `SELECT role, tasks.state FROM attempts JOIN tasks USING (task_id, order_id)
+       WHERE order_id = ? AND result != 'not_started'
+       AND attempts.rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?) ORDER BY attempts.rowid DESC LIMIT 1`,
+    )
+    .get(orderId, review.attemptId);
+  return last?.role === verifier && last.state === "passed" ? undefined : `the ${verifier} has not passed since the review`;
+}
+
+/** Why the foreman may not add this task to a one-order feature now, or nothing if it may. */
+function endingRefusal(
+  db: Db,
+  orderId: string,
+  role: string,
+  { reviewer, verifier }: { reviewer: string; verifier: string },
+  eventId: string,
+): string | undefined {
+  const reviewed = Boolean(latestReview(db, orderId));
+  const kind = db.prepare("SELECT kind FROM events WHERE event_id = ?").get(eventId)?.kind;
+  const asked = kind === "input";
+  const unpassed = () => db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND role NOT IN (?, ?) AND NOT ${isSettled}`)
+    .get(orderId, reviewer, verifier);
+  if (role === reviewer) {
+    if (reviewed && !asked) return `a feature gets one review, and its report goes to one ${verifier} task`;
+    const task = unpassed();
+    return task && `task ${task.n} is ${task.state}, and a review needs every task to have passed`;
+  }
+  if (role === verifier) {
+    if (!reviewed) return `the ${verifier} works after the review of the whole change`;
+    const newest = db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n DESC LIMIT 1").get(orderId)!;
+    if (newest.role === verifier && newest.state === "passed" && !asked && kind !== "merge_failed") {
+      return `another ${verifier} task needs a failed merge or the owner's word`;
+    }
+    return undefined;
+  }
+  if (reviewed && !asked) return `after the review, only the ${verifier} works on this order: its findings go there`;
+  return undefined;
+}
+
+/** What the newest completed review of the order said. */
+export function reviewReport(db: Db, orderId: string): { outcome: string; summary: string } | undefined {
+  const review = latestReview(db, orderId);
+  if (!review) return undefined;
+  const row = db.prepare("SELECT summary FROM attempts WHERE attempt_id = ?").get(review.attemptId)!;
+  return { outcome: review.outcome, summary: (row.summary as string | null) ?? "" };
 }

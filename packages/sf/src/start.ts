@@ -15,10 +15,12 @@ import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
-  openDb, orderOfAttempt, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  oneOrderFeature, openDb, orderOfAttempt, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
-import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
+import {
+  changeId, featureSections, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
+} from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew } from "./state.ts";
 import { startAllowances } from "./worker-allowance.ts";
@@ -266,6 +268,7 @@ export async function launchAttempt(
     const feature = featureOf(db, orderId);
     const target = feature ? await featureTarget(db, repo, feature, definition.merge.target) : definition.merge.target;
     const landing = landingOf(db, orderId);
+    const whole = oneOrderFeature(db, orderId);
     // Only the new branch comes from the feature's. It is rebased and compared as any other.
     const source = landing && !(await wtDriver.resolve(repo, `refs/heads/${branch}`))
       ? await landingSource(repo, landing)
@@ -304,8 +307,12 @@ export async function launchAttempt(
       } else {
         section += reviewSections({ goal, plan: reportOf(orderId, "spec"), target, diff });
       }
+      const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
+      if (reviewed) section += wholeReviewSection(reviewed);
     }
-    if (reviewing) review = { outcomes: reviewOutcomes, change: changeId(worktree.path, target) };
+    if (reviewing) {
+      review = { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
+    }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
     if (role.kind === "implement" && !session.resumes && !feature) {
       section += workSoFar({ worktree: worktree.path, target, plan: reportOf(orderId, "spec") });
@@ -321,6 +328,7 @@ export async function launchAttempt(
       briefPath,
       sessionId: session.sessionId,
       message: session.resumes ? "next" : "start",
+      renderPrompt: session.renderPrompt,
       sfPath: paths.sf,
       account,
     });

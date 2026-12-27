@@ -9,7 +9,7 @@ import { lastRunDir, type StatePaths } from "@sf/journal";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
-  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent,
+  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
   removeForemanRun,
   repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
@@ -115,7 +115,8 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
       // The reviewer that reads the fix judges it anew.
-      ...(attempt.findings && role !== reviewRole(factory.definition)
+      // The tester-fixer of a one-order feature has the whole review in its own section.
+      ...(attempt.findings && role !== reviewRole(factory.definition) && !oneOrderFeature(db, order.orderId)
         ? [`## The review asked for changes. Its findings:\n\n${attempt.findings}`]
         : []),
       ...attempt.failedChecks.map((check) =>

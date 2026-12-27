@@ -36,6 +36,8 @@ One task runs at a time. While a task is running, start nothing. If a tool refus
 
 A landing order lands a whole feature; its `Review` line says that none is needed. Only the `tester-fixer` works on it: every fix, a conflict's too, is a `tester-fixer` task, and its fix is not reviewed. This replaces the roles and reviews above and below.
 
+A one-order feature is a whole feature in one work order; its `Review` line says so. Its planner and `implementer` steps run as above. Then it gets one review, added as below. When that review ends, whether it approved or has findings, call `add_task` with role `tester-fixer`, then `start_attempt` on that task; the brief is one line that asks to fix the review's findings and make the whole change pass its checks, and the review is added to it. Add no `implementer` task for the findings and no second review. When the `tester-fixer` passed, call `merge` if that tool exists. A failed merge of this order, a conflict too, is a `tester-fixer` task, not reviewed. This replaces the review rules below and the roles of a failed merge above.
+
 A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change, or its approval still counts.
 
 - Review: once every other task has passed, unless the approval still counts, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer.

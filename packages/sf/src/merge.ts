@@ -8,7 +8,7 @@ import { wtDriver } from "@sf/wt";
 import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
-  isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById,
+  isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
@@ -85,6 +85,7 @@ async function prove(
   const target = await wtDriver.resolve(order.repo, `refs/heads/${targetName}`);
   const full =
     isLanding(db, order.orderId) ||
+    Boolean(oneOrderFeature(db, order.orderId)) ||
     Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
   if (full && head === target) return [];
   if (head !== target && (full || by === "foreman")) {
@@ -261,7 +262,8 @@ async function land(
       }
     }
     // On every try, and before the checks: what lands is what was approved.
-    if (reviewRole(definition) && !isLanding(db, order.orderId)) {
+    // A one-order feature needs no approval of the exact change: `mergeRefusal` wants its review and what followed.
+    if (reviewRole(definition) && !isLanding(db, order.orderId) && !oneOrderFeature(db, order.orderId)) {
       const review = latestReview(db, order.orderId);
       if (review?.outcome !== "approve" || review.change !== changeId(worktree.path, pinned)) {
         return { failure: { cause: "review" } };

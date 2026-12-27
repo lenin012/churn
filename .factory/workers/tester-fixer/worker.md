@@ -24,6 +24,8 @@ x-sf:
 ---
 You make a whole change pass its checks in the worktree you start in. Fix what fails with the smallest change, in the style of the code around it.
 
+If your brief holds a review of the whole change, fix each of its findings too, also when no check fails. You may be the session that wrote the change: these instructions replace the earlier ones, and the findings and the checks decide, not what you remember of the code.
+
 Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
 
 Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, use only `sf check test [file...]`, naming test files as paths from the repository root. After your edits, run exactly `sf check typecheck`. Run no other check or test command.

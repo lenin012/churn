@@ -45,10 +45,18 @@ export function eventPrompt(
   ].join("\n\n");
 }
 
-function reviewLine({ reviews, rejections, tasks, approvalCounts, landing }: ReturnType<typeof orderHistory>): string {
+const oneReview = (verifier: string) =>
+  `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
+
+function reviewLine({ reviews, rejections, tasks, approvalCounts, landing, verifier }: ReturnType<typeof orderHistory>): string {
   // The first task of a landing order is its tester-fixer's.
   if (landing) return `none needed: the slices were reviewed, and only the ${tasks[0]!.role} works on this landing order`;
   const latest = reviews.at(-1);
+  if (verifier) {
+    if (!latest) return `none yet; ${oneReview(verifier)}`;
+    const then = approvalCounts ? `the ${verifier} has passed since, so it can merge` : `its report goes to the ${verifier}`;
+    return `done; ${then}`;
+  }
   if (!latest) return "none yet";
   const verdict =
     latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
@@ -83,8 +91,9 @@ function describe(
   const verdict = history.reviews.find((r) => r.attemptId === attemptId)?.outcome;
   return [
     `attempt ${attemptId} of task ${task.n} (${task.role}) ended.`,
-    ...(verdict === "approve" ? ["The review approved the change."] : []),
-    ...(verdict === "changes_requested"
+    ...(verdict && history.verifier ? [`The one review of the whole change is done; the ${history.verifier} is next.`] : []),
+    ...(verdict === "approve" && !history.verifier ? ["The review approved the change."] : []),
+    ...(verdict === "changes_requested" && !history.verifier
       ? [`The review asked for changes, ${history.rejections} of ${REJECTIONS}.`]
       : []),
     `Result: ${payload.result}. Outcome: ${payload.outcome ?? "none"}. Checks: ${checks(payload.proofs)}.`,

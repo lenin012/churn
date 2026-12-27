@@ -17,7 +17,7 @@ import {
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
-import { changedSinceRead, verdicts } from "./review.ts";
+import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 
@@ -388,7 +388,7 @@ export async function attempt(runDir: string): Promise<void> {
   let reviewed: string | undefined;
   if (record.review) {
     // A review is never committed or proved: its verdict is a passed reading of exactly what it was given.
-    if (result === "reported" && verdicts.includes(summary.outcome!)) {
+    if (result === "reported" && [...verdicts, TOO_LARGE].includes(summary.outcome!)) {
       failure = changedSinceRead(record.worktree, record.base);
       if (failure) console.error(failure);
       else reviewed = record.review.change;
