@@ -2,7 +2,7 @@
 
 ## What this is
 
-You write down what you want. AI workers make the change in a separate copy of the code, and checks test it. You decide when to merge (add the change to your `main` branch).
+You write down what you want. AI workers make the change in a separate copy of the code, a review reads it, and checks test it. An ordinary change then lands (is added to your local `main`, or other default branch) by itself. A change to a protected file waits for you to merge it.
 
 Words used here:
 
@@ -17,22 +17,25 @@ Words used here:
 1. You hand in a work order.
 2. The **foreman** (an AI that only gives out jobs) decides what runs next.
 3. A **planner** (a worker that writes the steps) splits the work into **tasks** (small pieces of work). A small change skips this.
-4. An **implementer** (a worker that changes the code) does each task, and the checks run.
-5. You press **Merge**.
+4. An **implementer** (a worker that changes the code) does each task.
+5. A **reviewer** (a worker that reads the change) approves it or sends it back.
+6. The checks run, and the change lands on your local default branch. An ordinary order that is approved and passes the checks lands with no question to you. A change to a protected path (a file the factory guards), or to a declared check, waits for you to press **Merge**.
+
+Nothing is pushed: nothing is sent to GitHub.
 
 ## What you need
 
 - A Mac, git, and nvm (a tool that installs versions of Node).
-- Node 24.20.0, installed by nvm in step 1 below. The checks need this exact version.
+- Node 24.20.0, installed by nvm in step 1 below. The checks of this repository need this exact version.
 - `claude` (Claude Code), signed in.
-- `pi`, signed in, with access to the model named in `.factory/workers/foreman/worker.md`. `pi` runs the foreman.
+- `pi`, signed in, with access to the models named in the starter's [foreman](packages/sf/assets/starter-factory/workers/foreman/worker.md), [curator](packages/sf/assets/starter-factory/workers/curator/worker.md) and [lead](packages/sf/assets/starter-factory/workers/lead/worker.md) files. `pi` runs these three.
 - `hc`, which runs the workers' terminals.
 - `wt`, which makes the separate copies of the code.
 - herdr-app, the app where you watch the work.
 
 ## Set up (once)
 
-Open a terminal in your copy of the repository.
+Open a terminal in your copy of this repository.
 
 1. Install Node.
    ```sh
@@ -44,48 +47,54 @@ Open a terminal in your copy of the repository.
    npm ci
    ```
    You should see how many packages it added, and no errors.
-3. Create the file `~/.config/software-factories/config.yaml` with the text below. If the file exists, add the two indented lines under its `factories:` and `accounts:` headings. Add a heading if it is missing. Change the path to where your copy is.
+3. Create the file `~/.config/software-factories/config.yaml` with the text below. If the file exists, add the indented line under its `accounts:` heading. Add the heading if it is missing.
    ```yaml
-   factories:
-     - path: ~/path/to/software-factories
    accounts:
      personal: {}
    ```
-   Keep the name `personal`: it must match `x-sf.account` in `.factory/factory.yaml`. The `{}` means your normal Claude login.
-4. Start Claude Code.
-   ```sh
-   claude
-   ```
-   You should see Claude Code open. The first time, it asks whether you trust this folder.
-5. Accept the trust question.
-6. Type `/exit`. You should be back in your terminal.
-7. Add the three factory panels to herdr-app.
+   The `{}` means your normal Claude login. `sf onboard` adds each repository that it sets up to this file.
+4. Add the three factory panels to herdr-app.
    ```sh
    sh herdr-app/install.sh
    ```
    You should see no output. That means it worked.
 
-## Your first work order
+To run the factory that this repository already has, also add these lines to the same file, with the path of your copy. `sf onboard` refuses this repository, because its `.factory/` is not the starter.
 
-Send the first one from the terminal. This also sets up the `sf` command that herdr-app uses. Until then, "New work order" in herdr-app does not work.
+```yaml
+factories:
+  - path: ~/path/to/software-factories
+```
 
-1. Switch to the right Node.
+## Give a repository its factory
+
+`sf onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#1-before-you-start).
+
+1. Set up your terminal. `SF_HOME` is your copy of software-factories, and `REPO` is the repository you are setting up. Change both paths.
    ```sh
-   nvm use
+   export SF_HOME=~/Desktop/SocialSystemsLab/software-factories
+   export REPO=~/path/to/your-repository
+   export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
+   sf() { node "$SF_HOME/packages/sf/src/main.ts" "$@"; }
    ```
-   You should see that it now uses Node 24.20.0.
-2. Write your goal into a file.
+2. Run onboarding.
    ```sh
-   echo "Add the file docs/HELLO.md with one line that says hello." > ~/first-goal.txt
+   sf onboard "$REPO"
    ```
-   You should see no output.
-3. Hand in the work order.
+   You should see a summary and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
+3. Watch that order.
    ```sh
-   node packages/sf/src/main.ts order --title "Say hello" --goal-file ~/first-goal.txt --slug first-order --direct
+   sf roster --json
    ```
-   You should see one line of JSON (text that programs can read). It holds the order id, `sf/first-order`. `--direct` means this is a small change, so no plan is made.
-4. Open **Factory roster** from the herdr-app command palette (its searchable list of actions). The **roster** is the list of work orders and their progress. If it reports an error, wait a minute. If the error stays, go to "If something goes wrong".
-5. When **Merge** appears, press it. This changes only the `main` on your computer. Nothing is sent to GitHub.
+   Wait until it stops with `ownerAction.kind` set to `merge`. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
+4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#2-onboard-the-repository) says what to check.
+5. Merge it. Put the printed order id in place of `<order id>`.
+   ```sh
+   sf merge <order id>
+   ```
+   The new checks run on the exact commit that would land. A failed check lands nothing. To confirm success, look for `merged` in the roster.
+
+herdr-app's **New work order** works after the first worker starts, because that creates the installed `sf` command that herdr-app uses.
 
 ## Every day after that
 
@@ -96,8 +105,8 @@ Send the first one from the terminal. This also sets up the `sf` command that he
    > `docs/HELLO.md` has a second line that says goodbye. The first line is unchanged. No other file changes.
 5. For small work, turn on **Small change: skip the plan**.
 6. Press **Hand in**.
-7. Watch the roster.
-8. When **Merge** appears, press it.
+7. Watch the **Factory roster** (the list of work orders and their progress).
+8. Press **Merge** only if it appears. Ordinary approved work lands by itself, because the starter sets `merge.policy: auto`. Only you decide whether to change that.
 
 ## Drive a factory from Claude Code
 
@@ -106,8 +115,8 @@ A Claude Code session can hand in your work, watch it, and bring you its questio
 You need these:
 
 - Node 24, and `pi`, signed in.
-- Your project in `config.yaml`, with its account, and a curator in its `.factory/workers/curator/worker.md`.
-- The `sf` command on your `PATH`. Your first work order creates it in `~/.local/state/software-factories/bin`.
+- A project that you set up with `sf onboard`.
+- The `sf` command on your `PATH`. The first worker that starts creates it in `~/.local/state/software-factories/bin`.
 
 1. In your copy of this repository, copy the skill (instructions for Claude Code).
    ```sh
@@ -128,32 +137,32 @@ Your project does not need a copy of this repository inside it. To update the sk
 - An order marked `blocked` has stopped and shows why. Fix the cause, press **Reply**, and say what to do.
 - To see why a check failed, click the failed check (✗). You should see the end of its log (the record of what it printed).
 
-If the roster cannot open yet, use the terminal:
+If the roster cannot open yet, use the terminal, set up as in step 1 of "Give a repository its factory":
 
 1. Ask for the roster.
    ```sh
-   node packages/sf/src/main.ts roster --json
+   sf roster --json
    ```
    You should see your orders as JSON. A blocked order has a `reason`.
-2. If that does not explain it, read the file `~/.local/state/software-factories/projects/sf/orders/first-order/wake.log`. It records what the foreman did.
+2. If that does not explain it, read the file `~/.local/state/software-factories/projects/<id>/orders/<order>/wake.log`. It records what the foreman did.
 3. Fix the cause. See "Common causes" below.
 4. Write what to do next in a new text file.
-5. Send it. Put the name of your file in place of `<file>`.
+5. Send it. Put the order id in place of `<order id>`, and the name of your file in place of `<file>`.
    ```sh
-   node packages/sf/src/main.ts say sf/first-order --text-file <file>
+   sf say <order id> --text-file <file>
    ```
    You should see one line of JSON. The order starts again.
 
 Common causes:
 
-- **The repository is not trusted.** Run `claude` in it, accept the trust question, and type `/exit`.
-- **The account is missing from the config.** The order command shows this error. Add `personal: {}` under `accounts`, then hand in the order again.
+- **The repository is not trusted.** Run the command that the message prints, accept the trust question, and exit.
+- **The account is missing from the config.** Follow the remedy that the message prints. For your normal Claude login, add `personal: {}` under `accounts`.
 - **`pi` is not signed in.** Sign in to `pi`, then reply.
 - **Every worker is busy.** The factory runs only a few workers at once. Wait for one to finish, then reply.
 
 ## Learn more
 
-- [docs/ONBOARDING.md](docs/ONBOARDING.md): give another repository its own factory.
+- [docs/ONBOARDING.md](docs/ONBOARDING.md): the full onboarding guide, with options, refusals, steering and removal.
 - [AGENTS.md](AGENTS.md): commands and layout.
 - [docs/adr/README.md](docs/adr/README.md): decisions and words.
 - [docs/plan/BACKLOG.md](docs/plan/BACKLOG.md): what is missing.

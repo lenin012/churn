@@ -1,6 +1,6 @@
 # Onboarding: give a repository its own factory
 
-This guide adds a factory to a repository other than this one. `sf onboard` sets the factory up, and its first work order adapts it to the repository. The [README](../README.md) covers the factory of this repository itself.
+This guide adds a factory to a repository other than this one. `sf onboard` sets the factory up, and its first work order adapts it to the repository. The [README](../README.md) covers the machine setup and the short path.
 
 ## 1. Before you start
 
