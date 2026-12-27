@@ -952,19 +952,20 @@ const unfinished = `result NOT IN ('not_started', 'stopped')
  * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
  * is left out: the next wake of its order starts it.
  */
-export function unfinishedAttempts(db: Db): { attemptId: string; terminal: string | null; starterPid: number }[] {
+export function unfinishedAttempts(
+  db: Db,
+): ({ attemptId: string; terminal: string | null; starterPid: number; runDir: string } &
+  Pick<Ticket, "group" | "groupStarted">)[] {
   return db
     .prepare(
-      `SELECT attempt_id, terminal, starter_pid FROM attempts WHERE ${unfinished}
+      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, run_dir AS runDir, group_pid AS "group",
+         group_started AS groupStarted
+       FROM attempts WHERE ${unfinished}
        AND NOT (terminal IS NULL AND EXISTS
          (SELECT 1 FROM events WHERE events.event_id = attempts.event_id AND settled_at IS NULL))`,
     )
     .all()
-    .map((row) => ({
-      attemptId: row.attempt_id as string,
-      terminal: row.terminal as string | null,
-      starterPid: row.starter_pid as number,
-    }));
+    .map((row) => ({ ...row }) as unknown as ReturnType<typeof unfinishedAttempts>[number]);
 }
 
 /** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. Says whether it ended it. */

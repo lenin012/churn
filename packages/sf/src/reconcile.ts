@@ -3,10 +3,11 @@ import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
-  settleLost, settleStopped, settleUnbegun, unfinishedAttempts,
+  settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { lostRejection, settleRejection } from "./rejection.ts";
 import { groupRuns, sweepLines } from "./test-line.ts";
 
 const GROUP_MS = 5_000;
@@ -52,6 +53,20 @@ export async function reconcile(
 }
 
 /**
+ * Ends the recorded group and waits for it. Says whether nothing of it runs: not after 5s, and not once `current` has no
+ * attempt any more.
+ */
+async function endGroup(current: () => Pick<Ticket, "group" | "groupStarted"> | undefined): Promise<boolean> {
+  for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {
+    // Read again: the wrapper may have recorded a group before it died.
+    const attempt = current();
+    if (!attempt) return false;
+    if (!groupRuns(attempt)) return true;
+    if (Date.now() >= deadline) return false;
+  }
+}
+
+/**
  * Ends what runs for a stopped attempt, and settles it once nothing does. Says whether it settled it. `gaveUp` is for
  * the starter, which will make no terminal any more. It writes only to stderr, because a caller may print JSON.
  */
@@ -78,13 +93,7 @@ export async function finishStop(
   }
   if (mayAppear) return false;
 
-  for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {
-    // Read again: the wrapper may have recorded a group before it died.
-    const current = pending();
-    if (!current) return false;
-    if (!groupRuns(current)) break;
-    if (Date.now() >= deadline) return false;
-  }
+  if (!(await endGroup(pending))) return false;
   const settled = settleStopped(db, attemptId);
   if (settled && fill) await wakeQueued(db, paths);
   return settled;
@@ -92,8 +101,9 @@ export async function finishStop(
 
 /**
  * Settles the attempts that no terminal runs. A claim whose starter ended before it made a terminal is put back in the
- * queue. The others are settled as not started where no turn had begun and else as lost, and it returns the orders of
- * the lost ones that the foreman has to hear of, and whether it settled any.
+ * queue. One that the allowance ended is settled as such (ADR 0060). The others are settled as not started where no turn
+ * had begun and else as lost, and it returns the orders of the lost ones that the foreman has to hear of, and whether it
+ * settled any.
  */
 async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   // An attempt has no terminal while `sf start` is still making it. Ask about the starter before asking hc,
@@ -104,7 +114,7 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
   const blocked = new Set<string>();
   const lost: string[] = [];
-  for (const { attemptId, terminal } of gone) {
+  for (const { attemptId, terminal, runDir } of gone) {
     if (live.has(attemptId)) continue;
     // A finished terminal too would mean that the worker was launched.
     if (terminal === null && !(await hc.list({ "sf.state": paths.root, "sf.attempt": attemptId }, { all: true })).length) {
@@ -112,6 +122,29 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
         freed = true;
         continue;
       }
+    }
+    try {
+      if (await lostRejection(runDir)) {
+        // The agent may outlive its wrapper, and is stopped before what it wrote is taken as final.
+        const current = () => unfinishedAttempts(db).find((attempt) => attempt.attemptId === attemptId);
+        if (!(await endGroup(current))) continue;
+        const ended = await lostRejection(runDir);
+        if (ended) {
+          const { record, rejection, denied } = ended;
+          const summary = "The session ended on an API error.";
+          const ending = { result: "lost" as const, summary, denied, endedAt: new Date().toISOString() };
+          const rejected = await settleRejection(db, paths.top, record, runDir, rejection, ending);
+          if (rejected) {
+            freed = true;
+            if (rejected.newlyBlocked) blocked.add(rejected.newlyBlocked);
+            continue;
+          }
+        }
+      }
+    } catch (error) {
+      // Left for the next reconcile. Written to stderr, because a caller may print JSON.
+      console.error(`could not settle ${attemptId}: ${(error as Error).message}`);
+      continue;
     }
     const settled = settleUnbegun(db, attemptId);
     if (!settled) {

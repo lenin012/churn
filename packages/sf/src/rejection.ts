@@ -1,5 +1,7 @@
 // An attempt that the Claude allowance ended (ADR 0060): how it is told apart, and how it is settled.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readDirection } from "@sf/agents";
 import type { AllowanceRejection, Direction } from "@sf/contracts";
 import { writeFileAtomic } from "@sf/journal";
 import { recordHold } from "./allowance.ts";
@@ -17,6 +19,22 @@ export function confirmedRejection(
 }
 
 /**
+ * The confirmed rejection of an attempt whose wrapper is gone, from what it left in its run directory. Returns undefined
+ * when that is missing, unreadable or uncertain.
+ */
+export async function lostRejection(runDir: string) {
+  let record: AttemptRecord;
+  try {
+    record = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
+  const rejection = confirmedRejection(record, direction, "lost");
+  return rejection && { record, rejection, denied: direction!.denied };
+}
+
+/**
  * Holds the account's window, then settles the attempt and writes its `attempt-result.json`. The hold comes first, so
  * that no start is admitted on an older reading; if it cannot be recorded this throws and the attempt stays running.
  * Returns undefined for an attempt that was stopped or is settled already.
@@ -27,7 +45,13 @@ export async function settleRejection(
   { id, account }: AttemptRecord,
   runDir: string,
   rejection: AllowanceRejection,
-  summary: { result: "no_report" | "over_minutes" | "lost"; summary?: string; changedLines?: number; endedAt: string },
+  summary: {
+    result: "no_report" | "over_minutes" | "lost";
+    summary?: string;
+    denied?: Direction["denied"];
+    changedLines?: number;
+    endedAt: string;
+  },
 ): Promise<{ newlyBlocked?: string } | undefined> {
   if (isStopped(db, id)) return undefined;
   const { window, resetsAt } = rejection;
