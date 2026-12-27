@@ -602,7 +602,7 @@
       "theme": "setup",
       "kind": "feature",
       "summary": "A work installation must use the company gateway and API credits for its workers and its pi roles. The side guard left this out.",
-      "detail": "Split from `profiles` on 27 Dec. The side is declared and guarded; what a work side changes about sign-in and models is not built. Yours to give: the LiteLLM address and which models it serves, where Fable is not offered. Keys stay out of the repository.",
+      "detail": "Split from `profiles` on 27 Dec. The side is declared and guarded; what a work side changes about sign-in and models is not built. Yours to give: the LiteLLM address and which models it serves, where Fable is not offered. Keys stay out of the repository. On 27 Dec the owner chose two installations on one machine, set up by hand: personal with its configuration and project homes in `~/Desktop/personal/churn` and state in `~/.local/state/churn`, work in `~/Desktop/Workspaces/churn` and `~/.local/state/churn-work`, and a `churn` command on the PATH that picks one by folder. The work installation is empty, and its account has no `env`, so a Claude worker there would use the personal subscription: nothing is onboarded on it until this item is built. Two findings for the build: a pi run gets only a link to the account's `auth.json`, so the `models.json` in `~/.pi/agent-work` does not reach it; and no command creates a second installation or the picking command, which are not in the repository.",
       "needsOwner": true,
       "sources": [{ "label": "ADR 0068", "path": "../adr/0068-admit-repositories-by-installation-side.md" }]
     },
