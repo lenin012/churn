@@ -1,5 +1,6 @@
 // Restore drill: back up a seeded factory, restore it at another path, and compare what `sf` reports.
 // Run from the repository root: node spikes/project-home/restore-drill.ts [--keep] [--json]
+// With `schema` as the first argument, it tries upgrades and rollback of the database schema instead.
 // Everything happens under one temporary directory. It touches no owner state, and no model can be called.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -14,7 +15,8 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  createOrder, type Db, dropRecords, openDb, recordGateRun, unfinishedAttempts,
+  createOrder, type Db, dropRecords, migrations, openDb, openDbForReading, recordGateRun, SchemaMismatch,
+  unfinishedAttempts,
 } from "../../packages/sf/src/db.ts";
 
 const script = fileURLToPath(import.meta.url);
@@ -481,6 +483,136 @@ function rowids() {
   console.log(`rowids with a gap: source ${read(join(root, "rowids.sqlite"))}, after VACUUM INTO ${read(join(root, "rowids-copy.sqlite"))}`);
 }
 
+// ---- Schema upgrades and rollback. "Older" and "newer" code is this code with its exported list of migrations cut or grown. ----
+
+/** A database as an sf with the first `version` migrations left it, holding one order. */
+function atVersion(path: string, version: number) {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of migrations.slice(0, version)) db.exec(migration);
+  db.prepare("INSERT INTO schema_version VALUES (?)").run(version);
+  db.prepare(`INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at,
+    updated_at) VALUES ('t/kept', 't', '/r', 'kept', 'Kept', 'g', 'open', 'sf/kept', 'h', 'now', 'now')`).run();
+  db.close();
+}
+
+/** Version, tables and every row. */
+function contents(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  const version = Number(db.prepare("SELECT version FROM schema_version").get()!.version);
+  const sql = db.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+  db.close();
+  return { version, sql: JSON.stringify(sql), rows: dump(path, root) };
+}
+
+/** Runs `run` as an sf that has these further migrations, or with -n, lacks the last n. */
+function withMigrations<T>(change: string[] | number, run: () => T): T {
+  const saved = [...migrations];
+  if (typeof change === "number") migrations.splice(change);
+  else migrations.push(...change);
+  try {
+    return run();
+  } finally {
+    migrations.splice(0, migrations.length, ...saved);
+  }
+}
+
+const refusal = (run: () => Db) => {
+  let message = "";
+  assert.throws(() => run().close(), (error: Error) => Boolean((message = error.message.replaceAll(root, "$ROOT"))));
+  return message;
+};
+
+async function schema() {
+  const latest = migrations.length;
+  console.log(`node ${process.version}; schema version of this code: ${latest}`);
+
+  for (let version = 1; version < latest; version++) {
+    const path = join(root, `v${version}.sqlite`);
+    atVersion(path, version);
+    const before = contents(path);
+    assert.throws(() => openDbForReading(path), SchemaMismatch);
+    assert.deepEqual(contents(path), before, `read-only open changed version ${version}`);
+    const db = openDb(path);
+    db.prepare("UPDATE orders SET title = 'Written' WHERE order_id = 't/kept'").run();
+    db.close();
+    openDbForReading(path).close();
+    const after = contents(path);
+    assert.equal(after.version, latest);
+    assert.deepEqual(after.rows.orders!.map((row: any) => [row.order_id, row.title]), [["t/kept", "Written"]]);
+  }
+  console.log(`older, each of versions 1 to ${latest - 1}: read-only refused and left it as it was; ` +
+    "writable upgraded it, kept the order and took a write");
+
+  const newer = join(root, "newer.sqlite");
+  atVersion(newer, latest);
+  const raw = new DatabaseSync(newer);
+  raw.prepare("UPDATE schema_version SET version = ?").run(latest + 1);
+  raw.close();
+  const stored = contents(newer);
+  console.log(`newer (simulated: stored version set to ${latest + 1}):`);
+  console.log(`  openDb: ${refusal(() => openDb(newer))}`);
+  console.log(`  openDbForReading: ${refusal(() => openDbForReading(newer))}`);
+  assert.deepEqual(contents(newer), stored);
+
+  const failing = join(root, "failing.sqlite");
+  atVersion(failing, latest - 2);
+  const start = contents(failing);
+  const bad = "CREATE TABLE drill_extra (x); DELETE FROM orders; SELECT * FROM no_such_table";
+  const message = withMigrations([bad], () => refusal(() => openDb(failing)));
+  assert.deepEqual(contents(failing), start);
+  console.log(`failed migration (two real ones pending, then a bad one): ${message}; version still ${latest - 2}, ` +
+    "schema and rows unchanged");
+
+  // A connection that was opened before an upgrade, and the same code opening again after it.
+  const shared = join(root, "shared.sqlite");
+  const held = openDb(shared);
+  const add = "ALTER TABLE orders ADD COLUMN drill_extra TEXT";
+  withMigrations([add], () => openDb(shared).close());
+  createOrder(held, { factory: "t", repo: "/r", slug: "late", title: "Late", goal: "g", direct: false, definitionHash: "" });
+  held.close();
+  console.log(`older connection held across a simulated upgrade: its write was ACCEPTED at stored version ${contents(shared).version}`);
+  console.log(`the same code opening again: ${refusal(() => openDb(shared))}`);
+
+  // Rollback.
+  const live = join(root, "live.sqlite");
+  const point = join(root, "recovery-point.sqlite");
+  const order = (db: Db, slug: string) => {
+    createOrder(db, { factory: "t", repo: "/r", slug, title: slug, goal: "g", direct: false, definitionHash: "" });
+    db.prepare("INSERT INTO outbox (name, data, at) VALUES ('drill', ?, 'now')").run(slug);
+  };
+  const source = openDb(live);
+  order(source, "before-snapshot");
+  await backup(source, point, { rate: 1_000_000 });
+  source.close();
+  const snapshot = contents(point);
+  withMigrations([add], () => {
+    const db = openDb(live);
+    order(db, "after-upgrade");
+    db.close();
+  });
+  console.log(`rollback after new writes (upgrade simulated): older code on the live file: ${refusal(() => openDb(live))}`);
+  const restored = join(root, "restored.sqlite");
+  copyFileSync(point, restored);
+  openDb(restored).close();
+  const back = contents(restored);
+  assert.deepEqual(back, snapshot);
+  const now = contents(live);
+  const lost = Object.entries(now.rows).flatMap(([table, rows]) => {
+    // The added column is null in every row written before the upgrade.
+    const kept = new Set(back.rows[table]!.map((row) => JSON.stringify(row)));
+    return rows.map((row: any) => {
+      const { drill_extra: _, ...old } = row;
+      return JSON.stringify(old);
+    }).filter((row) => !kept.delete(row)).map((row) => ({ table, row: JSON.parse(row) }));
+  }).filter(({ table }) => table !== "schema_version");
+  for (const { table, row } of lost) assert.ok(JSON.stringify(row).includes("after-upgrade"), `${table} lost an older row`);
+  const count = (tables: typeof now.rows) => Object.values(tables).flat().length;
+  assert.equal(count(now.rows) - count(back.rows), lost.length);
+  console.log(`restoring the recovery point: older code opens it; equal to the snapshot; rows lost: ${lost.length} ` +
+    `(${lost.map(({ table }) => table).join(", ")}), all written after it`);
+}
+
 // ---- The drill. ----
 
 async function drill() {
@@ -594,7 +726,7 @@ async function drill() {
 }
 
 try {
-  await drill();
+  await (process.argv[2] === "schema" ? schema() : drill());
   console.log("PASS");
 } catch (error) {
   console.error(error);

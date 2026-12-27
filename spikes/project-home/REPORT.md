@@ -3,7 +3,7 @@
 Scope: evidence for deciding whether a factory's files, releases and backups can live in a project home outside the
 code repository. This report recommends and adopts nothing. No model was called and no API credit was spent. Besides
 `sf check`, the only `sf` commands run were the `sf roster` and `sf timing` of Answer 3's drill, against its own temporary
-state. No `wt` or `hc` command was run.
+state. No `wt` or `hc` command was run. Answer 5 ran no `sf` command from an archive or an install.
 
 ## How to rerun
 
@@ -13,6 +13,7 @@ From the repository root, after `npm ci`:
 node spikes/project-home/restore-drill.ts            # the lines quoted in Answer 3, then PASS or FAIL
 node spikes/project-home/restore-drill.ts --json     # also prints the before and after JSON
 node spikes/project-home/restore-drill.ts --keep     # leaves the temporary directory and prints its path
+node spikes/project-home/restore-drill.ts schema     # Answer 5: upgrades, refusals and rollback
 ```
 
 It exits 1 on a failed assertion. It needs `git` on the `PATH` and no dependency beyond this repository (it imports
@@ -1168,3 +1169,192 @@ got  1aa6b65ee1f40153082a70684079f960e399131c
 - Whether the checks pass on a second machine; what `hc` and `wt` versions they need; any gate or worker speed there.
 - Whether `hc` or `wt` has remote features of its own; their source and help were not read.
 - The inferences marked above, and the experiment's commands other than the local bundle round trip.
+
+## Answer 5: releases, upgrades and self-hosting
+
+A recommendation, not adopted. No release, tag or upgrade was made, and nothing was published. Short paths are as above.
+
+### What runs which code today
+
+| Step | Evidence | Effect of changing the checkout's files |
+|---|---|---|
+| `<state>/bin/sf` is a shell script: `exec <node> <path of main.ts>`, the path taken from the running module | `writeShim`, `sf/start.ts:74-96` | the next call reads the files then on disk |
+| It is written only when an attempt is launched (`sf start`, or a wake that starts a task) | `sf/start.ts:365`, `sf/wake.ts:147` | another checkout or release is not in use until a launch from it. Any process still on an older path can write the shim back |
+| Detached `wake-run`, `merge-run`, `curate-run`, `lead-run` start `main.ts` next to the running `detach.ts`, not the shim | `sf/detach.ts:12-27` | a child of an old process reads the new files at the same path; at a new path it stays on the old release |
+| `pi` extensions are loaded from disk at each `pi` run; dashboard pages are read at each request | `sf/pi.ts:14`, `sf/lead-pi.ts:15`, `sf/curator-pi.ts:16`, `sf/dashboard-server.ts:41-58` | an old `wake-run` or dashboard serves or loads new files beside its old code |
+| All imports are static (`grep -rn "await import(" packages/*/src` found nothing) | | a running process keeps the modules it loaded |
+| The roster mod calls `<state>/bin/sf roster --json` from a timer; `roster` opens every project's database for writing | `herdr-app/mods/sf-roster/main.js:9-12`, `:50-75`; `sf/main.ts:53-68` | new code can run within seconds of a change, with no owner command |
+| The driver skill calls the `sf` on `PATH` | `skills/sf-driver/wait.mjs:29` | follows whatever `PATH` names |
+
+A merge lands with `wt step push` (`wt/index.ts:253-255`). That the main checkout's files then change was **not verified
+here** (`wt` was not run); the [worktrunk documentation](https://docs.rs/crate/worktrunk/0.57.0/source/docs/static/step.md)
+says that it updates a checked-out target. Nothing in the landing path runs `npm ci` in the main checkout (the `install`
+check runs in the order's worktree, `.factory/factory.yaml`, `sf/merge.ts:276-277`), so a landing with a new dependency
+would leave the running `sf` unable to import it (an inference).
+
+A path run through a symlink is recorded as its target, so a `current` link would give each process and shim a fixed
+release (a synthetic script, not `sf`):
+
+```
+$ ln -s releases/a current; node current/main.ts     # prints its own import.meta.url path
+releases/a/main.ts
+```
+
+### The schema: observed
+
+`openDb` migrates in one transaction and refuses a newer version (`sf/db.ts:382-401`); `openDbForReading` refuses any
+other version (`:3171-3182`). Both check **only when they open**.
+
+`node spikes/project-home/restore-drill.ts schema` builds throwaway databases from the exported `migrations` and calls
+the real `openDb` and `openDbForReading`. "Newer" and "older code" are **simulated** by raising the stored version, or by
+adding to or cutting the exported list; no second release was run. Output under Node 24.20.0 (26.14.0 gave the same
+lines apart from the version):
+
+```
+node v24.20.0; schema version of this code: 33
+older, each of versions 1 to 32: read-only refused and left it as it was; writable upgraded it, kept the order and took a write
+newer (simulated: stored version set to 34):
+  openDb: $ROOT/newer.sqlite has schema version 34, newer than this sf
+  openDbForReading: $ROOT/newer.sqlite has schema version 34, not 33; run `sf reconcile` with this sf first
+failed migration (two real ones pending, then a bad one): no such table: no_such_table; version still 31, schema and rows unchanged
+older connection held across a simulated upgrade: its write was ACCEPTED at stored version 34
+the same code opening again: $ROOT/shared.sqlite has schema version 34, newer than this sf
+rollback after new writes (upgrade simulated): older code on the live file: $ROOT/live.sqlite has schema version 34, newer than this sf
+restoring the recovery point: older code opens it; equal to the snapshot; rows lost: 3 (events, orders, outbox), all written after it
+PASS
+```
+
+Limits: the upgraded database held one order, so no migration was tried on real or large data; the failure was an
+injected SQL error, not a kill or a full disk; `useWal` runs before the transaction (`sf/db.ts:390-391`), so a failed
+upgrade of a non-WAL file would still change its journal mode (from the code). The read path's advice for a **newer**
+database, "run `sf reconcile` with this sf first", cannot work.
+
+### Upgrade risks while work runs
+
+| Risk | Basis |
+|---|---|
+| **Any command from new code upgrades at once.** Looking up an order opens databases for writing (`sf/state.ts:58-67`, `:104-111`); `roster` and `reconcile` open all of them. No step drains work or saves a recovery point | code |
+| **An attempt that ends after an upgrade cannot record its result.** The wrapper keeps its old code and opens the database again at the end (`sf/attempt.ts:364`), where old code refuses a newer one. Its report is then not recorded or committed by it; a later reconcile would settle it as lost (`sf/reconcile.ts:108-160`) | refusal observed (simulated); the rest inferred from code |
+| **A merge or wake that was running keeps writing with old SQL.** `merge-run` holds one connection through the whole gate (`sf/merge.ts:311-386`), `wake-run` through the foreman run (`sf/wake.ts:224-308`), `sf check` through the checks (`sf/check.ts:28-72`) | accepted write observed (simulated, additive column). A migration that drops or changes a column was not tried |
+| Mixed versions across one handover: an old process writes `attempt.json` and the shim, a new wrapper reads them; an old `wake-run` loads a new `foreman.ts` that may upgrade the database under it | table above; inferred |
+| One upgrade does not cover every project: databases upgrade one by one, and reports name the ones left behind (`sf/state.ts:30-45`) | code |
+| `sf onboard` already refuses a newer database (`sf/onboard.ts:140`) | code |
+
+Schema changes are frequent now: `git log -G'^  `(CREATE|ALTER|DROP|UPDATE|INSERT)' -- packages/sf/src/db.ts` lists 33
+commits, in a history of 467 commits dated 2026-12-25 to 2026-12-27.
+
+### Source and artifact
+
+| | Annotated Git tag, shipped as `git archive` | `npm pack` of the workspaces | Published packages |
+|---|---|---|---|
+| Runs under Node | yes by layout: `@sf/*` are links out of `node_modules` | **no**: Node refuses `.ts` under `node_modules` | no, the same |
+| `sf` command | a launcher to write | none: no `bin`, `main.ts` has no `#!` | would need both |
+| Pinned dependencies | the committed lockfile with `npm ci` | tarballs carry no lockfile; ranges are resolved at install | the same |
+| `.nvmrc`, `skills/`, `herdr-app/` | included | **absent**; `onboard-preflight.ts:104` reads `../../../.nvmrc`, which resolves to `node_modules/.nvmrc` | absent |
+| Versions | the tag | all seven are `0.0.0` and `private`; the root has no version and `npm pack` rejects it | a release process for seven, and control of the `@sf` scope (not checked) |
+
+Commands and output, all in a scratch directory with a new `HOME`, cache and empty npm and Git user configuration,
+lifecycle scripts off (`npm_config_ignore_scripts=true`), from commit `5121ddc` with Node 24.20.0:
+
+```
+$ git archive --format=tar -o src.tar HEAD        # 4,485,120 bytes, 521 files
+    1 .ai-memory.toml   31 .factory/   1 .gitattributes   1 .gitignore   1 .nvmrc   1 AGENTS.md   77 docs/
+   26 herdr-app/   1 package-lock.json   1 package.json   280 packages/   1 README.md   4 skills/   220 spikes/
+    1 tsconfig.base.json
+$ npm pack --workspaces --include-workspace-root --dry-run
+npm error Invalid package, must have name and version
+$ npm pack --workspaces --dry-run --json          # name, files, unpacked bytes, test files
+@sf/agents 19 98700 10        @sf/contracts 10 19723 1     @sf/definition 51 191069 17 (with schemas/)
+@sf/hc 7 24902 4              @sf/journal 9 11218 3        @sf/sf 126 1468488 63 (with assets/)     @sf/wt 4 30010 1
+$ (unpacked archive) npm ci --omit=dev            # added 13 packages; node_modules 4124 KB
+node_modules/@sf/sf -> ../../packages/sf          # and so for all seven
+node_modules: @sf ajv fast-deep-equal fast-uri json-schema-traverse require-from-string yaml
+$ npm install --offline sf-sf-0.0.0.tgz           # alone, empty cache
+npm error request to https://registry.npmjs.org/@sf%2fagents failed: cache mode is 'only-if-cached' ...
+$ npm install --omit=dev --@sf:registry=http://127.0.0.1:9 *.tgz     # all seven: added 13 packages
+$ find node_modules/@sf -type l | wc -l           # 0: real folders under node_modules
+$ ls -a node_modules/.bin                         # yaml only
+# synthetic packages, not sf: the same kind of .ts file, linked from outside node_modules, then inside it
+demo2 (link): 2
+demo (inside): Error [ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING]
+```
+
+Do not install one `@sf/*` tarball by itself: npm asks the public registry for the other names, which this project does
+not publish.
+
+### Recommendation: an annotated tag, installed without a checkout
+
+- **Source:** an annotated tag `vX.Y.Z` on a commit of the default branch that passed the full gate.
+- **Artifact:** `git archive` of the tag, with its SHA-256 and a small release file: tag, commit, schema version, Node
+  version, tool versions tested. Add `export-ignore` to `.gitattributes` so that it leaves out `.factory/`, `spikes/`,
+  tests, `docs/adr`, `AGENTS.md` and `.ai-memory.toml` (proposed; today they are all in it).
+- **Install:** unpack to a new `<install>/releases/vX.Y.Z/`, run `npm ci --omit=dev --ignore-scripts` there with the
+  Node of `.nvmrc`, and never edit it. Whether all 13 packages work without their scripts was not smoke tested.
+
+```
+releases/vX.Y.Z/
+  .nvmrc  package.json  package-lock.json  RELEASE.json
+  node_modules/                 production only; @sf/* are links into packages/
+  packages/*/package.json, src/
+  packages/definition/schemas/  packages/sf/assets/
+  herdr-app/  skills/  docs/ONBOARDING.md  README.md
+current -> releases/vX.Y.Z      and a launcher `sf`: exec <node> <install>/current/packages/sf/src/main.ts "$@"
+```
+
+`herdr-app/install.sh` and the copy of `skills/sf-driver` into `~/.claude/skills` (`README.md:135-136`) **copy** files,
+so both are repeated at each switch, up and down. One behaviour changes: the dashboard gives the key `sf` to the folder
+it runs from (`sf/dashboard-data.ts:21`, `:38`), which would be the release and not the `sf` project's checkout.
+
+**Not smoke tested:** any `sf` command, the dashboard, the `pi` extensions, the shim with `hc`, onboarding and the mods,
+from an archive or an install. The rules of this spike allow only the worktree's CLI.
+
+### Switching and rolling back
+
+Observed safeguards, all of them: a migration is one transaction; code refuses a newer database when it opens it; a
+report refuses an older one. **Everything below is proposed**, and `sf upgrade`, the pause and `sf backup` do not exist.
+
+| Step | Proposed safeguard |
+|---|---|
+| Check | the new release's schema version against every database; its Node and tool versions; disk space |
+| Stop writers | the pause of Answer 3; refuse while an attempt, merge, wake, foreman, curator or lead runs; stop the dashboard and the mods' polling. Waiting is better than stopping work |
+| Exclude old code | a lock or stored minimum version that each **write** checks, not only the open: the drill's old connection wrote after the upgrade |
+| Recovery point | an online snapshot of every database, verified by opening a copy with the old release, plus `config.yaml` and the Git ref of each repository (Answer 3). Refuse to upgrade without it |
+| Switch | move `current`; `sf upgrade` migrates every database, **rewrites the shim** (today only a launch does) and reports each one; reinstall mods and skill |
+| Failed upgrade | that database is unchanged (observed). Others may already be upgraded: restore them from the recovery point, move `current` back, rewrite the shim, stay paused |
+| Verify, resume | versions of all databases, `sf timing --json`, then lift the pause |
+
+**Moving `current` back restores no state.**
+
+- No schema change and no new writes: moving the link back is enough for the database.
+- Schema changed: the old release refuses (observed). Restore the recovery point.
+- New writes since the upgrade: restoring **loses exactly those writes** (observed: the three rows of one new order).
+  It also does not undo what the world did meanwhile: commits and merges stay on the default branch, branches,
+  worktrees, `hc` terminals, transcripts and spent allowance remain, and the restored records may repeat work (Answer 3,
+  "What the first `sf roster` of a restored copy would do"). Export the orders, replies and merges made since, pause, and
+  reconcile them by hand. Prefer a fixed newer release where the state is sound.
+- Same schema, new writes: the version check lets the old release open them. Whether it understands new kinds, states or
+  JSON payloads is not checked anywhere; a release should say the oldest release that may read its writes.
+
+### Self-hosting: a release, or `main`
+
+| | Run a release; the checkout is only work | Run the `main` checkout (today's documented setup, `README.md`, `docs/ONBOARDING.md:30`) |
+|---|---|---|
+| A landed fix to `sf` | waits for a tag, an install and a drain | in effect at the next invocation |
+| A landed bug | cannot touch the running factory until chosen; go back by the link | can stop the factory that would repair it; the merge gate's tests reduce, not remove, this |
+| A landed migration | at a chosen, quiet moment, with a recovery point | on the next command, under running attempts, with no recovery point |
+| A new dependency | installed with the release | needs a manual `npm ci` (inferred above) |
+| Versions in one handover | each process tree stays on the release it started from, but see the shim above | old processes, new files at one path |
+| Cost | the release tooling above, two copies, tags, and drain time for each upgrade | none to set up; the risk is paid when it goes wrong |
+
+**Recommendation (not adopted):** self-host on a release, keep the checkout only as work, and make a release cheap (one
+command that tags, installs and switches a drained factory, so that one release can carry several landings). It is worth it mainly because of the schema: it changes
+often, and the version check guards the next open, not work already running. Until then, the cheap precaution is to
+snapshot the databases and let a `db.ts` migration land only while nothing else runs (nothing enforces this today).
+
+### Not verified
+
+- A real upgrade between two releases; migrations on real data; destructive migrations under an old connection.
+- The attempt-end, mixed-version and missing-dependency consequences marked as inferred; nothing was run with `hc` or `wt`.
+- Any smoke test of an installed release; `npm ci` with lifecycle scripts on; how `pi` loads extensions under
+  `node_modules` (not reached by the recommended layout).
+- Whether `.factory/` or user-config schemas of a newer release stay readable by an older one.
