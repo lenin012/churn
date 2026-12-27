@@ -577,6 +577,16 @@
       ]
     },
     {
+      "id": "turborepo",
+      "title": "Turborepo runs the repository's tasks",
+      "stage": "next",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "The root scripts run each package in turn with `npm run --workspaces`. Turborepo becomes the task runner, with a stated place for new projects beside `packages/`.",
+      "detail": "Asked by the owner on 27 Dec, because more projects and functions will be added. Sent to the curator the same day. It is the task runner only: no declared check takes a result from Turborepo's cache, which the task cache spike advised against and which would need an ADR of its own. Telemetry is off and there is no remote cache. No package is moved or renamed; the rename to Churn follows.",
+      "sources": [{ "label": "Task cache spike", "path": "../../spikes/task-cache/REPORT.md" }]
+    },
+    {
       "id": "profiles",
       "title": "The factory tells a work setup from a personal one",
       "stage": "next",
@@ -647,7 +657,7 @@
       "theme": "setup",
       "kind": "feature",
       "summary": "The factory takes the name Churn, the tagline \"Issues in. Diffs out.\", a ± mark in diff green and diff red, and a blunt voice that reads like a commit message.",
-      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names. On 27 Dec the owner said the rebrand must happen. It goes in before more repositories are onboarded, because the name is in the command, the package scope, the state directory, the `SF_*` variables and the `x-sf` keys of every `.factory/`, and each onboarded repository would have to be moved later. It is best built with the project home, which changes the same places.",
+      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names. On 27 Dec the owner said the rebrand must happen. It goes in before more repositories are onboarded, because the name is in the command, the package scope, the state directory, the `SF_*` variables and the `x-sf` keys of every `.factory/`, and each onboarded repository would have to be moved later. The owner confirmed the same day that Churn is the final name, with `churn` as the command, and that it is built with the project home, which changes the same places. It waits for that spike's report and for the move to Turborepo to land.",
       "needsOwner": true,
       "sources": [{ "label": "Brand write-up", "path": "../brand/churn.md" }]
     },
@@ -680,7 +690,7 @@
       "theme": "setup",
       "kind": "evaluation",
       "summary": "A work repository cannot carry `.factory/`. Keep each project's declarations and state in a home outside any code repository, back it up, and let other machines take work from it.",
-      "detail": "Asked by the owner on 27 Dec. Sent to the curator the same day as a spike with six questions: what the factory keeps in a repository today, a layout for the home and how `sf` finds it, what replaces the protected-path rule, a backup and a restore drill, one home machine with compute machines against shared state, and a build plan with the ADRs it changes. The driver's starting view: the declarations become a git repository of their own, the SQLite state stays on one home machine and is backed up as a consistent copy, and other machines only run workers or the gate through `hc`. `profiles` is likely to become part of this.",
+      "detail": "Asked by the owner on 27 Dec. Sent to the curator the same day as a spike with six questions: what the factory keeps in a repository today, a layout for the home and how `sf` finds it, what replaces the protected-path rule, a backup and a restore drill, one home machine with compute machines against shared state, and a build plan with the ADRs it changes. The driver's starting view: the declarations become a git repository of their own, the SQLite state stays on one home machine and is backed up as a consistent copy, and other machines only run workers or the gate through `hc`. `profiles` is likely to become part of this. Decided on 27 Dec: the rename to Churn (`rebrand-churn`) is built with it.",
       "needsOwner": true
     },
     {
