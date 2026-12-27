@@ -54,12 +54,16 @@ function holdLines({ order, hold }, orders) {
   const target = hold.until && orders.find((o) => o.order === hold.until);
   const until = hold.until ? ` · until ${target?.title || target?.slug || hold.until}` : "";
   const release = `\`sf release ${order}\``;
-  return [
-    `By ${hold.by} · ${stamp(hold.at)}${until}`,
-    target?.state === "cancelled"
-      ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
-      : `To release it, run ${release}`,
-  ];
+  const unsatisfied = target?.state === "cancelled";
+  return {
+    unsatisfied,
+    lines: [
+      `By ${hold.by} · ${stamp(hold.at)}${until}`,
+      unsatisfied
+        ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
+        : `To release it, run ${release}`,
+    ],
+  };
 }
 
 export function button(id, label, color, t, action) {
@@ -188,7 +192,7 @@ export function orderRow(view, order, repo, t) {
   const held = !!order.hold;
   // A held block is not one to act on until it is released.
   const blocked = order.state === "blocked" && !held;
-  const lines = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : [];
+  const hold = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : null;
   const ownerMerge = blocked && order.ownerAction?.kind === "merge";
   const protectedPaths = ownerMerge ? order.ownerAction.protectedPaths : [];
   const mergeButton =
@@ -210,7 +214,14 @@ export function orderRow(view, order, repo, t) {
         .when(order.state === "merged" && !!order.mergedCommit, (el) => el.child(div().text_color(t.dim).child(order.mergedCommit)))
         .children(buttons.filter(Boolean)),
     )
-    .when(held, (el) => el.child(v_flex().px(8).text_color(t.muted).children(lines.map((line) => div().child(line)))))
+    .when(held, (el) =>
+      el.child(
+        v_flex()
+          .px(8)
+          .text_color(hold.unsatisfied ? t.blocked : t.muted)
+          .children(hold.lines.map((line) => div().child(line))),
+      ),
+    )
     .when(held && order.state === "blocked" && !!order.reason, (el) =>
       el.child(div().px(8).text_color(t.muted).child(`Blocked: ${order.reason}`)),
     )

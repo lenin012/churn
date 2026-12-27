@@ -35,6 +35,8 @@ This is a limited exception to [0025](0025-no-daemon-tables-events-herdr-app.md)
 
 **A release also restarts an order worked by hand.** Its stopped task starts again by itself, although the plan told the owner that it would not. An automatic wake, after a release, an expiry, the queue or a lead run, only starts the queued task of such an order; `SF_AUTO_WAKE` marks these wakes. The owner's `sf wake` handles its events as [0027](0027-intake-wakes-and-the-foremans-three-tools.md) says.
 
+**The roster shows the hold and the stop.** `sf roster --json` gives each order `hold: { by, at, until }`, with `until: null` for a manual hold, or `hold: null`. A hold does not change the order's `state`. While an order is held, `ownerAction` is `{ "kind": "release" }` ([0055](0055-blocked-orders-name-the-owner-action.md)); the stored block is unchanged, so its own step returns when the hold ends. Each attempt has `stoppedBy`, the cause of its stop or null.
+
 ## Consequences
 
 - The owner can stop work without losing a retry, and a worker slot is not reused while the old processes run.

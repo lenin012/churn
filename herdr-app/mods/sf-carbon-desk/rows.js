@@ -76,12 +76,16 @@ function holdLines({ order, hold }, orders) {
   const target = hold.until && orders.find((o) => o.order === hold.until);
   const until = hold.until ? ` · until ${target?.title || target?.slug || hold.until}` : "";
   const release = `\`sf release ${order}\``;
-  return [
-    `By ${hold.by} · ${endedLabel(hold.at)}${until}`,
-    target?.state === "cancelled"
-      ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
-      : `To release it, run ${release}`,
-  ];
+  const unsatisfied = target?.state === "cancelled";
+  return {
+    unsatisfied,
+    lines: [
+      `By ${hold.by} · ${endedLabel(hold.at)}${until}`,
+      unsatisfied
+        ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
+        : `To release it, run ${release}`,
+    ],
+  };
 }
 
 function mergeLine(merge, t) {
@@ -494,7 +498,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const stoppingNow = runningAttempts[0]?.result === "stopped";
   const checkingNow = Boolean(runningTask && runningAttempts.length > 0 && !liveAttempt && !stoppingNow);
   const held = isHeld(order);
-  const hold = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : [];
+  const hold = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : null;
   const elapsedMin = liveAttempt
     ? Math.max(0, Math.floor((Date.now() - Date.parse(liveAttempt.startedAt)) / 60_000))
     : 0;
@@ -558,8 +562,8 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
       el.child(
         v_flex()
           .text_size(11.5)
-          .text_color(t.muted)
-          .children(hold.map((line) => div().whitespace_normal().child(line))),
+          .text_color(hold.unsatisfied ? t.blocked : t.muted)
+          .children(hold.lines.map((line) => div().whitespace_normal().child(line))),
       ),
     )
     .when(held && order.state === "blocked" && Boolean(order.reason), (el) =>
