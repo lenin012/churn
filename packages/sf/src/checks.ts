@@ -128,7 +128,7 @@ export function logName(check: string, files?: string[]): string {
   return `${check}${hash ? `.files.${hash}` : ""}.log`;
 }
 
-const selectionPath = (runDir: string) =>join(runDir, "selected-files.json");
+const selectionPath = (runDir: string) => join(runDir, "selected-files.json");
 
 /** What the worker has asked of `runFiles` checks by name: each such check, with the files that it named. */
 export function readSelections(runDir: string): Map<string, string[]> {

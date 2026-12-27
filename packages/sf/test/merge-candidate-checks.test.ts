@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CheckSpec } from "@sf/contracts";
+import { logName } from "../src/checks.ts";
 import { addMerge, fileProof, newestAttempt, recordProof } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";
 import {
@@ -152,6 +153,7 @@ test("the owner's merge runs every command of the candidate, whatever passed bef
   assert.deepEqual(ran(), lines("candidate", head, ...names));
   const log = join(PROJECT_STATE_DIR, "orders", "changed", "merge", head.slice(0, 7), "typecheck.log");
   assert.match(readFileSync(log, "utf8"), /output of typecheck/);
+  assert.ok(mergeLog("changed").includes(`typecheck failed, log ${log}\n`), mergeLog("changed"));
   assert.match(mergeLog("changed"), /its commands run with the owner's rights/);
 
   clearLedger();
@@ -178,6 +180,9 @@ test("a failing runFiles command blocks, and it runs on the first eligible file"
   assert.equal(orderOf("selected").reason, `merge: test failed on ${head.slice(0, 7)}`);
   assert.equal(mainHead(), main);
   assert.deepEqual(ran(), expected);
+  const logDir = join(PROJECT_STATE_DIR, "orders", "selected", "merge", head.slice(0, 7));
+  const log = join(logDir, logName("test", ["cases/a.txt"]));
+  assert.ok(mergeLog("selected").includes(`test failed, log ${log}\n`), mergeLog("selected"));
 
   clearLedger();
   await ownerMerge("selected");

@@ -132,7 +132,9 @@ async function runAndRecord(
   const proof = await runCheck(check, worktree, logPath, process.env, { files, header, onStart });
   recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
   // Also false when nothing was recorded, as for a stopped attempt.
-  return { logPath, passed: proof.passed && hasPassingProof(db, order.orderId, name, head, "merge") };
+  const passed = proof.passed && hasPassingProof(db, order.orderId, name, head, "merge");
+  if (!passed) log(`${check.name} failed, log ${logPath}`);
+  return { logPath, passed };
 }
 
 /**
@@ -208,7 +210,10 @@ async function land(
   let { definition } = await loadFactory(order.repo);
   const feature = featureOf(db, order.orderId);
   const targetName = () => feature?.target ?? definition.merge.target;
-  if (feature && !reviewRole(definition)) throw new Error("a slice lands only in a factory with a review stage");
+  const refuseUnreviewedSlice = () => {
+    if (feature && !reviewRole(definition)) throw new Error("a slice lands only in a factory with a review stage");
+  };
+  refuseUnreviewedSlice();
   const worktree = await wtDriver.find(order.repo, order.branch);
   if (!worktree) throw new Error(`no worktree for ${order.branch}`);
   if (worktree.dirty) throw new Error(`uncommitted changes in ${worktree.path}`);
@@ -231,6 +236,7 @@ async function land(
     // Read after the pin, so that the authority is that of the target being landed onto.
     const factory = await loadFactory(order.repo);
     definition = factory.definition;
+    refuseUnreviewedSlice();
     if (targetName() !== target || !(await wtDriver.isAncestor(order.repo, pinned, head))) continue;
     if (by === "foreman") {
       // The patterns are the main checkout's, so a branch cannot loosen them.
