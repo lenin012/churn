@@ -84,8 +84,8 @@ function el(tag, attrs = {}, ...children) {
       text("span", state));
   }
 
-  function row({ kind, project, title, since, tone, stations }) {
-    return el("article", { class: `entry ${tone}` },
+  function row({ anchor, kind, project, title, since, tone, stations }) {
+    return el("article", { id: anchor, class: `entry ${tone}` },
       el("h3", { text: title }),
       el("div", { class: "meta" },
         text("span", project),
@@ -160,11 +160,58 @@ function el(tag, attrs = {}, ...children) {
       text("p", `${later} later, ${evaluate} to evaluate`, "quiet"));
   }
 
-  function draw({ warnings, needs, line, landed, allowance, next }) {
+  function statusOf(status) {
+    if (!status) return "status unknown";
+    if (status.state !== "blocked") return status.state;
+    return `waiting for input${status.kind ? ` (${status.kind})` : ""}`;
+  }
+
+  function ownership({ order, role, parent, row, traced }) {
+    const owner = `${order}, ${role ?? "role unknown"}`;
+    return [
+      order ? (row ? el("a", { href: `#${row}`, text: owner }) : text("span", owner)) : null,
+      parent ? text("span", `started by ${parent}`) : null,
+      order || parent ? null : text("span", traced ? "no work order or parent" : "work order and parent unknown", "quiet"),
+    ];
+  }
+
+  function terminal(shown) {
+    const { address, name, program, cwd, where, status, since } = shown;
+    return el("li", {},
+      el("code", { text: address }),
+      text("span", name ?? "name unknown"),
+      text("span", program ?? "program unknown"),
+      text("span", cwd ?? "folder unknown", "quiet"),
+      where ? text("span", where, "quiet") : null,
+      text("span", statusOf(status)),
+      since ? el("span", {}, "running ", age(since)) : text("span", "age unknown", "quiet"),
+      ...ownership(shown));
+  }
+
+  function machine({ name, state, live, finished, why, terminals }) {
+    const reach = state === "connected" ? "reachable"
+      : state === "needs_login" ? "needs sign-in"
+      : state == null || state === "unknown" ? "reachability unknown"
+      : state;
+    const counts = live == null ? [`counts unavailable: ${why}`] : [`${live} live`, `${finished} finished`];
+    return el("article", { class: "entry" },
+      el("h3", { text: name }),
+      el("div", { class: "meta" }, ...[reach, ...counts].map((value) => text("span", value))),
+      live === 0 ? text("p", "No live terminals.", "quiet") : null,
+      terminals.length ? el("ul", { class: "items" }, ...terminals.map(terminal)) : null);
+  }
+
+  const inventory = ({ machines, problems }) => section("Terminals",
+    problems.length ? el("div", { class: "notice" }, ...problems.map((problem) => text("p", problem))) : null,
+    ...machines.map(machine));
+
+  function draw({ warnings, needs, line, terminals, landed, allowance, next }) {
     const sections = [
       warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
       needs.length ? section("Needs you", ...needs.map(need)) : null,
       section("The line", ...(line.length ? line.map(row) : [emptyLine(landed[0])])),
+      // A dashboard that was started before this script still serves a snapshot without them.
+      terminals ? inventory(terminals) : null,
       landed.length ? section("Landed", ...landed.map(landing)) : null,
       allowance.length ? section("Allowance", ...allowance.map(account)) : null,
       next.length ? section("Next", ...next.map(project)) : null,
