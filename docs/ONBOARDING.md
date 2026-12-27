@@ -1,194 +1,83 @@
 # Onboarding: give a repository its own factory
 
-This guide adds a factory to a repository other than this one, and takes it through three trial runs. The [README](../README.md) covers the factory of this repository itself.
+This guide adds a factory to a repository other than this one, and takes it through three trial runs. `sf onboard` sets the factory up, and its first work order adapts it to the repository. The [README](../README.md) covers the factory of this repository itself.
 
-At the end the repository has a `.factory/` folder, the machine knows it as a project, and you have handed in a small change, a curated work order and a feature.
+## 1. Before you start
 
-In the commands, `SF_HOME` is your checkout of software-factories and `REPO` is the repository you are onboarding. Set both once in the terminal you use:
-
-```sh
-export SF_HOME=~/Desktop/SocialSystemsLab/software-factories
-export REPO=~/path/to/your-repository
-export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$HOME/.local/state/software-factories/bin:$PATH"
-```
-
-## 1. Choose the repository
+Finish the machine setup in the README's [Set up (once)](../README.md#set-up-once). Then sign in to `claude` and `pi`. Onboarding does not check either sign-in.
 
 Pick a repository that meets all of these:
 
 - **It is a personal repository.** The factory's Claude workers use your personal subscription. Nothing yet tells a work setup from a personal one (roadmap item `profiles`), so a work repository gets no factory until that lands.
-- **Its checks pass on a clean checkout today.** Every landing runs the install, the static check and the whole test suite. A suite that is already red blocks every order.
-- **Its suite is short.** One landing runs at a time, and each runs the full suite. A suite of a few minutes is fine. A suite of half an hour makes every order wait that long.
-- **Its default branch is the branch you want changes on.** The factory merges only into the default branch.
-- **Its working tree is clean.** Run `git -C "$REPO" status --short`. You should see no output.
+- **It has at least one commit.**
+- **Its checks pass on a clean checkout today, and its suite is short.** One landing runs at a time, and each runs the full suite.
+- **It is on its default branch, with a clean working tree.** The factory merges only into the default branch.
 
-What the factory does to it:
+In `~/.config/software-factories/config.yaml`, keep an account that may run in the repository. A tree with no account keeps the personal sign-in out of a work folder:
 
-- It commits `.factory/` to the default branch (you do this in step 4).
-- It makes one worktree for each work order, as a sibling folder named `<repository>.sf-<order>`, on a branch `sf/<order>`.
-- With `merge.policy: auto`, an approved change that passes every check lands on your **local** default branch with no one asked. A change to a protected path waits for you.
-- It never pushes. What reaches the remote is what you push.
-
-Before the first run, mark where the default branch is, so that you can go back:
-
-```sh
-git -C "$REPO" branch before-factory
+```yaml
+accounts:
+  personal: {}
+trees:
+  - path: ~/work
+    accounts: []
 ```
 
-## 2. Check the machine
-
-Run each line. Each must print a version and no error.
+In the commands, `SF_HOME` is your checkout of software-factories and `REPO` is the repository you are onboarding. Run this in the terminal you use:
 
 ```sh
-node --version      # v24.20.0
-claude --version    # Claude Code, signed in with the personal subscription
-pi --version        # signed in, with access to the models in .factory/workers/{foreman,curator,lead}/worker.md
-hc --version
-wt --version
-sf roster --json | head -c 200
+export SF_HOME=~/Desktop/SocialSystemsLab/software-factories
+export REPO=~/path/to/your-repository
+export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
+sf() { node "$SF_HOME/packages/sf/src/main.ts" "$@"; }
 ```
 
-If `sf` is not found, hand in the README's first work order in this repository once: that creates `~/.local/state/software-factories/bin/sf`.
+The `sf` function makes the commands here work before the first worker creates the installed `sf`.
 
-Two settings of git decide whether a commit can stall:
+Trust the repository in Claude Code. Run this, accept the trust question, then type `/exit`:
 
 ```sh
-git -C "$REPO" config --get commit.gpgsign
-git -C "$REPO" config --get core.hooksPath; ls "$REPO/.git/hooks" | grep -v '\.sample$'
+cd "$REPO" && claude
 ```
 
-- If commits are signed with a key that asks for a touch or a passphrase, a merge or the start of an attempt stops at its 2 minute limit (`signing-key`). Use a key that does not ask, or turn signing off for this repository.
-- Git's own hooks, such as `pre-commit`, run at every commit the factory makes (`git-hooks`). A slow or interactive hook stalls it the same way.
+If you like, mark where the default branch is, so that you can go back:
 
-## 3. Write the repository's `.factory/`
+```sh
+git -C "$REPO" tag before-factory
+```
 
-Start from this repository's factory and change what is specific to it.
+## 2. Onboard the repository
 
-1. Copy it, without the project memory.
+1. **Run onboarding.**
    ```sh
-   cp -R "$SF_HOME/.factory" "$REPO/.factory"
-   rm -rf "$REPO/.factory/hooks" "$REPO/.factory/skills"
-   for f in "$REPO"/.factory/workers/*/worker.md; do
-     sed -i '' -e '/mcp__ai-memory__/d' \
-       -e 's/, mcp__ai-memory__memory_query, mcp__ai-memory__memory_read_page, mcp__ai-memory__memory_recent//' "$f"
-   done
+   sf onboard "$REPO"
    ```
-2. Open `$REPO/.factory/factory.yaml`. Change the top of the file, down to `blueprint:`, to fit the repository. Leave `blueprint:` and everything under it as it is. This is the whole top part for a Node repository that tests with Vitest:
-   ```yaml
-   schemaVersion: "0.2.0"
-   name: demo
-   description: A first factory for the demo repository.
+   You should see a summary and one question, `Proceed? [y/N]`. After `y`, it writes a starter `.factory/`, commits only `.factory/` on your local default branch, registers the factory in your `config.yaml` and hands in a planned work order. At the end it prints the order id, `<id>/adapt-the-factory`. Nothing is pushed.
 
-   codeForges: [github]
-   repositories:
-     - owner: your-github-name
-       name: demo
-
-   workerDefaults:
-     harness:
-       type: claude-code
-       model: sonnet
-     runner: mac
-     x-sf:
-       guidance: [AGENTS.md]
-
-   x-sf:
-     id: demo
-     account: personal
-     merge:
-       policy: auto
-       target: main
-     limits:
-       workers: 4
-       attempts: 3
-     protectedPaths:
-       - .factory/**
-       - AGENTS.md
-       - "**/package.json"
-       - package-lock.json
-       - .github/**
-       - ".env*"
-       - "**/*.pem"
-     checks:
-       install:
-         run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
-         timeoutMinutes: 5
-         workerDefault: false
-       typecheck:
-         run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm run typecheck'
-         timeoutMinutes: 5
-       test:
-         run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm test'
-         timeoutMinutes: 15
-         runFiles:
-           files: "test/**/*.test.ts"
-           run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npx vitest run'
-   ```
-3. Check each of these lines against the repository.
-
-   | Line | Rule |
-   |---|---|
-   | `x-sf.id` | A lowercase letter, then up to 7 lowercase letters or digits. No other factory on this machine may use it. It names the project's state folder and starts every order id. |
-   | `x-sf.account` | A name under `accounts:` in `~/.config/software-factories/config.yaml`. Keep `personal`. |
-   | `merge.target` | The repository's default branch. Any other branch is refused. |
-   | `guidance` | Files in the repository that every worker reads, such as `AGENTS.md` or `CLAUDE.md`. Each must exist. An `@` import inside one is not followed. |
-   | `protectedPaths` | Files that only your own merge may change: the factory itself, dependency manifests, CI, secrets. |
-   | `checks.install` | The command that makes a new worktree ready. Keep `workerDefault: false`: it turns on the full gate at the merge. |
-   | `checks.typecheck` | The fast static check, with no test in it. **Keep this name.** An implementer proves only the check called `typecheck`, and the tester-fixer needs one of that name. In a repository without types, put the linter or the compiler here. |
-   | `checks.test` | The whole suite. It runs once for each landing. |
-   | `checks.test.runFiles` | `files` is the glob of your test files. `run` is the command that runs only the files given to it; the factory adds them as arguments at the end. A tester-fixer uses it to run single files. |
-
-   A check runs in a plain shell that does not load your profile. Put the `PATH` of your tools in the command, as the example does.
-4. Bring the worker files in line with the repository. Each is short.
-
-   | File | Change |
-   |---|---|
-   | `workers/implementer/worker.md`, `workers/tester-fixer/worker.md`, `workers/spiker/worker.md` | If the install command is not `npm ci`, change `"Bash(npm ci)"` in the allow list and the sentence "Set up a new worktree with exactly `npm ci`". |
-   | `stages/implement.md` | The same sentence about `npm ci`. |
-   | `workers/planner/worker.md` | It says to read `docs/adr/README.md` first. Name the file that holds this repository's decisions, or cut the sentence. |
-   | `workers/curator/worker.md` | In the front matter, `guidance` must list only files that exist. In the text, "the decisions in docs/adr" and the `spikes/<name>/` folder are this repository's conventions; change them to yours. |
-   | `workers/spiker/worker.md` | It works under `spikes/<name>/`. Keep or rename the folder to match the curator. |
-   | `runners/mac.yaml` | Set `setupCommands` to your install command. The runtime does not run it yet; a worker runs the install itself. |
-
-   The foreman, curator and lead run on `pi` with the models named in their files. The planner, reviewer and tester-fixer run on Claude `opus`; the implementer and spiker on `sonnet`.
-5. Check that the factory loads.
+   The summary may carry an advisory about commit signing or git hooks. Onboarding disables neither, and the commit stops after two minutes, so a prompt for a passphrase or a slow hook can fail it.
+2. **Watch the order.** Watch `<id>/adapt-the-factory` with `sf roster --json`, or in herdr-app's **Factory roster**. The starter's checks are placeholders that prove nothing, so wait for this order to land before you submit other work. The order replaces them, citing the file and line in your repository behind each choice, and keeps the roles and the blueprint. If it blocks with a question (`needs_input`), write the answer in a file and run:
    ```sh
-   node --input-type=module -e '
-     import { loadDefinition, directorySource } from "'"$SF_HOME"'/packages/definition/src/index.ts";
-     const r = await loadDefinition(directorySource(process.argv[1]));
-     console.log(r.ok ? "ok" : "not ok");
-     for (const p of r.problems) console.log(p.level, `.factory/${p.file}${p.path}:`, p.message);
-   ' "$REPO"
+   sf say <id>/adapt-the-factory --text-file <file>
    ```
-   You should see `ok`. Each other line names a file, a place in it and what is wrong. A `warning` does not stop the factory.
-6. Run the three checks by hand, in the repository, exactly as written in `factory.yaml`. Each must pass before the first order.
-
-## 4. Register, trust and commit
-
-1. Add the repository to `~/.config/software-factories/config.yaml`, under `factories:`.
-   ```yaml
-   factories:
-     - path: /Users/you/Desktop/SocialSystemsLab/software-factories
-     - path: /Users/you/path/to/your-repository
-   ```
-   You should then see it in the output of `sf factories --json`. herdr-app's **New work order** offers the repositories of this list.
-2. Check `trees:` in the same file. A repository inside a listed tree runs only with the accounts that tree allows; a repository outside every tree runs with any known account. To keep the personal sign-in out of a work folder for good, list that folder with no account:
-   ```yaml
-   trees:
-     - path: ~/work
-       accounts: []
-   ```
-3. Trust the folder in Claude Code. A worker cannot start in a folder that Claude Code has not been told to trust.
+3. **Read the diff.** The order changes `.factory/**`, which is protected, so it stops for you with `ownerAction.kind` set to `merge`. Run the exact command that its reason gives, of this form:
    ```sh
-   cd "$REPO" && claude
+   git -C '<repo>' diff '<default branch>...sf/adapt-the-factory'
    ```
-   Accept the trust question, then type `/exit`.
-4. Commit the factory to the default branch. Worktrees are made from it.
+   Check these:
+   - The check commands. They run in your environment, with your rights.
+   - The evidence for each choice.
+   - The protected paths.
+   - The id, account, target, merge policy, roles and blueprint are unchanged.
+4. **Merge it.**
    ```sh
-   git -C "$REPO" add .factory
-   git -C "$REPO" commit -m "chore: add a local software factory definition"
+   sf merge <id>/adapt-the-factory
    ```
-   This commit travels with the branch when you push. Until you push, it is on your machine only.
+   The merge runs in the background. Do not commit to the default branch while it runs. The new checks run on the exact commit that would land before they become the gate, and then any check that the change removes. A new or changed `runFiles` command also runs on the first tracked file, in path order, that matches its glob. If none matches, the merge blocks before it runs any command.
+
+   A failed check lands nothing. If a worker then fixes the change, read the diff again before you merge. To confirm success, look for `merged` in the roster, and for the commits on your default branch:
+   ```sh
+   git -C "$REPO" log --oneline -3
+   ```
 
 ## 5. Three trial runs
 
