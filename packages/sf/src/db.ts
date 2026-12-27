@@ -1026,6 +1026,7 @@ export function rosterRows(db: Db) {
     "SELECT name, passed, timed_out, commit_sha, ran_at, log_path FROM proofs WHERE order_id = ? AND commit_sha = ?",
   );
   const queued = db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?");
+  const startableRole = db.prepare(`SELECT role FROM ${queuedTasks} WHERE order_id = ? AND ${startable}`);
   const failed = db.prepare(
     `SELECT json_extract(payload, '$.cause') AS cause, created_at AS at FROM events
      WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
@@ -1058,6 +1059,7 @@ export function rosterRows(db: Db) {
         linePlace: linePlace(order.repo as string, order.order_id as string),
         mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
         queued: Boolean(queued.get(order.order_id!)),
+        queuedRole: (startableRole.get(order.order_id!)?.role as string | undefined) ?? null,
         waitsFor: waitsFor(db, order.order_id as string),
         merge: mergeUnderWay(db, order.order_id as string) ?? null,
         mergeFailure: (order.state === "open" && failed.get(order.order_id!)) || null,

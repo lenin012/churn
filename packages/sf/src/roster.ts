@@ -1,7 +1,58 @@
 import { basename } from "node:path";
+import type { AccountAllowance, AllowanceWindow } from "@sf/contracts";
+import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
+import { type Factory, loadFactory } from "./start.ts";
+import { workerRoles } from "./worker-allowance.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
+
+/**
+ * Sets `allowanceHold` on the rows whose queued Claude worker the allowance holds. It reads only the cache, so the
+ * provider is not asked. A repository whose factory does not load gets none.
+ */
+export async function addAllowanceHolds(rows: ReturnType<typeof rosterRows>, top: string): Promise<void> {
+  const queued = (rows as any[]).filter((order) => order.queuedRole !== null);
+  for (const [repo, orders] of Map.groupBy(queued, (order) => order.repo as string)) {
+    let factory: Factory;
+    try {
+      factory = await loadFactory(repo);
+    } catch {
+      continue;
+    }
+    const { definition, config } = factory;
+    let entry: AccountAllowance | undefined;
+    try {
+      entry = readAllowance(top, definition.account);
+    } catch {
+      // The cause is dropped, because it may hold a secret.
+    }
+    const at = new Date();
+    for (const order of orders) {
+      const role = workerRoles(definition).find((worker) => worker.name === order.queuedRole);
+      if (role?.harness.type !== "claude-code") continue;
+      const verdict = evaluateAllowance(entry, config.allowance.claude, role.harness.model, at);
+      if (verdict.level !== "hold") continue;
+      order.allowanceHold = {
+        role: role.name,
+        provider: "claude",
+        window: verdict.window,
+        ...readingOf(entry, verdict.window!, verdict.model!),
+        until: verdict.until,
+      };
+    }
+  }
+}
+
+/** What the cached reading says of the window, unless it says nothing or predates the stored hold of it. */
+function readingOf(entry: AccountAllowance | undefined, window: AllowanceWindow["window"], model: string | null) {
+  const same = (other: Pick<AllowanceWindow, "window" | "model">) => other.window === window && other.model === model;
+  const reading = entry?.reading;
+  const row = reading?.windows.find(same);
+  const since = entry?.holds.find(same)?.since;
+  if (!row || (since && Date.parse(reading!.readAt) < Date.parse(since))) return { usedPercent: null, readAt: null };
+  return { usedPercent: row.usedPercent, readAt: reading!.readAt };
+}
 
 /** The shape that herdr-app's roster mod reads. `rows` are those of every database. */
 export function roster(rows: ReturnType<typeof rosterRows>) {
@@ -38,6 +89,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       reason: order.reason,
       ownerAction: order.ownerAction,
       hold: order.hold,
+      allowanceHold: order.allowanceHold ?? null,
       branch: order.branch,
       mergeable: order.mergeable,
       queued: order.queued,
