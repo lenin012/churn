@@ -1,4 +1,5 @@
-// The script of every dashboard page. `el` is its only global; the floor's code runs on the floor alone.
+// The script of every dashboard page. `el` is its only global. Every page gets the nav's roadmap links from the
+// snapshot; the rest of the code runs on the floor alone.
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -14,7 +15,31 @@ function el(tag, attrs = {}, ...children) {
 }
 
 (() => {
-  if (document.body.dataset.page !== "floor") return;
+  let listed;
+
+  /** One link for each roadmap, before Onboarding. Only a change replaces them, so that focus stays. */
+  function navigate(roadmaps) {
+    const content = JSON.stringify(roadmaps);
+    if (content === listed) return;
+    listed = content;
+    const nav = document.querySelector(".nav");
+    for (const link of nav.querySelectorAll("[data-roadmap]")) link.remove();
+    nav.querySelector('a[href="/onboarding/"]').before(...roadmaps.map(({ project, link }) => el("a", {
+      href: link,
+      "data-roadmap": true,
+      "aria-current": new URL(link, location.href).pathname === location.pathname && "page",
+      text: roadmaps.length === 1 ? "Roadmap" : project,
+    })));
+  }
+
+  if (document.body.dataset.page !== "floor") {
+    fetch("/snapshot.json", { cache: "no-store" })
+      .then((response) => response.json())
+      .then(({ roadmaps }) => navigate(roadmaps))
+      // The static links stay, and the page says what it has to about its own data.
+      .catch(() => {});
+    return;
+  }
 
   const PERIOD_MS = 5000;
   const STATIONS = ["request", "plan", "build", "review", "test", "gate"];
@@ -160,8 +185,9 @@ function el(tag, attrs = {}, ...children) {
       if (!response.ok) throw new Error(`snapshot.json answered ${response.status}`);
       const snapshot = await response.json();
       if (own.signal.aborted) return;
+      navigate(snapshot.roadmaps);
       // A redraw would drop the owner's selection, so only a change makes one.
-      const content = JSON.stringify({ ...snapshot, at: undefined });
+      const content = JSON.stringify({ ...snapshot, at: undefined, roadmaps: undefined });
       if (content !== drawn) {
         draw(snapshot);
         drawn = content;

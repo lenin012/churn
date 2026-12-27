@@ -156,9 +156,13 @@ interface RoadmapItem {
   needsOwner?: boolean;
 }
 
-/** What each project's roadmap has running and next, and how much it has for later. */
+/**
+ * The projects whose roadmap reads, and what each roadmap has running and next, and how much it has for later.
+ * A project with no work coming up has a roadmap but no entry in `next`.
+ */
 function nextOf(projects: Project[]) {
   const warnings: string[] = [];
+  const roadmaps: { project: string; link: string }[] = [];
   const next = projects.flatMap(({ key, name, repo }) => {
     const bytes = repoFile(repo, "docs/roadmap/roadmap.json");
     if (!bytes) return [];
@@ -169,14 +173,16 @@ function nextOf(projects: Project[]) {
         .map(({ id, title, stage, progress, needsOwner }) => ({ id, title, stage, progress, needsOwner }));
       const later = count("later");
       const evaluate = count("evaluate");
+      const link = `/projects/${key}/roadmap/`;
+      roadmaps.push({ project: name, link });
       if (!items.length && !later && !evaluate) return [];
-      return [{ key, project: name, items, later, evaluate, link: `/projects/${key}/roadmap/` }];
+      return [{ key, project: name, items, later, evaluate, link }];
     } catch {
       warnings.push(`The roadmap of ${name} does not parse.`);
       return [];
     }
   });
-  return { next, warnings };
+  return { next, roadmaps, warnings };
 }
 
 const unreadWarning = ({ path, kind }: Unread) =>
@@ -208,5 +214,6 @@ export async function readFloor(now = new Date()) {
     landed: landedOf(records, now.getTime()),
     allowance: allowance.allowance,
     next: next.next,
+    roadmaps: next.roadmaps,
   };
 }

@@ -101,10 +101,9 @@
   }
 </style>
 </head>
-<body>
+<body data-files="%FILES%" data-roadmap="%ROADMAP%">
 <nav class="nav" aria-label="Pages">
   <a href="/">Floor</a>
-  <a href="/projects/sf/roadmap/">Roadmap</a>
   <a href="/onboarding/" aria-current="page">Onboarding</a>
 </nav>
 <main id="app">
@@ -113,9 +112,8 @@
 
 <script src="/assets/dashboard.js"></script>
 <script>
-const FILES = "/projects/sf/files/";
+const { files: FILES, roadmap: ROADMAP } = document.body.dataset;
 const SOURCE = `${FILES}docs/ONBOARDING.md`;
-const ROADMAP = "/projects/sf/roadmap/";
 const STORE = "sf.onboarding.done";
 const app = document.getElementById("app");
 const scrolling = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");

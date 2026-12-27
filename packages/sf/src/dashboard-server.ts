@@ -23,7 +23,6 @@ const TEXT = "text/plain; charset=utf-8";
 /** The routes that serve a file of the assets folder as it is. */
 const ASSETS: Record<string, [name: string, type: string]> = {
   "/": ["index.html", HTML],
-  "/onboarding/": ["onboarding.html", HTML],
   "/assets/dashboard.css": ["dashboard.css", "text/css; charset=utf-8"],
   "/assets/dashboard.js": ["dashboard.js", "text/javascript; charset=utf-8"],
 };
@@ -43,6 +42,11 @@ async function contentOf(path: string, assets: string): Promise<Content | undefi
   const asset = Object.hasOwn(ASSETS, path) ? ASSETS[path] : undefined;
   if (asset) return { type: asset[1], body: readFileSync(join(assets, asset[0])) };
   if (path === "/snapshot.json") return { type: JSON_TYPE, body: JSON.stringify(await readFloor()) };
+  if (path === "/onboarding/") {
+    // The guide is this repository's, whatever roadmaps the nav lists.
+    const page = readFileSync(join(assets, "onboarding.html"), "utf8");
+    return { type: HTML, body: page.replace("%FILES%", "/projects/sf/files/").replace("%ROADMAP%", "/projects/sf/roadmap/") };
+  }
 
   const [, key, rest] = /^\/projects\/([^/]+)\/(.*)$/.exec(path) ?? [];
   if (key === undefined || rest === undefined) return undefined;
