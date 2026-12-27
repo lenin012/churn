@@ -289,7 +289,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   old.close();
   Object.assign(before[0]![0]!, { owner_action: null, lead_wait_cancelled: 0 });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null });
   Object.assign(before[3]![0]!, { origin: "owner" });
 
   const db = openDb(path);

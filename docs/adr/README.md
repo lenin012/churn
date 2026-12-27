@@ -31,6 +31,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | attempt | One run of a task in one hc terminal, counted from 1. It runs in a new session, or resumes that of the step before it (ADR 0063). |
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| one-order feature | A feature handed in as one work order, with one plan and one review (ADR 0063). It has no slices that land, no feature target and no landing order. |
 | feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
 | landing order | The work order that lands a whole feature target on the default branch, made with the feature's slices. |
 | tester-fixer | The role of the blueprint's verify stage. It tests a whole change and fixes what fails. |
