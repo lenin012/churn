@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { CuratorResult } from "../src/curator.ts";
 import {
-  addAnswer, createRequest, failRequest, finishRequest, openDb, requestById, requestRows, setRunner,
+  addAnswer, createRequest, failRequest, finishRequest, migrations, openDb, requestById, requestRows, setRunner,
 } from "../src/db.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
@@ -50,7 +50,7 @@ const feature = { kind: "feature", feature: { title: "One feature" } } as Curato
 
 test("a new request is running, and this process is its runner", () => {
   const id = create("make it faster");
-  assert.deepEqual(requestById(db, id), { requestId: id, repo, text: "make it faster", state: "running" });
+  assert.deepEqual(requestById(db, id), { requestId: id, repo, text: "make it faster", state: "running", origin: "owner" });
   const { reason, runnerPid, createdAt, updatedAt, entries } = row(id);
   assert.deepEqual({ reason, runnerPid, entries }, { reason: null, runnerPid: process.pid, entries: [] });
   assert.equal(updatedAt, createdAt);
@@ -149,9 +149,10 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const session = import.meta.dirname + "/" + args[args.indexOf("--session-id") + 1];
 appendFileSync(session + ".prompts", JSON.stringify(args.at(-1)) + "\\n");
+// A first prompt is a heading, a blank line and the request, whose lines an external one has quoted.
 const script = JSON.parse(existsSync(session + ".json")
   ? readFileSync(session + ".json", "utf8")
-  : args.at(-1).split("Request from the owner:\\n\\n")[1]);
+  : args.at(-1).split("\\n\\n")[1].replace(/^> /gm, ""));
 const tools = {};
 const extension = await import(args[args.indexOf("-e") + 1]);
 extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
@@ -177,8 +178,8 @@ const curateNew = (script: object, ...args: string[]) => {
   return sf(["curate", "new", "--text-file", file, ...args]);
 };
 
-function submit(script: object): string {
-  const result = curateNew(script);
+function submit(script: object, ...args: string[]): string {
+  const result = curateNew(script, ...args);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout).request;
 }
@@ -734,6 +735,102 @@ test("two curate news with no key make two requests, and the usage shows the key
     const line = stderr.split("\n").find((line) => line.includes(command));
     assert.ok(line?.endsWith("[--key <key>]"), stderr);
   }
+});
+
+const originOf = (id: string) => rows("SELECT origin FROM requests WHERE request_id = ?", id)[0].origin;
+
+test("sf curate new stores where a request came from, and prints only its id", async () => {
+  for (const [args, origin] of [[[], "owner"], [["--external"], "external"]] as const) {
+    const result = curateNew(asking, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    const response = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(response), ["request"]);
+    assert.equal(originOf(response.request), origin);
+    assert.equal((await ended(response.request)).origin, origin);
+  }
+});
+
+test("--external is refused by every other command, which then does nothing", async () => {
+  const id = submit(proposing(draft));
+  await ended(id);
+  await until(() => runners(id).length === 0, "the curator's run to end");
+  const made = await blockedOrder();
+  const file = join(root, "external.txt");
+  writeFileSync(file, "text");
+  const state = () => ({ requests: list(), orders: orderCount(), events: rows("SELECT 1 FROM events").length });
+  const before = state();
+
+  for (const args of [
+    ["order", "--title", "External", "--goal-file", file],
+    ["say", made.order, "--text-file", file],
+    ["curate", "answer", id, "--text-file", file],
+    ["curate", "hand-in", id],
+    ["curate", "list", "--json"],
+    ["curate-run", id],
+    ["roster", "--json"],
+  ]) {
+    const result = sf([...args, "--external"]);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.match(result.stderr, /^usage:/, args.join(" "));
+    assert.equal(result.stdout, "");
+  }
+  assert.deepEqual(state(), before);
+});
+
+test("a repeated curate new with one key keeps the first origin", async () => {
+  for (const [key, first, second, origin] of [
+    ["external-first", ["--external"], [], "external"],
+    ["owner-first", [], ["--external"], "owner"],
+  ] as const) {
+    const before = list().length;
+    const made = curateNew(asking, ...first, "--key", key);
+    assert.equal(made.status, 0, made.stderr);
+    const id = JSON.parse(made.stdout).request;
+    await ended(id);
+    const again = curateNew(asking, ...second, "--key", key);
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(again.stdout, made.stdout);
+    await noSecondRun(id);
+    assert.equal(originOf(id), origin);
+    assert.equal(list().length, before + 1);
+    assert.equal(prompts(id).length, 1);
+  }
+});
+
+test("a database from before requests had an origin gives each the owner's, and changes nothing else", () => {
+  const path = join(root, "before-origin.sqlite");
+  const version = migrations.findIndex((migration) => migration.includes("ADD COLUMN origin"));
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of migrations.slice(0, version)) old.exec(migration);
+  old.prepare("INSERT INTO schema_version VALUES (?)").run(version);
+  for (const state of ["running", "asked", "drafted", "failed", "handed_in"]) {
+    old.prepare("INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(state, repo, `text of ${state}`, state, state === "failed" ? "why" : null, 1, "created", "updated");
+    old.prepare("INSERT INTO request_entries VALUES (?, 'answer', ?, 'at')").run(state, JSON.stringify({ text: state }));
+  }
+  const data = (db: DatabaseSync) => ({
+    requests: db.prepare("SELECT * FROM requests ORDER BY rowid").all().map((row) => ({ ...row })),
+    entries: db.prepare("SELECT * FROM request_entries ORDER BY rowid").all().map((row) => ({ ...row })),
+  });
+  const before = data(old);
+  old.close();
+
+  const migrated = openDb(path);
+  const after = data(migrated);
+  const stored = migrated.prepare("SELECT version FROM schema_version").get()!.version;
+  migrated.close();
+  assert.equal(stored, migrations.length);
+  assert.deepEqual(after, { ...before, requests: before.requests.map((row) => ({ ...row, origin: "owner" })) });
+});
+
+test("a database of a newer schema version is refused", () => {
+  const path = join(root, "newer.sqlite");
+  openDb(path).close();
+  const raw = new DatabaseSync(path);
+  raw.prepare("UPDATE schema_version SET version = ?").run(migrations.length + 1);
+  raw.close();
+  assert.throws(() => openDb(path), /newer than this sf/);
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

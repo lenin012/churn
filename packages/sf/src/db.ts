@@ -326,6 +326,8 @@ export const migrations = [
   `ALTER TABLE attempts ADD COLUMN allowance TEXT;`,
   // 1 for an attempt that `sf start` launched: an allowance ending of it queues no retry (ADR 0060).
   `ALTER TABLE attempts ADD COLUMN direct INTEGER;`,
+  // Where a request came from, set once when it is made. An external one is to wait for the owner's Hand in (ADR 0046).
+  `ALTER TABLE requests ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner', 'external'));`,
 ];
 
 export type Db = DatabaseSync;
@@ -2860,6 +2862,7 @@ export interface Request {
   repo: string;
   text: string;
   state: "running" | "asked" | "drafted" | "failed" | "handed_in";
+  origin: "owner" | "external";
 }
 
 export interface RequestRow extends Request {
@@ -2871,13 +2874,13 @@ export interface RequestRow extends Request {
 }
 
 /** Inserts a running request and returns its id. */
-export function createRequest(db: Db, request: { repo: string; text: string }): string {
+export function createRequest(db: Db, request: { repo: string; text: string; origin?: Request["origin"] }): string {
   const requestId = randomUUID();
   const at = now();
   db.prepare(
-    `INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at)
-     VALUES (?, ?, ?, 'running', ?, ?, ?)`,
-  ).run(requestId, request.repo, request.text, process.pid, at, at);
+    `INSERT INTO requests (request_id, repo, text, origin, state, runner_pid, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,
+  ).run(requestId, request.repo, request.text, request.origin ?? "owner", process.pid, at, at);
   return requestId;
 }
 
@@ -2886,7 +2889,9 @@ export function hasRequest(db: Db, requestId: string): boolean {
 }
 
 export function requestById(db: Db, requestId: string): Request {
-  const row = db.prepare("SELECT request_id AS requestId, repo, text, state FROM requests WHERE request_id = ?").get(requestId);
+  const row = db
+    .prepare("SELECT request_id AS requestId, repo, text, state, origin FROM requests WHERE request_id = ?")
+    .get(requestId);
   if (!row) throw new Error(`no request ${requestId}`);
   return { ...row } as unknown as Request;
 }
@@ -3071,7 +3076,7 @@ export function dropRecords(db: Db, ids: string[]) {
 /** Every request with its entries, newest first. */
 export function requestRows(db: Db): RequestRow[] {
   const requests = db.prepare(
-    `SELECT request_id AS requestId, repo, text, state, reason, runner_pid AS runnerPid, created_at AS createdAt,
+    `SELECT request_id AS requestId, repo, text, state, origin, reason, runner_pid AS runnerPid, created_at AS createdAt,
      updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
   // One transaction, so that a state and its entries agree.

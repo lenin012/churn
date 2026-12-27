@@ -30,7 +30,7 @@ const usage = `usage:
   sf wake <order id>
   sf merge <order id>
   sf factories --json
-  sf curate new --text-file <file> [--repo <path>] [--key <key>]
+  sf curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   sf curate answer <request id> --text-file <file> [--key <key>]
   sf curate hand-in <request id>
   sf curate list --json
@@ -108,6 +108,7 @@ async function main() {
       direct: { type: "boolean" },
       foreman: { type: "boolean" },
       again: { type: "boolean" },
+      external: { type: "boolean" },
       after: { type: "string" },
       key: { type: "string" },
       until: { type: "string" },
@@ -120,6 +121,7 @@ async function main() {
     throw new Error("a worker may run no sf command but `sf check` and `sf rm`");
   }
   if (values.key === "") throw new Error(usage);
+  if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -156,7 +158,8 @@ async function main() {
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (command === "curate" && first === "new" && values["text-file"]) {
-    await curateNew({ textFile: values["text-file"], repo: values.repo, key: values.key });
+    const { repo, external, key } = values;
+    await curateNew({ textFile: values["text-file"], repo, external, key });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
     curateAnswer(second, values["text-file"], values.key);
   } else if (command === "curate" && first === "hand-in" && second) {

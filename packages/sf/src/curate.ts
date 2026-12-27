@@ -45,14 +45,19 @@ function failKilled(db: Db) {
   }
 }
 
-export async function curateNew(options: { textFile: string; repo?: string; key?: string }): Promise<void> {
+export async function curateNew(
+  options: { textFile: string; repo?: string; external?: boolean; key?: string },
+): Promise<void> {
   const repo = mainCheckout(options.repo ?? process.cwd());
   const { definition } = await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
 
   const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
-  const { result, repeated } = once(db, "curate new", options.key, () => ({ request: createRequest(db, { repo, text }) }));
+  const origin = options.external ? "external" : "owner";
+  const { result, repeated } = once(db, "curate new", options.key, () => (
+    { request: createRequest(db, { repo, text, origin }) }
+  ));
   console.log(JSON.stringify(result));
   if (!repeated) startRun(paths, db, result.request);
   db.close();
@@ -249,8 +254,8 @@ export function curateList(): void {
   const rows = firstOfEach(found, (request) => request.requestId);
   // Stable, so that requests of one database made in the same millisecond keep its order.
   rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const requests = rows.map(({ requestId, repo, text, state, reason, createdAt, updatedAt, entries }) => (
-    { request: requestId, repo, name: basename(repo), text, state, reason, createdAt, updatedAt, entries }
+  const requests = rows.map(({ requestId, repo, text, state, origin, reason, createdAt, updatedAt, entries }) => (
+    { request: requestId, repo, name: basename(repo), text, state, origin, reason, createdAt, updatedAt, entries }
   ));
   console.log(JSON.stringify({ requests }));
 }
