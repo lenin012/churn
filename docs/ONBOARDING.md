@@ -114,6 +114,32 @@ A worker, and a check that it asks for, does not inherit `GH_TOKEN`, `SSH_AUTH_S
 
 On every installation, with a side or not, the factory's `churn` command keeps the `hc` session that the factory was started with, whatever its caller has set.
 
+### MCP servers for an account's workers
+
+You can give the Claude Code workers of an account MCP servers, in every project of that account. This is optional, and Churn configures none. Every name and value here is made up:
+
+```yaml
+accounts:
+  personal:
+    mcpServers:
+      example-docs:
+        url: https://mcp.example.invalid/mcp
+        tools: [search, read-page]
+      example-local:
+        command: example-mcp
+        args: [--read-only]
+        tools: [lookup]
+```
+
+- **Transports:** `command` with `args` and `env`, or a streamable HTTP `url` with `headers`. `tools` is required, and `[]` allows none.
+- **Names** of servers and tools are letters, digits, `-` and single `_` between them. No patterns.
+- **Who gets them:** every Claude Code worker of that account, from its next attempt. Not `pi` roles, the driver session, checks or another account. Your own Claude Code setup is still not loaded ([ADR 0074](adr/0074-account-mcp-servers-for-claude-code-workers.md), proposed, which would update the isolation rule of [ADR 0019](adr/0019-roles-render-to-isolated-launches.md)).
+- **The project wins:** a server of the same name from `factory.yaml`, `workerDefaults` or the role replaces the account's, with only the project's own allow rules. `mcpServers: {}` on a role does not remove an account's server; a deny rule in the role refuses its tools.
+- **The limit of the list:** in a role with `unlisted: deny`, a tool with no matching allow rule is refused; in any other mode it is handled as any other unlisted tool of that role, and Churn adds nothing to stop it. Configure only a server whose every tool you accept.
+- **Where queries go:** a remote server gets them directly, and they can hold project information. On a work installation they do not pass the model gateway, so list only servers that your company allows.
+- **No credentials** in `headers`, `env` or the URL: they are plain text and are copied into each attempt's files. Churn does not expand `${NAME}`, and whether Claude Code does in this file is not settled, so do not rely on it.
+- **A local server** inherits the worker's environment, secrets included.
+
 ### The driver session's settings
 
 `churn driver [<repo>] [-- <claude args...>]` starts your own Claude Code session in the main checkout of a registered project, also on an installation without a side ([ADR 0072](adr/0072-start-a-claude-code-driver-session.md), proposed). It runs on the account that the factory names. Unlike a worker, it keeps `GH_TOKEN`, `SSH_AUTH_SOCK` and `PI_CODING_AGENT_DIR`. You can add to it in `config.yaml`. Every name and value here is made up:
@@ -370,6 +396,7 @@ A config with one of these does not load. `churn factories --json` shows the mes
 | `/accounts/<name>/dropEnv "<entry>" would drop a variable that a session needs` | Remove the entry, or narrow the prefix. |
 | `/driver/env <variable> is not the owner's to set` | Remove the variable. |
 | `/driver/settings/<key> is not the owner's to set` | Remove the key. |
+| `/accounts/<name>/mcpServers/…` | Correct the field at that path: one transport, a `tools` list, and plain names. |
 
 `churn driver` refuses these before it starts Claude Code. It also gives the refusals above of a repository, a home and a work account's gateway.
 
