@@ -258,28 +258,28 @@ It recognizes no limit, throttle or overload. It stores no reset time and it nev
 
 **Workers (Claude Code).**
 
-- `packages/agents/src/claude-code.ts:101-111` and `169-181`: an interactive session. The settings set neither `autoContinueAtUsageLimit` nor the retry watchdog, and `launch.ts:35,52-54` drops inherited `CLAUDE*` variables. So the documented default, to wait, should apply unless the account sets otherwise.
-- `packages/sf/src/attempt.ts:50-68`: the wrapper ends the agent at the role's time limit, or 5 s after hc stops reporting `working` or `blocked` once a turn is counted. **Which status hc reports during a limit wait is unverified.** It decides the result:
+- `packages/agents/src/claude-code.ts:101-111` and `169-182`: an interactive session. The settings set neither `autoContinueAtUsageLimit` nor the retry watchdog, and `launch.ts:35,52-54` drops inherited `CLAUDE*` variables. So the documented default, to wait, should apply unless the account sets otherwise.
+- `packages/sf/src/attempt.ts:44-70`: the wrapper ends the agent at the role's time limit, or 5 s after hc stops reporting `working` or `blocked` once a turn is counted. **Which status hc reports during a limit wait is unverified.** It decides the result (a report over the role's diff limit is `over_diff`):
 
-| If | `result` (`attempt.ts:185-189`) |
+| If | `result` (`attempt.ts:191-192`) |
 |---|---|
 | hc reports the turn as over | `no_report`, and the waiting session is killed |
 | hc still reports `working` or `blocked` until the time limit | `over_minutes` |
 | Claude Code continues and finishes | `reported`, as normal |
 | the CLI exits | `no_report` |
-| the terminal disappears | `lost` (`db.ts:627-633`) |
+| the terminal disappears | `lost` (`db.ts:649-656`, `reconcile.ts:31-44`) |
 
-- `packages/agents/src/direction.ts:21-29` takes the last assistant text without looking at `isApiErrorMessage`. So a final limit error would become the attempt's `summary` (`attempt.ts:185-206`). No field marks it as an error. This is from the source; no factory record shows it. An unreadable transcript gives no text (`direction.ts:56-62`).
+- `packages/agents/src/direction.ts:21-29` takes the last assistant text without looking at `isApiErrorMessage`. So a final limit error would become the attempt's `summary` (`attempt.ts:188-205`). No field marks it as an error. This is from the source; no factory record shows it. An unreadable transcript gives no text (`direction.ts:56-63`).
 - `.factory/hooks/memory/hooks.json:87-97` registers `StopFailure` for ai-memory only. `sf` receives nothing from it.
-- **Charging:** every attempt except `not_started` counts against the task (`db.ts:1666-1667`, `attempts: 3`). A limit-ended attempt is charged, as `no_report`, `over_minutes` or `lost`. `attempt.ts:240` then wakes the foreman, which can start another attempt into the same window. That loop is an inference, not seen.
+- **Charging:** every attempt except `not_started` counts against the task (`db.ts:1915-1916`; `attempts: 3` in `.factory/factory.yaml:34`). A limit-ended attempt is charged, as `no_report`, `over_minutes` or `lost`. `attempt.ts:243` then wakes the foreman, which can start another attempt into the same window. That loop is an inference, not seen.
 
-**pi roles (Codex).** `packages/sf/src/pi.ts:92-102` turns any `errorMessage` into a plain `Error` with at most 300 characters, with no category; `pi.ts:117` also rejects a stop reason other than `stop`. The factory adds no retry.
+**pi roles (Codex).** `packages/sf/src/pi.ts:94-103` turns any `errorMessage` into a plain `Error` with at most 300 characters, with no category; `pi.ts:117` also rejects a stop reason other than `stop`. The factory adds no retry.
 
 | Role | On failure | Where |
 |---|---|---|
-| Foreman | Reason `foreman failed: …`. An attempt it had claimed becomes `not_started`, so it is not charged; its decisions are voided; the order is blocked. An open order that became blocked then asks the lead again, on the same subscription | `wake.ts:200-209`, `224-226`; `db.ts:1484-1497` |
-| Lead | Logs the text, exits 1, drops the lead's waits, so orders start without an order of work | `lead-run.ts:45-51`; `db.ts:994-1006` |
-| Curator | The request becomes `failed` with the text. The run throws before the draft file is read, so a draft written before the error is not used | `curate.ts:101-116`; `pi.ts:100`; `curator-pi.ts:64-72` |
+| Foreman | Reason `foreman failed: …`. An attempt it had claimed becomes `not_started`, so it is not charged; its decisions are voided; the order is blocked, with a fixed next step that names the foreman's "sign-in or allowance" among possible causes whatever the error was. An open order that became blocked then asks the lead again, on the same subscription | `wake.ts:224-233`, `253-254`; `db.ts:1710-1722` |
+| Lead | Logs the text, exits 1, drops the lead's waits, so orders start without an order of work | `lead-run.ts:45-51`; `db.ts:1193-1216`, `1057-1064` |
+| Curator | The request becomes `failed` with the text. The run throws before the draft file is read, so a draft written before the error is not used | `curate.ts:101-117`; `pi.ts:100`; `curator-pi.ts:64-72` |
 
 ### What the factory's files hold
 
@@ -287,9 +287,9 @@ Counts from `inventory()` in the same run, over factory attempts only.
 
 | Source | Usage | Account | Model | Timing | Gaps |
 |---|---|---|---|---|---|
-| `attempt.json` (338) | none | `account`: the config's account name (`start.ts:250`) | only inside `argv` (`claude-code.ts:171-172`) | `startedAt`, `limits.minutes` | no provider identity, plan or usage |
+| `attempt.json` (338) | none | `account`: the config's account name (`start.ts:308`) | only inside `argv` (`claude-code.ts:171-172`) | `startedAt`, `limits.minutes` | no provider identity, plan or usage |
 | `attempt-result.json` (335) | none | none | none | `startedAt`, `endedAt`; also `exitCode`, `signal` | no error category, no reset time |
-| `attempts` table (`db.ts:38-55`, `89`, `214`; schema only, not opened) | none | none | none (`decisions.model` holds the foreman's) | `started_at`, `ended_at`; `minutes` is the limit | no exit code, category or reset |
+| `attempts` table (`db.ts:39-56`, `90`, `215`; schema only, not opened) | none | none | none (`decisions.model` holds the foreman's) | `started_at`, `ended_at`; `minutes` is the limit | no exit code, category or reset |
 | Claude transcripts (9320 assistant records) | tokens: input, output, cache read; `service_tier` | `accountUuid` and `organizationUuid` keys exist in some records; values not read | `message.model` | `timestamp`, `version`, `sessionId` | no allowance percent; quota only on a rejection |
 | pi run and session files (3091 assistant records) | tokens and list-price cost | no account-like key | provider and model | `message.timestamp`; top-level `timestamp` on 1512 | no duration, allowance, reset or status field seen |
 
@@ -307,7 +307,7 @@ Only a reading from the provider covers all of these: see the two recommendation
 
 Step 4. Everything here is a **proposal**, not a decision. Current behaviour is cited from source (paths under `packages/sf/src` unless given); no design was built or run.
 
-Citations and line numbers are those of this branch, which forked at `5c96a60`. `main` (`6f8409a`) has since added feature branches (ADR 0052): it changes `start.ts`, `db.ts`, `merge.ts` and `curate.ts`, so lines there have moved. Its diff changes nothing in `claimTask` or `longestQueued`. A slice built on `main` must keep the new feature tables in `recordTables`, and also run `packages/sf/test/feature-branch.test.ts` when it changes `launchAttempt`.
+**Citations and line numbers,** here and in [At a limit](#at-a-limit-mid-run), are the source as inspected at `432e637`, this branch's HEAD at that time. Its merge base with `main` was `edbdc36`, and `git diff edbdc36 432e637` changes nothing outside this directory, so the lines are also those of `edbdc36`. The branch includes the feature-branch code of ADR 0052 (`featureOf`, `featureTarget`). A slice must keep the feature tables in `recordTables` (`db.ts:2173-2185`), and also run `packages/sf/test/feature-branch.test.ts` when it changes `launchAttempt`. `main` can move on; then find the code by function name.
 
 ### The Codex evidence gap
 
@@ -320,25 +320,25 @@ Citations and line numbers are those of this branch, which forked at `5c96a60`. 
 
 | Path | What it checks before starting | Gap |
 |---|---|---|
-| `sf start` → `claimAttempt` (`start.ts:310-319`, `db.ts:373`) | same event, or the same role already running on the order | no worker limit, attempt limit, waits or queue |
-| Foreman `start_attempt` → `claimTask` (`foreman.ts:98`, `db.ts:1633`) | state, attempts used, `limits.workers`, waits | no allowance |
-| Queued start → `startQueued` → `claimTask` (`wake.ts:123-160`) | the same | a `refused` answer blocks the order (`wake.ts:157`), so a hold must answer `queued` |
-| `wakeQueued` → `longestQueued` (`detach.ts:45`, `db.ts:1723`) | oldest first, one for each freed worker | a held oldest start would be picked every time, and those behind it never (head-of-line) |
+| `sf start` → `claimAttempt` (`start.ts:378-391`, `db.ts:395`) | same event, or the same role already running on the order | no worker limit, attempt limit, waits or queue |
+| Foreman `start_attempt` → `claimTask` (`foreman.ts:104`, `db.ts:1882`) | state, attempts used, `limits.workers`, waits | no allowance |
+| Queued start → `startQueued` → `claimTask` (`wake.ts:146-183`) | the same | a `refused` answer blocks the order (`wake.ts:180`), so a hold must answer `queued` |
+| `wakeQueued` → `longestQueued` (`detach.ts:45`, `db.ts:1972`) | oldest first, one for each freed worker | a held oldest start would be picked every time, and those behind it never (head-of-line) |
 
 Also from source:
 
 - **Limits are per database; the allowance is not.** `limits.workers` counts running tasks of one `sf.sqlite`: a project's, or the old shared one (`state.ts:42-46`). One subscription serves every project and every other app.
-- **The foreman's extension cannot find the shared state directory.** It gets `context.state = paths.root` (`wake.ts:44`, `foreman.ts`), so `statePaths(…).top` there is the project directory. A shared file's path must be passed to it.
-- **A queued start needs an event** (`queuedStart` joins `events`, `db.ts:1702`), and keeps only `order_id, n, note, event_id, queued_at`. It does not know its provider or account.
+- **The foreman's extension cannot find the shared state directory.** It gets `context.state = paths.root` (`wake.ts:47`, `foreman.ts`), so `statePaths(…).top` there is the project directory. A shared file's path must be passed to it.
+- **A queued start needs an event** (`queuedStart` joins `events`, `db.ts:1951`), and keeps only `order_id, n, note, event_id, queued_at`. It does not know its provider or account.
 - **The Codex login is not the factory's account.** `x-sf.account` selects the Claude login; pi reads `~/.pi/agent/auth.json` whatever the factory says.
-- **Models.** Workers are Claude (planner and reviewer `opus`, implementer and spiker `sonnet`). Foreman, curator and lead are Codex. So Codex holds stop control roles, and Claude holds stop workers.
+- **Models.** Workers are Claude (planner, reviewer and tester-fixer `opus`; implementer and spiker `sonnet`, the default of `factory.yaml`). Foreman, curator and lead are Codex. So Codex holds stop control roles, and Claude holds stop workers.
 
 **Reconciliation gaps:**
 
 - `reconcile` runs on `sf start`, every wake, `sf reconcile` and `sf roster`. Nothing runs it when no command does.
-- It settles a vanished attempt as `lost`, which is charged (`reconcile.ts:31-43`), without reading the transcript.
-- `recordResult` and `finishAttempt` are separate writes (`attempt.ts:206,226`). A wrapper killed between them leaves a result that `settleLost` keeps.
-- `releasedOrders` (`db.ts:925`) wakes a dependent order that has a queued start or an unhandled event while no task runs. Two such held orders would wake each other without end (from source, not run). `unhandledOrders` and `endLeadRun` need the same filter.
+- It settles a vanished attempt as `lost`, which is charged (`reconcile.ts:31-44`), without reading the transcript.
+- `recordResult` and `finishAttempt` are separate writes (`attempt.ts:209,229`). A wrapper killed between them leaves a result that `settleLost` keeps.
+- `releasedOrders` (`db.ts:1124`) wakes a dependent order that has an unhandled event, or a queued start while no task runs (`reconcile` passes `skipLocked`). Two such held orders would wake each other without end (from source, not run). `unhandledOrders` and `endLeadRun` need the same filter.
 
 ### Slices
 
@@ -401,9 +401,9 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 - **Stored:** `deferred_runs(kind, id, allowance_key, at)`, with kind `foreman`, `lead` or `curator`; `tasks.event_id`, so that a repeated event does not add its task twice. `sf move-state` must copy both (`recordTables`).
 - **How:**
   - **Before a run**, at `hold`: exit without calling pi. The event stays unsettled and the order open.
-  - **Foreman fails with the limit text**: proposed, a `limit_error` hold with a backoff of 15, 60, then 240 minutes. Give back the claim and void the decisions as `failRun` does (`db.ts:1484`), but do not block. After the third, block as today. Nothing is recorded as exhaustion.
+  - **Foreman fails with the limit text**: proposed, a `limit_error` hold with a backoff of 15, 60, then 240 minutes. Give back the claim and void the decisions as `failRun` does (`db.ts:1710`), but do not block. After the third, block as today. Nothing is recorded as exhaustion.
   - **Lead**: a deferred repository keeps its held orders. `reconcile` must not treat its ended run as failed (`lead-run.ts:45-51`, `reconcile.ts`).
-  - **Curator**: the request stays `running`, and `failKilled` (`curate.ts:39`) skips a deferred one.
+  - **Curator**: the request stays `running`, and `failKilled` (`curate.ts:40`) skips a deferred one.
   - **Resume, without the timer of slice 4:** `reconcile` wakes a deferred run once its backoff or the known reset has passed. For Codex it admits **one** run, whose headers or success clear the hold.
   - **Driver** (ADR 0047; not built): its turns use the same check, and it states a hold in code-written text, not through the model.
 - **Acceptance:** with a stand-in pi, at `hold` no run starts and the order stays `open` with its event; a run that added a task and then failed with the limit text leaves one task after the retry; a held lead keeps its waits across `sf reconcile`; a held curator request is not `failed`; an authentication error blocks or fails as today.
@@ -435,7 +435,7 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 - **Tests:** `packages/agents/test/direction.test.ts` with fixtures, `packages/sf/test/sf.test.ts`, `queue.test.ts`, `move.test.ts`.
 - **Depends on:** 1, 2.
 - **Confirmed** means: the transcript's last model record is an API error with a quota object `status: "rejected"` and a `resetsAt`, with no model output after it, and the attempt did not report. Only `five_hour` records of this shape were observed, none from a factory attempt and none checked against a throttle. **Anything else behaves as today** and is charged.
-- **Stored:** `ALTER TABLE attempts ADD COLUMN allowance TEXT` (JSON `{window, resetsAt}`), and the same field in `attempt-result.json`. `result` keeps its value (`no_report`, `over_minutes` or `lost`), because a new one would rebuild `attempts` and `proofs`. The two counts of used attempts (`db.ts`, `claimTask` and `orderHistory`) skip rows that have it.
+- **Stored:** `ALTER TABLE attempts ADD COLUMN allowance TEXT` (JSON `{window, resetsAt}`), and the same field in `attempt-result.json`. `result` keeps its value (`no_report`, `over_minutes` or `lost`), because a new one would rebuild `attempts` and `proofs`. The two counts of used attempts (`db.ts:1915`, `claimTask`; `db.ts:2052`, `orderHistory`) skip rows that have it.
 - **How:**
   - Write the column with the result, and have `settleLost` read the transcript first, so reconcile cannot charge a confirmed one.
   - Before anything is woken, record a hold for the account and the rejection's window (`five_hour` is stored as `session`; `until` = the rejection's `resetsAt`). Other holds of the account stay. Without it, a cached `open` reading would restart the task into the same window.
@@ -444,7 +444,7 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
   - A direct attempt, with no foreman, is recorded only.
   - After 3 such endings of one task since the owner's last input, block: a guard against a wrong classification.
   - Do not take the error text as the summary.
-- **Unfinished changes:** leave them uncommitted in the worktree, as for any attempt that did not report `done`. The next brief says they came from the cut-off attempt. Never stash, reset or commit them. As today, a dirty worktree is not rebased (`start.ts:207`), its lines count toward the next attempt's diff limit, and a review refuses it (`start.ts:203`).
+- **Unfinished changes:** leave them uncommitted in the worktree, as for any attempt that did not report `done`. The next brief says they came from the cut-off attempt. Never stash, reset or commit them. As today, a dirty worktree is not rebased (`start.ts:260`), its lines count toward the next attempt's diff limit, and a review refuses it (`start.ts:256-258`).
 - **Acceptance:** a fixture transcript ending in a rejection gives the column, an unchanged attempt count, a queued start and no foreman run; the same without `rejected`, or with later output, is charged as today; killing the wrapper gives the same result through reconcile; the worktree's changes are still there; with a fresh-looking `open` reading cached, the queued start does not begin.
 
 #### 6. The roster says why and until when
@@ -453,12 +453,12 @@ Each is one work order and merges without the later ones. Order: 1, then 1B and 
 - **Tests:** `packages/sf/test/sf.test.ts`, `queue.test.ts`, `curate.test.ts`; the mod by hand with the stand-in `herdr-app/test/sf.sh`.
 - **Depends on:** 2, 3.
 - **Shape:** each held order and request gets `hold: {role, provider, window, usedPercent, until, readAt}`, with `null` for what is unknown.
-- **How:** one line such as `Waits for Claude allowance · weekly 96% · resets Jan 1 09:00`, or `reset unknown`. The mod does not show `queued` today. Its timer refreshes each minute only while a task runs (`main.js`), so it must also refresh while something is held, or an open roster never reconciles.
+- **How:** one line such as `Waits for Claude allowance · weekly 96% · resets Jan 1 09:00`, or `reset unknown`. The mod does not show `queued` today. While it watches its files, its timer re-reads only while a foreman, merge or curator run is under way, after a change it saw, or each minute while a task runs (`main.js:50-57`), so it must also refresh while something is held, or an open roster never reconciles.
 - **Acceptance:** the JSON holds the field for a held worker, foreman and curator; the stand-in shows both texts; with only held work the mod reads again within 60 s. Whether `sf-carbon-desk` needs the line was not checked.
 
 ### ADR changes
 
-No accepted ADR is edited. `main` has taken 0052, so the next free number there is 0053.
+No accepted ADR is edited. `main` has ADRs up to 0055, so the next free number is 0056.
 
 | New ADR | Slices | Replaces |
 |---|---|---|
@@ -520,6 +520,7 @@ Step 4 ran no probe.
 - Step 4, script: `sh -n`, and `node --check` on the embedded program, passed. The passive run exited 0 in 7 s and left `git status` unchanged. It printed only the fields named above. Whether `claude`, `codex` or `pi` contact their services for `--version`, `--help` or `auth check --no-refresh` was not checked.
 - Step 4, ledger: a copy of the script and report, run with an empty `HOME` and stand-in `claude` and `pi`, refused `--live-claude` and `--live-codex`. The only launch was `claude auth status`.
 - Step 4: `npm run typecheck` exited 0. `git diff --name-status` against the merge base with `main` adds only `REPORT.md` and `measure.sh`.
+- Citation fix (a later review): the repository line citations in this report were compared with the source at `432e637` and corrected, with the statements about the roster mod's timer, `releasedOrders`, worker models and ADR numbers. Citations of installed pi files and the dated probe outputs were not rechecked. No probe, flag of `measure.sh`, test suite, install or `sf` command ran, and `measure.sh` is unchanged. API credit spent: 0 USD.
 - Step 4 audit (a later attempt): the cited paths were compared with this branch's source, and the gaps found were fixed in the slices above. `sh -n` and `node --check` passed. The passive run exited 0 and left `git status` unchanged. A copy run with an empty `HOME` and stand-ins refused `--live-claude` and `--live-codex`; its only launch was `claude auth status`. `--codex-usage` has no ledger guard: it makes no model turn, but each run asks the provider, and it was not run. No live probe, test suite, install or `sf` command, and no `sf.sqlite` was opened. API credit spent: 0 USD.
 
 ## Ledger
