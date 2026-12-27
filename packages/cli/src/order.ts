@@ -25,10 +25,13 @@ export async function order(options: {
   repo?: string;
   slug?: string;
   direct: boolean;
+  /** Makes it an adaptation of the project home, which returns a patch. No flag of `churn order` gives it. */
+  homePatch?: boolean;
 }): Promise<void> {
   if (options.slug !== undefined && !isSlug.test(options.slug)) throw new Error("--slug must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
+  if (options.homePatch && !homeCommit) throw new Error(`${repo} has no project home, so there is none to adapt`);
   const goal = readFileSync(options.goalFile, "utf8");
   piSignIn(config, definition.account);
 
@@ -43,6 +46,7 @@ export async function order(options: {
     direct: options.direct,
     definitionHash: hash,
     homeCommit,
+    homePatch: options.homePatch,
     leadPid: definition.roles.lead ? process.pid : undefined,
   });
   console.log(JSON.stringify({ order: made.orderId, slug: made.slug, event: made.eventId }));

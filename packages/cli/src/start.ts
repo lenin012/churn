@@ -15,9 +15,10 @@ import { wtDriver } from "@churn/wt";
 import { assertAdmitted } from "./admission.ts";
 import type { Check } from "./checks.ts";
 import {
-  allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
+  allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, openDbToResolve, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
+import { exportHome, homeSection } from "./home-patch.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
@@ -58,6 +59,8 @@ export interface AttemptRecord {
   homeCommit?: string | null;
   /** The factory's merge target. A record of the earlier code has neither field. */
   target?: string;
+  /** Only of an order that returns a patch of its home. Nothing is committed; the implementer `makes` the patch. */
+  homePatch?: { commit: string; factory: string; makes: boolean };
 }
 
 export interface StartOptions {
@@ -272,8 +275,10 @@ export async function launchAttempt(
   try {
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
     const reviewing = role.name === reviewRole(definition);
-    // A review runs no check.
-    const declared = (role.kind === "review" ? [] : attempt.checks).map((name): Check => {
+    const { orderId, goal } = orderOfAttempt(db, id);
+    const patch = homePatchOf(db, orderId);
+    // A review runs no check, and an order that returns a patch has its validation for a proof.
+    const declared = (role.kind === "review" || patch ? [] : attempt.checks).map((name): Check => {
       if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
       return { name, ...definition.checks[name]! };
     });
@@ -284,12 +289,11 @@ export async function launchAttempt(
       const names = declared.map((check) => check.name).join(", ");
       throw new Error(`an implementer runs only the check "typecheck", and this task has none of that name, only: ${names}`);
     }
-    if (role.kind === "verify" && !checks.some((check) => check.name === "typecheck")) {
+    if (role.kind === "verify" && !patch && !checks.some((check) => check.name === "typecheck")) {
       throw new Error('a verifier needs the check "typecheck", and this task has none of that name');
     }
     if (isStopped(db, id)) return await giveUp();
     const branch = `churn/${order}`;
-    const { orderId, goal } = orderOfAttempt(db, id);
     const feature = featureOf(db, orderId);
     const target = feature ? await featureTarget(db, repo, feature, definition.merge.target) : definition.merge.target;
     const landing = landingOf(db, orderId);
@@ -301,6 +305,7 @@ export async function launchAttempt(
     // With a home, no configuration of the code repository runs.
     const worktree = await wtDriver.ensure(repo, branch, source, { projectHooks: !factory.home });
     assertAccount(worktree.path);
+    if (patch) exportHome(factory.home!, patch.base, worktree.path);
 
     // The attempt starts on the current target, unless that would take work out from under it.
     let conflict = await wtDriver.unresolved(worktree.path);
@@ -320,6 +325,7 @@ export async function launchAttempt(
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
+    if (patch) section += homeSection;
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
     if (ended) section += unfinishedSection(ended);
     let review: AttemptRecord["review"];
@@ -370,7 +376,11 @@ export async function launchAttempt(
       branch,
       base,
       definition: hash,
-      limits: whole && role.kind === "implement" ? { ...role.limits, diffLines: FEATURE_DIFF_LINES } : role.limits,
+      // The copy of the home is no diff of the code, so a patch order has no line limit.
+      limits: patch
+        ? { ...role.limits, diffLines: undefined }
+        : whole && role.kind === "implement" ? { ...role.limits, diffLines: FEATURE_DIFF_LINES } : role.limits,
+      homePatch: patch && { commit: patch.base, factory: definition.id, makes: role.kind === "implement" },
       checks,
       account: definition.account,
       secrets: role.secrets,

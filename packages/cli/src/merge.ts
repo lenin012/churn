@@ -10,7 +10,7 @@ import { assertRecordAdmitted } from "./admission.ts";
 import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
-  isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
+  homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
@@ -59,7 +59,9 @@ export async function merge(orderId: string): Promise<void> {
   try {
     const order = orderById(db, orderId);
     // A merge killed before it removed the branch is finished by running it again.
-    const leftover = order.state === "merged" && Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
+    // A patch order's branch holds no merge, and its wake removes it.
+    const leftover = order.state === "merged" && !homePatchOf(db, orderId) &&
+      Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
     const review = Boolean(reviewRole((await loadFactory(order.repo)).definition));
     const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review });
     if (refusal) throw new Error(refusal);

@@ -359,6 +359,9 @@ export const migrations = [
   // The commit of the project home that a proof was run under, and the approved one that an order landed under.
   `ALTER TABLE proofs ADD COLUMN home_commit TEXT;
    ALTER TABLE orders ADD COLUMN landed_home_commit TEXT;`,
+  // A work order whose result is a patch of its project home. The row marks it from its creation.
+  `CREATE TABLE home_patches (order_id TEXT PRIMARY KEY REFERENCES orders, base_commit TEXT NOT NULL, attempt_id TEXT,
+     patch_path TEXT, ready_at TEXT);`,
 ];
 
 export type Db = DatabaseSync;
@@ -1123,6 +1126,7 @@ export function rosterRows(db: Db) {
         : ownerStep(order);
       return {
         ...order,
+        home_patch: homePatchOf(db, order.order_id as string) ?? null,
         hold,
         reason: step?.next ? withStep(order.reason as string, step.next) : order.reason,
         ownerAction: step?.action ?? null,
@@ -1272,6 +1276,8 @@ interface NewOrder {
   direct: boolean;
   definitionHash: string;
   homeCommit?: string | null;
+  /** The order's result is a patch of its project home, pinned at `homeCommit`. Nothing of it lands. */
+  homePatch?: boolean;
   /** Ids of the work orders that must merge before this one starts. */
   dependsOn?: string[];
   kind?: string;
@@ -1299,6 +1305,7 @@ function insertOrder(db: Db, order: NewOrder) {
   ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
     order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
     order.homeCommit ?? null);
+  if (order.homePatch) db.prepare("INSERT INTO home_patches (order_id, base_commit) VALUES (?, ?)").run(orderId, order.homeCommit!);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
   return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
@@ -2239,6 +2246,7 @@ function reviewRefusal(db: Db, orderId: string): string | undefined {
  */
 export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false): string | undefined {
   const { state } = orderById(db, orderId);
+  if (homePatchOf(db, orderId)) return "the work order returns a patch of the project home, which only you apply";
   // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
   if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
   if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
@@ -2431,7 +2439,7 @@ export function newestAttempt(db: Db, orderId: string): string {
 }
 
 /** `homeCommit` is the approved commit of the project home that the merge landed under. */
-export function setMerged(db: Db, orderId: string, commit: string, homeCommit: string | null = null) {
+export function setMerged(db: Db, orderId: string, commit: string | null, homeCommit: string | null = null) {
   transaction(db, () => {
     const at = now();
     const { repo, state } = orderById(db, orderId);
@@ -2440,7 +2448,8 @@ export function setMerged(db: Db, orderId: string, commit: string, homeCommit: s
          updated_at = ?
        WHERE order_id = ?`,
     ).run(commit, homeCommit, at, orderId);
-    if (state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
+    // With no commit nothing landed, so nothing is announced as merged.
+    if (commit !== null && state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
     // A merge that dies during the clean-up is started once more too.
     db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
     // The roster counts how long the foreman has been deciding from this, which must not include the wait.
@@ -2457,6 +2466,24 @@ export function setMerged(db: Db, orderId: string, commit: string, homeCommit: s
       db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, order_id!);
       queueResume(db, order_id as string);
     }
+  });
+}
+
+/** The patch of a project home that the order returns, if it is such an order. */
+export function homePatchOf(db: Db, orderId: string): { base: string; patch: string | null } | undefined {
+  const row = db.prepare("SELECT base_commit, patch_path FROM home_patches WHERE order_id = ?").get(orderId);
+  return row && { base: row.base_commit as string, patch: row.patch_path as string | null };
+}
+
+/** Passes the attempt that made the patch and ends its order as merged, in one step and with no commit. */
+export function completeHomePatch(db: Db, attemptId: string, patchPath: string) {
+  transaction(db, () => {
+    if (isDropped(db, attemptId)) return;
+    const orderId = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!.order_id as string;
+    db.prepare("UPDATE home_patches SET attempt_id = ?, patch_path = ?, ready_at = ? WHERE order_id = ?")
+      .run(attemptId, patchPath, now(), orderId);
+    setMerged(db, orderId, null);
+    end(db, attemptId, true);
   });
 }
 
@@ -3073,7 +3100,8 @@ const isMoved = (column: string) => `${column} IN (SELECT value FROM json_each(?
 export const recordTables: [table: string, where: string][] = [
   ...["orders", "tasks", "attempts", "proofs", "events"].map((table): [string, string] => [table, isMoved("order_id")]),
   ["decisions", `event_id IN (SELECT event_id FROM events WHERE ${isMoved("order_id")})`],
-  ...["queued_starts", "order_dependencies", "holds", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line"]
+  ...["queued_starts", "order_dependencies", "holds", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line",
+    "home_patches"]
     .map((table): [string, string] => [table, isMoved("order_id")]),
   ["gate_runs", isMoved("order_id")],
   ["requests", isMoved("request_id")],
@@ -3166,6 +3194,7 @@ function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (
   const moved = { ...row };
   if (table === "attempts") moved.run_dir = newPath(row.run_dir as string);
   if (table === "proofs" || table === "check_passes") moved.log_path = newPath(row.log_path as string);
+  if (table === "home_patches" && row.patch_path !== null) moved.patch_path = newPath(row.patch_path as string);
   // A wake reads these logs when it starts a worker.
   if (table === "events" && row.kind === "merge_failed") {
     const payload = JSON.parse(row.payload as string) as MergeFailure;

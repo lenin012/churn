@@ -1,7 +1,10 @@
 import { basename } from "node:path";
-import type { AccountAllowance, AllowanceWindow } from "@churn/contracts";
+import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contracts";
+import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
+import { patchCommand } from "./home-patch.ts";
+import { homeOf } from "./project-home.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
 import { workerRoles } from "./worker-allowance.ts";
@@ -57,10 +60,28 @@ function readingOf(entry: AccountAllowance | undefined, window: AllowanceWindow[
   return { usedPercent: row.usedPercent, readAt: reading!.readAt };
 }
 
+/** Sets `homePatch` on the rows whose patch is ready and still fits: the approved commit of the home is its base. */
+async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void> {
+  const ready = (rows as any[]).filter((order) => order.home_patch?.patch);
+  if (!ready.length) return;
+  let config: UserConfig;
+  try {
+    config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
+  } catch {
+    return;
+  }
+  for (const order of ready) {
+    const home = homeOf(config, order.repo);
+    const { base, patch } = order.home_patch;
+    if (home && home.commit === base) order.homePatch = { patch, base, command: patchCommand(home.path, patch) };
+  }
+}
+
 /** The roster of the rows of every database, with the allowance holds that the cache under `top` shows. */
 export async function rosterOf(rows: ReturnType<typeof rosterRows>, top: string) {
   const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
   await addAllowanceHolds(shown, top);
+  await addHomePatches(shown);
   return roster(shown);
 }
 
@@ -110,6 +131,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       unreadReply: order.unreadReply,
       foreman: order.foreman,
       mergedCommit: short(order.merged_commit),
+      ...(order.homePatch && { homePatch: order.homePatch }),
       updatedAt: order.updated_at,
       tasks: order.tasks.map((task: any) => ({
         n: task.n,

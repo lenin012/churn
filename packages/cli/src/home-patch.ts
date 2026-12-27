@@ -1,0 +1,121 @@
+// A work order that adapts a project home: its workers edit a copy of the home in their worktree, and its result is a
+// patch of the home for the owner to apply. Nothing of it is committed.
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homeSource, loadDefinition, loadUserConfig } from "@churn/definition";
+import { wtDriver } from "@churn/wt";
+import { homeOf, quoted } from "./project-home.ts";
+
+/** Where the copy of the home is, in the order's worktree. */
+export const HOME_COPY = ".churn-home";
+
+const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: Infinity });
+
+export const homeSection = `
+
+## Where to edit
+
+\`${HOME_COPY}/\` is a copy of the factory's project home. Change files there and nowhere else. Run no git command: when
+you report, the factory makes a patch of the copy for the owner. Nothing of this work order is committed or lands.`;
+
+/** Puts the tree of the home's `commit` into the worktree, unless an earlier attempt has. */
+export function exportHome(home: string, commit: string, worktree: string): void {
+  if (git(worktree, "ls-files", "--", HOME_COPY).length) {
+    throw new Error(`the code tracks ${HOME_COPY}, where the copy of the project home goes`);
+  }
+  const copy = join(worktree, HOME_COPY);
+  if (existsSync(copy)) return;
+  // Renamed into place, so that a killed export is not taken for a whole one.
+  const partial = `${copy}.partial`;
+  rmSync(partial, { recursive: true, force: true });
+  mkdirSync(partial);
+  for (const line of git(home, "ls-tree", "-r", "-z", "--full-tree", commit).toString().split("\0").filter(Boolean)) {
+    const [, mode, object, path] = /^(\d+) \w+ (\w+)\t([\s\S]+)$/.exec(line)!;
+    if (!mode!.startsWith("100")) throw new Error(`the project home holds ${path}, which is not a regular file`);
+    mkdirSync(dirname(join(partial, path!)), { recursive: true });
+    writeFileSync(join(partial, path!), git(home, "cat-file", "blob", object!), { mode: mode === "100755" ? 0o755 : 0o644 });
+  }
+  renameSync(partial, copy);
+}
+
+/** Refuses work outside the copy, and a link or a repository in it. */
+function assertOnlyCopy(worktree: string, base: string) {
+  if (git(worktree, "rev-parse", "HEAD").toString().trim() !== base) throw new Error("the worker made a commit");
+  const outside = git(worktree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    .toString()
+    .split("\0")
+    .map((entry) => entry.slice(3))
+    .filter((path) => path && !path.startsWith(`${HOME_COPY}/`));
+  if (outside.length) throw new Error(`only ${HOME_COPY}/ may change, and these did too: ${outside.join(", ")}`);
+  const copy = join(worktree, HOME_COPY);
+  if (!lstatSync(copy, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${HOME_COPY} is not a directory`);
+  for (const entry of readdirSync(copy, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory() ? entry.name === ".git" : !entry.isFile() || entry.name === ".git") {
+      throw new Error(`${join(entry.parentPath, entry.name)} is a link or a repository, which a patch cannot hold`);
+    }
+  }
+}
+
+/**
+ * Writes the patch that turns the pinned home into the copy, after checking that it applies there and that the result
+ * is a factory of the same id. Returns its path and the command that applies it.
+ */
+export async function makePatch(
+  { repo, worktree, base }: { repo: string; worktree: string; base: string },
+  { commit, factory }: { commit: string; factory: string },
+  runDir: string,
+): Promise<{ path: string; command: string }> {
+  assertOnlyCopy(worktree, base);
+  const home = homeOf(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), repo);
+  if (!home) throw new Error(`${repo} has no project home under factories: in config.yaml`);
+
+  // A repository of its own that borrows the home's objects, so that nothing is written to the home.
+  const scratch = mkdtempSync(join(runDir, "patch-"));
+  try {
+    git(scratch, "init", "-q", "--bare");
+    const objects = git(home.path, "rev-parse", "--path-format=absolute", "--git-path", "objects").toString();
+    writeFileSync(join(scratch, "objects/info/alternates"), objects);
+    const run = (index: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["--git-dir", scratch, "--work-tree", join(worktree, HOME_COPY), "-c", "core.autocrlf=false", ...args],
+        { env: { ...process.env, GIT_INDEX_FILE: join(scratch, index) }, maxBuffer: Infinity },
+      );
+    run("made", "read-tree", commit);
+    run("made", "add", "-A", "-f");
+    const patch = run(
+      "made", "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
+      "--src-prefix=a/", "--dst-prefix=b/", commit,
+    );
+    if (!patch.length) throw new Error(`nothing changed in ${HOME_COPY}/, so there is no patch`);
+    const path = join(runDir, "home.patch");
+    writeFileSync(path, patch);
+
+    run("checked", "read-tree", commit);
+    run("checked", "apply", "--cached", path);
+    const tree = run("checked", "write-tree").toString().trim();
+    const loaded = await loadDefinition(homeSource(repo, scratch, tree));
+    if (!loaded.ok) {
+      const errors = loaded.problems.filter((p) => p.level === "error").map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
+      throw new Error(`the changed home is no valid factory: ${errors.join("\n")}`);
+    }
+    if (loaded.definition.id !== factory) {
+      throw new Error(`the changed home has the factory id "${loaded.definition.id}", not "${factory}"`);
+    }
+    return { path, command: patchCommand(home.path, path) };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export const patchCommand = (home: string, patch: string) => `git -C ${quoted(home)} apply --index ${quoted(patch)}`;
+
+/** Removes the worktree and branch of an order whose patch is ready. Says whether there were any. */
+export async function dropPatchWorktree(repo: string, branch: string): Promise<boolean> {
+  const worktree = await wtDriver.find(repo, branch);
+  if (!worktree) return false;
+  rmSync(join(worktree.path, HOME_COPY), { recursive: true, force: true });
+  await wtDriver.remove(repo, branch);
+  return true;
+}

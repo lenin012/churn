@@ -12,10 +12,11 @@ import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof, recordResult,
-  setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
+  completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof,
+  recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
 } from "./db.ts";
-import { admittedOrders, wakeDetached, wakeQueued } from "./detach.ts";
+import { admittedOrders, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
+import { makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
@@ -396,6 +397,7 @@ export async function attempt(runDir: string): Promise<void> {
   let checked: boolean[] | undefined;
   let failure: string | undefined;
   let reviewed: string | undefined;
+  let patch: string | undefined;
   if (record.review) {
     // A review is never committed or proved: its verdict is a passed reading of exactly what it was given.
     if (result === "reported" && [...verdicts, TOO_LARGE].includes(summary.outcome!)) {
@@ -405,7 +407,18 @@ export async function attempt(runDir: string): Promise<void> {
     }
   } else if (result === "reported" && summary.outcome === "done") {
     try {
-      checked = await prove(db, record, runDir, commit);
+      if (!record.homePatch) {
+        checked = await prove(db, record, runDir, commit);
+      } else {
+        await assertAttemptAdmitted(record);
+        if (record.homePatch.makes) {
+          const made = await makePatch(record, record.homePatch, runDir);
+          const written = { ...summary, base: record.homePatch.commit, command: made.command };
+          await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(written, null, 2)}\n`);
+          patch = made.path;
+        }
+        checked = [];
+      }
     } catch (error) {
       // A commit that git refuses, for example because signing failed, leaves nothing to prove.
       failure = (error as Error).message;
@@ -413,7 +426,9 @@ export async function attempt(runDir: string): Promise<void> {
     }
   }
   // A rejected attempt's end is settled already, and its task waits.
-  if (!rejection) {
+  if (patch !== undefined) {
+    completeHomePatch(db, record.id, patch);
+  } else if (!rejection) {
     finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
   }
   if (isStopped(db, record.id)) {
@@ -428,6 +443,8 @@ export async function attempt(runDir: string): Promise<void> {
   const order = notStarted || rejection ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
   const filled = await wakeQueued(db, paths);
+  // Its order is done, as a merge would leave it, so what waits for it can go on.
+  if (patch !== undefined) await wakeReleased(db, paths);
   if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);
   const woken = order && !filled.some(({ orderId }) => orderId === order.orderId)
     ? await admittedOrders(db, [order])

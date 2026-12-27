@@ -10,12 +10,13 @@ import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
-  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
+  heldForLead, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
   removeForemanRun,
   repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
+import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { piSignIn, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
@@ -45,6 +46,14 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     }),
   );
   const { attempts, workers } = definition.limits;
+  // An order that returns a patch is only planned and implemented, and nothing of it is reviewed or merged.
+  const patch = homePatchOf(db, order.orderId);
+  if (patch) {
+    for (const { name, kind } of workerRoles(definition)) {
+      if (kind !== "spec" && kind !== "implement") delete roles[name];
+    }
+    for (const role of Object.values(roles)) role.checks = [];
+  }
   const context = {
     state: paths.root,
     order: order.orderId,
@@ -54,9 +63,9 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     roles,
     attempts,
     workers,
-    merge: definition.merge.policy === "auto",
-    review: reviewRole(definition),
-    verify: verifyRole(definition),
+    merge: !patch && definition.merge.policy === "auto",
+    review: patch ? undefined : reviewRole(definition),
+    verify: patch ? undefined : verifyRole(definition),
     allowance: await startAllowances(factory, order.repo, paths.top, Object.keys(roles)),
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, {
@@ -302,6 +311,11 @@ export async function wakeRun(orderId: string): Promise<void> {
     if (!manual && blockIfIdle(db, orderId, idleReason(), review)) log(idleReason());
     // Whatever blocked it during this wake, the orders that wait for it need the lead.
     if (state === "open" && orderById(db, orderId).state === "blocked") await askLeadAgain(db, paths, repo);
+    // Here and not in the wrapper, which runs in the worktree. A failed order keeps it for the retry.
+    const done = orderById(db, orderId);
+    if (done.state === "merged" && homePatchOf(db, orderId) && (await dropPatchWorktree(done.repo, done.branch))) {
+      log(`removed the worktree of ${orderId}, whose patch is ready`);
+    }
   } catch (error) {
     log((error as Error).message);
     process.exitCode = 1;
