@@ -58,7 +58,7 @@ const usage = `usage:
   churn roster --json
   churn driver [<repo>] [-- <claude args...>]
   churn console [<repo>] [--continue]
-  churn driver-floor --repo <repo> --json
+  churn driver-floor --repo <repo> --json [--details [--after <seq>]]
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]`;
@@ -122,10 +122,15 @@ async function reconciled(print: boolean) {
   }
 }
 
-/** With `repoDir`, only the events in its project's database. Each database numbers its own, so a cursor is of one. */
-async function outbox(after = "0", repoDir?: string) {
+function cursorOf(after: string): number {
   const seq = Number(after);
   if (!/^\d+$/.test(after) || !Number.isSafeInteger(seq)) throw new Error(`--after must be a whole number, not "${after}"`);
+  return seq;
+}
+
+/** With `repoDir`, only the events in its project's database. Each database numbers its own, so a cursor is of one. */
+async function outbox(after = "0", repoDir?: string) {
+  const seq = cursorOf(after);
   let repo: string | undefined;
   let path = statePaths(process.env).db;
   if (repoDir !== undefined) {
@@ -194,6 +199,7 @@ async function main() {
       from: { type: "string" },
       port: { type: "string" },
       continue: { type: "boolean" },
+      details: { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -218,6 +224,7 @@ async function main() {
   }
   if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
+  if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
@@ -307,8 +314,13 @@ async function main() {
     await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
   } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {
     await ownerConsole(first, { continue: values.continue });
-  } else if (command === "driver-floor" &&!first && values.repo && values.json && Object.keys(values).length === 2) {
-    await driverFloor(values.repo);
+  } else if (
+    command === "driver-floor" && !first && values.repo && values.json &&
+    Object.keys(values).every((name) => ["repo", "json", "details", "after"].includes(name)) &&
+    (values.after === undefined || values.details)
+  ) {
+    const after = values.after === undefined ? undefined : cursorOf(values.after);
+    await driverFloor(values.repo, { details: values.details, after });
   } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);
   } else if (command === "outbox" && values.json) {

@@ -2,17 +2,19 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
+import { recordHold } from "../src/allowance.ts";
 import {
-  blockOrder, claimAttempt, createOrder, createRequest, type Db, failRequest, finishRequest, holdOrder, migrations,
-  openDb,
+  addForemanRun, addTask, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
+  finishRequest, holdOrder, migrations, openDb, requestRevision, requestRows,
 } from "../src/db.ts";
 
 const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -66,18 +68,23 @@ function fresh() {
 
 const project = (name: string) => statePaths(process.env, name).db;
 
-const run = (dir: string) =>
-  spawnSync(process.execPath, [cli, "driver-floor", "--repo", dir, "--json"], { env: process.env, encoding: "utf8" });
+const run = (dir: string, ...args: string[]) =>
+  spawnSync(process.execPath, [cli, "driver-floor", "--repo", dir, "--json", ...args], {
+    env: process.env, encoding: "utf8",
+  });
 
-function floor(dir = repo) {
-  const result = run(dir);
+function floor(dir = repo, ...args: string[]) {
+  const result = run(dir, ...args);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
   return JSON.parse(result.stdout);
 }
 
-function refused(dir: string, diagnostic: RegExp) {
-  const result = run(dir);
+const detailed = (dir = repo, after?: number) =>
+  floor(dir, "--details", ...(after === undefined ? [] : ["--after", String(after)]));
+
+function refused(dir: string, diagnostic: RegExp, ...args: string[]) {
+  const result = run(dir, ...args);
   assert.equal(result.status, 1, result.stdout);
   assert.equal(result.stdout, "");
   assert.equal(result.stderr.trimEnd().split("\n").length, 1, result.stderr);
@@ -207,6 +214,7 @@ test("a waiting home patch is in its own project's snapshot until it is applied"
     order: orderId, title: "The adapted", updatedAt: shown.updatedAt, command: `churn home approve '${repo}'`,
   });
   assert.deepEqual(floor(other).homePatches, []);
+  assert.deepEqual(detailed().homePatches, [{ ...shown, needs: "home approval" }]);
   assert.deepEqual(state(), before);
   assert.equal(existsSync(marker), false);
 
@@ -228,6 +236,7 @@ test("a database of this project that cannot be read is refused", () => {
     mkdirSync(dirname(path()), { recursive: true });
     writeFileSync(path(), "not a database\n".repeat(100));
     refused(repo, /The floor of .* is not known: /);
+    refused(repo, /The floor of .* is not known: /, "--details");
   }
   fresh();
   openDb(project("t")).close();
@@ -235,6 +244,243 @@ test("a database of this project that cannot be read is refused", () => {
   db.prepare("UPDATE schema_version SET version = ?").run(migrations.length - 1);
   db.close();
   refused(repo, /The floor of .* is not known: .*schema version/);
+  refused(repo, /The floor of .* is not known: .*schema version/, "--details");
+});
+
+test("the details have each request in full, and its revision guards an answer", async () => {
+  fresh();
+  const db = openDb(project("t"));
+  const questions = [{ field: "need", question: "which?", options: ["a", "b"], default: "a", blocks: true }];
+  const asked = createRequest(db, { repo, text: "asked\nin full" });
+  finishRequest(db, asked, { kind: "questions", questions });
+  const drafted = createRequest(db, { repo, text: "drafted", origin: "external" });
+  const proposal = { title: "A draft", assumptions: [{ text: "one" }] };
+  finishRequest(db, drafted, { kind: "order", order: proposal } as never);
+  const failed = createRequest(db, { repo, text: "failed" });
+  failRequest(db, failed, "no");
+  const running = createRequest(db, { repo, text: "running" });
+  const done = createRequest(db, { repo, text: "done" });
+  db.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(done);
+  const revisions = new Map(requestRows(db).map((row) => [row.requestId, requestRevision(row) ?? null]));
+  db.close();
+
+  const byRequest = Object.fromEntries(detailed().requests.map((r: any) => [r.request, r]));
+  assert.deepEqual(Object.keys(byRequest).sort(), [asked, drafted, failed, running].sort());
+  for (const [id, request] of Object.entries<any>(byRequest)) {
+    assert.equal(request.revision, revisions.get(id));
+    assert.equal(typeof request.createdAt, "string");
+    assert.equal(typeof request.updatedAt, "string");
+  }
+  assert.deepEqual([byRequest[asked].text, byRequest[asked].questions], ["asked\nin full", questions]);
+  assert.deepEqual([byRequest[drafted].origin, byRequest[drafted].draft.order], ["external", proposal]);
+  assert.deepEqual([byRequest[failed].state, byRequest[failed].reason], ["failed", "no"]);
+  assert.equal(byRequest[running].revision, null);
+
+  const text = join(root, "answer.txt");
+  writeFileSync(text, "a");
+  const answer = () => spawnSync(process.execPath, [
+    cli, "curate", "answer", asked, "--text-file", text, "--repo", repo, "--if-current", byRequest[asked].revision,
+  ], { env: process.env, encoding: "utf8" });
+  const accepted = answer();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(JSON.parse(accepted.stdout), { request: asked });
+
+  // The curator's run that the answer started fails in this factory, and must end before the next look.
+  const reread = new DatabaseSync(project("t"), { readOnly: true });
+  const { pid } = reread.prepare("SELECT runner_pid AS pid FROM requests WHERE request_id = ?").get(asked)!;
+  reread.close();
+  const lives = () => {
+    try {
+      return process.kill(pid as number, 0);
+    } catch {
+      return false;
+    }
+  };
+  for (const deadline = Date.now() + 60_000; lives() && Date.now() < deadline; ) await sleep(50);
+  assert.equal(lives(), false);
+  assert.match(answer().stderr, /has changed since it was read/);
+});
+
+test("the details give each unfinished order the first status that holds, with what is recorded", () => {
+  fresh();
+  const db = openDb(project("t"));
+  const busy = claimAttempt(db, {
+    factory: "t", repo, slug: "busy", title: "The busy", goal: "g", definitionHash: "", role: "implementer", checks: [],
+    minutes: 30, lastRunDir: 0, runDir: (id) => `/nowhere/${id}`,
+  });
+  assert.ok(busy);
+  const foreman = order(db, "foreman");
+  addForemanRun(db, foreman);
+  const target = order(db, "target");
+  const held = order(db, "held");
+  holdOrder(db, held, "owner", target);
+  const blocked = order(db, "blocked");
+  blockOrder(db, blocked, "only the owner lands it", protectedStep);
+  const depends = createOrder(db, {
+    factory: "t", repo, slug: "depends", title: "depends", goal: "g", direct: false, definitionHash: "",
+    dependsOn: [target],
+  }).orderId;
+  const queued = createOrder(db, {
+    factory: "t", repo, slug: "queued", title: "queued", goal: "g", direct: true, definitionHash: "",
+  });
+  addTask(db, queued.orderId, { role: "implementer", brief: "b", checks: [] });
+  claimTask(db, {
+    orderId: queued.orderId, n: 1, eventId: queued.eventId, starterPid: process.pid, attempts: 1, workers: 0,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => `/nowhere/${id}`,
+  });
+  const merged = order(db, "merged");
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(merged);
+  blockOrder(db, order(db, "theirs", other, "o"), "not ours", protectedStep);
+  db.close();
+
+  const read = detailed();
+  assert.equal(typeof read.readAt, "string");
+  const byOrder = Object.fromEntries(read.orders.map((o: any) => [o.order, o]));
+  assert.deepEqual(
+    Object.fromEntries(Object.entries<any>(byOrder).map(([id, o]) => [id, [o.status, o.cause]])),
+    {
+      "t/busy": ["running", null], [foreman]: ["running", null], [target]: ["unknown", "unknown"],
+      [held]: ["held", "owner"], [blocked]: ["actionable", "owner"], [depends]: ["waiting", "dependency"],
+      [queued.orderId]: ["waiting", "worker"],
+    },
+  );
+  for (const found of read.orders) assert.equal(typeof found.updatedAt, "string");
+  assert.deepEqual([byOrder[held].until, byOrder[held].next], [target, `\`churn release ${held}\``]);
+  assert.equal(byOrder[blocked].reason, "only the owner lands it");
+  assert.deepEqual(byOrder[blocked].ownerAction, protectedStep.action);
+  assert.deepEqual(byOrder[depends].waitsFor.map((wait: any) => wait.order), [target]);
+  assert.equal(byOrder[target].reason, null);
+});
+
+test("an order that the allowance holds says so, from the cache", () => {
+  const state = fresh();
+  const claude = factoryRepo("claude", "c");
+  writeFileSync(join(claude, ".factory/factory.yaml"), `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-churn:
+  id: c
+  account: personal
+  merge:
+    target: main
+  limits:
+    attempts: 2
+blueprint:
+  worker: foreman
+  start:
+    to: work
+  stages:
+    work:
+      worker: implementer
+      prompt: Do the work.
+      to: end
+`);
+  const workers = [["foreman", "foreman", "type: pi\n  model: fake/fake"], ["implementer", "custom", "type: claude-code\n  model: sonnet"]];
+  for (const [name, role, harness] of workers) {
+    mkdirSync(join(claude, ".factory/workers", name!), { recursive: true });
+    writeFileSync(join(claude, ".factory/workers", name!, "worker.md"),
+      `---\ndescription: The ${name}.\nworkerRole: ${role}\nharness:\n  ${harness}\n---\nDo it.\n`);
+  }
+  git(claude, "add", ".");
+  git(claude, "commit", "-qm", "workers");
+  config({ ...registered, factories: [{ path: claude }] });
+
+  const db = openDb(project("c"));
+  const { orderId, eventId } = createOrder(db, {
+    factory: "c", repo: claude, slug: "work", title: "work", goal: "g", direct: true, definitionHash: "",
+  });
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 0,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => `/nowhere/${id}`,
+  });
+  db.close();
+  const until = new Date(Date.now() + 3_600_000).toISOString();
+  recordHold(state, "personal", { window: "session", model: null, since: new Date().toISOString(), until });
+
+  const [found] = detailed(claude).orders;
+  assert.deepEqual([found.status, found.cause, found.until], ["held", "allowance", until]);
+});
+
+test("in one shared database, the details and events are of one project", () => {
+  fresh();
+  const db = openDb(statePaths(process.env).db);
+  const mine = order(db, "mine");
+  blockOrder(db, mine, "why", protectedStep);
+  const theirs = order(db, "theirs", other, "o");
+  blockOrder(db, theirs, "why", protectedStep);
+  finishRequest(db, createRequest(db, { repo: other, text: "theirs" }), { kind: "questions", questions: [] });
+  db.close();
+  config({ ...registered, factories: [{ path: repo }, { path: other }] });
+
+  const read = detailed(repo, 0);
+  assert.deepEqual(read.orders.map((o: any) => o.order), [mine]);
+  assert.deepEqual(read.requests, []);
+  assert.deepEqual(read.outbox.events.map((e: any) => e.data.id), [mine]);
+  const theirRead = detailed(other, 0);
+  assert.deepEqual(theirRead.orders.map((o: any) => o.order), [theirs]);
+  assert.equal(theirRead.outbox.store, read.outbox.store);
+});
+
+test("the events come a page at a time, and a cursor of another store is reset", () => {
+  const state = fresh();
+  assert.deepEqual(detailed().outbox, { store: null, cursor: 0, events: [], more: false, reset: false });
+  assert.equal(detailed(repo, 5).outbox.reset, true);
+  assert.equal(existsSync(state), false);
+
+  const path = project("t");
+  const fill = (count: number) => {
+    const db = openDb(path);
+    const add = db.prepare("INSERT INTO outbox (name, data, at) VALUES ('order.blocked', ?, 'then')");
+    for (let n = 0; n < count; n++) add.run(JSON.stringify({ repo, id: `t/${n}`, state: "blocked" }));
+    db.close();
+  };
+  fill(0);
+  const empty = detailed().outbox;
+  assert.deepEqual([typeof empty.store, empty.cursor, empty.events], ["string", 0, []]);
+
+  fill(201);
+  const now = detailed().outbox;
+  assert.deepEqual([now.cursor, now.events, now.more, now.reset], [201, [], false, false]);
+  const first = detailed(repo, 0).outbox;
+  assert.deepEqual([first.events.length, first.cursor, first.more, first.reset], [200, 200, true, false]);
+  const rest = detailed(repo, first.cursor).outbox;
+  assert.deepEqual([rest.events.map((e: any) => e.seq), rest.cursor, rest.more], [[201], 201, false]);
+
+  rmSync(path);
+  fill(1);
+  const replaced = detailed(repo, 201).outbox;
+  assert.notEqual(replaced.store, now.store);
+  assert.deepEqual([replaced.reset, replaced.cursor, replaced.events], [true, 1, []]);
+});
+
+test("a migrated store is read", () => {
+  fresh();
+  const path = project("t");
+  let db = openDb(path);
+  const one = order(db, "one");
+  // As the schema before the newest migration left it.
+  db.exec("DROP TABLE request_orders");
+  db.prepare("UPDATE schema_version SET version = ?").run(migrations.length - 1);
+  db.close();
+  db = openDb(path);
+  db.close();
+  assert.deepEqual(detailed().orders.map((o: any) => o.order), [one]);
+});
+
+test("the default output keeps its keys, and --after needs --details and a whole number", () => {
+  fresh();
+  assert.deepEqual(Object.keys(floor()), ["about", "repo", "waiting", "running", "requests", "homePatches"]);
+  refused(repo, /^usage:/, "--after", "1");
+  refused(repo, /--after must be a whole number/, "--details", "--after", "x");
 });
 
 test("the read changes nothing and starts neither wt nor hc", () => {
@@ -249,8 +495,16 @@ test("the read changes nothing and starts neither wt nor hc", () => {
   const before = readFileSync(path);
   const gitConfig = readFileSync(join(repo, ".git/config"), "utf8");
 
-  floor();
+  // WAL mode may leave its side files after any read.
+  const files = () =>
+    readdirSync(process.env.CHURN_STATE_DIR!, { recursive: true, encoding: "utf8" })
+      .filter((name) => !/-(wal|shm)$/.test(name)).sort();
+  const listed = files();
 
+  floor();
+  detailed(repo, 0);
+
+  assert.deepEqual(files(), listed);
   assert.deepEqual(readFileSync(path), before);
   assert.equal(readFileSync(join(repo, ".git/config"), "utf8"), gitConfig);
   const reread = new DatabaseSync(path, { readOnly: true });

@@ -497,6 +497,29 @@ export function outboxAfter(db: Db, after: number, repo?: string) {
   return { events, cursor: events.at(-1)?.seq ?? after };
 }
 
+/**
+ * At most `limit` of the outward events after `after` of the repositories in `repos`, and no events without `after`.
+ * `more` says that others follow `cursor`. `reset` says that `after` is beyond every number that was ever given, so the
+ * cursor is of another database. It only reads.
+ */
+export function outboxPage(db: Db, after: number | undefined, repos: string[], limit = 200) {
+  const highest = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'outbox'").get()?.seq ?? 0);
+  const reset = after !== undefined && after > highest;
+  if (after === undefined || reset) return { cursor: highest, events: [], more: false, reset };
+  const rows = db
+    .prepare(`SELECT seq, name, at, data FROM outbox
+      WHERE seq > ? AND json_extract(data, '$.repo') IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?`)
+    .all(after, JSON.stringify(repos), limit + 1);
+  const events = rows.slice(0, limit).map((row) => ({
+    seq: row.seq as number,
+    name: row.name as OutboxName,
+    at: row.at as string,
+    data: JSON.parse(row.data as string),
+  }));
+  const more = rows.length > limit;
+  return { cursor: more ? events.at(-1)!.seq : highest, events, more, reset };
+}
+
 export interface Claim {
   factory: string;
   repo: string;
@@ -1135,6 +1158,9 @@ export function rosterRows(db: Db) {
         home_patch: homePatchOf(db, order.order_id as string) ?? null,
         hold,
         reason: step?.next ? withStep(order.reason as string, step.next) : order.reason,
+        // The two parts of `reason`, apart, for `driver-floor --details`.
+        recordedReason: order.reason,
+        next: step?.next ?? null,
         ownerAction: step?.action ?? null,
         linePlace: linePlace(order.repo as string, order.order_id as string),
         mergeable: !mergeRefusal(db, order.order_id as string, "owner"),
