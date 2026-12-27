@@ -2,14 +2,15 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { statePaths } from "@churn/journal";
-import { outboxPage, recordRepos, requestRevision, requestRows, rosterRows } from "./db.ts";
+import { outboxPage, recordRepos, requestRevision, requestRows, rosterRows, traceRows } from "./db.ts";
 import { driverProject } from "./driver-project.ts";
+import { evidence } from "./owner-console-evidence.ts";
 import { approveCommand, canonical } from "./project-home.ts";
 import { addAllowanceHolds, addHomePatches } from "./roster.ts";
 import { firstOfEach, readDbs } from "./state.ts";
 
 export async function driverFloor(dir: string, { details = false, after }: { details?: boolean; after?: number } = {}) {
-  const { repo, id } = await driverProject(dir);
+  const { repo, id, config } = await driverProject(dir);
   const { found, unread } = readDbs((db) => {
     // A repository may be recorded under another path to the same folder.
     const recorded = details ? recordRepos(db).filter((path) => canonical(path) === repo) : [];
@@ -19,6 +20,7 @@ export async function driverFloor(dir: string, { details = false, after }: { det
       path: canonical(db.location()!),
       recorded: recorded.length > 0,
       outbox: details ? outboxPage(db, after, [repo, ...recorded]) : undefined,
+      trace: details ? traceRows(db) : [],
     };
   });
   const top = statePaths(process.env);
@@ -57,6 +59,14 @@ export async function driverFloor(dir: string, { details = false, after }: { det
       outbox: store
         ? { store: storeOf(store.path), ...store.outbox! }
         : { store: null, cursor: 0, events: [], more: false, reset: (after ?? 0) > 0 },
+      ...(await evidence({
+        repo,
+        config,
+        orders,
+        records: firstOfEach(found.flatMap(({ trace }) => trace), (record) => record.orderId),
+        requests,
+        status: statusOf,
+      })),
     }));
     return;
   }

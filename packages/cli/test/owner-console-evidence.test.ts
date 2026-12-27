@@ -1,0 +1,199 @@
+// The recorded evidence of `churn driver-floor --details`: what links what, what is committed, and nothing more.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { statePaths } from "@churn/journal";
+import { blockOrder, createOrder, createRequest, type Db, holdOrder, openDb } from "../src/db.ts";
+
+const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-evidence-")));
+after(() => rmSync(root, { recursive: true, force: true }));
+process.env.HOME = root;
+process.env.CHURN_CONFIG_DIR = join(root, "config");
+process.env.HC_SESSION = "churn-evidence-test";
+delete process.env.CHURN_WORKER;
+Object.assign(process.env, {
+  GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
+});
+
+const marker = join(root, "marker");
+const stubs = join(root, "bin");
+mkdirSync(stubs);
+for (const name of ["wt", "hc"]) {
+  writeFileSync(join(stubs, name), `#!/bin/sh\necho ${name} >> '${marker}'\n`);
+  chmodSync(join(stubs, name), 0o755);
+}
+process.env.PATH = `${stubs}${delimiter}${process.env.PATH}`;
+mkdirSync(process.env.CHURN_CONFIG_DIR);
+
+const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/** A registered project with these files committed, and a state directory of its own. */
+function project(files: Record<string, string> = {}) {
+  const repo = join(root, randomUUID());
+  const all = { ".factory/factory.yaml": "x-churn: { id: t, account: personal }\n", ...files };
+  for (const [path, text] of Object.entries(all)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "files");
+  writeFileSync(
+    join(process.env.CHURN_CONFIG_DIR!, "config.yaml"),
+    JSON.stringify({ factories: [{ path: repo }], accounts: { personal: {} } }),
+  );
+  process.env.CHURN_STATE_DIR = join(root, randomUUID());
+  return repo;
+}
+
+function floor(repo: string, ...args: string[]) {
+  const result = spawnSync(process.execPath, [cli, "driver-floor", "--repo", repo, "--json", ...args], {
+    env: process.env, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+const detailed = (repo: string) => floor(repo, "--details");
+const database = () => openDb(statePaths(process.env, "t").db);
+
+function order(db: Db, repo: string, slug: string, dependsOn: string[] = []) {
+  return createOrder(db, {
+    factory: "t", repo, slug, title: `The ${slug}`, goal: "g", direct: false, definitionHash: "", dependsOn,
+  }).orderId;
+}
+
+function handedIn(db: Db, repo: string, text: string, ...orders: string[]) {
+  const request = createRequest(db, { repo, text });
+  db.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(request);
+  for (const id of orders) {
+    db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)").run(id, request);
+  }
+  return request;
+}
+
+test("a request is linked only as it is recorded, and records that disagree are both shown", () => {
+  const repo = project();
+  const db = database();
+  const linked = order(db, repo, "linked");
+  const unlinked = order(db, repo, "unlinked");
+  const request = handedIn(db, repo, "The unlinked", linked);
+  const other = handedIn(db, repo, "another");
+  db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES (?, ?, 'r', 'v')")
+    .run(linked, other);
+  db.prepare("UPDATE orders SET need = ? WHERE order_id = ?").run("n".repeat(700), linked);
+  // Recorded as merged, with no commit: given as it is.
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(unlinked);
+  const theirs = order(db, join(root, "elsewhere"), "theirs");
+  handedIn(db, join(root, "elsewhere"), "not ours", theirs);
+  db.close();
+
+  const read = detailed(repo);
+  const traced = Object.fromEntries(read.trace.orders.map((o: any) => [o.order, o]));
+  assert.deepEqual(Object.keys(traced).sort(), [linked, unlinked].sort());
+  assert.deepEqual([traced[linked].request, traced[linked].conflictingRequests], [request, [other]]);
+  assert.match(traced[linked].need, /… \[cut\]$/);
+  assert.deepEqual([traced[unlinked].request, traced[unlinked].requestLink], [null, "not recorded"]);
+  assert.deepEqual([traced[unlinked].state, traced[unlinked].mergedCommit], ["merged", null]);
+  assert.deepEqual(read.history.requests.map((r: any) => r.request).sort(), [request, other].sort());
+  assert.deepEqual(read.history.requests.find((r: any) => r.request === request).orders, [linked]);
+  assert.equal(read.trace.cut, false);
+});
+
+test("a dependency, an owner's hold and an unknown reason are given as recorded", () => {
+  const repo = project();
+  const db = database();
+  const target = order(db, repo, "target");
+  const depends = order(db, repo, "depends", [target]);
+  const held = order(db, repo, "held");
+  holdOrder(db, held, "owner", target);
+  const blocked = order(db, repo, "blocked");
+  blockOrder(db, blocked, "why");
+  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('m', ?, 'merge_failed', ?, 'then')")
+    .run(blocked, JSON.stringify({ cause: "checks" }));
+  db.close();
+
+  const traced = Object.fromEntries(detailed(repo).trace.orders.map((o: any) => [o.order, o]));
+  assert.deepEqual(traced[depends].waits, [{ order: target, reason: null, state: "open" }]);
+  assert.equal(traced[depends].current.status, "waiting");
+  assert.deepEqual([traced[held].hold.heldBy, traced[held].hold.until], ["owner", target]);
+  assert.equal(traced[held].current.release, `${target} merges, or the owner releases it`);
+  assert.deepEqual([traced[target].current.cause, traced[target].reason], ["unknown", null]);
+  assert.equal(traced[blocked].reason, "why");
+  assert.deepEqual(traced[blocked].failedMerges, [{ cause: "checks", at: "then" }]);
+});
+
+test("a repository with no docs has no sources", () => {
+  const repo = project();
+  const read = detailed(repo);
+  assert.deepEqual(read.sources, { cut: false, files: [] });
+  assert.deepEqual(read.trace, { cut: false, orders: [] });
+  assert.deepEqual(read.history, { cut: false, requests: [] });
+});
+
+test("documents are found by name or folder, at the default branch's commit", () => {
+  const repo = project({
+    "ReadMe.md": "# The project\n",
+    "handbook/ADRs/0001-first.md": "# First\n\n- Status: accepted\n",
+    "handbook/ADRs/0002-second.md": "## Status\n\nproposed\n",
+    "notes/Product-Roadmap.markdown": "no heading\n",
+    "src/code.md": "# Not a document of these\n",
+    "plan/data.txt": "not Markdown\n",
+  });
+  const commit = git(repo, "rev-parse", "HEAD");
+  // Neither an uncommitted file nor another branch counts.
+  writeFileSync(join(repo, "BACKLOG.md"), "# Later\n");
+
+  const { files } = detailed(repo).sources;
+  assert.deepEqual(files.map((f: any) => [f.path, f.kind, f.title, f.status]), [
+    ["ReadMe.md", "readme", "The project", undefined],
+    ["notes/Product-Roadmap.markdown", "roadmap", "Product-Roadmap.markdown", undefined],
+    ["handbook/ADRs/0002-second.md", "decision", "0002-second.md", "proposed"],
+    ["handbook/ADRs/0001-first.md", "decision", "First", "accepted"],
+  ]);
+  assert.ok(files.every((f: any) => f.commit === commit && !("content" in f)));
+});
+
+test("every list says when it was cut", () => {
+  const records = Object.fromEntries(
+    Array.from({ length: 61 }, (_, n) => [`adr/${String(n).padStart(4, "0")}.md`, "# A record\n"]),
+  );
+  const repo = project(records);
+  const db = database();
+  for (let n = 0; n < 31; n++) {
+    const id = order(db, repo, `done-${n}`);
+    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(id);
+    handedIn(db, repo, `request ${n}`, id);
+  }
+  order(db, repo, "open");
+  db.close();
+
+  const read = detailed(repo);
+  assert.deepEqual([read.trace.cut, read.trace.orders.length], [true, 31]);
+  assert.deepEqual([read.history.cut, read.history.requests.length], [true, 30]);
+  assert.deepEqual([read.sources.cut, read.sources.files.length], [true, 60]);
+});
+
+test("the evidence writes nothing, and the default output has none of it", () => {
+  const repo = project({ "README.md": "# R\n" });
+  const db = database();
+  order(db, repo, "one");
+  db.close();
+  const path = statePaths(process.env, "t").db;
+  const state = () => [
+    readFileSync(path), readFileSync(join(repo, ".git/config"), "utf8"), git(repo, "status", "--porcelain"),
+    git(repo, "count-objects", "-v"),
+  ];
+  const before = state();
+
+  assert.deepEqual(Object.keys(floor(repo)), ["about", "repo", "waiting", "running", "requests", "homePatches"]);
+  detailed(repo);
+  assert.deepEqual(state(), before);
+  assert.equal(existsSync(marker), false);
+});

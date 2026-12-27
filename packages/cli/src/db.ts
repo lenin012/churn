@@ -3325,6 +3325,33 @@ export function requestRows(db: Db): RequestRow[] {
   );
 }
 
+/** What `driver-floor --details` traces of each work order beyond its roster row. Only reads. */
+export function traceRows(db: Db) {
+  const orders = db.prepare("SELECT order_id AS orderId, need FROM orders");
+  const handedIn = db.prepare("SELECT request_id FROM request_orders WHERE order_id = ?");
+  const feature = db.prepare("SELECT request_id FROM one_order_features WHERE order_id = ?");
+  const hold = db.prepare(
+    "SELECT held_by AS heldBy, at, until, released_at AS releasedAt FROM holds WHERE order_id = ?",
+  );
+  const waits = db.prepare(
+    `SELECT depends_on AS "order", order_dependencies.reason, orders.state FROM order_dependencies
+     LEFT JOIN orders ON orders.order_id = depends_on WHERE order_dependencies.order_id = ?`,
+  );
+  const failed = db.prepare(
+    `SELECT json_extract(payload, '$.cause') AS cause, created_at AS at FROM events
+     WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC`,
+  );
+  return orders.all().map(({ orderId, need }) => ({
+    orderId: orderId as string,
+    need: need as string | null,
+    // Both links, so that records that disagree are both seen.
+    requests: [...new Set([handedIn.get(orderId!), feature.get(orderId!)].flatMap((row) => (row ? [row.request_id as string] : [])))],
+    hold: hold.get(orderId!) ?? null,
+    waits: waits.all(orderId!),
+    failedMerges: failed.all(orderId!),
+  }));
+}
+
 /** A check that a merge began at `startedAt` and has now finished. */
 export function recordGateRun(db: Db, orderId: string, name: string, commit: string, startedAt: string) {
   db.prepare("INSERT INTO gate_runs (order_id, name, commit_sha, started_at, ended_at) VALUES (?, ?, ?, ?, ?)").run(
