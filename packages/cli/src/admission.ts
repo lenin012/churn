@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { UserConfig } from "@churn/contracts";
 import { type AccountProblem, checkAccount, factoryAccount, loadUserConfig } from "@churn/definition";
+import type { StatePaths } from "@churn/journal";
+import { type Db, type KeyedCommand, openDbToResolve, savedResult } from "./db.ts";
 
 /** Why an installation with a side does not admit a repository (ADR 0068). */
 export interface Refusal {
@@ -28,16 +30,31 @@ const canonical = (path: string) => {
   }
 };
 
+const configDir = () => resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+
+// The cause is never quoted: it may hold a line of the file, and so a secret.
+const unreadableConfig = (repo: string): Refusal => ({
+  kind: "config",
+  repo,
+  reason: `${join(configDir(), "config.yaml")} does not load`,
+  remedy: "`churn factories --json` shows why",
+});
+
+/** The user config of an installation with a side, and nothing without one. A file that does not load is refused. */
+export async function sidedConfig(): Promise<UserConfig | undefined> {
+  const config = await loadUserConfig(configDir()).catch(() => {
+    throw new AdmissionError(unreadableConfig(""));
+  });
+  return config.side === undefined ? undefined : config;
+}
+
 /** `repo` is the main checkout. Never throws; without a side everything is admitted. */
 export async function admission(repo: string, config?: UserConfig): Promise<Refusal | undefined> {
   const target = canonical(repo);
   const refusal = (kind: Refusal["kind"], reason: string, remedy: string): Refusal => ({ kind, repo: target, reason, remedy });
-  const dir = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
-  const file = join(dir, "config.yaml");
-  // The cause is never quoted: it may hold a line of the file, and so a secret.
-  const unreadable = refusal("config", `${file} does not load`, "`churn factories --json` shows why");
+  const file = join(configDir(), "config.yaml");
   try {
-    config ??= await loadUserConfig(dir);
+    config ??= await loadUserConfig(configDir());
     if (config.side === undefined) return undefined;
     if (!config.factories.some(({ path }) => canonical(path) === target)) {
       return refusal(
@@ -55,8 +72,50 @@ export async function admission(repo: string, config?: UserConfig): Promise<Refu
     const problem = checkAccount(config, account, target);
     return problem && refusal(problem.kind, problem.reason, problem.remedy);
   } catch {
-    return unreadable;
+    return unreadableConfig(target);
   }
+}
+
+/** The repository of a work order or request, or with a saved result of `keyed`, of that one instead. */
+function recordedRepo(
+  db: Db,
+  record: { order: string } | { request: string },
+  keyed?: { command: KeyedCommand; key?: string },
+): { repo: string; saved: boolean } | undefined {
+  let result: { order?: string; request?: string } | undefined;
+  try {
+    if (keyed?.key !== undefined) result = savedResult(db, keyed.command, keyed.key) as typeof result;
+  } catch (error) {
+    // A database from before keys holds none.
+    if (!/no such table/.test((error as Error).message)) throw error;
+  }
+  const target = result ?? record;
+  const row = "order" in target && target.order !== undefined
+    ? db.prepare("SELECT repo FROM orders WHERE order_id = ?").get(target.order)
+    : db.prepare("SELECT repo FROM requests WHERE request_id = ?").get((target as { request: string }).request);
+  return row && { repo: row.repo as string, saved: result !== undefined };
+}
+
+/**
+ * Throws when the repository of an order or request is not admitted, before anything of it is written. Gives nothing
+ * without a side, or for one that the database does not hold, whose own error follows.
+ */
+export async function assertRecordAdmitted(
+  paths: StatePaths,
+  record: { order: string } | { request: string },
+  keyed?: { command: KeyedCommand; key?: string },
+): Promise<{ repo: string; saved: boolean } | undefined> {
+  const config = await sidedConfig();
+  if (!config || !existsSync(paths.db)) return undefined;
+  const db = openDbToResolve(paths.db);
+  let found: ReturnType<typeof recordedRepo>;
+  try {
+    found = recordedRepo(db, record, keyed);
+  } finally {
+    db.close();
+  }
+  if (found) await assertAdmitted(found.repo, config);
+  return found;
 }
 
 export async function assertAdmitted(repo: string, config?: UserConfig): Promise<void> {

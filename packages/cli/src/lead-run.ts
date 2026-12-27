@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { StatePaths } from "@churn/journal";
+import { assertAdmitted } from "./admission.ts";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";
@@ -24,6 +25,7 @@ export async function askLeadAgain(db: Db, paths: StatePaths, repo: string): Pro
 }
 
 export async function leadRun(repo: string, { again = false } = {}): Promise<void> {
+  await assertAdmitted(repo);
   const paths = pathsOfRepo(repo);
   const db = openDb(paths.db);
   let unlock: (() => void) | undefined;

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { loadUserConfig } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
+import { assertRecordAdmitted } from "./admission.ts";
 import {
   addInput, cancelOrder, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb, orderById, ownerHold,
   pendingStops, queuedCandidates, releaseOrder, retireTask,
@@ -47,13 +48,14 @@ export async function order(options: {
   db.close();
 }
 
-export function say(orderId: string, textFile: string, key?: string): void {
+export async function say(orderId: string, textFile: string, key?: string): Promise<void> {
   const text = readFileSync(textFile, "utf8");
   // A repeated key prints the first result even if it names no order, so the key is still looked up.
   // Keys are stored per database, so an unknown order is looked up where its project's would be.
   const factory = orderId.split("/")[0];
   const own = dbDirs().find((dir) => dir.root !== dir.top && basename(dir.root) === factory);
   const paths = pathsOfOrder(orderId, own ?? statePaths(process.env));
+  await assertRecordAdmitted(paths, { order: orderId }, { command: "say", key });
   const db = openDb(paths.db);
   const { result, repeated } = once(db, "say", key, () => {
     const event = addInput(db, orderId, text);
@@ -68,6 +70,7 @@ export function say(orderId: string, textFile: string, key?: string): void {
 
 export async function release(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
     const { slug, wake } = releaseOrder(db, orderId);
@@ -102,6 +105,7 @@ async function finishStops(db: Db, paths: StatePaths, attemptIds: string[]) {
 
 export async function cancel(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
     const { slug, stopped, woken, waiting } = cancelOrder(db, orderId);
@@ -119,6 +123,7 @@ export async function cancel(orderId: string): Promise<void> {
 
 export async function retire(orderId: string, task: number, reason: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
     const { definition } = await loadFactory(orderById(db, orderId).repo);
@@ -133,6 +138,7 @@ export async function retire(orderId: string, task: number, reason: string): Pro
 
 export async function hold(orderId: string, until?: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
     const result = holdOrder(db, orderId, "owner", until);

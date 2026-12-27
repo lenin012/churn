@@ -1,7 +1,9 @@
 // `churn curate`: a request from the owner, and the curator's run on it (ADR 0032).
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { factoryId } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
+import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
@@ -40,9 +42,13 @@ function startRun(paths: StatePaths, db: Db, requestId: string) {
 /** Whether the request's run was killed. */
 export const isKilled = ({ state, runnerPid }: RequestRow) => state === "running" && !alive(runnerPid);
 
-/** There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested. */
-function failKilled(db: Db) {
+/**
+ * There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested.
+ * `of` limits it to the requests of one repository.
+ */
+function failKilled(db: Db, of?: string) {
   for (const row of requestRows(db)) {
+    if (of !== undefined && row.repo !== of) continue;
     if (isKilled(row)) failRequest(db, row.requestId, "the curator's run ended without a result", row.runnerPid);
   }
 }
@@ -50,11 +56,23 @@ function failKilled(db: Db) {
 export async function curateNew(
   options: { textFile: string; repo?: string; external?: boolean; key?: string },
 ): Promise<void> {
-  const repo = mainCheckout(options.repo ?? process.cwd());
+  let repo = mainCheckout(options.repo ?? process.cwd());
+  // With a side, a repeated key is judged by the repository of the request it made, and prints from that database.
+  let saved: StatePaths | undefined;
+  if (options.key !== undefined && await sidedConfig()) {
+    const factory = await factoryId(repo).catch(() => undefined);
+    const paths = factory === undefined ? undefined : pathsForNew(repo, factory);
+    const first = paths &&
+      await assertRecordAdmitted(paths, { request: "" }, { command: "curate new", key: options.key });
+    if (first?.saved) {
+      repo = first.repo;
+      saved = paths;
+    }
+  }
   const { definition } = await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
 
-  const paths = pathsForNew(repo, definition.id);
+  const paths = saved ?? pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const origin = options.external ? "external" : "owner";
   const { result, repeated } = once(db, "curate new", options.key, () => (
@@ -65,13 +83,17 @@ export async function curateNew(
   db.close();
 }
 
-export function curateAnswer(requestId: string, textFile: string, key?: string): void {
+export async function curateAnswer(requestId: string, textFile: string, key?: string): Promise<void> {
   const text = readFileSync(textFile, "utf8");
   // The top directory for an unknown request: a repeated key still prints its first result.
   const paths = pathsOfRequest(requestId, statePaths(process.env));
+  const admitted = await assertRecordAdmitted(paths, { request: requestId }, { command: "curate answer", key });
+  const sided = Boolean(await sidedConfig());
   const db = openDb(paths.db);
-  // So that a request whose run was killed can be answered.
-  failKilled(db);
+  // So that a request whose run was killed can be answered. With a side, only of the admitted repository, and not for a
+  // repeat, which changes nothing.
+  if (!sided) failKilled(db);
+  else if (admitted && !admitted.saved) failKilled(db, admitted.repo);
   const { result, repeated } = once(db, "curate answer", key, () => {
     addAnswer(db, requestId, text);
     return { request: requestId };
@@ -110,6 +132,7 @@ function promptFor(text: string, entries: RequestRow["entries"], origin: Request
 export async function curateRun(requestId: string): Promise<void> {
   // Throws for an unknown request before the lock, which would make a folder for it.
   const paths = pathsOfRequest(requestId);
+  await assertRecordAdmitted(paths, { request: requestId });
   const db = openDb(paths.db);
   let unlock: (() => void) | undefined;
   try {
@@ -287,6 +310,7 @@ export async function handInDraft(paths: StatePaths, db: Db, requestId: string) 
 
 export async function curateHandIn(requestId: string): Promise<void> {
   const paths = pathsOfRequest(requestId);
+  await assertRecordAdmitted(paths, { request: requestId });
   const db = openDb(paths.db);
   const orders = await handInDraft(paths, db, requestId);
   db.close();

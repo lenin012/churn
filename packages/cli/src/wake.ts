@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths } from "@churn/journal";
+import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
@@ -209,8 +210,9 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   await startClaimed(db, hc, paths, order, queued.event);
 }
 
-export function wake(orderId: string): void {
+export async function wake(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   const { slug } = orderById(db, orderId);
   db.close();
@@ -221,6 +223,7 @@ export function wake(orderId: string): void {
 
 export async function wakeRun(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   const hc = createHcDriver();
   let unlock: (() => void) | undefined;

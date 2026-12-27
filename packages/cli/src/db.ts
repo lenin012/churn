@@ -414,20 +414,28 @@ function useWal(db: Db) {
   }
 }
 
+export type KeyedCommand = "say" | "curate new" | "curate answer";
+
+/** What the first call of a command with this key printed. */
+export function savedResult(db: Db, command: KeyedCommand, key: string): unknown {
+  const row = db.prepare("SELECT result FROM command_keys WHERE command = ? AND key = ?").get(command, key);
+  return row && JSON.parse(row.result as string);
+}
+
 /**
  * Runs `work` once for a command and key, and returns the first result to a repeat (ADR 0044). The key is stored in the
  * transaction of the work, so a call that is killed or refused leaves neither.
  */
 export function once<T>(
   db: Db,
-  command: "say" | "curate new" | "curate answer",
+  command: KeyedCommand,
   key: string | undefined,
   work: () => T,
 ): { result: T; repeated: boolean } {
   return transaction(db, () => {
     if (key !== undefined) {
-      const row = db.prepare("SELECT result FROM command_keys WHERE command = ? AND key = ?").get(command, key);
-      if (row) return { result: JSON.parse(row.result as string) as T, repeated: true };
+      const saved = savedResult(db, command, key);
+      if (saved !== undefined) return { result: saved as T, repeated: true };
     }
     const result = work();
     if (key !== undefined) {
@@ -3178,6 +3186,21 @@ export function openDbForReading(path: string): Db {
   } catch (error) {
     db.close();
     throw error;
+  }
+}
+
+/**
+ * To find what holds an id, before the repository is admitted: an older database is read as it is, and not upgraded.
+ * Any other that cannot be read goes to `openDb`, for its error.
+ */
+export function openDbToResolve(path: string): Db {
+  try {
+    return openDbForReading(path);
+  } catch (error) {
+    if (error instanceof SchemaMismatch && error.version < migrations.length) {
+      return new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
+    }
+    return openDb(path);
   }
 }
 

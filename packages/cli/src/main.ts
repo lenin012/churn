@@ -154,7 +154,7 @@ async function main() {
     const { title, repo, slug, direct = false } = values;
     await order({ title, goalFile: values["goal-file"], repo, slug, direct });
   } else if (command === "say" && first && values["text-file"]) {
-    say(first, values["text-file"], values.key);
+    await say(first, values["text-file"], values.key);
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
   } else if (command === "release" && first) {
@@ -167,7 +167,7 @@ async function main() {
   ) {
     await retire(first!, Number(second), values.reason);
   } else if (command === "wake" && first) {
-    wake(first);
+    await wake(first);
   } else if (command === "wake-run" && first) {
     // What `churn wake`, and `churn` itself, start in the background.
     await wakeRun(first);
@@ -184,7 +184,7 @@ async function main() {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, key });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
-    curateAnswer(second, values["text-file"], values.key);
+    await curateAnswer(second,values["text-file"], values.key);
   } else if (command === "curate" && first === "hand-in" && second) {
     await curateHandIn(second);
   } else if (command === "curate" && first === "list" && values.json) {

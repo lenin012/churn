@@ -3,7 +3,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@churn/journal";
 import {
-  type Db, hasOrder, hasRecords, hasRequest, migrations, openDb, openDbForReading, readSnapshot, SchemaMismatch,
+  type Db, hasOrder, hasRecords, hasRequest, migrations, openDb, openDbForReading, openDbToResolve, readSnapshot,
+  SchemaMismatch,
 } from "./db.ts";
 
 /** The top directory first, then each project's. */
@@ -57,9 +58,18 @@ export function firstOfEach<T>(rows: T[], key: (row: T) => unknown): T[] {
 
 function firstHolding(dirs: StatePaths[], holds: (db: Db) => boolean): StatePaths | undefined {
   for (const paths of dirs) {
-    const db = openDb(paths.db);
+    let db = openDbToResolve(paths.db);
     try {
-      if (holds(db)) return paths;
+      let found: boolean;
+      try {
+        found = holds(db);
+      } catch {
+        // Too old to be asked as it is.
+        db.close();
+        db = openDb(paths.db);
+        found = holds(db);
+      }
+      if (found) return paths;
     } finally {
       db.close();
     }

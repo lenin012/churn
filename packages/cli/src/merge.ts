@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
+import { assertRecordAdmitted } from "./admission.ts";
 import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
@@ -51,6 +52,7 @@ function ownerMerge(message: string, { orderId, repo, branch }: Order, target: s
 
 export async function merge(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
     const order = orderById(db, orderId);
@@ -210,7 +212,8 @@ async function land(
   by: Merger,
   onStart: OnStart | undefined,
 ): Promise<{ commit: string } | { failure: MergeFailure }> {
-  let { definition } = await loadFactory(order.repo);
+  const first = await loadFactory(order.repo);
+  let { definition } = first;
   const feature = featureOf(db, order.orderId);
   const targetName = () => feature?.target ?? definition.merge.target;
   const refuseUnreviewedSlice = () => {
@@ -219,6 +222,11 @@ async function land(
   refuseUnreviewedSlice();
   const worktree = await wtDriver.find(order.repo, order.branch);
   if (!worktree) throw new Error(`no worktree for ${order.branch}`);
+  // With a side, before the rebase moves the branch, and also for a feature branch, which runs no check.
+  const assertWorktree = ({ config, assertAccount }: typeof first) => {
+    if (config.side !== undefined) assertAccount(worktree.path);
+  };
+  assertWorktree(first);
   if (worktree.dirty) throw new Error(`uncommitted changes in ${worktree.path}`);
   if (await wtDriver.unresolved(worktree.path)) throw new Error("the branch holds an unresolved conflict");
   // A merge killed after its fast-forward. A rebase would move the branch past the commit that landed.
@@ -239,6 +247,7 @@ async function land(
     // Read after the pin, so that the authority is that of the target being landed onto.
     const factory = await loadFactory(order.repo);
     definition = factory.definition;
+    assertWorktree(factory);
     refuseUnreviewedSlice();
     if (targetName() !== target || !(await wtDriver.isAncestor(order.repo, pinned, head))) continue;
     if (by === "foreman") {
@@ -308,6 +317,8 @@ function deleteLanded({ repo, branch }: Order, commit: string): boolean {
 
 export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const paths = pathsOfOrder(orderId);
+  // Outside the `finally` below: a refused run leaves its merge row, so that the merge is started again once admitted.
+  await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   const unlocks: (() => void)[] = [];
   let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
