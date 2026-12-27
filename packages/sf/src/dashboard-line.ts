@@ -1,5 +1,6 @@
 // The stations of the dashboard's line and what needs the owner, from the roster, the request list and the timing groups.
 // It reads nothing itself.
+import { createHash } from "node:crypto";
 
 interface Task {
   role: string;
@@ -81,6 +82,9 @@ export interface LineRow {
   since: string | null;
   tone: Tone;
   stations: Record<StationName, Station>;
+  anchor: string;
+  /** Of every order of the row, also the merged and cancelled ones. */
+  slugs: string[];
 }
 
 /** Every role that is not here builds. */
@@ -88,6 +92,13 @@ const ROLE_STATIONS: Record<string, StationName> = { planner: "plan", spiker: "p
 const TONES: Tone[] = ["attention", "running", "held", "waiting"];
 
 const firstLine = (text: string) => text.trim().split("\n")[0]!;
+const anchorFor = (repo: string, id: string) =>
+  `line-${createHash("sha256").update(`${repo}\n${id}`).digest("hex").slice(0, 8)}`;
+
+/** The anchor of the row that has this order, or null. */
+export const anchorOf = (rows: LineRow[], repo: string, slug: string) =>
+  rows.find((row) => row.repo === repo && row.slugs.includes(slug))?.anchor ?? null;
+
 const started = (order: LineOrder) =>
   order.tasks.flatMap((task) => task.attempts.filter((a) => a.result !== "not_started").map((a) => a.startedAt));
 
@@ -225,6 +236,8 @@ export function lineOf(repos: LineRepo[], requests: LineRequest[], groups: Itera
               ? "held"
               : "waiting",
         stations,
+        anchor: anchorFor(repo.repo, id),
+        slugs: orders.map((order) => order.slug),
       });
     }
   }
@@ -245,6 +258,8 @@ export function lineOf(repos: LineRepo[], requests: LineRequest[], groups: Itera
         test: { state: "pending" },
         gate: { state: "pending" },
       },
+      anchor: anchorFor(request.repo, request.request),
+      slugs: [],
     });
   }
   return rows.toSorted((a, b) => TONES.indexOf(a.tone) - TONES.indexOf(b.tone));

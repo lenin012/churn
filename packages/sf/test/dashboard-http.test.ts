@@ -14,7 +14,10 @@ Object.assign(process.env, {
   HC_SESSION: "sf-dashboard-http-test",
   SF_STATE_DIR: join(root, "state"),
   SF_CONFIG_DIR: join(root, "config"),
+  // No `hc` is here.
+  PATH: join(root, "bin"),
 });
+mkdirSync(join(root, "bin"));
 
 function write(name: string, text: string) {
   mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -152,4 +155,16 @@ test("the snapshot is JSON that nothing keeps or shares", async () => {
       "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   );
   assert.equal(headers["access-control-allow-origin"], undefined);
+});
+
+test("without hc the snapshot has the floor, and terminals that are not known", async () => {
+  const snapshot = JSON.parse(await found("/snapshot.json"));
+  for (const field of ["at", "warnings", "needs", "line", "landed", "allowance", "next", "roadmaps"]) {
+    assert.ok(field in snapshot, field);
+  }
+  assert.deepEqual(snapshot.terminals.machines, [{
+    name: "This machine", local: true, state: "unknown", live: null, finished: null,
+    why: "hc is not on the PATH", terminals: [],
+  }]);
+  assert.ok(snapshot.terminals.problems.includes("hc is not on the PATH"));
 });

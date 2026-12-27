@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findProjects, ownRepo, readFloor, repoFile } from "./dashboard-data.ts";
+import { linked, readTerminals } from "./dashboard-terminals.ts";
 
 const HEADERS = {
   "Cache-Control": "no-store",
@@ -41,7 +42,11 @@ async function repoOf(key: string): Promise<string | undefined> {
 async function contentOf(path: string, assets: string): Promise<Content | undefined> {
   const asset = Object.hasOwn(ASSETS, path) ? ASSETS[path] : undefined;
   if (asset) return { type: asset[1], body: readFileSync(join(assets, asset[0])) };
-  if (path === "/snapshot.json") return { type: JSON_TYPE, body: JSON.stringify(await readFloor()) };
+  if (path === "/snapshot.json") {
+    // The terminals first: reading the floor can block, and their commands must have started by then.
+    const [terminals, floor] = await Promise.all([readTerminals(), readFloor()]);
+    return { type: JSON_TYPE, body: JSON.stringify({ ...floor, terminals: linked(terminals, floor.line) }) };
+  }
   if (path === "/onboarding/") {
     // The guide is this repository's, whatever roadmaps the nav lists.
     const page = readFileSync(join(assets, "onboarding.html"), "utf8");

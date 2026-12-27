@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { statePaths } from "@sf/journal";
 import { findProjects, ownRepo, readFloor, repoFile } from "../src/dashboard-data.ts";
 import {
-  lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
+  anchorOf, lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
 } from "../src/dashboard-line.ts";
 import { createOrder, type Db, migrations, openDb, recordGateRun } from "../src/db.ts";
 
@@ -478,6 +478,25 @@ test("slices share a row with their landing order, without the cancelled ones", 
   const [done] = line(orders, [group]);
   assert.equal(done!.stations.build.state, "done");
   assert.equal(done!.stations.review.state, "done");
+});
+
+test("an order of a feature resolves to the feature's row, by its repository and slug", () => {
+  const sliced = line(
+    [order("s1", { state: "merged" }), order("s2"), order("land")],
+    [[member("s1", "f"), member("s2", "f"), member("land", "f", 1)]],
+  );
+  const whole = line([order("one")], [[member("one", "g", 1)]]);
+  const rows = [...sliced, ...whole];
+
+  assert.match(sliced[0]!.anchor, /^line-[0-9a-f]{8}$/);
+  for (const slug of ["s1", "s2", "land"]) assert.equal(anchorOf(rows, "/r", slug), sliced[0]!.anchor, slug);
+  assert.equal(anchorOf(rows, "/r", "one"), whole[0]!.anchor);
+
+  const elsewhere = lineOf([{ repo: "/other", name: "other", orders: [order("one")] }], [], []);
+  assert.notEqual(anchorOf(elsewhere, "/other", "one"), whole[0]!.anchor);
+  assert.equal(anchorOf(rows, "/r", "nothing"), null);
+  assert.equal(anchorOf(rows, "/other", "one"), null);
+  assert.equal(anchorOf(line([order("gone", { state: "merged" })]), "/r", "gone"), null);
 });
 
 test("rows are sorted by tone, and a running request is on the line", () => {
