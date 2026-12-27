@@ -1,0 +1,180 @@
+// The script of every dashboard page. `el` is its only global; the floor's code runs on the floor alone.
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value === false || value == null) continue;
+    if (name === "class") node.className = value;
+    else if (name === "text") node.textContent = value;
+    else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else node.setAttribute(name, value === true ? "" : value);
+  }
+  node.append(...children.filter((child) => child != null));
+  return node;
+}
+
+(() => {
+  if (document.body.dataset.page !== "floor") return;
+
+  const PERIOD_MS = 5000;
+  const STATIONS = ["request", "plan", "build", "review", "test", "gate"];
+  const floor = document.getElementById("floor");
+  const stale = document.getElementById("stale");
+
+  const text = (tag, value, className) => el(tag, { class: className, text: value });
+  const known = (value, show = String) => (value == null ? "not recorded" : show(value));
+  const minutes = (value) => `${value} min`;
+  const clock = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+  function ageOf(at) {
+    const passed = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 60_000));
+    if (passed < 60) return `${passed} min`;
+    if (passed < 48 * 60) return `${Math.floor(passed / 60)} h`;
+    return `${Math.floor(passed / (24 * 60))} d`;
+  }
+
+  /** A time that has passed, as its age. `tick` keeps it current without a redraw. */
+  const age = (at) => el("time", { datetime: at, title: clock(at), "data-age": true, text: ageOf(at) });
+
+  function tick() {
+    for (const node of floor.querySelectorAll("[data-age]")) node.textContent = ageOf(node.getAttribute("datetime"));
+  }
+
+  const section = (title, ...children) => el("section", { class: "section" }, text("h2", title), ...children);
+
+  function need({ project, title, ask, reason, command }) {
+    return el("article", { class: "entry" },
+      el("h3", { text: title }),
+      el("div", { class: "meta" }, text("span", ask, "tag"), text("span", project)),
+      reason ? text("p", reason, "reason") : null,
+      el("p", {}, text("code", command, "command")));
+  }
+
+  function station(name, { state, done, of }) {
+    return el("li", { class: `station ${state}` },
+      el("i", { "aria-hidden": "true" }),
+      text("span", name),
+      of ? text("span", `${done} of ${of}`) : null,
+      text("span", state));
+  }
+
+  function row({ kind, project, title, since, tone, stations }) {
+    return el("article", { class: `entry ${tone}` },
+      el("h3", { text: title }),
+      el("div", { class: "meta" },
+        text("span", project),
+        text("span", kind),
+        tone === "attention" ? text("span", "needs you", "tag") : text("span", tone),
+        since ? el("span", {}, "started ", age(since), " ago") : text("span", "not started")),
+      el("ol", { class: "stations" }, ...STATIONS.map((name) => station(name, stations[name]))));
+  }
+
+  function emptyLine(latest) {
+    return el("p", { class: "quiet" }, "Nothing is on the line.",
+      ...(latest ? [` The latest landing was “${latest.title}”`, ...(latest.at ? [", ", age(latest.at), " ago"] : []), "."] : []));
+  }
+
+  function tokensOf({ tokens, missingTokenRuns }) {
+    if (!tokens) return "not recorded";
+    const input = tokens.input + tokens.cacheRead + tokens.cacheCreation;
+    const partial = missingTokenRuns ? ` (partial: ${count(missingTokenRuns, "run")} without data)` : "";
+    return `${input.toLocaleString()} in, ${tokens.output.toLocaleString()} out${partial}`;
+  }
+
+  function landing(landed) {
+    const measures = [
+      ["Floor time", known(landed.floorMinutes, minutes)],
+      ["Final gate", known(landed.gateMinutes, minutes)],
+      ["Changed lines", known(landed.changedLines)],
+      ["Tokens", tokensOf(landed)],
+      ["Implementer runs", known(landed.runs, ({ cold, resumed }) => `${cold} cold, ${resumed} resumed`)],
+    ];
+    return el("article", { class: "entry" },
+      el("h3", { text: landed.title }),
+      el("div", { class: "meta" },
+        text("span", landed.project),
+        el("code", { text: landed.commit }),
+        landed.at ? el("span", {}, "landed ", age(landed.at), " ago") : text("span", "landing time not recorded")),
+      el("dl", { class: "measures" },
+        ...measures.map(([name, value]) => el("div", {}, text("dt", name), text("dd", value)))));
+  }
+
+  const windowName = ({ window, model }) => `${window.replaceAll("_", " ")}${model ? ` ${model}` : ""}`;
+
+  function account({ account, readAt, windows, verdicts }) {
+    return el("article", { class: "entry" },
+      el("h3", { text: account }),
+      el("div", { class: "meta" }, readAt ? el("span", {}, "read ", age(readAt), " ago") : text("span", "reading not recorded")),
+      el("ul", { class: "items" }, ...windows.map((window) => el("li", {},
+        text("span", windowName(window)),
+        text("span", known(window.usedPercent, (percent) => `${percent} % used`)),
+        text("span", `resets ${known(window.resetsAt, clock)}`, "quiet")))),
+      el("ul", { class: "items" }, ...verdicts.map((verdict) => el("li", {},
+        text("span", verdict.model),
+        text("span", verdict.level, verdict.level),
+        verdict.window ? text("span", `${windowName({ window: verdict.window })} window, until ${known(verdict.until, clock)}`, "quiet") : null))));
+  }
+
+  function project({ project, items, later, evaluate, link }) {
+    return el("article", { class: "entry" },
+      el("h3", {}, el("a", { href: link, text: project })),
+      el("ul", { class: "items" }, ...items.map((item) => el("li", {},
+        text("span", item.stage, "quiet"),
+        text("span", item.title),
+        item.progress ? text("span", `${item.progress.done} of ${item.progress.of} merged`, "quiet") : null,
+        item.needsOwner ? text("span", "Waits for you", "tag") : null))),
+      text("p", `${later} later, ${evaluate} to evaluate`, "quiet"));
+  }
+
+  function draw({ warnings, needs, line, landed, allowance, next }) {
+    const sections = [
+      warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
+      needs.length ? section("Needs you", ...needs.map(need)) : null,
+      section("The line", ...(line.length ? line.map(row) : [emptyLine(landed[0])])),
+      landed.length ? section("Landed", ...landed.map(landing)) : null,
+      allowance.length ? section("Allowance", ...allowance.map(account)) : null,
+      next.length ? section("Next", ...next.map(project)) : null,
+    ];
+    floor.replaceChildren(...sections.filter(Boolean));
+  }
+
+  let drawn;
+  let answeredAt;
+  let timer;
+  let running;
+
+  async function refresh() {
+    const own = new AbortController();
+    running = own;
+    try {
+      const response = await fetch("/snapshot.json", { cache: "no-store", signal: own.signal });
+      if (!response.ok) throw new Error(`snapshot.json answered ${response.status}`);
+      const snapshot = await response.json();
+      if (own.signal.aborted) return;
+      // A redraw would drop the owner's selection, so only a change makes one.
+      const content = JSON.stringify({ ...snapshot, at: undefined });
+      if (content !== drawn) {
+        draw(snapshot);
+        drawn = content;
+      }
+      answeredAt = snapshot.at;
+      stale.hidden = true;
+    } catch (error) {
+      if (own.signal.aborted) return;
+      stale.textContent = answeredAt
+        ? `The dashboard did not answer (${error.message}). This is the view of ${clock(answeredAt)}.`
+        : `The dashboard did not answer (${error.message}). It will be asked again.`;
+      stale.hidden = false;
+    }
+    tick();
+    if (!document.hidden) timer = setTimeout(refresh, PERIOD_MS);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    running?.abort();
+    if (!document.hidden) refresh();
+  });
+  if (!document.hidden) refresh();
+})();

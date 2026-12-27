@@ -22,7 +22,7 @@ function write(name: string, text: string) {
 }
 
 const assets = join(root, "assets");
-for (const name of ["floor.html", "onboarding.html", "roadmap.html", "dashboard.css", "dashboard.js"]) {
+for (const name of ["index.html","onboarding.html", "roadmap.html", "dashboard.css", "dashboard.js"]) {
   write(`assets/${name}`, `the ${name}`);
 }
 write("one/docs/roadmap/roadmap.json", '{"items":[],"project":"one"}');
@@ -84,8 +84,8 @@ test("only the exact Host and GET are answered", async () => {
 });
 
 test("the pages, the assets and each project's roadmap are served", async () => {
-  assert.equal(await found("/"), "the floor.html");
-  assert.equal(await found("/?at=1"), "the floor.html");
+  assert.equal(await found("/"), "the index.html");
+  assert.equal(await found("/?at=1"), "the index.html");
   assert.equal(await found("/onboarding/"), "the onboarding.html");
   assert.equal(await found("/assets/dashboard.css"), "the dashboard.css");
   assert.equal(await found("/assets/dashboard.js"), "the dashboard.js");

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -7,6 +8,7 @@ import { statePaths } from "@sf/journal";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
+import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
@@ -43,6 +45,7 @@ const usage = `usage:
   sf reconcile
   sf move-state [--repo <path>]
   sf roster --json
+  sf dashboard [--port <n>]
   sf outbox --json [--after <seq>] [--repo <path>]
   sf timing [<feature or order>] [--json]`;
 
@@ -86,6 +89,17 @@ async function outbox(after = "0", repoDir?: string) {
   }
 }
 
+/** Serves until the process is stopped. */
+async function dashboard(option = "4173") {
+  const port = Number(option);
+  if (!/^\d+$/.test(option) || port > 65_535) throw new Error(`--port must be a number up to 65535, not "${option}"`);
+  const server = await serveDashboard(port).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EADDRINUSE") throw error;
+    throw new Error(`port ${port} is in use; give another with --port <n>`);
+  });
+  console.log(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+}
+
 async function main() {
   // Only alone, and not as a parser option: `sf reconcile --help` must fail rather than reconcile.
   const [only, ...rest] = process.argv.slice(2);
@@ -116,6 +130,7 @@ async function main() {
       id: { type: "string" },
       account: { type: "string" },
       yes: { type: "boolean" },
+      port: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
@@ -127,6 +142,7 @@ async function main() {
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
   const ofOnboard = ["id", "account", "yes"];
   if (command !== "onboard" && Object.keys(values).some((name) => ofOnboard.includes(name))) throw new Error(usage);
+  if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -192,6 +208,8 @@ async function main() {
     await moveState(values.repo);
   } else if (command === "roster" && values.json) {
     await reconciled(true);
+  } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
+    await dashboard(values.port);
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);
   } else if (command === "timing" && !second) {

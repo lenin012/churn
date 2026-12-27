@@ -22,7 +22,7 @@ const TEXT = "text/plain; charset=utf-8";
 
 /** The routes that serve a file of the assets folder as it is. */
 const ASSETS: Record<string, [name: string, type: string]> = {
-  "/": ["floor.html", HTML],
+  "/": ["index.html", HTML],
   "/onboarding/": ["onboarding.html", HTML],
   "/assets/dashboard.css": ["dashboard.css", "text/css; charset=utf-8"],
   "/assets/dashboard.js": ["dashboard.js", "text/javascript; charset=utf-8"],
