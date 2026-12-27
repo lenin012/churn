@@ -1,7 +1,7 @@
 // The real `sf dashboard` command with the shipped pages, in throwaway directories.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync,mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,13 +13,63 @@ import { createOrder, migrations, openDb } from "../src/db.ts";
 const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-dashboard-cli-")));
 const repo = join(root, "project");
+const bin = join(root, "bin");
 const env = {
-  PATH: process.env.PATH!,
+  // The stub `hc` comes first, so that no case reaches the installed one.
+  PATH: `${bin}:${process.env.PATH}`,
   HOME: root,
   SF_STATE_DIR: join(root, "state"),
   SF_CONFIG_DIR: join(root, "config"),
   HC_SESSION: "sf-dashboard-cli-test",
 };
+
+const hcDir = join(root, "hc");
+mkdirSync(hcDir);
+mkdirSync(bin);
+// A flag file in `hcDir` makes a command hang or fail. /bin/sh, because Node is too slow to start for the deadline.
+writeFileSync(join(bin, "hc"), `#!/bin/sh
+cd '${hcDir}' || exit 2
+echo "$HC_SESSION $*" >> log
+hang() { echo $$ >> pids; exec /bin/sleep 30; }
+case "$*" in
+  "ls --all --json") [ -e hang-ls ] && hang; exec /bin/cat ls.json ;;
+  "machine ls --json") [ -e fail-machines ] && exit 1; exec /bin/cat machines.json ;;
+  "get "*" --json") [ -e hang-get ] && hang; exec /bin/cat "get-$(printf %s "$2" | /usr/bin/tr / _).json" ;;
+esac
+exit 2
+`, { mode: 0o755 });
+
+const SECRET = "do-not-serve-this";
+const hidden = { argv: [SECRET], env: { TOKEN: SECRET } };
+const terminal = (address: string, cwd = root, state = "live") =>
+  ({ address, state, name: address, cwd, ...hidden, status: { state: "working", msg: SECRET } });
+
+/** What the stub answers from now on. */
+function hcAnswers(terminals: ReturnType<typeof terminal>[], ...flags: string[]) {
+  for (const flag of ["hang-ls", "hang-get", "fail-machines"]) rmSync(join(hcDir, flag), { force: true });
+  for (const flag of flags) writeFileSync(join(hcDir, flag), "");
+  writeFileSync(join(hcDir, "ls.json"), JSON.stringify({ terminals }));
+  const machines = [["box", "connected"], ["down", "unreachable"], ["idle", "connected"]]
+    .map(([name, state]) => ({ name, state }));
+  writeFileSync(join(hcDir, "machines.json"), JSON.stringify({ machines }));
+  for (const { address, status } of terminals) {
+    writeFileSync(
+      join(hcDir, `get-${address.replaceAll("/", "_")}.json`),
+      JSON.stringify({ ...hidden, status, labels: { unrelated: SECRET } }),
+    );
+  }
+}
+
+const healthyTerminals = [
+  terminal("home"),
+  terminal("inner", `${root}/work`),
+  terminal("sibling", `${root}-other`),
+  terminal("done", root, "finished"),
+  terminal("box/far", `${root}/work`),
+  terminal("box/done", root, "finished"),
+  terminal("box/older", root, "finished"),
+];
+hcAnswers(healthyTerminals);
 
 /** A whole roadmap that the Roadmap page can draw, with at most one item. */
 const roadmapOf = (title: string, item?: { id: string; stage: string }) => JSON.stringify({
@@ -159,6 +209,93 @@ test("an older database is warned of beside a healthy project's data", async () 
   const { warnings, line } = JSON.parse(await found("/snapshot.json"));
   assert.ok(warnings.some((warning: string) => warning.includes(olderPath) && warning.includes("sf reconcile")));
   assert.deepEqual(line.map((row: { title: string }) => row.title), ["The one"]);
+});
+
+const linesOf = (name: string) => {
+  const path = join(hcDir, name);
+  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : [];
+};
+const session = (command: string) => `${env.HC_SESSION} ${command} --json`;
+const gets = () => linesOf("log").filter((line) => line.startsWith(`${env.HC_SESSION} get `));
+
+/**
+ * The snapshot, asked again while a loaded machine has not let the stub get as far as `ready` needs. `always` holds on
+ * every try, and the caller's assertions judge the last one.
+ */
+async function snapshotWhen(ready: (snapshot: any) => boolean, always = () => {}) {
+  for (let tries = 1; ; tries++) {
+    for (const name of ["log", "pids"]) rmSync(join(hcDir, name), { force: true });
+    const body = await found("/snapshot.json");
+    for (const pid of linesOf("pids")) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+    always();
+    const snapshot = JSON.parse(body);
+    if (tries === 5 || ready(snapshot)) return { body, snapshot, ...snapshot.terminals };
+  }
+}
+
+const summaryOf = (machines: any[]) => machines.map((machine) =>
+  [machine.name, machine.local, machine.state, machine.live, machine.finished, machine.why]);
+
+test("the snapshot has each machine's live terminals and nothing secret", async () => {
+  hcAnswers(healthyTerminals);
+  const { body, machines, problems } = await snapshotWhen(({ terminals }) => !terminals.problems.length);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(summaryOf(machines), [
+    ["This machine", true, "connected", 3, 1, null],
+    ["box", false, "connected", 1, 2, null],
+    ["down", false, "unreachable", null, null, "the machine is unreachable"],
+    ["idle", false, "connected", 0, 0, null],
+  ]);
+  assert.deepEqual(
+    machines.flatMap((machine: any) => machine.terminals.map((row: any) => [row.address, row.cwd])),
+    [["home", "~"], ["inner", "~/work"], ["sibling", `${root}-other`], ["box/far", `${root}/work`]],
+  );
+  assert.ok(!body.includes(SECRET));
+  assert.deepEqual(linesOf("log").toSorted(), [
+    ...["get box/far", "get home", "get inner", "get sibling"].map(session),
+    session("ls --all"),
+    session("machine ls"),
+  ]);
+});
+
+test("stalled details are four at most and end with the deadline", async () => {
+  hcAnswers(Array.from({ length: 12 }, (_, i) => terminal(`t${i}`)), "hang-get");
+  const { snapshot, machines, problems } = await snapshotWhen(
+    () => gets().length === 4 && linesOf("pids").length === 4,
+    () => assert.ok(gets().length <= 4),
+  );
+  assert.equal(gets().length, 4);
+  assert.equal(linesOf("pids").length, 4);
+  assert.equal(machines[0].terminals.length, 12);
+  assert.deepEqual(problems, ["The details of 12 of 12 terminals were not read."]);
+  assert.deepEqual(snapshot.line.map((row: { title: string }) => row.title), ["The one"]);
+  assert.deepEqual(namesOf(snapshot.roadmaps), ["project"]);
+});
+
+test("a listing that hangs leaves the discovered machines", async () => {
+  hcAnswers([], "hang-ls");
+  const late = "hc did not answer in time";
+  const { machines, problems } = await snapshotWhen(
+    ({ terminals }) => terminals.machines.length === 4 && linesOf("pids").length === 1,
+  );
+  assert.equal(linesOf("pids").length, 1);
+  assert.deepEqual(problems, [late]);
+  assert.deepEqual(summaryOf(machines), [
+    ["This machine", true, "unknown", null, null, late],
+    ["box", false, "connected", null, null, late],
+    ["down", false, "unreachable", null, null, late],
+    ["idle", false, "connected", null, null, late],
+  ]);
+});
+
+test("a failed machine discovery leaves the listed terminals", async () => {
+  hcAnswers(healthyTerminals, "fail-machines");
+  const { machines, problems } = await snapshotWhen(({ terminals }) => terminals.problems.length === 1);
+  assert.deepEqual(problems, ["Machines could not be discovered: hc failed"]);
+  assert.deepEqual(summaryOf(machines), [
+    ["This machine", true, "connected", 3, 1, null],
+    ["box", false, "unknown", 1, 2, null],
+  ]);
 });
 
 test("the retired URLs are gone", async () => {
