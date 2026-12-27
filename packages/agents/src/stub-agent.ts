@@ -16,14 +16,19 @@ const scripts = new Map(
 const script = scripts.get(`${role}/${n}`) ?? scripts.get(role!) ?? scripts.get("") ?? "";
 
 // What the session holds, once a `usage` line has said so.
-let usage: { input_tokens: number } | undefined;
+let usage: Record<string, number> | undefined;
+let lastAssistantId: string | undefined;
 
 /** One transcript line, shaped as Claude Code writes it. */
-const record = (type: "assistant" | "user", content: object[], more: object = {}) => {
-  const message = { id: randomUUID(), content, ...(usage && { model: "claude-haiku-stub", usage }) };
+const record = (type: "assistant" | "user", content: object[], more: object = {}, id: string = randomUUID()) => {
+  if (type === "assistant") lastAssistantId = id;
+  const message = { id, content, ...(usage && { model: "claude-haiku-stub", usage }) };
   const entry = { type, timestamp: new Date().toISOString(), message, ...more };
   appendFileSync(transcriptPath!, `${JSON.stringify(entry)}\n`);
 };
+
+// A `\n` in the script is a line break in the message.
+const textBlock = (words: string) => [{ type: "text", text: words.replaceAll("\\n", "\n") }];
 
 for (const line of script.split("\n").filter((l) => l.trim())) {
   const [, command, first, rest = ""] = /^\s*(\S+) (\S+)(?: (.*))?$/.exec(line) ?? [];
@@ -36,10 +41,17 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
   } else if (command === "wait") {
     while (!existsSync(words)) await setTimeout(50);
   } else if (command === "usage") {
-    usage = { input_tokens: Number(first) };
+    const [input, cacheRead = 0, cacheCreation = 0, output = 0] = words.split(" ").map(Number);
+    usage = {
+      input_tokens: input!,
+      cache_read_input_tokens: cacheRead,
+      cache_creation_input_tokens: cacheCreation,
+      output_tokens: output,
+    };
   } else if (command === "say") {
-    // A `\n` in the script is a line break in the message.
-    record("assistant", [{ type: "text", text: words.replaceAll("\\n", "\n") }]);
+    record("assistant", textBlock(words));
+  } else if (command === "more") {
+    record("assistant", textBlock(words), {}, lastAssistantId);
   } else if (command === "deny") {
     const id = randomUUID();
     record("assistant", [{ type: "tool_use", id, name: "Bash", input: { command: words } }]);

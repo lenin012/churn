@@ -90,7 +90,7 @@ const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/$
 
 test("only an unreported Claude Code attempt has a confirmed rejection", () => {
   const rejection = { window: "session", resetsAt } as const;
-  const direction = { apiError: { rejection }, todos: [], recentTools: [], denied: [] };
+  const direction = { apiError: { rejection }, todos: [], recentTools: [], denied: [], refusedCalls: 0 };
   const of = (harness: string | undefined, result: string) =>
     confirmedRejection({ harness } as AttemptRecord, direction, result);
   assert.deepEqual(of("claude-code", "no_report"), rejection);

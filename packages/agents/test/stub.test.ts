@@ -62,6 +62,16 @@ test("wait blocks until the path exists, then goes on", async () => {
   }
 });
 
+test("more adds a line to the last message, with its usage", async () => {
+  const { status, read } = await run("stub:\nusage 1 2 3 4\nsay A\nmore B");
+  assert.equal(status, 0);
+  const [first, second] = read("transcript.jsonl")!.trim().split("\n").map((line) => JSON.parse(line).message);
+  assert.equal(second.id, first.id);
+  assert.deepEqual([first.content[0].text, second.content[0].text], ["A", "B"]);
+  const usage = { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 };
+  assert.deepEqual([first.usage, second.usage], [usage, usage]);
+});
+
 test("says nothing when the body has no script", async () => {
   const { status, messages } = await run("Just words.");
   assert.equal(status, 0);

@@ -128,7 +128,7 @@ test("a resumed attempt reads nothing of the attempts before it", async () => {
   for (const earlier of [turn("OUTCOME: done"), jsonl(limit({ quotaLimits: quota }))]) {
     const path = transcript(earlier);
     const from = statSync(path).size;
-    assert.deepEqual(await readDirection(path, from), { todos: [], recentTools: [], denied: [] });
+    assert.deepEqual(await readDirection(path, from), { todos: [], recentTools: [], denied: [], refusedCalls: 0 });
     appendFileSync(path, turn("Näxt.\nOUTCOME: failed"));
     const result = (await readDirection(path, from))!;
     assert.equal(result.lastMessage, "Näxt.\nOUTCOME: failed");
@@ -143,6 +143,78 @@ test("context that is incomplete or of an unknown model is not given", async () 
   assert.equal(await contextOf(turn("a", used, "other-1")), undefined);
   assert.equal(await contextOf(`${turn("a")}{"type":`), undefined);
   assert.equal(await contextOf(turn("a") + jsonl(limit({ quotaLimits: quota }))), undefined);
+});
+
+const spent = (id: string, input: number, output: number, extra: object = {}) =>
+  said(id, {
+    message: {
+      id,
+      model: "claude-sonnet-9",
+      content: [{ type: "text", text: id }],
+      usage: { input_tokens: input, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: output },
+    },
+    ...extra,
+  });
+
+const call = (id: string) => ({
+  type: "assistant",
+  timestamp: at,
+  message: { id: `m-${id}`, content: [{ type: "tool_use", id, name: "Bash", input: { command: id } }] },
+});
+const refusal = (id: string, kind: string | undefined = "permission-rule") => ({
+  type: "user",
+  ...(kind && { toolDenialKind: kind }),
+  message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true }] },
+});
+
+test("counts each message's tokens once, as its last line gives them", async () => {
+  const result = await direction(transcript(jsonl(spent("a", 10, 1), spent("a", 10, 7), spent("b", 20, 5))));
+  assert.deepEqual(result?.tokens, { input: 30, cacheRead: 4, cacheCreation: 6, output: 12 });
+  assert.deepEqual(result?.context, { used: 25, window: 200_000 });
+});
+
+test("counts no tokens of a sidechain or an API error", async () => {
+  const lines = jsonl(
+    spent("a", 10, 1),
+    spent("side", 100, 100, { isSidechain: true }),
+    spent("error", 100, 100, { isApiErrorMessage: true }),
+  );
+  assert.deepEqual((await direction(transcript(lines)))?.tokens, { input: 10, cacheRead: 2, cacheCreation: 3, output: 1 });
+});
+
+test("counts only the tokens and refusals written after the start", async () => {
+  const path = transcript(jsonl(spent("a", 10, 1), call("x"), refusal("x")));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(spent("b", 20, 5), call("y"), refusal("y")));
+  const result = await readDirection(path, from);
+  assert.deepEqual(result?.tokens, { input: 20, cacheRead: 2, cacheCreation: 3, output: 5 });
+  assert.equal(result?.refusedCalls, 1);
+});
+
+test("gives no tokens without usage, and zeros for zero usage", async () => {
+  assert.equal((await direction(transcript(jsonl(said("a")))))?.tokens, undefined);
+  const zero = { input_tokens: 0, output_tokens: 0 };
+  assert.deepEqual((await direction(transcript(turn("a", zero))))?.tokens, {
+    input: 0,
+    cacheRead: 0,
+    cacheCreation: 0,
+    output: 0,
+  });
+});
+
+test("counts every distinct call a permission rule refused", async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
+  const lines = jsonl(
+    ...ids.flatMap((id) => [call(id), refusal(id)]),
+    refusal("c11"),
+    call("rejected"),
+    refusal("rejected", "user-rejected"),
+    call("failed"),
+    refusal("failed", ""),
+  );
+  const result = await direction(transcript(lines));
+  assert.equal(result?.refusedCalls, 12);
+  assert.equal(result?.denied.length, 10);
 });
 
 test("a transcript shorter than where the launch began cannot be read", async () => {

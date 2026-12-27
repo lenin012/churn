@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { AllowanceRejection, Direction } from "@sf/contracts";
+import type { AllowanceRejection, Direction, TokenCounts } from "@sf/contracts";
 
 const summaryKeys = ["command", "file_path", "pattern", "query", "url", "subject", "description"];
 
@@ -39,11 +39,24 @@ function readContext({ model, usage }: any): Direction["context"] {
   return { used: counts[0] + counts[1] + counts[2], window };
 }
 
+function readTokens(usage: any): TokenCounts | undefined {
+  const counts = {
+    input: usage?.input_tokens,
+    cacheRead: usage?.cache_read_input_tokens ?? 0,
+    cacheCreation: usage?.cache_creation_input_tokens ?? 0,
+    output: usage?.output_tokens,
+  };
+  return Object.values(counts).every(Number.isFinite) ? counts : undefined;
+}
+
 function parse(text: string): Direction {
   const todos = new Map<string, Direction["todos"][number]>();
   const calls = new Map<string, { name: string; input: any }>();
   const recentTools: Direction["recentTools"] = [];
   const denied: Direction["denied"] = [];
+  const refused = new Set<string>();
+  // One message is written as several lines, each with its usage so far.
+  const usage = new Map<string, TokenCounts>();
   let lastMessage: string | undefined;
   let lastMessageId: string | undefined;
 
@@ -67,6 +80,9 @@ function parse(text: string): Direction {
       }
       apiError = undefined;
       context = readContext(entry.message);
+      const id = entry.message?.id;
+      const counts = readTokens(entry.message?.usage);
+      if (typeof id === "string" && counts) usage.set(id, counts);
     }
     if (!Array.isArray(content)) continue;
     for (const block of content) {
@@ -86,18 +102,31 @@ function parse(text: string): Direction {
       } else if (block.type === "tool_result") {
         const call = calls.get(block.tool_use_id);
         if (!call) continue;
-        if (entry.toolDenialKind === "permission-rule") denied.push({ tool: call.name, input: summarize(call.input) });
+        if (entry.toolDenialKind === "permission-rule") {
+          denied.push({ tool: call.name, input: summarize(call.input) });
+          refused.add(block.tool_use_id);
+        }
         const id = call.name === "TaskCreate" && entry.toolUseResult?.task?.id;
         if (id) todos.set(id, { text: call.input.subject, status: "pending" });
       }
     }
   }
+  let tokens: TokenCounts | undefined;
+  for (const counts of usage.values()) {
+    tokens ??= { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 };
+    tokens.input += counts.input;
+    tokens.cacheRead += counts.cacheRead;
+    tokens.cacheCreation += counts.cacheCreation;
+    tokens.output += counts.output;
+  }
   return {
     todos: [...todos.values()],
     ...(lastMessage !== undefined && { lastMessage }),
     ...(context && !unfinished && { context }),
+    ...(tokens && { tokens }),
     recentTools: recentTools.slice(-10),
     denied: denied.slice(-10),
+    refusedCalls: refused.size,
     // The unfinished line may be model output after the error, so it confirms no rejection.
     ...(apiError && { apiError: unfinished ? {} : apiError }),
   };

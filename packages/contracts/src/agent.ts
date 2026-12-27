@@ -26,6 +26,13 @@ export interface AllowanceRejection {
   resetsAt: string; // ISO 8601
 }
 
+export interface TokenCounts {
+  input: number;
+  cacheRead: number;
+  cacheCreation: number;
+  output: number;
+}
+
 export interface Direction {
   /** Set when the last model record is an API error; `rejection` only if it is a confirmed limit. */
   apiError?: { rejection?: AllowanceRejection };
@@ -33,8 +40,11 @@ export interface Direction {
   lastMessage?: string;
   /** What the session holds, of what it can hold; absent unless both are known. */
   context?: { used: number; window: number };
+  /** Of the main conversation's messages, each counted once; absent when none recorded usage. */
+  tokens?: TokenCounts;
   recentTools: { name: string; summary: string; at: string }[]; // newest last, at most 10
   denied: { tool: string; input: string }[]; // refused by a permission rule; newest last, at most 10
+  refusedCalls: number; // distinct calls a permission rule refused, not cut to the ten in `denied`
 }
 
 export interface AgentAdapter {

@@ -43,6 +43,7 @@ exports[`reads the direction from a real session 1`] = `
       "at": "2026-12-25T06:03:48.348Z"
     }
   ],
-  "denied": []
+  "denied": [],
+  "refusedCalls": 0
 }
 `;
