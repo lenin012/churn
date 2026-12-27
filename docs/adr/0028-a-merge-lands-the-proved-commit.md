@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It replaces the merge rule of [0023](0023-an-approval-covers-one-change.md), which was written for the daemon that [0025](0025-no-daemon-tables-events-herdr-app.md) removed. The target rule of 0023 stays.
+- Affected by [0058](0058-retired-failures-count-as-settled.md) (proposed): the rule that every task has passed.
 
 ## Context
 
