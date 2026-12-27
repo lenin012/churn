@@ -510,3 +510,102 @@ These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/chu
 3. Remove leftover worktrees and branches. `git -C "$REPO" worktree list` and `git -C "$REPO" branch --list 'churn/*' 'churn-feature/*'` show them.
 4. To undo the landed changes, move the default branch back to `before-factory`, if you made that tag. That discards every commit made since, so look at `git -C "$REPO" log before-factory..` first.
 5. The home and the project's records stay. Before you onboard again with the same id, move both `~/.config/churn/homes/<id>/` and `~/.local/state/churn/projects/<id>/` away, so that the old home and first order are not reused.
+
+## 13. The owner console
+
+`churn console [<repo>] [--continue]` opens an interactive Pi in the main checkout of a registered project ([ADR 0075](adr/0075-a-pi-owner-console-is-a-client.md)). `--continue` takes up the newest session of this console. [The verification procedure](owner-console-verification.md) says what has and has not been seen to work.
+
+### Setup
+
+Do this once. The console needs a registered project, a terminal, and `pi` on your `PATH`.
+
+- **Personal installation:** the foreman role's model must be an `openai-codex/<model>`, and the account's `piSignInDir` must hold a subscription sign-in (see [The `pi` sign-in](#the-pi-sign-in)).
+- **Work installation:** the account needs its gateway, `piModels` and `models.json` (see [Work installations](#work-installations-the-model-gateway)). The console uses only that gateway.
+- **Without a side:** the console opens, shows the floor and its history, and writes nothing. It calls no model. Declare a side to do more.
+
+If model access is missing, the console still opens. It says `inference is off:` with the reason, and `/churn` works as far as the side allows.
+
+### The `/churn` controls
+
+A widget shows the project, the side, the model or why there is none, the counts, and the new notices. `/churn` opens the menu:
+
+| Entry | Does |
+|---|---|
+| `asked:`, `drafted:`, `failed:` | Shows the request whole. Then **Answer**, **Hand in** or **Revise**, or **Retry with an answer**. |
+| `held:`, `blocked:`, `needs you:` | Shows why the order waits, and the command to run where there is one. |
+| `home approval:` | Shows the `churn home approve` command. |
+| `unknown write:` | A write whose outcome is not known (see Recovery). |
+| `Acknowledge notices (N)` | Hides the notices of this terminal. The items stay in the menu until they are resolved. |
+| `History` | Goes from request to order to outcome, with reasons and release conditions. |
+| `New request` | Submits a request. |
+| `Refresh`, `Close` | Reads the floor again, or leaves the menu. |
+
+In a long view, the arrow keys and Page Up and Page Down scroll, Enter goes on to the actions and Escape goes back. Every write asks you to confirm the project, the origin, the request and its revision. Questions and drafts need the terminal interface.
+
+### Owner text and external text
+
+The difference decides what may happen without you.
+
+| Where the text comes from | Origin |
+|---|---|
+| **Type it** | owner |
+| **From a file**, after you confirm that you wrote it | owner |
+| **From a file**, otherwise | external |
+| **From the assistant's last message**, also after your edits | external |
+| An answer or a revision | owner: write it yourself. No default is filled in or sent for you. |
+
+A work order drafted from an owner request with no assumptions is handed in by itself, and the factory starts on it. An external draft always waits for **Hand in**.
+
+### How current the floor is
+
+- The widget reads the floor every 15 seconds. `/churn` reads it when the menu opens, and again before a write.
+- A newly actionable item gives one notice. Each terminal keeps its own record of what you acknowledged. After you quit Pi and open it again, unresolved items are announced again.
+- `history may be missing` means that the event record was replaced or could not be read. What needs you is still read from the current records.
+- **History is partial.** It lists every unfinished order, the newest 30 merged or cancelled ones and the newest 30 handed-in requests. It does not backfill: an older order may say that its request is not recorded. Long texts are cut and marked.
+- The assistant gets one briefing at your first message in a session, and again after a resume. It is as old as its read time. It lists at most 60 documents of the default branch's last commit, so uncommitted files are not there.
+
+### Work outside the console
+
+The console shows these commands and does not run them. Run them in another terminal.
+
+| To | Run |
+|---|---|
+| Merge an order | `churn merge <order id>` |
+| Reply to a blocked order | `churn say <order id> --text-file <file>` |
+| Release a held order | `churn release <order id>` |
+| Approve a home patch | `churn home approve '<repo>'` |
+
+### Recovery
+
+The console is bound at launch to `config.yaml`, the approved commit of the home, the `churn` executable, `factory.yaml` of a checkout without a home, and `models.json`. **After a change to any of them, quit and run `churn console` again.** A home approval and an update of Churn are such changes.
+
+| Refusal | Remedy |
+|---|---|
+| `Churn changed since this console started` | Quit, and run `churn console` again. |
+| `the console's extension changed`, or `not a session of this console, or Churn changed` | Restart the console. To go to a session of another checkout, open the console there. |
+| `no side is declared` | Set `side:` in `config.yaml` (section 1), then reopen. |
+| `the foreman role runs model "<model>": set an openai-codex/<model>` | Change the foreman's `worker.md`, approve it if the factory has a home, and reopen. |
+| A `pi` sign-in or gateway message | Follow the remedy in section 7, then reopen. |
+| `this Pi has no safe way to reach <model>` | Check the installed Pi version and the model's name. |
+| `Pi has no model` or `<model> is not this console's model` | Sign in, or select the named model with `/model`. |
+| `request <id> has changed since it was read` or `changed since you opened it` | Nothing was sent. Open the request again and check it. |
+| `another write is in flight` | Nothing was sent. Wait, then try again. |
+| `the floor could not be read: …` | Follow the message. For an older database, run `churn reconcile`. It is not an empty floor. |
+| `<dir> is not in the main checkout: run it in <repo>` | Run it there. |
+| `` `churn console` needs a terminal on stdin and stdout `` | Run it in a terminal, without pipes. |
+| `<file> is not a session of <repo>` | Move the file away, or leave out `--continue`. |
+| `<file> could move the model route` or `is a sign-in beside the gateway` or `sets httpProxy` | Move the file away, or remove the setting. |
+
+Refusals about the repository, its account and its home are those of section 7, and they stop the launch.
+
+**An unknown outcome** means that a write was started and no result came back, for example because `churn` was stopped. It may or may not have applied. The console keeps the write's key, also across restarts, and lists it as `unknown write:`.
+
+1. Look at the floor and `History` for what became of it.
+2. To send it again, choose **Retry with the same key**. The same key cannot apply the write twice. After a restart, you must give exactly the same text again.
+3. If the retry is refused, the outcome is still unknown: the refusal says nothing about the first attempt.
+4. **Drop the record** only when you know what happened. The key is lost with it, and sending the text anew may do the work twice.
+
+### Limits
+
+- **No model turn of the console does not mean a free factory run.** Opening, refreshing and `/churn` call no model. The curator and the workers that your requests start do, and so does each chat message you send.
+- **The console is not a sandbox.** `churn_evidence` only reads. The assistant also has Pi's ordinary tools, which can run commands and write files, including `churn` commands that the menu would not run. The text of requests, records and documents reaches it. Marking that text as data is neither a sandbox nor an enforcement guarantee. Do not ask it about text that you would not let an agent with your permissions read.

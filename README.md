@@ -143,6 +143,28 @@ Those that would change the model, prompt, settings or routing are refused. To a
 
 Your project does not need a copy of this repository inside it. A skill that you copied to `~/.claude/skills/churn-driver` earlier still works, but it is no longer needed.
 
+## The owner console in Pi
+
+`churn console` opens Pi with the factory's floor in it. There you can hand in requests, answer the curator's questions and hand in drafts without a model turn of that Pi session. The Claude Code session above works as before.
+
+1. Set up your terminal as in step 1 of [Give a repository its factory](#give-a-repository-its-factory). The repository must be registered, and `pi` must be on your `PATH`.
+2. Set up the console's model access once:
+   - **Personal:** sign in to `pi` in the account's `piSignInDir` ([how](docs/ONBOARDING.md#the-pi-sign-in)).
+   - **Work:** set up the account's [model gateway](docs/ONBOARDING.md#work-installations-the-model-gateway).
+   - **No `side`:** the console only reads. It hands in nothing and calls no model.
+3. Open it in the main checkout.
+   ```sh
+   churn console "$REPO"
+   ```
+4. Type `/churn`.
+
+Two limits to know before you use it:
+
+- **The console is not a sandbox.** Its `churn_evidence` tool only reads, but the assistant also has Pi's ordinary tools, which can run commands and write files.
+- **The factory still costs model use.** Looking at the floor makes no model call, but the curator and the workers that your requests start do.
+
+[The owner console](docs/ONBOARDING.md#13-the-owner-console) in the onboarding guide has the controls, the limits and what to do after a refusal.
+
 ## If something goes wrong
 
 - An order marked `blocked` has stopped and shows why. Fix the cause, press **Reply**, and say what to do.
