@@ -263,7 +263,7 @@ test("a failed request of this project is reported with its exact message, once 
 
 const reset = "2026-01-01T05:00:00.000Z";
 const limit = (extra: object = {}) => ({
-  role: "implementer", provider: "claude", window: "session", model: null, used: 99, readAt: "t1", until: null, ...extra,
+  role: "implementer", provider: "claude", window: "session", model: null, usedPercent: 99, readAt: "t1", until: null, ...extra,
 });
 const limited = (id: string, hold: object = {}, extra: object = {}) =>
   order(id, { queued: { role: "implementer" }, allowanceHold: limit(hold), ...extra });
@@ -272,10 +272,10 @@ const allowance = (key: string, until: string | null, ...orders: string[]) =>
 
 test("the orders that one limit holds are one line, whose key is the limit alone", () => {
   const key = "allowance-hold:session::";
-  const elsewhere = { repo: "/elsewhere", orders: [limited("x", { window: "weekly" })] };
-  const two = { repos: [elsewhere, ...roster(limited("a"), limited("b", { used: 100, readAt: "t2" })).repos] };
+  const elsewhere = { repo: "/elsewhere", orders: [limited("x", { window: "weekly_all" })] };
+  const two = { repos: [elsewhere, ...roster(limited("a"), limited("b", { usedPercent: 100, readAt: "t2" })).repos] };
   assert.deepEqual(reported({ roster: [two] }).lines, [allowance(key, null, "a", "b")]);
-  const changed = roster(limited("c", { used: 50, readAt: "t3" }));
+  const changed = roster(limited("c", { usedPercent: 50, readAt: "t3" }));
   assert.deepEqual(reported({ roster: [two, changed] }, { args: [key], env: short }).lines, [heartbeat]);
 });
 
@@ -283,13 +283,13 @@ test("another window, model or reset is another key, without spaces", () => {
   const { lines } = reported({
     roster: [roster(
       limited("a"),
-      limited("window", { window: "weekly" }),
+      limited("window", { window: "weekly_all" }),
       limited("model", { model: "Claude Opus 4" }),
       limited("reset", { until: reset }),
     )],
   }, { args: ["allowance-hold:session::"] });
   assert.deepEqual(lines, [
-    allowance("allowance-hold:weekly::", null, "window"),
+    allowance("allowance-hold:weekly_all::", null, "window"),
     allowance("allowance-hold:session:Claude%20Opus%204:", null, "model"),
     allowance(`allowance-hold:session::${reset}`, reset, "reset"),
   ]);
