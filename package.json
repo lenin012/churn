@@ -2,12 +2,13 @@
   "name": "software-factories",
   "private": true,
   "type": "module",
+  "packageManager": "npm@11.19.0",
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces"
+    "typecheck": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck --continue=always --concurrency=1 --log-order=stream --log-prefix=none --output-logs=full",
+    "test": "TURBO_TELEMETRY_DISABLED=1 turbo run test --continue=always --concurrency=1 --log-order=stream --log-prefix=none --output-logs=full"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

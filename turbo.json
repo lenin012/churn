@@ -1,0 +1,11 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "ui": "stream",
+  "noUpdateNotifier": true,
+  "envMode": "loose",
+  "remoteCache": { "enabled": false },
+  "tasks": {
+    "typecheck": { "cache": false },
+    "test": { "cache": false }
+  }
+}
