@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { statePaths } from "@sf/journal";
 import {
   addMerge, addReviewedTask, addTask, blockOrder, cancelOrder, claimAttempt, claimLeadRun, claimTask, createOrder,
-  createRequest, type Db, handIn, holdOrder, longestQueued, openDb, orderById, orderHistory, pendingStops, queueDigest,
+  createRequest, type Db, handIn, holdOrder, openDb, orderById, orderHistory, pendingStops, queueDigest, queuedCandidates,
   recordTables, releasedOrders, setLeadWaits, setMerged, settleStopped, unhandledOrders,
 } from "../src/db.ts";
 import { reconcile } from "../src/reconcile.ts";
@@ -133,7 +133,7 @@ test("cancelling an unstarted order removes its own records, and no wake selects
     for (const table of ["queued_starts", "holds", "order_dependencies"]) {
       assert.deepEqual(all(`SELECT * FROM ${table} WHERE order_id = ?`, orderId), [], table);
     }
-    for (const selected of [releasedOrders(db), unhandledOrders(db), longestQueued(db, 9)]) {
+    for (const selected of [releasedOrders(db), unhandledOrders(db), queuedCandidates(db)]) {
       assert.ok(!ids(selected).includes(orderId));
     }
   }

@@ -395,7 +395,7 @@ export async function attempt(runDir: string): Promise<void> {
   // The order of an attempt that did not start waits for the owner, not for the foreman.
   const order = notStarted ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
-  wakeQueued(db, paths);
+  const filled = await wakeQueued(db, paths);
   if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);
   db.close();
 
@@ -407,5 +407,5 @@ export async function attempt(runDir: string): Promise<void> {
   }
   await hc.close();
   process.exitCode = result === "reported" && !failure ? 0 : 1;
-  if (order) wakeDetached(paths, order);
+  if (order && !filled.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
 }

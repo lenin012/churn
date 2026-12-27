@@ -255,7 +255,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       setMerged(db, orderId, landed.commit);
       log(`merged ${landed.commit}`);
       // A locked order is woken too: its wake may have read "still waiting" just before the merge.
-      wakeReleased(db, paths);
+      await wakeReleased(db, paths);
       await askLeadAgain(db, paths, repo);
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);

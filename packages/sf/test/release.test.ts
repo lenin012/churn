@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { statePaths } from "@sf/journal";
 import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
-  holdOrder, longestQueued, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedStart, releasedOrders,
+  holdOrder, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedCandidates, queuedStart, releasedOrders,
   releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, unhandledOrders, waitsFor,
 } from "../src/db.ts";
 import { reconcile } from "../src/reconcile.ts";
@@ -388,12 +388,12 @@ test("a held order is not selected to start or to wake, and its start is queued"
   assert.deepEqual(start(db, orderId, eventId, true), { queued: true });
   assert.equal(queuedRows(db).length, 1);
   assert.deepEqual(all(db, "SELECT 1 FROM attempts"), []);
-  assert.deepEqual([longestQueued(db, 9), releasedOrders(db), unhandledOrders(db)], [[], [], []]);
+  assert.deepEqual([queuedCandidates(db), releasedOrders(db), unhandledOrders(db)], [[], [], []]);
   db.prepare("UPDATE orders SET lead_pid = 1 WHERE order_id = ?").run(orderId);
   assert.deepEqual(endLeadRun(db, repo, 1), []);
 
   releaseOrder(db, orderId);
-  for (const selected of [longestQueued(db, 9), releasedOrders(db), unhandledOrders(db)]) {
+  for (const selected of [queuedCandidates(db), releasedOrders(db), unhandledOrders(db)]) {
     assert.deepEqual(ids(selected), [orderId]);
   }
   db.prepare("UPDATE orders SET lead_pid = 1 WHERE order_id = ?").run(orderId);
@@ -447,7 +447,8 @@ test("a lifted hold wakes queued resumed work, but hands no manual order's event
   settleStopped(db, second.attemptId);
   releaseOrder(db, "t/m");
   db.prepare("UPDATE events SET settled_at = 'then'").run();
-  assert.deepEqual(ids(releasedOrders(db)), ["t/m"]);
+  // The queue starts it, and no event wakes it.
+  assert.deepEqual([ids(queuedCandidates(db)), releasedOrders(db)], [["t/m"], []]);
   db.close();
 });
 

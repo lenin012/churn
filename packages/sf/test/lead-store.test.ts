@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   addInput, addTask, blockOrder, claimAttempt, claimLeadRun, claimTask, createOrder, createRequest, endLeadRun, handIn,
-  heldForLead, leadRuns, longestQueued, migrations, openDb, passLeadRun, queueDigest, releasedOrders, setLeadWaits, setMerged, setNotStarted,
+  heldForLead, leadRuns, migrations, openDb, passLeadRun, queueDigest, queuedCandidates, releasedOrders, setLeadWaits, setMerged, setNotStarted,
   settleEvent, waitsFor,
 } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
@@ -303,8 +303,9 @@ const settleEvents = (orderId: string) =>
     }
   });
 
-const released = (orderId: string, options?: { whileBusy: boolean }) =>
-  withDb((db) => releasedOrders(db, options).some((order) => order.orderId === orderId));
+const released = (orderId: string) => withDb((db) => releasedOrders(db).some((order) => order.orderId === orderId));
+const queuedToStart = (repo: string) =>
+  withDb((db) => queuedCandidates(db).flatMap((order) => (order.repo === repo ? [order.orderId] : [])));
 
 test("the start of a waiting order is queued although a worker is free", () => {
   const dependency = make("/claim", "c-dependency");
@@ -318,29 +319,26 @@ test("the start of a waiting order is queued although a worker is free", () => {
   assert.ok("attemptId" in claim(waiter, { fromQueue: true }));
 });
 
-test("the longest queued leaves out a waiting order", () => {
+test("the queued candidates leave out a waiting order", () => {
   const dependency = make("/longest", "l-dependency");
   const waiter = makeTask("/longest", "l-waiter", [dependency]);
   const next = makeTask("/longest", "l-next");
   assert.deepEqual(claim(waiter), { queued: true });
   assert.deepEqual(claim(next, { workers: 0 }), { queued: true });
 
-  assert.deepEqual(withDb((db) => longestQueued(db, 1)), [{ orderId: next, slug: "l-next" }]);
+  assert.deepEqual(queuedToStart("/longest"), [next]);
 });
 
-test("a queued order is released once its dependency has merged, and only when asked to while a task runs", () => {
+test("a queued order is a candidate once its dependency has merged, and no event releases it", () => {
   const dependency = make("/queued", "q-dependency");
   const waiter = makeTask("/queued", "q-waiter", [dependency]);
   assert.deepEqual(claim(waiter), { queued: true });
   settleEvents(waiter);
-  attempt("/queued", "q-running");
 
-  assert.equal(released(waiter), false);
+  assert.deepEqual(queuedToStart("/queued"), []);
   merge(dependency);
-  assert.equal(released(waiter), true);
-  assert.equal(released(waiter, { whileBusy: false }), false);
-  withDb((db) => db.prepare("UPDATE tasks SET state = 'passed' WHERE state = 'running'").run());
-  assert.equal(released(waiter, { whileBusy: false }), true);
+  assert.deepEqual(queuedToStart("/queued"), [waiter]);
+  assert.equal(released(waiter), false);
 });
 
 test("an order with a settled and an unsettled event is released once its dependency has merged", () => {
@@ -420,7 +418,8 @@ test("the end of a failed lead run drops the lead's waits and returns the freed 
   assert.deepEqual(rows(), before);
 
   const woken = withDb((db) => endLeadRun(db, "/failed", 1, { failed: true })).map((order) => order.orderId);
-  assert.deepEqual(woken.sort(), [dependency, waiter, queuedOrder].sort());
+  assert.deepEqual(woken.sort(), [dependency, waiter].sort());
+  assert.deepEqual(queuedToStart("/failed"), [queuedOrder]);
   assert.deepEqual([waitsOf(waiter), waitsOf(queuedOrder), waitsOf(slice)], [[], [], [[dependency, null]]]);
 });
 

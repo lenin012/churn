@@ -131,7 +131,7 @@ async function main() {
   } else if (command === "hold" && first && !second && values.until !== "") {
     await hold(first, values.until);
   } else if (command === "release" && first) {
-    release(first);
+    await release(first);
   } else if (command === "cancel" && first && !second && !Object.keys(values).length) {
     await cancel(first);
   } else if (

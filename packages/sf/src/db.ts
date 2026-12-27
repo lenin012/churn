@@ -1385,27 +1385,22 @@ function assertNoCycle(db: Db, repo: string) {
 }
 
 /**
- * The open orders that waited for a merge or were held, that no longer are, and that have an event to handle or a queued
- * start. Without the first part, a reconcile would also wake the orders that are already under way. A hold alone does not
- * hand an order to the foreman: its events count only with an input. A queued start counts while a task is running only
- * with `whileBusy`: every wake reconciles, so without it two queued orders would wake each other for ever while the
- * workers are busy. The end of the running attempt starts them through `longestQueued`.
+ * The open orders that waited for a merge or were held, that no longer are, and that have an event to handle. Without the
+ * first part, a reconcile would also wake the orders that are already under way. A hold alone does not hand an order to
+ * the foreman: its events count only with an input. Queued starts are woken from `queuedCandidates`.
  */
-export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: string; slug: string }[] {
+export function releasedOrders(db: Db): { orderId: string; slug: string }[] {
   const waited = `(orders.lead_wait_cancelled OR EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id))`;
   const wasHeld = `EXISTS (SELECT 1 FROM holds WHERE order_id = orders.order_id)`;
   return db
     .prepare(
       `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
        AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
-       AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
-           AND (${waited}
-             OR ${wasHeld} AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input'))
-         OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id)
-           AND (${waited} OR ${wasHeld})
-           AND (? OR NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'running')))`,
+       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
+       AND (${waited}
+         OR ${wasHeld} AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input'))`,
     )
-    .all(Number(whileBusy))
+    .all()
     .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
 }
 
@@ -1461,8 +1456,8 @@ export function leadRuns(db: Db): { repo: string; pid: number }[] {
 }
 
 /**
- * Releases the orders that `pid` holds, and returns those to wake: none when it held none, so that of two callers only
- * one wakes them. Older orders are among them, because a run can drop an earlier wait and nothing else would wake that
+ * Releases the orders that `pid` holds, and returns those to wake for an event: none when it held none, so that of two
+ * callers only one wakes them. Older orders are among them, because a run can drop an earlier wait and nothing else would wake that
  * order. With `failed`, the lead's earlier waits are dropped, so that the orders start as they would without a lead.
  */
 export function endLeadRun(
@@ -1482,8 +1477,7 @@ export function endLeadRun(
       .prepare(
         `SELECT order_id AS orderId, slug FROM orders WHERE repo = ? AND state = 'open' AND lead_pid IS NULL
          AND NOT ${isWaiting} AND NOT ${isHeld}
-         AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
-           OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id))`,
+         AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)`,
       )
       .all(repo)
       .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
@@ -2604,15 +2598,39 @@ export function queuedStart(db: Db, orderId: string): { n: number; note: string 
   });
 }
 
-/** The orders whose queued start can start, the one that has waited longest first. */
-export function longestQueued(db: Db, limit: number): { orderId: string; slug: string }[] {
+export interface QueuedCandidate {
+  orderId: string;
+  slug: string;
+  repo: string;
+  factory: string;
+  taskId: string;
+  role: string;
+  /** As the last claim resolved it, so it may be NULL or stale. */
+  key: string | null;
+}
+
+/**
+ * Every queued start that nothing but the allowance and the free workers may keep from starting, the one that has waited
+ * longest first.
+ */
+export function queuedCandidates(db: Db): QueuedCandidate[] {
   return db
     .prepare(
-      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting} AND NOT ${isHeld}
-       ORDER BY queued_at, queued_starts.rowid LIMIT ?`,
+      `SELECT orders.order_id AS orderId, slug, repo, factory, task_id AS taskId, role, allowance_key AS key
+       FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
+       AND NOT EXISTS (SELECT 1 FROM tasks other WHERE other.order_id = orders.order_id AND other.state = 'running')
+       ORDER BY queued_at, queued_starts.rowid`,
     )
-    .all(limit)
-    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
+    .all()
+    .map((row) => ({ ...row }) as unknown as QueuedCandidate);
+}
+
+/** The factory of each running task. */
+export function runningFactories(db: Db): string[] {
+  return db
+    .prepare("SELECT factory FROM tasks JOIN orders USING (order_id) WHERE tasks.state = 'running'")
+    .all()
+    .map((row) => row.factory as string);
 }
 
 /** The attempt that this event claimed, if no wrapper has been heard from. */

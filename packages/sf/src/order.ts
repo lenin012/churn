@@ -4,10 +4,10 @@ import { loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
 import { type StatePaths, statePaths } from "@sf/journal";
 import {
-  addInput, cancelOrder, createOrder, type Db, holdOrder, locked, once, openDb, orderById, ownerHold, pendingStops,
-  releaseOrder, retireTask,
+  addInput, cancelOrder, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb, orderById, ownerHold,
+  pendingStops, queuedCandidates, releaseOrder, retireTask,
 } from "./db.ts";
-import { autoWakeDetached, leadDetached, wakeDetached } from "./detach.ts";
+import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
 import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
@@ -66,13 +66,22 @@ export function say(orderId: string, textFile: string, key?: string): void {
   if (!repeated) wakeDetached(paths, { orderId, slug: result.slug });
 }
 
-export function release(orderId: string): void {
+export async function release(orderId: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
-  const { slug, wake } = releaseOrder(db, orderId);
-  db.close();
-  console.log(JSON.stringify({ order: orderId, slug }));
-  if (wake) autoWakeDetached(paths, { orderId, slug });
+  try {
+    const { slug, wake } = releaseOrder(db, orderId);
+    console.log(JSON.stringify({ order: orderId, slug }));
+    if (wake) await wakeInTurn(db, paths, [{ orderId, slug }]);
+  } finally {
+    db.close();
+  }
+}
+
+/** Fills the free workers, and wakes `orders`. A queued start with no event takes its turn in the queue instead. */
+function wakeInTurn(db: Db, paths: StatePaths, orders: { orderId: string; slug: string }[]) {
+  const queued = new Set(queuedCandidates(db).map(({ orderId }) => orderId));
+  return wakeWork(db, paths, orders.filter(({ orderId }) => nextEvent(db, orderId) || !queued.has(orderId)));
 }
 
 /** Ends what runs for stopped attempts, and says which of them are not settled yet. */
@@ -97,7 +106,7 @@ export async function cancel(orderId: string): Promise<void> {
   try {
     const { slug, stopped, woken, waiting } = cancelOrder(db, orderId);
     // Before the stops, which may be slow or fail.
-    for (const order of woken) autoWakeDetached(paths, order);
+    if (woken.length) await wakeInTurn(db, paths, woken);
     console.log(JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting }));
     await finishStops(db, paths, stopped);
   } finally {

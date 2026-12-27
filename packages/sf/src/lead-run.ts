@@ -48,7 +48,7 @@ export async function leadRun(repo: string, { again = false } = {}): Promise<voi
       failed = true;
     }
     // A run that failed holds nothing back.
-    wakeAfterLead(db, paths, repo, process.pid, { failed });
+    await wakeAfterLead(db, paths, repo, process.pid, { failed });
   } finally {
     db.close();
     unlock?.();

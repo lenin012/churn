@@ -1,8 +1,11 @@
-// The Claude allowance verdict of each worker role, which every start of a worker asks for (ADR 0059).
+// The Claude allowance verdict of each worker role, which every start of a worker asks for (ADR 0059), and the queued
+// starts that these verdicts and the free workers allow.
+import { join } from "node:path";
 import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@sf/contracts";
+import type { StatePaths } from "@sf/journal";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
-import type { StartAllowance } from "./db.ts";
-import type { Factory } from "./start.ts";
+import { type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, type StartAllowance } from "./db.ts";
+import { type Factory, loadFactory } from "./start.ts";
 
 export const workerRoles = ({ roles, foreman }: FactoryDefinition) =>
   Object.values(roles).filter((role) => role.name !== foreman && !["curator", "lead", "driver"].includes(role.kind));
@@ -49,4 +52,49 @@ export async function startAllowances(
       return [role.name, { key, level: verdict.level, reason: reasonOf(verdict) }];
     }),
   );
+}
+
+/**
+ * The queued starts to wake now, oldest first: those that the allowance and the free workers allow together. Each is
+ * judged by the role of its task as the factory has it now, not by its stored key. One whose factory or role cannot be
+ * resolved is among them and takes no worker, so that its wake blocks it. It may ask the provider, so it is called
+ * outside any transaction. The claim of each start still enforces the limits.
+ */
+export async function eligibleStarts(
+  db: Db,
+  paths: StatePaths,
+  { except = [], skipLocked = false }: { except?: string[]; skipLocked?: boolean } = {},
+): Promise<QueuedCandidate[]> {
+  const candidates = () =>
+    queuedCandidates(db).filter(
+      ({ orderId, slug }) =>
+        !except.includes(orderId) && !(skipLocked && locked(join(paths.order(slug), "wake.lock"))),
+    );
+  // A repository whose factory does not load has none.
+  const repos = new Map<string, { factory: Factory; allowance: Record<string, StartAllowance> } | undefined>();
+  for (const [repo, queued] of Map.groupBy(candidates(), (candidate) => candidate.repo)) {
+    try {
+      const factory = await loadFactory(repo);
+      const roles = queued.map((candidate) => candidate.role);
+      repos.set(repo, { factory, allowance: await startAllowances(factory, repo, paths.top, roles) });
+    } catch {
+      repos.set(repo, undefined);
+    }
+  }
+  // Read again, and with no await from here, so that the queue agrees with the running tasks.
+  const running = runningFactories(db);
+  const busy = new Set(running);
+  let workers = running.length;
+  return candidates().filter(({ repo, factory, role }) => {
+    // One queued meanwhile is left to the next fill.
+    if (!repos.has(repo)) return false;
+    const found = repos.get(repo);
+    if (!found || !workerRoles(found.factory.definition).some((worker) => worker.name === role)) return true;
+    const level = found.allowance[role]?.level;
+    if (level === "hold" || (level === "slow" && busy.has(factory))) return false;
+    if (workers >= found.factory.definition.limits.workers) return false;
+    workers++;
+    busy.add(factory);
+    return true;
+  });
 }

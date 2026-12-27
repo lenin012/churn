@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, blockRejected, claimTask, createOrder, finishAttempt,
-  longestQueued, type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedStart,
+  type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedCandidates, queuedStart,
   recordDecision, recordMergeFailure, recordResult, rosterRows, setBaseCommit, setHeadCommit, settleEvent, wasDecided,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
@@ -389,9 +389,8 @@ test("a queued start keeps its event, and one that can no longer start is droppe
     await start_attempt({ task: 1 });
     assert.deepEqual(queuedStart(db, order), { n: 1, note: undefined, event });
   }
-  const waiting = () => longestQueued(db, 9).map((order) => order.slug);
+  const waiting = () => queuedCandidates(db).map((order) => order.slug);
   assert.deepEqual(waiting(), ["q-running", "q-passed", "q-cancelled"]);
-  assert.deepEqual(longestQueued(db, 1), [{ orderId: "t/q-running", slug: "q-running" }]);
 
   for (const [i, { slug, sql, state }] of cases.entries()) {
     set(sql, `t/${slug}`);

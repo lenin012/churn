@@ -9,11 +9,11 @@ import { lastRunDir, type StatePaths } from "@sf/journal";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
-  heldForLead, isLanding, lock, locked, longestQueued, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent,
+  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent,
   openDb, type Order, orderById, orderHistory, ownerHold, pendingStops, queuedStart, recheckClaim, removeForemanRun,
   repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
-import { autoWakeDetached, mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
+import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
@@ -135,9 +135,8 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       // One that could not be put back must not stay running. One that the owner stopped is left to the stop.
       if (unstartedAttempt(db, event.eventId)?.attemptId === id) setNotStarted(db, id, refusal);
       log(`did not start ${id}: ${refusal}`);
-      for (const other of longestQueued(db, 2).filter((o) => o.orderId !== order.orderId).slice(0, 1)) {
-        autoWakeDetached(paths, other);
-      }
+      // Not this order, whose wake would only be refused again.
+      await wakeQueued(db, paths, { except: [order.orderId], skipLocked: true });
       return;
     }
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
@@ -150,7 +149,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     blockOrder(db, order.orderId, reason, repairStep(order.orderId, "the factory, the worktree or the launcher"));
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
-    wakeQueued(db, paths);
+    await wakeQueued(db, paths, { except: [order.orderId], skipLocked: true });
   }
 }
 
@@ -169,11 +168,10 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   const queued = queuedStart(db, orderId);
   if (!queued) return;
   const order = orderById(db, orderId);
-  // The next in the queue is woken, so that one order that cannot start does not hold up the rest.
+  // The rest of the queue is woken after this, so that one order that cannot start does not hold it up.
   const giveUp = (reason: string) => {
     blockOrder(db, orderId, reason, repairStep(orderId, "the factory, the worktree or the launcher"));
     log(`could not start the queued task ${queued.n}: ${reason}`);
-    wakeQueued(db, paths);
   };
 
   let factory: Factory;
@@ -226,15 +224,21 @@ export async function wakeRun(orderId: string): Promise<void> {
     const { repo, slug } = orderById(db, orderId);
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
-    await reconcile(db, hc, paths);
+    await reconcile(db, hc, paths, { fill: false });
     const { state } = orderById(db, orderId);
-    if (heldForLead(db, orderId)) return log(`${orderId} waits for the lead`);
-    // Its events stay unsettled, so that the wake after the release handles them.
-    if (ownerHold(db, orderId)) return log(`the owner holds ${orderId}`);
-    // Its events stay unsettled, so that the wake after the last merge handles them.
+    // A held or waiting order keeps its events unsettled, so that the wake after the release or the merge handles them.
     const waits = waitsFor(db, orderId);
-    if (waits.length) return log(`${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`);
-    await startQueued(db, hc, paths, orderId);
+    const stays = heldForLead(db, orderId)
+      ? `${orderId} waits for the lead`
+      : ownerHold(db, orderId)
+        ? `the owner holds ${orderId}`
+        : waits.length
+          ? `${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`
+          : undefined;
+    if (stays === undefined) await startQueued(db, hc, paths, orderId);
+    // After the own start, whose place in the queue is its own to take. A wake that failed fills nothing.
+    await wakeQueued(db, paths, { except: [orderId], skipLocked: true });
+    if (stays !== undefined) return log(stays);
 
     let said = "";
     const idleReason = () => `foreman took no action: ${said}`;
@@ -262,7 +266,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           failRun(db, orderId, event.eventId, reason);
           log(reason);
           // A claimed place may be free again, with no attempt end to say so.
-          wakeQueued(db, paths);
+          await wakeQueued(db, paths, { except: [orderId], skipLocked: true });
           break;
         }
         log(`the foreman says: ${said}`);

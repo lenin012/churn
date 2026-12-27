@@ -2,10 +2,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
 import {
-  alive, type Db, deadMerges, foremanOrder, leadRuns, pendingStops, restartMerge, settleLost, settleStopped,
-  settleUnbegun, unfinishedAttempts,
+  alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
+  settleLost, settleStopped, settleUnbegun, unfinishedAttempts,
 } from "./db.ts";
-import { mergeDetached, wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
+import { mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { groupRuns, sweepLines } from "./test-line.ts";
 
@@ -14,24 +14,34 @@ const GROUP_MS = 5_000;
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
  * was lost, and releases those held for a run of the lead that has ended. A merge that was killed is started once more,
- * and its order is blocked if that one was killed too. With `unhandled`, it also wakes the other open orders with an
- * unhandled event. Only the owner's commands pass it: orders whose wakes keep failing could otherwise wake each other
- * without end.
+ * and its order is blocked if that one was killed too. Once all is settled, it fills the free workers from the queue,
+ * unless `fill` is false: a wake handles its own order first, and then fills them. With `unhandled`, it also wakes the
+ * other open orders with an unhandled event. Only the owner's commands pass it: orders whose wakes keep failing could
+ * otherwise wake each other without end.
  */
-export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths, { unhandled = false } = {}): Promise<void> {
-  // Skipping locked orders keeps wakes from piling up while a foreman decides, and a wake from waking its own order.
-  const woken = wakeReleased(db, paths, { skipLocked: true });
+export async function reconcile(
+  db: Db,
+  hc: HcDriver,
+  paths: StatePaths,
+  { unhandled = false, fill = true } = {},
+): Promise<void> {
+  const led: { orderId: string; slug: string }[] = [];
   for (const { repo, pid } of leadRuns(db)) {
-    if (!alive(pid)) woken.push(...wakeAfterLead(db, paths, repo, pid, { failed: true }));
+    if (!alive(pid)) led.push(...endLeadRun(db, repo, pid, { failed: true }));
   }
   // First, so that the check of a dead merge is stopped before the merge is started again.
   sweepLines(db);
   for (const { orderId, slug, repo } of deadMerges(db)) {
     if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
-  for (const { attemptId } of pendingStops(db)) await finishStop(db, hc, paths, attemptId);
-  woken.push(...(await settleGone(db, hc, paths)));
-  if (unhandled) wakeUnhandled(db, paths, woken);
+  for (const { attemptId } of pendingStops(db)) await finishStop(db, hc, paths, attemptId, { fill: false });
+  const lost = await settleGone(db, hc, paths);
+  // Skipping locked orders keeps wakes from piling up while a foreman decides, and a wake from waking its own order.
+  const released = releasedOrders(db).filter((order) => !waking(paths, order));
+  const woken = await wakeWork(db, paths, [...released, ...led], { fill, skipLocked: true });
+  // Locked ones too: an attempt is settled only once, and the wake at work may already have read its last event.
+  for (const order of lost) if (!woken.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
+  if (unhandled) wakeUnhandled(db, paths, [...woken, ...lost]);
 }
 
 /**
@@ -43,7 +53,7 @@ export async function finishStop(
   hc: HcDriver,
   paths: StatePaths,
   attemptId: string,
-  { gaveUp = false } = {},
+  { gaveUp = false, fill = true } = {},
 ): Promise<boolean> {
   const pending = () => pendingStops(db).find((stop) => stop.attemptId === attemptId);
   const stop = pending();
@@ -69,13 +79,14 @@ export async function finishStop(
     if (Date.now() >= deadline) return false;
   }
   const settled = settleStopped(db, attemptId);
-  if (settled) wakeQueued(db, paths);
+  if (settled && fill) await wakeQueued(db, paths);
   return settled;
 }
 
 /**
- * Settles the attempts that no terminal runs, as not started where no turn had begun and else as lost, and returns the
- * orders it woke.
+ * Settles the attempts that no terminal runs. A claim whose starter ended before it made a terminal is put back in the
+ * queue. The others are settled as not started where no turn had begun and else as lost, and it returns the orders of
+ * the lost ones that the foreman has to hear of.
  */
 async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   // An attempt has no terminal while `sf start` is still making it. Ask about the starter before asking hc,
@@ -83,22 +94,23 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
   if (gone.length === 0) return [];
   const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
-  let unbegun = 0;
   const blocked = new Set<string>();
-  const lost = gone.filter(({ attemptId }) => {
-    if (live.has(attemptId)) return false;
+  const lost: string[] = [];
+  for (const { attemptId, terminal } of gone) {
+    if (live.has(attemptId)) continue;
+    // A finished terminal too would mean that the worker was launched.
+    if (terminal === null && !(await hc.list({ "sf.state": paths.root, "sf.attempt": attemptId }, { all: true })).length) {
+      if (putBack(db, attemptId, "its starter ended before it made a terminal", null)) continue;
+    }
     const settled = settleUnbegun(db, attemptId);
-    if (!settled) return settleLost(db, attemptId);
-    // Its order is blocked, so only the queue and the lead are woken for it.
-    unbegun++;
-    if (settled.newlyBlocked) blocked.add(settled.newlyBlocked);
-    return false;
-  });
-  if (lost.length + unbegun === 0) return [];
-  const woken = wakeQueued(db, paths, lost.length + unbegun);
+    if (!settled) {
+      if (settleLost(db, attemptId)) lost.push(attemptId);
+    } else if (settled.newlyBlocked) {
+      // Its order is blocked, so only the queue and the lead are woken for it.
+      blocked.add(settled.newlyBlocked);
+    }
+  }
   for (const repo of blocked) await askLeadAgain(db, paths, repo);
-  const orders = new Map(lost.flatMap(({ attemptId }) => foremanOrder(db, attemptId) ?? []).map((o) => [o.orderId, o]));
-  // Locked ones too: an attempt is settled only once, and the wake at work may already have read its last event.
-  for (const order of orders.values()) wakeDetached(paths, order);
-  return [...woken, ...orders.values()];
+  const orders = new Map(lost.flatMap((attemptId) => foremanOrder(db, attemptId) ?? []).map((o) => [o.orderId, o]));
+  return [...orders.values()];
 }

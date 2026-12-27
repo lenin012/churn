@@ -3,9 +3,8 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@sf/journal";
-import {
-  type Db, endLeadRun, locked, longestQueued, type Merger, passLeadRun, releasedOrders, unhandledOrders,
-} from "./db.ts";
+import { type Db, endLeadRun, locked, type Merger, passLeadRun, releasedOrders, unhandledOrders } from "./db.ts";
+import { eligibleStarts } from "./worker-allowance.ts";
 
 type DetachedOrder = { orderId: string; slug: string };
 
@@ -43,24 +42,40 @@ export function leadDetached(db: Db, paths: StatePaths, repo: string) {
 /** Starts a run of the lead on the orders of a repository that have not started, after its queue has changed. */
 export const leadAgainDetached = (paths: StatePaths, repo: string) =>
   detach(paths, join(paths.root, "lead"), ["lead-run", "--again", repo], "lead.log");
-/** Releases the orders that the run of `pid` holds, and wakes those that wait for nothing. */
+/** Releases the orders that the run of `pid` holds, and wakes those that can go on. */
 export function wakeAfterLead(db: Db, paths: StatePaths, repo: string, pid: number, { failed = false } = {}) {
-  const orders = endLeadRun(db, repo, pid, { failed });
+  return wakeWork(db, paths, endLeadRun(db, repo, pid, { failed }));
+}
+/**
+ * Wakes the queued starts that can start now, the one that has waited longest first. It leaves out the orders of
+ * `except`, and with `skipLocked` one that a wake is at work on.
+ */
+export async function wakeQueued(db: Db, paths: StatePaths, options: { except?: string[]; skipLocked?: boolean } = {}) {
+  const orders = await eligibleStarts(db, paths, options);
   for (const order of orders) autoWakeDetached(paths, order);
   return orders;
 }
-/** Wakes the orders that have waited longest for a worker, one for each that is now free. */
-export function wakeQueued(db: Db, paths: StatePaths, freed = 1) {
-  const orders = longestQueued(db, freed);
-  for (const order of orders) autoWakeDetached(paths, order);
-  return orders;
+/** Fills the free workers from the queue unless `fill` is false, then wakes those of `events` that this did not wake. */
+export async function wakeWork(
+  db: Db,
+  paths: StatePaths,
+  events: DetachedOrder[],
+  { fill = true, skipLocked = false } = {},
+): Promise<DetachedOrder[]> {
+  const woken: DetachedOrder[] = fill ? await wakeQueued(db, paths, { skipLocked }) : [];
+  const done = new Set(woken.map((order) => order.orderId));
+  for (const order of events) {
+    if (done.has(order.orderId)) continue;
+    done.add(order.orderId);
+    autoWakeDetached(paths, order);
+    woken.push(order);
+  }
+  return woken;
 }
-const waking = (paths: StatePaths, order: DetachedOrder) => locked(join(paths.order(order.slug), "wake.lock"));
-/** Wakes the orders that no longer wait for a merge. With `skipLocked`, not one that a wake is at work on. */
-export function wakeReleased(db: Db, paths: StatePaths, { skipLocked = false } = {}) {
-  const orders = releasedOrders(db, { whileBusy: !skipLocked }).filter((order) => !skipLocked || !waking(paths, order));
-  for (const order of orders) autoWakeDetached(paths, order);
-  return orders;
+export const waking = (paths: StatePaths, order: DetachedOrder) => locked(join(paths.order(order.slug), "wake.lock"));
+/** Wakes the orders that no longer wait for a merge. */
+export function wakeReleased(db: Db, paths: StatePaths) {
+  return wakeWork(db, paths, releasedOrders(db));
 }
 /** Wakes the orders with an unhandled event, but none in `woken` and none that a wake is at work on. */
 export function wakeUnhandled(db: Db, paths: StatePaths, woken: DetachedOrder[]) {
