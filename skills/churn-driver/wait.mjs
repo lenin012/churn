@@ -78,6 +78,7 @@ async function wait(handled, after) {
     }
     baseline = false;
     for (const order of orders) {
+      if (order.homePatch) add("home-patch", `home-patch:${order.order}`, { order: order.order });
       if (order.state !== "open" && order.state !== "blocked") continue;
       const id = order.order;
       const running = order.tasks.filter((task) => task.state === "running");

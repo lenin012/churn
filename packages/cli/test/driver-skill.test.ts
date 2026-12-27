@@ -236,6 +236,14 @@ test("a draft that rests on no guess is reported only if it stays drafted", () =
   assert.deepEqual(staying.delays, times(4));
 });
 
+test("a waiting home patch of this project is reported, and not again once its key is passed", () => {
+  const patched = (id: string) => order(id, { state: "merged", homePatch: { patch: "/home.patch" } });
+  const elsewhere = { repo: "/elsewhere", orders: [patched("x")] };
+  const both = { repos: [elsewhere, ...roster(patched("p"), order("m", { state: "merged" })).repos] };
+  assert.deepEqual(reported({ roster: [both] }).lines, [{ reason: "home-patch", key: "home-patch:p", order: "p" }]);
+  assert.deepEqual(reported({ roster: [both] }, { args: ["home-patch:p"], env: short }).lines, [heartbeat]);
+});
+
 test("a handled key is not printed again, and a new one for the same order is", () => {
   const blocked = (updatedAt: string) => roster(order("o", { state: "blocked", updatedAt }));
   const { lines, delays } = reported({ roster: [blocked("u1"), blocked("u1"), blocked("u2")] }, { args: ["blocked:o:u1"] });

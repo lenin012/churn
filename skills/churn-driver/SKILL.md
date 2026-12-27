@@ -11,6 +11,7 @@ You carry words and results between the owner and the factory. Relay what the fa
 - Do not push.
 - Do not merge a change to a protected path without the owner's explicit word.
 - While a merge runs, do not commit to the default branch.
+- Never run `churn home approve`. Only the owner runs it.
 
 ## Pick the project
 
@@ -254,7 +255,7 @@ node ~/.claude/skills/churn-driver/wait.mjs --after <seq> <key>
 
 If you did not finish a batch, or the helper failed, run it again with the old cursor and the keys that you already handled.
 
-After any return, read the roster again and list the requests again. After you act on a reason, stop passing its key, so that an action that failed is reported again. Only telling the owner is not an action. Keep passing the key of a hold while you wait. Keep passing the key of a failed request until the owner directs a retry and you have sent it.
+After any return, read the roster again and list the requests again. After you act on a reason, stop passing its key, so that an action that failed is reported again. Only telling the owner is not an action. Keep passing the key of a hold while you wait. Keep passing the key of a failed request until the owner directs a retry and you have sent it. Keep passing a `home-patch` key.
 
 | Field of `node ~/.claude/skills/churn-driver/wait.mjs` | Meaning |
 |---|---|
@@ -279,6 +280,7 @@ After any return, read the roster again and list the requests again. After you a
 | `merged` | Tell the owner, read what landed, and review the work that waited on it. It is no approval |
 | `request-failed` | Show the owner the message, and retry only as they direct |
 | `allowance-hold` | Tell the owner the affected orders and the expected reset, if known. Then keep waiting: reading the roster lets eligible work go on, with no action from you |
+| `home-patch` | Tell the owner that the order's patch is ready, and to run `churn home approve <repo>` themselves, with the project's main checkout as `<repo>`. Never run it for them |
 | `heartbeat` | Nothing is new, so run the helper again |
 
 An `idle` report is only a hint, and it can miss a run of the lead. It never allows you to wake or merge. The helper reads this project's events with a cursor. If the helper exits with code 1, run it once more. If it fails again, show the owner the error.
