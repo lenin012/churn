@@ -317,6 +317,10 @@ export const migrations = [
   `ALTER TABLE tasks ADD COLUMN retired_by TEXT;
    ALTER TABLE tasks ADD COLUMN retired_at TEXT;
    ALTER TABLE tasks ADD COLUMN retired_reason TEXT;`,
+  // allowance_key is NULL until a claim has resolved the role's allowance, and 'none' for an ungated role. queued_at
+  // keeps the place in the queue of a start that an attempt took, so that putBack can give it back.
+  `ALTER TABLE queued_starts ADD COLUMN allowance_key TEXT;
+   ALTER TABLE attempts ADD COLUMN queued_at TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -469,8 +473,35 @@ function refuseCancelled(db: Db, orderId: string) {
   if (state === "cancelled") throw new Error(`work order ${orderId} is cancelled`);
 }
 
+/** A ready verdict on the allowance of a role: `key` is 'none' for an ungated role. */
+export interface StartAllowance {
+  key: string;
+  level: "open" | "slow" | "hold";
+  reason: string;
+}
+
+/**
+ * Why the allowance refuses a start of the order now, or nothing. Slow lets one task of the factory run at a time;
+ * `except` is a task that does not count. Call inside a transaction.
+ */
+function allowanceRefusal(db: Db, orderId: string, allowance: StartAllowance | undefined, except?: string): string | undefined {
+  if (allowance?.level === "hold") return allowance.reason;
+  if (allowance?.level !== "slow") return;
+  const busy = db
+    .prepare(
+      `SELECT 1 FROM tasks JOIN orders USING (order_id)
+       WHERE tasks.state = 'running' AND task_id IS NOT ?
+         AND factory = (SELECT factory FROM orders WHERE order_id = ?)`,
+    )
+    .get(except ?? null, orderId);
+  return busy ? allowance.reason : undefined;
+}
+
 /** Inserts the attempt, and its order and task if they are new. */
-export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { terminal: string | null; runDir: string } } {
+export function claimAttempt(
+  db: Db,
+  claim: Claim & { allowance?: StartAllowance },
+): Claimed | { existing: { terminal: string | null; runDir: string } } {
   return transaction(db, () => {
     const existing = claim.eventId === undefined ? undefined : attemptByEvent(db, claim.eventId);
     if (existing) return { existing };
@@ -487,6 +518,9 @@ export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { term
     if (ownerHold(db, orderId)) throw new Error(heldRefusal(orderId));
     const stopping = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId);
     if (stopping) throw new Error(`attempt ${stopping.attempt_id} of ${orderId} is still being stopped`);
+    // The throw also takes back a new order.
+    const refusal = allowanceRefusal(db, orderId, claim.allowance);
+    if (refusal) throw new Error(refusal);
 
     let task = db
       .prepare("SELECT task_id, checks FROM tasks WHERE order_id = ? AND role = ? AND state IN ('waiting', 'running')")
@@ -526,6 +560,7 @@ function insertAttempt(
     runDir: (attemptId: string) => string;
     starterPid: number;
     at: string;
+    queuedAt?: string;
   },
 ) {
   const prefix = `${attempt.slug}/${attempt.role}/`;
@@ -537,10 +572,11 @@ function insertAttempt(
   const runDir = attempt.runDir(attemptId);
 
   db.prepare(
-    `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, note, starter_pid, run_dir, result, minutes, started_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+    `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, note, starter_pid, run_dir, result, minutes, started_at,
+       queued_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
   ).run(attemptId, attempt.orderId, attempt.taskId, attempt.eventId ?? null, attempt.note ?? null, attempt.starterPid,
-    runDir, attempt.minutes, attempt.at);
+    runDir, attempt.minutes, attempt.at, attempt.queuedAt ?? null);
   addAttemptOutbox(db, attemptId, "attempt.started");
   setTaskState(db, attempt.taskId, "running");
   dropResume(db, attempt.taskId);
@@ -2424,8 +2460,49 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
 }
 
 /**
- * Claims an attempt of a task for an event, queues the start while every worker is busy or the order waits or is held,
- * or says why not.
+ * Ends an attempt that was claimed but not launched, without spending a retry, and queues its start again for its event
+ * in its old place, if the order is open and has no start queued. Says whether it ended it.
+ */
+export function putBack(db: Db, attemptId: string, reason: string, key: string | null): boolean {
+  return transaction(db, () => {
+    const row = db
+      .prepare(
+        `SELECT attempts.order_id, n, note, attempts.event_id, COALESCE(queued_at, started_at) AS queued_at, orders.state
+         FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
+         JOIN events ON events.event_id = attempts.event_id
+         WHERE attempt_id = ? AND result = 'running' AND terminal IS NULL AND group_pid IS NULL`,
+      )
+      .get(attemptId);
+    if (!row) return false;
+    setNotStarted(db, attemptId, reason);
+    // An event starts one attempt, so this one gives it up.
+    db.prepare("UPDATE attempts SET event_id = NULL WHERE attempt_id = ?").run(attemptId);
+    if (row.state === "open") {
+      db.prepare(
+        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at, allowance_key) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (order_id) DO NOTHING`,
+      ).run(row.order_id!, row.n!, row.note!, row.event_id!, row.queued_at!, key);
+    }
+    return true;
+  });
+}
+
+/**
+ * Checks the allowance again before a claimed attempt is launched, and puts it back if it refuses. The attempt itself
+ * does not count against slow. Returns why it refuses, also for an attempt that cannot be put back.
+ */
+export function recheckClaim(db: Db, attemptId: string, allowance: StartAllowance): string | undefined {
+  return transaction(db, () => {
+    const { order_id, task_id } = db.prepare("SELECT order_id, task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
+    const reason = allowanceRefusal(db, order_id as string, allowance, task_id as string);
+    if (reason) putBack(db, attemptId, reason, allowance.key);
+    return reason;
+  });
+}
+
+/**
+ * Claims an attempt of a task for an event, queues the start while every worker is busy, the order waits or is held, or
+ * the allowance refuses it, or says why not.
  */
 export function claimTask(
   db: Db,
@@ -2443,8 +2520,10 @@ export function claimTask(
     runDir: (attemptId: string) => string;
     /** The claim is for the order's queued start, which therefore does not refuse it. */
     fromQueue?: boolean;
+    /** By role. A role that is left out is unresolved. */
+    allowance?: Record<string, StartAllowance>;
   },
-): { attemptId: string } | { refused: string } | { queued: true } {
+): { attemptId: string } | { refused: string } | { queued: true; why?: string } {
   return transaction(db, () => {
     const order = orderById(db, claim.orderId);
     const refused = (reason: string) => ({ refused: reason });
@@ -2465,17 +2544,19 @@ export function claimTask(
       .prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result NOT IN ('not_started', 'stopped')")
       .get(task.task_id!)!;
     if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
-    const queued = db.prepare("SELECT n FROM queued_starts WHERE order_id = ?").get(claim.orderId);
+    const queued = db.prepare("SELECT n, queued_at FROM queued_starts WHERE order_id = ?").get(claim.orderId);
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
     const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
-    if (Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length || ownerHold(db, claim.orderId)) {
+    const allowance = claim.allowance?.[role];
+    const why = allowanceRefusal(db, claim.orderId, allowance);
+    if (why || Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length || ownerHold(db, claim.orderId)) {
       db.prepare(
-        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (order_id) DO NOTHING`,
-      ).run(claim.orderId, claim.n, claim.note ?? null, claim.eventId, now());
+        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at, allowance_key) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (order_id) DO UPDATE SET allowance_key = excluded.allowance_key`,
+      ).run(claim.orderId, claim.n, claim.note ?? null, claim.eventId, now(), allowance?.key ?? null);
       dropResume(db, task.task_id as string);
-      return { queued: true };
+      return why ? { queued: true, why } : { queued: true };
     }
 
     const { attemptId } = insertAttempt(db, {
@@ -2490,6 +2571,7 @@ export function claimTask(
       runDir: claim.runDir,
       starterPid: claim.starterPid,
       at: now(),
+      queuedAt: queued?.queued_at as string | undefined,
     });
     db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(claim.orderId);
     return { attemptId };

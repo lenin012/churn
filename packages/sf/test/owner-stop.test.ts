@@ -407,7 +407,7 @@ test("a file at schema version 21 keeps its attempts and proofs, and takes a sto
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), [
-    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null })),
+    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null })),
     proofs,
   ]);
   assert.deepEqual(rows(db, "PRAGMA foreign_key_check"), []);
