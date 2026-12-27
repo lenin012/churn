@@ -2,21 +2,25 @@
 // `churn home migrate`: moves the factory of a code checkout into a project home of its own.
 // `churn home relink`: tells the registry where a moved checkout or home is now.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { CheckSpec, FactoryDefinition, UserConfig } from "@churn/contracts";
+import type { CheckSpec, FactoryDefinition, ProjectHome, UserConfig } from "@churn/contracts";
 import {
   approveHomeCommit, checkAccount, commitSource, directorySource, factoryAccount, factoryId, factoryIdProblem,
   homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
 } from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
 import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
-import { lock, openDb, quietRefusal, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
-import { questions } from "./onboard.ts";
-import { assertApart, canonical, hasCommit, homeOf, insideRepository, quoted, sourceFor } from "./project-home.ts";
+import { lock, openDb, quietRefusal, readyHomePatches, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
+import { changedPaths, isApplied, patchedTree, scratchOf } from "./home-patch.ts";
+import { commitGit, questions } from "./onboard.ts";
+import {
+  approveCommand, assertApart, canonical, hasCommit, homeOf, insideRepository, quoted, sourceFor,
+} from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
-import { dbDirs, heldLock, pathsForNew } from "./state.ts";
+import { dbDirs, firstOfEach, heldLock, pathsForNew } from "./state.ts";
 import { waitForRepoLock } from "./test-line.ts";
 
 const git = (dir: string, ...args: string[]) =>
@@ -81,7 +85,7 @@ async function prove(
         const file = firstFile(check, worktree, head);
         if (file === undefined) {
           throw new Error(`${check.name} has no file to run at ${short(head)} that matches \
-${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct runFiles.files. Nothing was changed`);
+${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct runFiles.files`);
         }
         return { check, file };
       });
@@ -343,43 +347,218 @@ export async function approve({ repo: dir, commit: rev, yes }: { repo?: string; 
   };
   const approved = resolveCommit(home.path, home.commit);
   const target = candidate();
-  if (target === approved) return console.log(`${target} is already approved`);
+  const shared = { config, configDir, repo, home, entry };
 
-  spawnSync("git", ["-C", home.path, "--no-pager", "diff", "--no-ext-diff", "--no-textconv", approved, target], {
-    stdio: "inherit",
-  });
-  const before = await load(repo, home.path, approved);
-  const after = await load(repo, home.path, target);
-  if (after.id !== before.id) {
-    throw new Error(`${short(target)} changes the factory id from "${before.id}" to "${after.id}". Nothing was changed`);
+  if (target === approved) {
+    // A commit that the owner names is never taken from a patch record.
+    const pending = rev !== undefined
+      ? []
+      : (await patchRecords(repo, home, approved)).filter((record) => !isApplied(home, record));
+    if (!pending.length) return console.log(`${target} is already approved`);
+    const scratch = scratchOf(home.path, tmpdir());
+    try {
+      const offer = await offerOf(shared, approved, pending, scratch);
+      if (!offer) return;
+      console.log(`The patch of ${offer.orderId}: ${offer.title}`);
+      showDiff(scratch, approved, offer.tree);
+      const changed = showChanged(offer.before, offer.after);
+      if (!(await confirmed(`Apply, commit and approve the patch of ${offer.orderId}? [y/N] `))) return;
+      await approveUnderTurn({ ...shared, ...offer, changed, rev, commit: offer });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    return;
   }
-  assertAccount(config, after.account, repo);
+
+  showDiff(home.path, approved, target);
+  const before = await load(repo, home.path, approved);
+  const after = await successor(config, repo, before, homeSource(repo, home.path, target), target);
+  const changed = showChanged(before, after);
+  if (!yes && !(await confirmed(`Approve ${target}? [y/N] `))) return;
+  await approveUnderTurn({ ...shared, before, after, changed, rev, commit: target });
+}
+
+type Approval = { config: UserConfig; configDir: string; repo: string; home: ProjectHome; entry: { path: string } };
+type PatchRecord = ReturnType<typeof readyHomePatches>[number];
+/** A patch that can be taken: a copy of its file, that copy's bytes, and what it makes of the approved commit. */
+type Offer = PatchRecord & {
+  copy: string;
+  bytes: Buffer;
+  tree: string;
+  before: FactoryDefinition;
+  after: FactoryDefinition;
+};
+
+function showDiff(dir: string, from: string, to: string): void {
+  spawnSync("git", ["-C", dir, "--no-pager", "diff", "--no-ext-diff", "--no-textconv", from, to], { stdio: "inherit" });
+}
+
+function showChanged(before: FactoryDefinition, after: FactoryDefinition): string[] {
   const changed = changedChecks(before.checks, after.checks);
   console.log(changed.length
     ? `\nchanged checks: ${changed.join(", ")}. Every check runs before the approval, with your rights`
     : "\nno check changed: no command runs");
-  if (!yes) {
-    const input = questions();
-    const answer = await input.ask(`Approve ${target}? [y/N] `).finally(input.close);
-    if (!["y", "yes"].includes(answer?.toLowerCase() ?? "")) return console.log("Nothing was changed");
-  }
+  return changed;
+}
 
+async function confirmed(question: string): Promise<boolean> {
+  const input = questions();
+  const answer = await input.ask(question).finally(input.close);
+  const yes = ["y", "yes"].includes(answer?.toLowerCase() ?? "");
+  if (!yes) console.log("Nothing was changed");
+  return yes;
+}
+
+/** The definition in `source`, if it may follow `before`: the same factory id, and an account that may run. */
+async function successor(config: UserConfig, repo: string, before: FactoryDefinition, source: Source, commit: string) {
+  const after = (await loadAt(source, commit)).definition;
+  if (after.id !== before.id) {
+    throw new Error(`${short(commit)} changes the factory id from "${before.id}" to "${after.id}". Nothing was changed`);
+  }
+  assertAccount(config, after.account, repo);
+  return after;
+}
+
+/** The finished patches for this checkout, the oldest first, from the shared records and the factory's. */
+async function patchRecords(repo: string, home: ProjectHome, approved: string): Promise<PatchRecord[]> {
+  const id = await factoryId(homeSource(repo, home.path, approved));
+  const found = [statePaths(process.env), ...(id === undefined ? [] : [statePaths(process.env, id)])].flatMap((paths) => {
+    // `openDb` would create a missing one.
+    if (!existsSync(paths.db)) return [];
+    const db = openDb(paths.db);
+    try {
+      return readyHomePatches(db);
+    } finally {
+      db.close();
+    }
+  });
+  const own = found.filter((record) => canonical(record.repo) === canonical(repo));
+  return firstOfEach(own, (record) => record.orderId)
+    .toSorted((a, b) => a.readyAt.localeCompare(b.readyAt) || a.orderId.localeCompare(b.orderId));
+}
+
+/**
+ * The first usable patch. Without one, it throws for a patch on the approved commit that is broken, and else names the
+ * stale ones and returns nothing.
+ */
+async function offerOf(
+  { config, repo, home }: Approval,
+  approved: string,
+  records: PatchRecord[],
+  scratch: string,
+): Promise<Offer | undefined> {
+  const before = await load(repo, home.path, approved);
+  const stale: string[] = [];
+  const broken: string[] = [];
+  for (const [n, record] of records.entries()) {
+    const named = `the patch of ${record.orderId}`;
+    if (record.base !== approved) {
+      stale.push(`${named} is stale: its base ${record.base} is not the approved commit`);
+      continue;
+    }
+    if (!existsSync(record.patch)) {
+      broken.push(`${named} is missing: ${record.patch}`);
+      continue;
+    }
+    const bytes = readFileSync(record.patch);
+    const copy = join(scratch, `${n}.patch`);
+    writeFileSync(copy, bytes);
+    let tree: string;
+    try {
+      tree = patchedTree(scratch, approved, copy);
+    } catch (error) {
+      broken.push(`${named} does not apply: ${(error as Error).message.trim()}`);
+      continue;
+    }
+    try {
+      const after = await successor(config, repo, before, homeSource(repo, scratch, tree), tree);
+      return { ...record, copy, bytes, tree, before, after };
+    } catch (error) {
+      broken.push(`${named} cannot be approved: ${(error as Error).message.replace(/\. Nothing was changed$/, "")}`);
+    }
+  }
+  if (broken.length) throw new Error(`${[...broken, ...stale].join("\n")}\nNothing was changed`);
+  console.log(stale.join("\n"));
+  return undefined;
+}
+
+/** Applies and commits the patch in the home, and returns the commit, whose tree is the reviewed one. */
+async function commitPatch(home: ProjectHome, approved: string, offer: Offer, kept: (commit: string) => void) {
+  git(home.path, "apply", "--index", "--whitespace=nowarn", offer.copy);
+  const head = () => resolveCommit(home.path, "HEAD");
+  try {
+    await commitGit(home.path, [
+      "commit", "-m", `chore: apply the patch of ${offer.orderId}`, "-m", `Churn-Order: ${offer.orderId}`,
+    ]);
+  } catch (error) {
+    const failed = `Git could not commit the patch:\n${(error as Error).message}`;
+    // A commit that was made before the failure stays.
+    if (head() !== approved) {
+      kept(head());
+      throw new Error(failed);
+    }
+    try {
+      git(home.path, "apply", "--index", "-R", "--whitespace=nowarn", offer.copy);
+    } catch {
+      throw new Error(`${failed}\nThe changes are still staged in ${home.path}`);
+    }
+    throw new Error(failed);
+  }
+  const commit = head();
+  kept(commit);
+  const parents = git(home.path, "rev-list", "--parents", "-n", "1", commit);
+  if (parents !== `${commit} ${approved}` || git(home.path, "rev-parse", `${commit}^{tree}`) !== offer.tree) {
+    throw new Error("a hook changed the commit from what you reviewed");
+  }
+  return commit;
+}
+
+/**
+ * Under the repository's merge turn: commits the patch if `commit` is one, proves the commit's checks on the merge
+ * target, and approves it.
+ */
+async function approveUnderTurn(
+  { config, configDir, repo, home, entry, before, after, changed, rev, commit }: Approval & {
+    before: FactoryDefinition;
+    after: FactoryDefinition;
+    changed: string[];
+    rev: string | undefined;
+    commit: string | Offer;
+  },
+): Promise<void> {
   // Held for every approval, so that none lands during a merge.
   const paths = pathsForNew(repo, before.id);
   const unlock = await waitForRepoLock(paths, repo);
+  let made: string | undefined;
+  let target: string;
   try {
     const branch = `refs/heads/${after.merge.target}`;
     const head = resolveCommit(repo, branch);
+    const registered = async () => homeOf(await loadUserConfig(configDir), repo);
+    if (typeof commit === "string") {
+      target = commit;
+    } else {
+      const approved = resolveCommit(home.path, home.commit);
+      const now = await registered();
+      const moved = [
+        resolveCommit(home.path, "HEAD") !== approved && "the home's HEAD moved",
+        (now?.path !== home.path || now.commit !== home.commit) && "the registered home or approved commit moved",
+        changedPaths(home.path).length && "the home has uncommitted changes",
+        !(existsSync(commit.patch) && readFileSync(commit.patch).equals(commit.bytes)) && "the patch file changed",
+      ].filter(Boolean);
+      if (moved.length) throw new Error(`${moved.join(" and ")} meanwhile; run it again`);
+      target = await commitPatch(home, approved, commit, (sha) => (made = sha));
+    }
     if (changed.length) {
       const failed = await prove({ config, repo, paths, head, account: after.account }, before.checks, after.checks);
-      if (failed.length) throw new Error(`failed: ${failed.join("; ")}. Nothing was changed`);
+      if (failed.length) throw new Error(`failed: ${failed.join("; ")}`);
     }
     const moved = [
       resolveCommit(repo, branch) !== head && `the branch ${after.merge.target}`,
-      candidate() !== target && `the revision ${rev ?? "HEAD"} of the home`,
-      homeOf(await loadUserConfig(configDir), repo)?.commit !== home.commit && "the approved commit",
+      resolveCommit(home.path, rev ?? "HEAD") !== target && `the revision ${rev ?? "HEAD"} of the home`,
+      (await registered())?.commit !== home.commit && "the approved commit",
     ].filter(Boolean);
-    if (moved.length) throw new Error(`${moved.join(" and ")} moved meanwhile. Nothing was changed; run it again`);
+    if (moved.length) throw new Error(`${moved.join(" and ")} moved meanwhile; run it again`);
 
     // No branch of the home need hold it.
     git(home.path, "update-ref", `refs/churn/approved/${target}`, target);
@@ -389,6 +568,14 @@ export async function approve({ repo: dir, commit: rev, yes }: { repo?: string; 
     } finally {
       unlockConfig();
     }
+  } catch (error) {
+    const message = (error as Error).message.replace(/\. Nothing was changed$/, "").replace(/\.$/, "");
+    const ending = made === undefined
+      ? "Nothing was changed"
+      : `The commit ${made} stays in ${home.path} and is not approved. Fix that, then run ${approveCommand(repo)}. \
+The patch is not applied again`;
+    // A failed undo has already said what is left.
+    throw new Error(message.includes("still staged in") ? message : `${message}. ${ending}`);
   } finally {
     unlock();
   }

@@ -45,6 +45,8 @@ export const hasCommit = (home: string, commit: string) => {
 
 export const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
+export const approveCommand = (repo: string) => `churn home approve ${quoted(repo)}`;
+
 /**
  * What the owner does after a move. `repo` is the code checkout as it is now, and `option` says what moved; a path that
  * is not known is a `<placeholder>`.

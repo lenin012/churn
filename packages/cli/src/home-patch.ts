@@ -17,7 +17,7 @@ const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, ...args], { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
 
 /** A repository of its own that borrows the home's objects, so that nothing is written to the home. */
-function scratchOf(home: string, parent: string): string {
+export function scratchOf(home: string, parent: string): string {
   const scratch = mkdtempSync(join(parent, "patch-"));
   try {
     git(scratch, "init", "-q", "--bare");
@@ -38,7 +38,7 @@ const inScratch = (scratch: string, workTree: string, index: string, ...args: st
   );
 
 /** The tree that the patch file makes of `base`. Throws if it does not apply. */
-function patchedTree(scratch: string, base: string, patch: string): string {
+export function patchedTree(scratch: string, base: string, patch: string): string {
   const run = (...args: string[]) => inScratch(scratch, scratch, "patched", ...args);
   run("read-tree", base);
   run("apply", "--cached", "--whitespace=nowarn", patch);
@@ -100,14 +100,18 @@ export function exportHome(home: string, commit: string, worktree: string): void
   renameSync(partial, copy);
 }
 
+/** The paths that `git status` names in the checkout at `dir`, the untracked ones too. */
+export const changedPaths = (dir: string): string[] =>
+  git(dir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    .toString()
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => entry.slice(3));
+
 /** Refuses work outside the copy, and a link or a repository in it. */
 export function assertOnlyCopy(worktree: string, base: string) {
   if (git(worktree, "rev-parse", "HEAD").toString().trim() !== base) throw new Error("the worker made a commit");
-  const outside = git(worktree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
-    .toString()
-    .split("\0")
-    .map((entry) => entry.slice(3))
-    .filter((path) => path && !path.startsWith(`${HOME_COPY}/`));
+  const outside = changedPaths(worktree).filter((path) => !path.startsWith(`${HOME_COPY}/`));
   if (outside.length) throw new Error(`only ${HOME_COPY}/ may change, and these did too: ${outside.join(", ")}`);
   const copy = join(worktree, HOME_COPY);
   if (!lstatSync(copy, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${HOME_COPY} is not a directory`);

@@ -4,7 +4,7 @@ import {
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -354,11 +354,11 @@ function unrelated() {
 }
 
 /** A home approved at a new base, with a finished order that changes its check. */
-function ready() {
+function ready(check = echo("patched")) {
   const base = declaring({ keep: echo("keep") });
   approved(base);
   const state = freshState();
-  const patch = patchOf(base, { keep: echo("patched") });
+  const patch = patchOf(base, { keep: check });
   return { base, state, ...finishedOrder(state, "adapted", base, patch, new Date().toISOString()) };
 }
 
@@ -388,4 +388,102 @@ test("the roster hides a patch whose order a commit of the home names", { timeou
   const { state, orderId } = ready();
   commitInHome("by another way", `Churn-Order: ${orderId}`);
   assert.equal(shownPatch(state), undefined);
+});
+
+// `churn home approve` without `--commit`, which takes a finished patch.
+
+const answer = (state: string, input: string) =>
+  spawnSync(process.execPath, [cli, "home", "approve"], {
+    cwd: repo, input, env: { ...process.env, CHURN_STATE_DIR: state }, encoding: "utf8",
+  });
+const headOfHome = () => git(home, "rev-parse", "HEAD");
+const untouched = () => [headOfHome(), git(home, "status", "--porcelain"), git(home, "for-each-ref"), config()];
+const commitsSince = (base: string) => git(home, "rev-list", "--count", `${base}..HEAD`);
+
+/** Runs `body` with this pre-commit hook in the home. */
+function hooked(script: string, body: () => void) {
+  const hook = join(home, ".git/hooks/pre-commit");
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  try {
+    body();
+  } finally {
+    rmSync(hook);
+  }
+}
+
+test("one yes applies, commits, proves and approves the patch", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, orderId } = ready();
+  const result = answer(state, "y\n");
+  assert.equal(result.status, 0, result.stderr);
+  const places = [orderId, "echo patched", "changed checks: keep", "[y/N]"].map((text) => result.stdout.indexOf(text));
+  assert.ok(places.every((place) => place >= 0), result.stdout);
+  assert.deepEqual(places, places.toSorted((a, b) => a - b), result.stdout);
+  assert.equal(result.stdout.match(/\[y\/N\]/g)!.length, 1);
+  assert.equal(ran(), "patched\n");
+  assert.equal(git(home, "rev-parse", "HEAD^"), base);
+  assert.match(git(home, "log", "-1", "--format=%B"), new RegExp(`^Churn-Order: ${orderId}$`, "m"));
+  assert.equal(config(), commented(headOfHome()));
+  assert.equal(shownPatch(state), undefined);
+});
+
+test("no, end of input, a worker and --yes without a SHA apply nothing", { timeout: TEST_LIMIT_MS }, () => {
+  const { state } = ready();
+  const before = untouched();
+  for (const input of ["n\n", ""]) {
+    const result = answer(state, input);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Nothing was changed/);
+  }
+  const worker = approve([], { CHURN_WORKER: "1", CHURN_STATE_DIR: state });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /a worker may run no churn command/);
+  const unreviewed = approve(["--yes"], { CHURN_STATE_DIR: state });
+  assert.equal(unreviewed.status, 1);
+  assert.match(unreviewed.stderr, /full SHA/);
+  assert.deepEqual(untouched(), before);
+});
+
+test("a failed check keeps the commit, and a second run approves it", { timeout: TEST_LIMIT_MS }, () => {
+  const flag = join(root, "failing");
+  const { base, state } = ready(`${echo("patched")}; test ! -e ${flag}`);
+  writeFileSync(flag, "");
+  const failed = answer(state, "y\n");
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /failed: keep, log /);
+  assert.ok(failed.stderr.includes(`churn home approve '${repo}'`), failed.stderr);
+  const commit = headOfHome();
+  assert.equal(commitsSince(base), "1");
+  assert.equal(config(), commented(base));
+
+  rmSync(flag);
+  const again = answer(state, "y\n");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(headOfHome(), commit);
+  assert.equal(commitsSince(base), "1");
+  assert.equal(config(), commented(commit));
+});
+
+test("a failing pre-commit hook leaves the home clean at the base", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state } = ready();
+  hooked("exit 1", () => {
+    const result = answer(state, "y\n");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /could not commit the patch[\s\S]*Nothing was changed/);
+  });
+  assert.equal(headOfHome(), base);
+  assert.equal(git(home, "status", "--porcelain"), "");
+  assert.equal(config(), commented(base));
+});
+
+test("a commit that a hook changed stays, unapproved", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state } = ready();
+  hooked("echo x > added.txt; git add added.txt", () => {
+    const result = answer(state, "y\n");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /a hook changed the commit[\s\S]*is not approved/);
+  });
+  assert.equal(git(home, "rev-parse", "HEAD^"), base);
+  assert.equal(config(), commented(base));
+  assert.equal(ran(), "");
 });

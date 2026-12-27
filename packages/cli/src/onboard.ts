@@ -281,7 +281,7 @@ async function agreed(options: Options): Promise<Plan | undefined> {
 }
 
 /** A commit with the repository's signing and hooks, stopped with all that it started if it passes its limit. */
-function commitGit(repo: string, args: string[]): Promise<void> {
+export function commitGit(repo: string, args: string[]): Promise<void> {
   const limitMs = Number(process.env.CHURN_COMMIT_LIMIT_MS) || 120_000;
   return new Promise((done, fail) => {
     const child = spawn("git", ["-C", repo, ...args], { stdio: ["ignore", "pipe", "pipe"], detached: true });

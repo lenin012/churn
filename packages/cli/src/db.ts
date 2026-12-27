@@ -2475,6 +2475,17 @@ export function homePatchOf(db: Db, orderId: string): { base: string; patch: str
   return row && { base: row.base_commit as string, patch: row.patch_path as string | null };
 }
 
+/** The finished patches of project homes, the oldest first. */
+export function readyHomePatches(db: Db) {
+  return db
+    .prepare(
+      `SELECT order_id AS orderId, repo, title, base_commit AS base, patch_path AS patch, ready_at AS readyAt
+       FROM home_patches JOIN orders USING (order_id)
+       WHERE state = 'merged' AND patch_path IS NOT NULL ORDER BY ready_at, order_id`,
+    )
+    .all() as unknown as { orderId: string; repo: string; title: string; base: string; patch: string; readyAt: string }[];
+}
+
 /** Whether every other task of the attempt's order asks for no more work. */
 export function isLastTask(db: Db, attemptId: string): boolean {
   return !db

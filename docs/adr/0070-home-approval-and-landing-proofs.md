@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2026-12-27
 - Supersedes: nothing. For a factory with a project home it extends how [0028](0028-a-merge-lands-the-proved-commit.md) and [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) prove what lands.
-- Related: [0069](0069-project-homes-pin-declarations.md) (homes and pins), [0061](0061-bootstrap-a-factory-from-a-static-starter.md) (the first approval), [0062](0062-prove-check-changes-from-the-landing-commit.md) (changed checks without a home).
+- Related: [0069](0069-project-homes-pin-declarations.md) (homes and pins), [0061](0061-bootstrap-a-factory-from-a-static-starter.md) (the first approval), [0062](0062-prove-check-changes-from-the-landing-commit.md) (changed checks without a home), [0073](0073-interactive-approval-of-home-patches.md) (taking a patch).
 
 ## Context
 
@@ -19,7 +19,7 @@ The first approved commit needs no such check: `churn onboard` registers the sta
 
 **Landing authority.** The approved commit at the time of the merge decides the checks, protected paths, merge policy, account and review requirement, whatever the order's pin. Every declared check runs. A check that a task names and the factory no longer declares is dropped. A `runFiles` that differs from the pin's is also proved on one file. A foreman merges only under `merge.policy: auto`. If the approval moves during a merge, the merge tries again under the new one. The order records the home commit that it landed under.
 
-**The patch-only order.** A work order that adapts a home has only its planner and implementer. They edit a copy of the pinned home, `.churn-home/`, in the order's worktree, and nothing else may change. Churn writes a patch, checks that it applies to the pin and loads with the same id, and writes nothing to the home. The order ends with no commit, review, check or merge. The owner applies the patch, commits it in the home, and approves that commit.
+**The patch-only order.** A work order that adapts a home has only its planner and implementer. They edit a copy of the pinned home, `.churn-home/`, in the order's worktree, and nothing else may change. Churn writes a patch, checks that it applies to the pin and loads with the same id, and writes nothing to the home. The order ends with no commit, review, check or merge. The owner applies the patch, commits it in the home, and approves that commit; `churn home approve` can do all three in one step ([0073](0073-interactive-approval-of-home-patches.md)).
 
 **Staging.** There is no atomic landing across two repositories: land code that works with both declarations, approve the home, then land the rest.
 
