@@ -3148,22 +3148,24 @@ export function timingRecords(db: Db) {
       updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
       featureTitle: string | null; landing: number;
     }>(
-      `SELECT order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
+      `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
          updated_at AS updatedAt, merged_commit AS mergedCommit,
-         (SELECT at FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = order_id) AS mergedAt,
-         features.request_id AS featureId, features.title AS featureTitle,
-         features.landing_order_id IS orders.order_id AS landing
+         (SELECT at FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = orders.order_id) AS mergedAt,
+         COALESCE(features.request_id, one.request_id) AS featureId,
+         CASE WHEN one.order_id IS NULL THEN features.title ELSE orders.title END AS featureTitle,
+         features.landing_order_id IS orders.order_id OR one.order_id IS NOT NULL AS landing
        FROM orders
-       LEFT JOIN features ON features.landing_order_id = order_id
+       LEFT JOIN features ON features.landing_order_id = orders.order_id
          OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)
+       LEFT JOIN one_order_features one ON one.order_id = orders.order_id
        ORDER BY orders.rowid`,
     ),
     attempts: all<{
       attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
-      baseCommit: string | null; headCommit: string | null;
+      baseCommit: string | null; headCommit: string | null; sessionId: string | null;
     }>(
       `SELECT attempt_id AS attemptId, order_id AS orderId, role, result, started_at AS startedAt, ended_at AS endedAt,
-         base_commit AS baseCommit, head_commit AS headCommit
+         base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
     ),
     gates: all<{ orderId: string; startedAt: string; endedAt: string }>(

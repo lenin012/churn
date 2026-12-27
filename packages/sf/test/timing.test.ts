@@ -108,8 +108,8 @@ const feature = {
   state: "merged",
   floorMinutes: 40,
   roles: {
-    implementer: { runs: 3, minutes: 12, running: 0, unmeasured: 0 },
-    "tester-fixer": { runs: 1, minutes: 8, running: 0, unmeasured: 0 },
+    implementer: { runs: 3, sessions: null, minutes: 12, running: 0, unmeasured: 0 },
+    "tester-fixer": { runs: 1, sessions: null, minutes: 8, running: 0, unmeasured: 0 },
   },
   handoffMinutes: 18,
   gateMinutes: 6,

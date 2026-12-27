@@ -73,11 +73,13 @@ function measure(orders: Orders, records: Records, now: number) {
     : now;
 
   const attempts = records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
-  const roles: Record<string, { runs: number; minutes: number; running: number; unmeasured: number }> = {};
+  // Null sessions: some attempt ran before its session was recorded.
+  const roles: Record<string, { runs: number; sessions: number | null; minutes: number; running: number; unmeasured: number }> =
+    {};
   const workers: Interval[] = [];
   const worked: Record<string, number> = {};
   for (const attempt of attempts) {
-    const role = (roles[attempt.role] ??= { runs: 0, minutes: 0, running: 0, unmeasured: 0 });
+    const role = (roles[attempt.role] ??= { runs: 0, sessions: null, minutes: 0, running: 0, unmeasured: 0 });
     role.runs++;
     const running = attempt.result === "running" && !attempt.endedAt;
     if (running) role.running++;
@@ -89,7 +91,11 @@ function measure(orders: Orders, records: Records, now: number) {
     workers.push(interval);
     worked[attempt.role] = (worked[attempt.role] ?? 0) + interval[1] - interval[0];
   }
-  for (const [name, role] of Object.entries(roles)) role.minutes = minutes(worked[name] ?? 0);
+  for (const [name, role] of Object.entries(roles)) {
+    role.minutes = minutes(worked[name] ?? 0);
+    const sessions = attempts.filter((a) => a.role === name).map((a) => a.sessionId);
+    role.sessions = sessions.includes(null) ? null : new Set(sessions).size;
+  }
 
   const gates = records.gates.filter((gate) => ids.has(gate.orderId)).map((gate): Interval =>
     [Date.parse(gate.startedAt), Date.parse(gate.endedAt)]);
@@ -126,6 +132,7 @@ function text(t: Timing): string {
     ...Object.entries(t.roles).map(([name, role]) =>
       row(name, [
         `${role.minutes} min in ${role.runs} run${role.runs === 1 ? "" : "s"}`,
+        ...(role.sessions === null ? [] : [`${role.sessions} session${role.sessions === 1 ? "" : "s"}`]),
         ...(role.running ? [`${role.running} still running`] : []),
         ...(role.unmeasured ? [`${role.unmeasured} of unknown length`] : []),
       ].join(", ")),

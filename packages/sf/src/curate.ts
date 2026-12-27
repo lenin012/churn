@@ -5,7 +5,8 @@ import { type StatePaths, statePaths } from "@sf/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
-  lock, once, openDb, requestById, requestEntries, type RequestRow, requestRows, setRunner,
+  lock, once, openDb, requestById, requestEntries, type RequestRow, requestRows, setOneOrderFeature, setRunner,
+  transaction,
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
@@ -188,6 +189,31 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
 }
 
 /**
+ * Whether the newest draft is a feature that becomes one work order (ADR 0063). One with a spike does not: its slices
+ * stay orders of their own, since a spike goes to another worker.
+ */
+function isOneOrder(entries: RequestRow["entries"]): boolean {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  return entry.kind === "feature" && !(entry.feature as FeatureDraft).slices.some((slice) => slice.kind === "spike");
+}
+
+/** The one work order of a whole feature, whose planner is given all of the draft. */
+function wholeFeatureOf(entries: RequestRow["entries"]): DraftOrder[] {
+  const feature = entries.findLast((entry) => entry.kind === "feature")!.feature as FeatureDraft;
+  const { title, need, evidence, decisions, assumptions, decided, slices } = feature;
+  const opening = `This is the whole feature "${title}" as one work order, on one branch. Plan every step now: at least ` +
+    "one for each slice, in an order that puts a slice after those it waits for. One implementer builds the steps in " +
+    "turn, and each is committed on its own.";
+  const goal = [
+    opening,
+    section("Feature", { title, need, evidence, decisions, assumptions, slices }),
+    ...decisionsOf(decided, entries),
+  ].join("\n\n");
+  const files = [...new Set(slices.flatMap((slice) => [...slice.touches, ...slice.adds]))];
+  return [{ id: "feature", title, slug: slugOf(title), goal, after: [], kind: "feat", need, files }];
+}
+
+/**
  * The feature to make from the newest draft, or nothing for a single order. `verify` is the worker that checks the whole
  * feature before it lands, with the checks of its stage.
  */
@@ -225,7 +251,8 @@ function featureOfDraft(
 
 /**
  * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
- * does that. In a factory with a review stage and a verify stage, a feature lands its slices on its own branch.
+ * does that. In a factory with a review stage and a verify stage, a feature is one work order, unless it has a spike:
+ * then it lands its slices on its own branch.
  */
 export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
   const { repo } = requestById(db, requestId);
@@ -236,7 +263,17 @@ export async function handInDraft(paths: StatePaths, db: Db, requestId: string) 
   const feature = stage
     ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
     : undefined;
-  const orders = handIn(db, requestId, { id: definition.id, hash, leadPid }, ordersOf, feature);
+  const factory = { id: definition.id, hash, leadPid };
+  const reviewer = reviewRole(definition);
+  // Its route is fixed here, in the transaction that makes its orders.
+  const orders = transaction(db, () => {
+    if (!stage || !reviewer || !isOneOrder(requestEntries(db, requestId))) {
+      return handIn(db, requestId, factory, ordersOf, feature);
+    }
+    const made = handIn(db, requestId, factory, wholeFeatureOf);
+    for (const { orderId } of made) setOneOrderFeature(db, orderId, requestId, { reviewer, verifier: stage.role });
+    return made;
+  });
   if (definition.roles.lead) {
     // A second hand-in creates none.
     if (orders.length) leadDetached(db, paths, repo);

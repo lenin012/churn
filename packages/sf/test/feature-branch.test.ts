@@ -90,8 +90,9 @@ const rows = (sql: string) => {
   }
 };
 
+// A spike, so that the feature keeps its slice orders and landing order, as one handed in before ADR 0063 did.
 const slice = (id: string, title: string, after: string[]): FeatureDraft["slices"][number] => ({
-  id, title, kind: "feat", change: `Change ${title}.`, outcome: `${title} holds.`,
+  id, title, kind: "spike", change: `Change ${title}.`, outcome: `${title} holds.`,
   proof: { check: "inspect", where: "true", shows: "It works." }, touches: [], adds: [], after,
 });
 

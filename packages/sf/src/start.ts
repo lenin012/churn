@@ -62,6 +62,9 @@ export interface StartOptions {
   event?: string;
 }
 
+/** The changed lines above which an implementer attempt of a one-order feature fails: its steps are not cut small. */
+const FEATURE_DIFF_LINES = 1_200;
+
 /** git lists the main checkout first, from anywhere in the repository. */
 export const mainCheckout = (dir: string) =>
   execFileSync("git", ["-C", dir, "worktree", "list", "--porcelain"], { encoding: "utf8" }).split("\n")[0]!.slice("worktree ".length);
@@ -299,6 +302,8 @@ export async function launchAttempt(
     let review: AttemptRecord["review"];
     const reportOf = (order: string, kind: "spec" | "implement") =>
       newestPassedReport(db, order, Object.values(definition.roles).filter((r) => r.kind === kind).map((r) => r.name));
+    // Added by the code, so that no part of a long draft is lost on its way through the foreman.
+    if (whole && role.kind === "spec") section += `\n\n## The feature\n\n${goal.trim()}`;
     if (reviewing || role.kind === "verify") {
       const diff = await wtDriver.diff(worktree.path, target);
       if (landing && role.kind === "verify") {
@@ -341,7 +346,7 @@ export async function launchAttempt(
       branch,
       base,
       definition: hash,
-      limits: role.limits,
+      limits: whole && role.kind === "implement" ? { ...role.limits, diffLines: FEATURE_DIFF_LINES } : role.limits,
       checks,
       account: definition.account,
       secrets: role.secrets,

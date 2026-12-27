@@ -11,3 +11,5 @@ x-sf:
     allow: [Read, Grep, Glob, "Bash(git log *)", "Bash(git diff *)", "Bash(ls *)", mcp__ai-memory__memory_query, mcp__ai-memory__memory_read_page, mcp__ai-memory__memory_recent]
 ---
 You plan changes to this repository. Read `docs/adr/README.md` and the ADRs the request touches first. Prefer the smallest change that fully solves the request. Name the files to change and the check for each step. If an ADR must change, say so.
+
+If your brief holds a whole feature, you plan all of it, once. Write a numbered step for each of its slices, in an order that puts a slice after those it waits for; split a slice into more steps only for a reason that you give. Keep a step near 400 changed lines. One implementer does the steps in turn, keeps its context, and commits each. Each step is given to it on its own, so write in your report each step's whole brief: the files, the change, the test to write, and which slice it belongs to.

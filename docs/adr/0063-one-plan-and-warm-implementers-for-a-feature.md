@@ -15,7 +15,7 @@ Measured on three finished features (owner's request, 2026-12-27): 19 slices too
 
 ## Decision
 
-**A new feature is one work order** on one branch in one worktree. One planner gets the whole draft and writes a brief for every step. The implementer tasks run in order, each with the typecheck and a commit. The route is pinned when the feature is handed in.
+**A new feature is one work order** on one branch in one worktree. One planner gets the whole draft and writes a brief for every step. The implementer tasks run in order, each with the typecheck and a commit. The route is pinned when the feature is handed in. A feature with a spike slice keeps the slice orders of 0052 and 0053, because a spike goes to another worker.
 
 **An implementer keeps its context.** An attempt resumes the session of the implementer step before it in the same work order, of a feature or standalone. It starts cold unless that step passed, reported `done`, and ran in the same worktree with the same account, harness and definition. It also starts cold when that attempt used 80 % of its minutes, or its session holds 80 % of the context window, or either is unknown. A cold successor's brief carries the plan and the commits so far.
 
