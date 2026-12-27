@@ -328,6 +328,14 @@ export const migrations = [
   `ALTER TABLE attempts ADD COLUMN direct INTEGER;`,
   // Where a request came from, set once when it is made. An external one is to wait for the owner's Hand in (ADR 0046).
   `ALTER TABLE requests ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner', 'external'));`,
+  // Each check that a merge ran, for `sf timing`. The merge's row is removed when it ends.
+  `CREATE TABLE gate_runs (
+     order_id TEXT NOT NULL REFERENCES orders,
+     name TEXT NOT NULL,
+     commit_sha TEXT NOT NULL,
+     started_at TEXT NOT NULL,
+     ended_at TEXT NOT NULL
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -2963,6 +2971,7 @@ export const recordTables: [table: string, where: string][] = [
   ["decisions", `event_id IN (SELECT event_id FROM events WHERE ${isMoved("order_id")})`],
   ...["queued_starts", "order_dependencies", "holds", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line"]
     .map((table): [string, string] => [table, isMoved("order_id")]),
+  ["gate_runs", isMoved("order_id")],
   ["requests", isMoved("request_id")],
   ["request_entries", isMoved("request_id")],
   ["features", isMoved("request_id")],
@@ -3086,4 +3095,52 @@ export function requestRows(db: Db): RequestRow[] {
       entries: requestEntries(db, request.requestId as string),
     })),
   );
+}
+
+/** A check that a merge began at `startedAt` and has now finished. */
+export function recordGateRun(db: Db, orderId: string, name: string, commit: string, startedAt: string) {
+  db.prepare("INSERT INTO gate_runs (order_id, name, commit_sha, started_at, ended_at) VALUES (?, ?, ?, ?, ?)").run(
+    orderId, name, commit, startedAt, now());
+}
+
+/** For a report, which must write nothing, so also no upgrade of the schema. */
+export function openDbForReading(path: string): Db {
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
+  const version = Number(db.prepare("SELECT version FROM schema_version").get()?.version ?? 0);
+  if (version === migrations.length) return db;
+  db.close();
+  throw new Error(`${path} has schema version ${version}, not ${migrations.length}; run \`sf reconcile\` with this sf first`);
+}
+
+/** What `sf timing` reads: every work order with the feature it belongs to, its attempts, and its merges' checks. */
+export function timingRecords(db: Db) {
+  const all = <T>(sql: string) => db.prepare(sql).all().map((row) => ({ ...row }) as unknown as T);
+  return transaction(db, () => ({
+    orders: all<{
+      orderId: string; repo: string; slug: string; title: string; state: Order["state"]; createdAt: string;
+      updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
+      featureTitle: string | null; landing: number;
+    }>(
+      `SELECT order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
+         updated_at AS updatedAt, merged_commit AS mergedCommit,
+         (SELECT at FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = order_id) AS mergedAt,
+         features.request_id AS featureId, features.title AS featureTitle,
+         features.landing_order_id IS orders.order_id AS landing
+       FROM orders
+       LEFT JOIN features ON features.landing_order_id = order_id
+         OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)
+       ORDER BY orders.rowid`,
+    ),
+    attempts: all<{
+      attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
+      baseCommit: string | null; headCommit: string | null;
+    }>(
+      `SELECT attempt_id AS attemptId, order_id AS orderId, role, result, started_at AS startedAt, ended_at AS endedAt,
+         base_commit AS baseCommit, head_commit AS headCommit
+       FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
+    ),
+    gates: all<{ orderId: string; startedAt: string; endedAt: string }>(
+      "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
+    ),
+  }));
 }

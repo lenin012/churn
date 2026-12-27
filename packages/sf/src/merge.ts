@@ -9,7 +9,7 @@ import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } fro
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
   isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, openDb, type Order, orderById,
-  type OwnerStep, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
+  type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -129,7 +129,9 @@ async function runAndRecord(
   const logPath = join(mergeLogs(paths, order, head), logName(check.name, files));
   log(`running ${check.name} on ${head.slice(0, 7)}${files ? ` with ${JSON.stringify(file)}` : ""}`);
   const header = files && `files ${JSON.stringify(files)}\n`;
+  const startedAt = new Date().toISOString();
   const proof = await runCheck(check, worktree, logPath, process.env, { files, header, onStart });
+  recordGateRun(db, order.orderId, name, head, startedAt);
   recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
   // Also false when nothing was recorded, as for a stopped attempt.
   const passed = proof.passed && hasPassingProof(db, order.orderId, name, head, "merge");

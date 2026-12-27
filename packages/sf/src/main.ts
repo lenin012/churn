@@ -18,6 +18,7 @@ import { rm } from "./rm.ts";
 import { addAllowanceHolds, roster } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
+import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 
 const usage = `usage:
@@ -42,7 +43,8 @@ const usage = `usage:
   sf reconcile
   sf move-state [--repo <path>]
   sf roster --json
-  sf outbox --json [--after <seq>] [--repo <path>]`;
+  sf outbox --json [--after <seq>] [--repo <path>]
+  sf timing [<feature or order>] [--json]`;
 
 /** `sf reconcile` and `sf roster`, which first reconciles. */
 async function reconciled(print: boolean) {
@@ -196,6 +198,8 @@ async function main() {
     await reconciled(true);
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);
+  } else if (command === "timing" && !second) {
+    timing(first, values.json);
   } else {
     throw new Error(usage);
   }
