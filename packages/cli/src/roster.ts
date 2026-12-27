@@ -3,7 +3,7 @@ import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contr
 import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
-import { isApplied, patchCommand }from "./home-patch.ts";
+import { isApplied, patchCommand } from "./home-patch.ts";
 import { homeOf } from "./project-home.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";

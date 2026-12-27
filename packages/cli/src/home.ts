@@ -443,15 +443,15 @@ async function takePatch(
 ): Promise<boolean> {
   const { repo, home } = shared;
   const { usable, unusable } = await sortPatches(shared, approved, pending, scratch);
+  for (const { record, reason, remedy } of unusable) {
+    console.log(`the patch of ${record.orderId} is not taken: ${reason}. ${remedy}`);
+  }
   const changes = usable.length ? changedPaths(home.path) : [];
   if (changes.length) {
     throw new Error(`the project home ${home.path} has uncommitted changes:
 ${changes.map((path) => `  ${path}`).join("\n")}
-Waiting patches: ${pending.map((record) => record.orderId).join(", ")}
+Waiting patches: ${usable.map(({ orderId }) => orderId).join(", ")}
 Commit or undo the changes, or name a commit with --commit. Nothing was changed`);
-  }
-  for (const { record, reason, remedy } of unusable) {
-    console.log(`the patch of ${record.orderId} is not taken: ${reason}. ${remedy}`);
   }
 
   if (target !== approved) {

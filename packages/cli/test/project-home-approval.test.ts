@@ -516,7 +516,20 @@ test("a dirty home is refused, unless the commit is named", { timeout: TEST_LIMI
   rmSync(join(home, "stray.txt"));
 });
 
-test("a newer HEAD is approved, and the patch waits", { timeout: TEST_LIMIT_MS }, () => {
+test("a dirty home names only the usable patch as waiting, and says why another is not taken", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, orderId } = ready();
+  finishedOrder(state, "broken", base, Buffer.from("junk\n"), "2026-01-01T00:00:00.000Z");
+  writeFileSync(join(home, "stray.txt"), "x\n");
+  const before = untouched();
+  const result = answer(state, "y\n");
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`Waiting patches: ${orderId}\n`), result.stderr);
+  assert.match(result.stdout, /the patch of t\/broken is not taken: .+Hand in a new order/);
+  assert.deepEqual(untouched(), before);
+  rmSync(join(home, "stray.txt"));
+});
+
+test("a newer HEAD is approved, and the patch waits",{ timeout: TEST_LIMIT_MS }, () => {
   const { base, state, orderId } = ready();
   const head = declaring({ keep: echo("next") });
   const result = answer(state, "y\n");
