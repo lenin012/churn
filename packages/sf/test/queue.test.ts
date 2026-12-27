@@ -182,6 +182,34 @@ test("an attempt settled as lost starts what is queued", options, async () => {
   assert.match(model.prompts.orphan!.at(-1)!, /attempt orphan\/implementer\/1 of task 1 \(implementer\) ended\. Result: lost\./);
 });
 
+test("a worker that exits before work gives its place to the queued start", options, async () => {
+  const release = join(root, "early.release");
+  model.scripts.early = (prompt) =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwait ${release}\nexit 3` }], ["start_attempt", { task: 1 }]]
+      : [];
+  model.scripts.next = startsOne;
+  try {
+    handIn("early");
+    await answered("early");
+    assert.deepEqual(tasks("early"), ["running"]);
+    await queue("next");
+    assert.deepEqual(attempts("next"), []);
+  } finally {
+    writeFileSync(release, "");
+  }
+  await settled("next");
+  await settled("early");
+
+  assert.deepEqual(tasks("next"), ["passed"]);
+  const [first, ...more] = attempts("early");
+  assert.deepEqual([first.result, more], ["not_started", []]);
+  assert.deepEqual(order("early"), { state: "blocked", reason: first.summary });
+  assert.deepEqual(tasks("early"), ["waiting"]);
+  assert.equal(queued("early"), 0);
+  assert.equal(model.prompts.early!.length, 1);
+});
+
 test("a queued start that fails does not keep the place from the next one", options, async () => {
   await holdWorker("holder");
   for (const slug of ["roleless", "in-the-way", "last"]) {

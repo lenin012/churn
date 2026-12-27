@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { cli, configure, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
+import { cli, configure, finished, HOME, hc,json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
 import { lock, openDb, rosterRows } from "../src/db.ts";
 import { roster } from "../src/roster.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
@@ -441,6 +441,45 @@ test("a worker that cannot be started blocks the order", options, async () => {
   assert.equal(order("nostart").reason, attempts("nostart")[0].summary);
   assertStep("nostart", "fix", repairNext("nostart", "the factory, the worktree or the launcher"));
   assert.deepEqual(tasks("nostart"), ["implementer waiting"]);
+});
+
+test("a worker that exits before work spends no attempt, and waits for the owner", options, async () => {
+  const script = "Do it.\n\nstub implementer/1:\nexit 3\nstub implementer/2:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
+  model.scripts.unbegun = (prompt) => {
+    if (prompt.includes("a new work order")) return [add("implementer", script), startTask(1)];
+    return prompt.includes("the owner says") ? [startTask(1)] : [];
+  };
+  const path = join(repo, ".factory/factory.yaml");
+  const before = readFileSync(path, "utf8");
+  writeFileSync(path, before.replace("attempts: 2", "attempts: 1"));
+  try {
+    handIn("unbegun");
+    await settled("unbegun");
+
+    const [first, ...more] = attempts("unbegun");
+    await finished(first.terminal);
+    assert.deepEqual([first.result, more], ["not_started", []], wakeLog("unbegun"));
+    assert.deepEqual(order("unbegun"), { state: "blocked", reason: first.summary });
+    assert.deepEqual(tasks("unbegun"), ["implementer waiting"]);
+    await wake("unbegun");
+    assert.equal(attempts("unbegun").length, 1);
+    assert.equal(model.prompts.unbegun!.length, 1);
+
+    // The second script stands for the repaired worker.
+    const said = sf(["say", "t/unbegun", "--text-file", file("repaired", "I repaired the worker.")]);
+    assert.equal(said.status, 0, said.stderr);
+    await settled("unbegun");
+
+    assert.match(model.prompts.unbegun![1]!, /the owner says:\nI repaired the worker\./);
+    assert.match(model.prompts.unbegun![1]!, /Task 1: implementer, waiting, attempts left: 1/);
+    assert.deepEqual(tasks("unbegun"), ["implementer passed"], wakeLog("unbegun"));
+    assert.deepEqual(attempts("unbegun").map((a) => [a.attempt_id, a.result, a.task_id]), [
+      ["unbegun/implementer/1", "not_started", first.task_id],
+      ["unbegun/implementer/2", "reported", first.task_id],
+    ]);
+  } finally {
+    writeFileSync(path, before);
+  }
 });
 
 test("slugs are made unique, and sf say is refused on a finished order", options, async () => {

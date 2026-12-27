@@ -382,6 +382,80 @@ test("reconcile ends an attempt whose wrapper was killed, once", async () => {
   assert.equal(existsSync(join(PROJECT_STATE_DIR, "orders/killed/wake.log")), false);
 });
 
+/** Kills the wrapper first, so that it records nothing, and then the agent, which has a group of its own. */
+function killAll(runDir: string) {
+  const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+  assert.ok(wrapper);
+  const agents = processes(runDir).filter((pid) => pid !== wrapper);
+  process.kill(Number(wrapper), "SIGKILL");
+  for (const pid of agents) spawnSync("kill", ["-9", pid]);
+}
+
+/** Cleans up after a test that failed before it killed its processes. */
+const stopAll = (runDir: string) => processes(runDir).forEach((pid) => spawnSync("kill", ["-9", pid]));
+
+test("reconcile ends an attempt lost at a startup prompt as not started, once, and a late wrapper adds nothing", async () => {
+  const { runDir, terminal } = started("implementer", "signin", "status blocked:kind=auth\nsleep 60");
+  try {
+    await until(() => attemptRow("signin").summary, "the prompt to be noted");
+    killAll(runDir);
+    await finished(terminal);
+  } finally {
+    stopAll(runDir);
+  }
+  const state = () => [
+    attemptRow("signin"),
+    taskStates("signin"),
+    rows("SELECT state, reason FROM orders WHERE order_id = 't/signin'"),
+    proofs("signin"),
+    events("signin"),
+    rows("SELECT * FROM outbox ORDER BY seq"),
+  ];
+  assert.equal(sf(["reconcile"]).status, 0);
+
+  const { result, summary } = attemptRow("signin");
+  assert.equal(result, "not_started");
+  assert.equal(summary, "the terminal was closed before the agent began a turn, while it waited at a startup prompt (auth)");
+  assert.deepEqual(taskStates("signin"), ["waiting"]);
+  assert.deepEqual(rows("SELECT state, reason FROM orders WHERE order_id = 't/signin'"), [{ state: "blocked", reason: summary }]);
+  assert.deepEqual(proofs("signin"), []);
+  assert.deepEqual(events("signin").filter((e) => e.kind === "attempt_ended"), []);
+
+  const settled = state();
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(state(), settled);
+
+  // The wrapper again, with an agent that leaves an outcome, as if the first had only been late.
+  const record = json(runDir, "attempt.json");
+  const said = { type: "assistant", message: { id: "late", content: [{ type: "text", text: "Late.\nOUTCOME: done" }] } };
+  const script = `require("node:fs").appendFileSync(${JSON.stringify(record.transcriptPath)}, ${JSON.stringify(`${JSON.stringify(said)}\n`)})`;
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, argv: [process.execPath, "-e", script] }));
+  const late = sf(["attempt", runDir]);
+  assert.equal(late.status, 1, late.stderr);
+  assert.match(readFileSync(record.transcriptPath, "utf8"), /OUTCOME: done/);
+  assert.equal(existsSync(join(runDir, "attempt-result.json")), false);
+  assert.deepEqual(state(), settled);
+});
+
+test("an attempt lost after its work began is lost and counted", async () => {
+  const release = join(root, "resumed.release");
+  const script = `status blocked:kind=auth\nwait ${release}\nstatus working\nsleep 60`;
+  const { runDir, terminal } = started("implementer", "resumed", script);
+  try {
+    await until(() => attemptRow("resumed").summary, "the prompt to be noted");
+    writeFileSync(release, "");
+    await until(() => attemptRow("resumed").summary === null, "the note to be taken back");
+    killAll(runDir);
+    await finished(terminal);
+  } finally {
+    stopAll(runDir);
+  }
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual([attemptRow("resumed").result, attemptRow("resumed").summary], ["lost", null]);
+  assert.deepEqual(taskStates("resumed"), ["failed"]);
+  assert.deepEqual(events("resumed").map((e) => e.payload.result), ["lost"]);
+});
+
 test("reconcile fails the task of a reported attempt whose wrapper died, once", async () => {
   const { runDir, terminal } = started("implementer", "unproved", "sleep 60");
   await until(agentRunning(runDir), "the agent");
@@ -392,13 +466,14 @@ test("reconcile fails the task of a reported attempt whose wrapper died, once", 
   await finished(terminal);
   // What the wrapper has written when it dies between the report and the commit.
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
-  db.exec(`UPDATE attempts SET result = 'reported', outcome = 'done', ended_at = started_at
+  db.exec(`UPDATE attempts SET result = 'reported', outcome = 'done', summary = 'Did it.', ended_at = started_at
     WHERE attempt_id = 'unproved/implementer/1'`);
   db.close();
 
   const state = () => [attemptRow("unproved"), taskStates("unproved"), events("unproved")];
   assert.equal(sf(["reconcile"]).status, 0);
-  assert.equal(attemptRow("unproved").result, "reported");
+  const { result, outcome, summary } = attemptRow("unproved");
+  assert.deepEqual([result, outcome, summary], ["reported", "done", "Did it."]);
   assert.deepEqual(taskStates("unproved"), ["failed"]);
   assert.deepEqual(events("unproved").map((e) => [e.event_id, e.payload.result]), [
     ["ended:unproved/implementer/1", "reported"],
