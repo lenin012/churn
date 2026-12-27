@@ -14,9 +14,10 @@ node spikes/project-home/restore-drill.ts            # the lines quoted in Answe
 node spikes/project-home/restore-drill.ts --json     # also prints the before and after JSON
 node spikes/project-home/restore-drill.ts --keep     # leaves the temporary directory and prints its path
 node spikes/project-home/restore-drill.ts schema     # Answer 5: upgrades, refusals and rollback
+node spikes/project-home/restore-drill.ts admission  # Answer 5, work and personal: the account rule and a signature
 ```
 
-It exits 1 on a failed assertion. It needs `git` on the `PATH` and no dependency beyond this repository (it imports
+It exits 1 on a failed assertion. It needs `git` on the `PATH`, for `admission` `/usr/bin/ssh-keygen`, and no dependency beyond this repository (it imports
 `packages/sf/src/db.ts` to seed and to open databases, and runs `packages/sf/src/main.ts`). The probes of Answers 1 and 2
 are at the end of each answer.
 
@@ -1358,3 +1359,201 @@ snapshot the databases and let a `db.ts` migration land only while nothing else 
 - Any smoke test of an installed release; `npm ci` with lifecycle scripts on; how `pi` loads extensions under
   `node_modules` (not reached by the recommended layout).
 - Whether `.factory/` or user-config schemas of a newer release stay readable by an older one.
+
+## Answer 5: work and personal
+
+A recommendation, not adopted. Taken as given: two installations of the same released code, likely on different
+machines, sharing no project material. Short paths are as above. No owner config, sign-in, state, `hc` session or
+memory was read, so nothing here says what is on this machine today. The probe calls exported functions with synthetic
+accounts and paths:
+
+```
+node spikes/project-home/restore-drill.ts admission
+```
+
+### Recommendation
+
+1. **One machine for each side.** Where one machine must serve both, one operating-system user for each side. Separate
+   `sf` directories alone are not the boundary.
+2. **In each installation, an admission guard:** only that side's accounts, and a tree `/` that allows nothing beside
+   that side's trees. This needs no code. Put a parent folder of the repositories in the tree, so that sibling worktrees
+   are inside it.
+3. **Only a release artifact crosses, from personal to work:** signed, verified against a key the work side pinned once.
+4. **A compute machine belongs to exactly one side,** by its sign-ins, keys and secrets.
+
+### What each side holds
+
+Each side has its own copy of every row. Nothing in a row is copied or synced to the other.
+
+| | Work side | Personal side |
+|---|---|---|
+| Projects | work repositories, their `sf/*` branches and worktrees | personal repositories, `software-factories` among them |
+| Declarations | work `.factory/` or project homes (Answer 2) | personal ones |
+| Accounts | `config.yaml` with work accounts, trees, secret names | the same, personal |
+| Sign-ins | work Claude folder, `pi` sign-in, secret values, Git and SSH identity | personal ones; the release signing key |
+| State | `SF_STATE_DIR`: databases, orders, requests, shim, `pi-agent`, allowance records | its own |
+| Memory and transcripts | its own `ai-memory` data, Claude `projects/` | its own |
+| Terminals | its own `hc` sessions | its own |
+| Backups and restores | work storage; restored and drilled on work machines only | personal storage |
+| Compute | work machines | personal machines |
+| Code from the other side | a verified release artifact and its public key | **none** |
+
+A work backup holds work databases, `config.yaml` and repository bundles (Answer 3), so it is work material in full.
+
+### One machine: where the two sides meet
+
+| Place | Basis | What crosses |
+|---|---|---|
+| `~/.claude.json`, `~/.claude` | used unless the account sets `CLAUDE_CONFIG_DIR` (`agents/claude-code.ts:147`, `:192`) | the trust list is keyed by repository path, and transcripts are in `projects/`. Other contents of the file were not read |
+| `pi` sign-in | `sf/pi.ts:49-58` links `$HOME/.pi/agent/auth.json`; no account enters. `spawnPi` passes only `HOME`, `USER`, `TMPDIR`, `LANG`, `PATH` and the run's context (`:76-83`), so no variable of the caller's moves the sign-in | one login for both sides' foreman, curator and lead. A link that exists is kept (`:54-55`) |
+| `ai-memory` | `sf/memory.ts:29-50` sends the page of a merged order, with its goal, the owner's replies, attempt summaries and refused calls (`:53-105`), for a repository with `.ai-memory.toml`. Workers also send hook events (`.factory/hooks/memory/hooks.json`) | one server and data folder for the machine; only the repository's marker names the workspace (ADR 0029). A work repository whose marker says `personal` writes there |
+| `hc` session | the shim exports `SF_STATE_DIR` and `SF_CONFIG_DIR`, **not** `HC_SESSION` (`sf/start.ts:74-96`); the driver uses the ambient environment (`hc/index.ts:20-25`) | terminal labels carry the repository path, order, branch and title (`sf/start.ts:373-385`) |
+| State directory | default under `HOME` (`journal/paths.ts:9`); `roster` and `reconcile` open every database in it (`sf/main.ts:53-68`) | one roster and dashboard over both sides |
+| Inherited environment | `launchEnvironment` removes only `ANTHROPIC_*` and `CLAUDE*` (`agents/launch.ts:39-68`) | probe: a worker kept `PI_CODING_AGENT_DIR`, `HC_SESSION`, `GH_TOKEN`, `SSH_AUTH_SOCK` |
+
+### The account rule today, and the gap
+
+`checkAccount` (`def/account.ts:16-29`) takes the longest tree that holds the resolved directory. ADR 0022: "Outside
+all trees, any account may run", and "`sf` cannot tell whose login a directory really holds". Probe output:
+
+```
+two trees, two accounts (one config for both sides):
+  acme-work    work/repo                ADMITTED
+  me-personal  work/repo                refused: account "me-personal" may not run in $ROOT/work/repo; $ROOT/work allows: acme-work
+  acme-work    personal/repo            refused: account "acme-work" may not run in $ROOT/personal/repo; $ROOT/personal allows: me-personal
+  me-personal  work/link-to-personal    ADMITTED
+  me-personal  elsewhere/repo           ADMITTED
+  acme-work    elsewhere/repo           ADMITTED
+work installation: only the work account, no trees:
+  me-personal  personal/repo            refused: account "me-personal" is not in the user config
+  acme-work    personal/repo            ADMITTED
+work installation with a tree / that allows nothing, and the work tree:
+  acme-work    work/repo                ADMITTED
+  acme-work    work/repo.sf-order       ADMITTED
+  acme-work    personal/repo            refused: account "acme-work" may not run in $ROOT/personal/repo; / allows: 
+  acme-work    elsewhere/repo           refused: account "acme-work" may not run in $ROOT/elsewhere/repo; / allows: 
+  acme-work    work/link-to-personal    refused: account "acme-work" may not run in $ROOT/personal/repo; / allows: 
+  acme-work    work/copy-of-personal    ADMITTED
+the same, with the tree set to the repository instead of its parent:
+  acme-work    work/repo                ADMITTED
+  acme-work    work/repo.sf-order       refused: account "acme-work" may not run in $ROOT/work/repo.sf-order; / allows: 
+an account is a name: the work account pointed at the personal sign-in folder:
+  acme-work    work/repo                ADMITTED
+launchEnvironment, which every attempt calls again:
+  in personal/repo: throws
+  in work/repo, still the inherited value: PI_CODING_AGENT_DIR, HC_SESSION, GH_TOKEN, SSH_AUTH_SOCK
+  CLAUDE_CONFIG_DIR: $ROOT/signin-a
+where pi's sign-in and the default state come from:
+  agentDir(state) links auth.json to $ROOT/home/.pi/agent/auth.json; it takes no account
+  statePaths({ HOME }).top = $ROOT/home/.local/state/software-factories
+```
+
+- So the gap is real: an account is allowed anywhere outside every tree. Removing the other side's account is not enough,
+  because the repository's own `factory.yaml` names the account and can name the one that is there.
+- The `/` tree closes it with today's code and schema. `docs/ONBOARDING.md:15-23` shows the other direction only (a tree
+  that keeps a personal sign-in out of a work folder).
+- It was shown on the functions, not through an `sf` command: loading a definition from disk runs `wt`
+  (`def/load.ts:56`, `def/sources.ts:19-26`), which this spike may not run.
+
+### `pi` does not use the factory's account
+
+Report B2 of `spikes/open-factory-spec/REPORT.md:274` says so, and `sf/pi.ts` confirms it. The account check still
+gates the repository: the foreman, curator and lead load the factory first (`sf/wake.ts:37`, `sf/curate.ts:24`,
+`sf/lead-run.ts:19`), so a repository that is not admitted gets no run. An admitted one is run on whatever
+`$HOME/.pi/agent/auth.json` holds:
+
+| Run | What goes to that sign-in's provider |
+|---|---|
+| curator | runs in the repository with read and search tools (`sf/curator-pi.ts:14`, `:64-70`): **source code**, the request, guidance |
+| foreman | the order's goal and history (`sf/wake.ts:25-60`) |
+| lead | the queue it orders (`sf/lead-pi.ts:40-70`) |
+
+With one `HOME` for both sides, a work repository's code can go to a personal provider login, or the reverse, while
+every account check passes. A separate OS user for each side avoids it today; a separate `HOME` would too, only if every
+process, `hc` terminals included, had it (not verified). Proposed: let the account name the `pi`
+sign-in folder, and refuse a `pi` run whose account names none.
+
+### Full profiles, or an installation boundary with a guard
+
+| | Own machine (**recommended**) | Own OS user on one machine | Own `HOME`, `SF_STATE_DIR`, `SF_CONFIG_DIR`, `HC_SESSION` in one user | Admission guard only |
+|---|---|---|---|---|
+| Claude, `pi`, Git, SSH, Keychain | separate | separate by the user's home and keychain (not tested) | `HOME` moves files; keychain and inherited variables stay | shared |
+| `ai-memory`, `hc` | separate | separate data; a port clash between two servers was not checked | must be set for each; one forgotten variable joins them | shared |
+| Process of one side reading the other's files | cannot | stopped by file permissions | can | can |
+| Cost | a second machine, likely there already | two logins, two installs | a launcher | a few config lines |
+
+The table is reasoning from the rows above; no profile was set up. The variables are a convenience that a shell without them undoes: every default falls back under `HOME`. Use the guard
+**inside** a full profile, to catch a repository cloned on the wrong side.
+
+### Where a wrong side is refused
+
+| Command or step | Today | Proposed |
+|---|---|---|
+| `sf onboard` | refuses an account that may not run in the repository (`sf/onboard-preflight.ts:284-302`) | also refuse without the `/` tree once the installation declares a side |
+| `order`, `curate new`, `curate hand-in`, `start`, `retire-task`, `merge`, `move-state`, `outbox --repo` | `loadFactory` checks the declared account on the main checkout (`sf/start.ts:124-136`), before `order` writes anything | also require the repository in `factories`, the list that onboarding already writes, so that a stray copy is refused |
+| foreman, curator, lead | the same, before `pi` | also the account's `pi` sign-in |
+| worker launch | checked again on the worktree (`sf/start.ts:280`), and by `launchEnvironment` in the terminal (`sf/attempt.ts:95-96`) with the config as it is then | the same guard in both |
+| merge | checked again on the worktree (`sf/merge.ts:83`, `:274`) | unchanged |
+| usage read | `agents/claude-usage.ts:30`, `sf/allowance.ts:59` | unchanged |
+| `say`, `curate answer`, `hold`, `release`, `cancel` | no check of their own. `say` stores the text before any wake checks (`sf/order.ts:50-68`) | check before storing text |
+| `roster`, `reconcile`, `timing`, dashboard | read every database; a factory that fails to load is skipped for allowance (`sf/roster.ts:19-23`) | warn about a repository that is no longer admitted |
+
+A side is not inferred well from anything `sf` sees:
+
+- **Remote address:** a repository may have none or several, anyone with the clone can change it, and `sf` reads none
+  (Answer 4's search). A list of allowed hosts could add a warning, not proof.
+- **Path:** symbolic links are resolved, but a copy or clone placed in the tree is admitted (probe,
+  `copy-of-personal`).
+- **Login folder:** the account is a name and a folder. Which person or organization is signed in there is unknown to
+  `sf`, and the probe's relabelled folder was admitted. The owner has to check it at setup; how a harness reports its
+  identity was not checked.
+
+### How releases reach the work side
+
+The artifact is the one recommended above: `git archive` of an annotated tag with `RELEASE.json`. The work side gets
+**files, never the repository**: no checkout, no access to the personal Git host, account, state or memory.
+
+| Step | Where | What |
+|---|---|---|
+| Build | personal | archive the tag, with the proposed `export-ignore`. It matters here: today's archive holds `.factory/`, `.ai-memory.toml` and `spikes/` |
+| Approve and sign | personal | the owner signs `RELEASE.json`, which holds tag, commit, schema version and the archive's SHA-256, with a key used only for releases |
+| Publish | neutral | a place that holds only artifacts and needs no access to the source, or a transfer the employer allows. Publishing anywhere public is the owner's decision |
+| Pin, once | work | the public key in an allowed-signers file, carried separately from the artifacts |
+| Verify | work | the signature, then the SHA-256. Refuse an older version than the installed one |
+| Approve and install | work | whoever the employer lets install software, after seeing version, hash and signer. Then `npm ci` from the work side's registry, against the lockfile |
+
+The probe signed a made-up file with throwaway keys and `ssh-keygen -Y`: exit 0 for the signed file, 255 for a changed
+file and for another key. A hash carried beside the archive proves nothing about who made it, and a tag signature
+cannot be checked without the repository. A signature proves the signer, not that the code is safe; the archive is
+source, so the work side can review it. Signing, publishing and install commands do not exist.
+
+Two questions belong to the owner and the employer, and were not checked: who on the work side approves, and whether
+work policy allows running a tool authored on the personal side.
+
+### A bug found at work
+
+- The report is **written anew**, never exported: release version, command, the general form of the error, and steps on
+  a made-up repository. No logs, databases, transcripts, prompts, screenshots, paths, or project, order or account names.
+- What may leave work at all is the employer's rule. The owner reads the text as it leaves.
+- Reproduce and fix on the personal side with synthetic material. The fix arrives as the next release.
+- Meanwhile the work side holds, or goes back one release (with the limits of "Switching and rolling back"). It does
+  not patch the installed release, and no work-made patch goes back.
+
+### Compute machines
+
+`sf` has no remote compute today (Answer 4), so nothing in `sf` enforces this.
+
+- **Recommended:** a compute machine, or OS user on it, serves one side. It accepts only that side's SSH key, and holds
+  only that side's clone, secrets and registry access. These are enforced by the machine, not by `sf`.
+- **Proposed, with remote gates:** its address is in that side's user config, never in `.factory/`, so a repository
+  cannot choose a machine. The machine names its side and refuses another's request. That name is self-declared: a
+  guard against mistakes, while the key is the boundary.
+- To move a machine to the other side, wipe it first.
+
+### Not verified
+
+- Any of this through an `sf` command, a second user or machine, or a real install; no `hc`, `wt`, `pi`, `claude` or
+  `ai-memory` run was part of the probe.
+- Where Claude Code and `pi` keep credentials besides the files the code names; what a second OS user shares with the
+  first (ports, keychain, `hc`).
+- The release transfer and approval, which depend on the employer's rules.

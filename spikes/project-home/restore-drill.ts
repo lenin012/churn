@@ -1,12 +1,13 @@
 // Restore drill: back up a seeded factory, restore it at another path, and compare what `sf` reports.
 // Run from the repository root: node spikes/project-home/restore-drill.ts [--keep] [--json]
 // With `schema` as the first argument, it tries upgrades and rollback of the database schema instead.
+// With `admission`, it asks what the account rule admits, with synthetic accounts and paths, and signs a made-up release.
 // Everything happens under one temporary directory. It touches no owner state, and no model can be called.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
+  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,11 @@ import { dirname, join, relative } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { launchEnvironment } from "../../packages/agents/src/launch.ts";
+import { checkAccount } from "../../packages/definition/src/account.ts";
+import { loadUserConfig } from "../../packages/definition/src/user-config.ts";
+import { statePaths } from "../../packages/journal/src/paths.ts";
+import { agentDir } from "../../packages/sf/src/pi.ts";
 import {
   createOrder, type Db, dropRecords, migrations, openDb, openDbForReading, recordGateRun, SchemaMismatch,
   unfinishedAttempts,
@@ -725,8 +731,108 @@ async function drill() {
   }
 }
 
+// ---- `admission`: what keeps a work repository and a personal account apart today (Answer 5, work and personal). ----
+
+async function admission() {
+  const home = join(root, "home");
+  const at = (...parts: string[]) => join(root, ...parts);
+  for (const dir of ["home", "work/repo", "work/repo.sf-order", "personal/repo", "elsewhere/repo", "work/copy-of-personal"]) {
+    mkdirSync(at(dir), { recursive: true });
+  }
+  symlinkSync(at("personal/repo"), at("work/link-to-personal"));
+  const load = async (name: string, config: object) => {
+    put(at(name, "config.yaml"), JSON.stringify(config));
+    return loadUserConfig(at(name));
+  };
+  const accounts = { "acme-work": { env: { CLAUDE_CONFIG_DIR: at("signin-a") } }, "me-personal": {} };
+  const work = { "acme-work": accounts["acme-work"] };
+  const ask = (config: Awaited<ReturnType<typeof load>>, account: string, dir: string) => {
+    const problem = checkAccount(config, account, at(dir));
+    console.log(`  ${account.padEnd(12)} ${dir.padEnd(24)} ${problem ? `refused: ${problem.message.replaceAll(root, "$ROOT")}` : "ADMITTED"}`);
+    return !problem;
+  };
+
+  console.log("two trees, two accounts (one config for both sides):");
+  const trees = await load("trees", {
+    accounts, trees: [{ path: at("work"), accounts: ["acme-work"] }, { path: at("personal"), accounts: ["me-personal"] }],
+  });
+  assert.equal(ask(trees, "acme-work", "work/repo"), true);
+  assert.equal(ask(trees, "me-personal", "work/repo"), false);
+  assert.equal(ask(trees, "acme-work", "personal/repo"), false);
+  assert.equal(ask(trees, "me-personal", "work/link-to-personal"), true);
+  assert.equal(ask(trees, "me-personal", "elsewhere/repo"), true);
+  assert.equal(ask(trees, "acme-work", "elsewhere/repo"), true);
+
+  console.log("work installation: only the work account, no trees:");
+  const only = await load("only", { accounts: work });
+  assert.equal(ask(only, "me-personal", "personal/repo"), false);
+  assert.equal(ask(only, "acme-work", "personal/repo"), true);
+
+  console.log("work installation with a tree / that allows nothing, and the work tree:");
+  const closed = await load("closed", {
+    accounts: work, trees: [{ path: "/", accounts: [] }, { path: at("work"), accounts: ["acme-work"] }],
+  });
+  assert.equal(ask(closed, "acme-work", "work/repo"), true);
+  assert.equal(ask(closed, "acme-work", "work/repo.sf-order"), true);
+  assert.equal(ask(closed, "acme-work", "personal/repo"), false);
+  assert.equal(ask(closed, "acme-work", "elsewhere/repo"), false);
+  assert.equal(ask(closed, "acme-work", "work/link-to-personal"), false);
+  assert.equal(ask(closed, "acme-work", "work/copy-of-personal"), true);
+
+  console.log("the same, with the tree set to the repository instead of its parent:");
+  const narrow = await load("narrow", {
+    accounts: work, trees: [{ path: "/", accounts: [] }, { path: at("work/repo"), accounts: ["acme-work"] }],
+  });
+  assert.equal(ask(narrow, "acme-work", "work/repo"), true);
+  assert.equal(ask(narrow, "acme-work", "work/repo.sf-order"), false);
+
+  console.log("an account is a name: the work account pointed at the personal sign-in folder:");
+  const relabelled = await load("relabelled", {
+    accounts: { "acme-work": { env: { CLAUDE_CONFIG_DIR: at("signin-personal") } } },
+    trees: [{ path: "/", accounts: [] }, { path: at("work"), accounts: ["acme-work"] }],
+  });
+  assert.equal(ask(relabelled, "acme-work", "work/repo"), true);
+
+  console.log("launchEnvironment, which every attempt calls again:");
+  const inherited = Object.fromEntries(["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "HC_SESSION",
+    "GH_TOKEN", "SSH_AUTH_SOCK"].map((name) => [name, "synthetic-personal"]));
+  assert.throws(() => launchEnvironment(closed, { account: "acme-work", secrets: [] }, inherited, { dir: at("personal/repo") }));
+  console.log("  in personal/repo: throws");
+  const env = launchEnvironment(closed, { account: "acme-work", secrets: [] }, inherited, { dir: at("work/repo") });
+  console.log(`  in work/repo, still the inherited value: ${Object.keys(inherited).filter((k) => env[k] === inherited[k]).join(", ")}`);
+  console.log(`  CLAUDE_CONFIG_DIR: ${env.CLAUDE_CONFIG_DIR!.replace(root, "$ROOT")}`);
+
+  console.log("where pi's sign-in and the default state come from:");
+  process.env.HOME = home;
+  const link = readlinkSync(join(agentDir(at("state")), "auth.json"));
+  console.log(`  agentDir(state) links auth.json to ${link.replace(root, "$ROOT")}; it takes no account`);
+  console.log(`  statePaths({ HOME }).top = ${statePaths({ HOME: home }).top.replace(root, "$ROOT")}`);
+  assert.equal(link, join(home, ".pi/agent/auth.json"));
+
+  console.log("a detached signature over a made-up release file, with throwaway keys:");
+  const keygen = (args: string[], input?: string) =>
+    spawnSync("/usr/bin/ssh-keygen", args, { cwd: home, env: { HOME: home }, input, encoding: "utf8" });
+  for (const key of ["publisher", "other"]) assert.equal(keygen(["-q", "-t", "ed25519", "-N", "", "-f", at(key)]).status, 0);
+  put(at("allowed"), `publisher ${readFileSync(at("publisher.pub"), "utf8")}`);
+  put(at("release.tar"), "made-up release\n");
+  const sign = (key: string) => {
+    rmSync(at("release.tar.sig"), { force: true });
+    assert.equal(keygen(["-Y", "sign", "-f", at(key), "-n", "sf-release", at("release.tar")]).status, 0);
+  };
+  const verify = (data: string) =>
+    keygen(["-Y", "verify", "-f", at("allowed"), "-I", "publisher", "-n", "sf-release", "-s", at("release.tar.sig")], data).status;
+  sign("publisher");
+  const results = { good: verify("made-up release\n"), changedFile: verify("made-up release!\n"), otherKey: 0 };
+  sign("other");
+  results.otherKey = verify("made-up release\n")!;
+  console.log(`  exit status: ${JSON.stringify(results)}`);
+  assert.equal(results.good, 0);
+  assert.notEqual(results.changedFile, 0);
+  assert.notEqual(results.otherKey, 0);
+}
+
 try {
-  await (process.argv[2] === "schema" ? schema() : drill());
+  await (process.argv[2] === "schema" ? schema() : process.argv[2] === "admission" ? admission() : drill());
   console.log("PASS");
 } catch (error) {
   console.error(error);
