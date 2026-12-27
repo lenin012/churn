@@ -319,10 +319,10 @@ function tui(parts: Partial<Binding> = {}) {
   };
   const ctx: Context = {
     mode: "tui",
-    sessionManager: { getBranch: () => branch },
+    sessionManager: { getSessionId: () => "s", getBranch: () => branch },
     ui: {
       notify: (message) => void notices.push(message),
-      setWidget: (_key, lines) => void widgets.push(lines),
+      setWidget: (_key, content) => void widgets.push(Array.isArray(content) ? content : content().render(200)),
       select: (title, options) => ask({ kind: "select", title, options }),
       confirm: (title, text) => ask({ kind: "confirm", title, text }),
       input: (title) => ask({ kind: "input", title }),

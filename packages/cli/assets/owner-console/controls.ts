@@ -2,10 +2,11 @@
 // only to the curator: what else the floor asks of the owner is shown as a command and never run.
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Context } from "./attach.ts";
 import type { Binding } from "./binding.ts";
 import { consoleClient, type Exec, type Floor, type Outcome } from "./client.ts";
+import { monitor, needsOwner } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
 
 /** pi-tui's helpers, which `extension.ts` passes in. */
@@ -17,7 +18,6 @@ export interface Widths {
 type Request = Floor["requests"][number];
 type Item = [label: string, open: (ctx: Context) => Promise<void>];
 
-const REFRESH_MS = 15_000;
 const PAGE = 18;
 const READ_ONLY = "read only: no side is declared, so this console writes nothing";
 const TYPE = "Type it";
@@ -117,20 +117,21 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
   const client = consoleClient(pi, binding);
   /** The texts sent from this console, so that a retry need not ask for them again. */
   const texts = new Map<string, string>();
-  let reading: Promise<Floor> | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let generation = 0;
+  let watching: ReturnType<typeof monitor> | undefined;
+  let last: Promise<unknown> = Promise.resolve();
 
-  /** One read at a time. */
-  const read = () => (reading ??= client.readFloor().finally(() => (reading = undefined)));
-  /** A read that starts now or later, and so shows what was true at this call. */
-  const fresh = async () => {
-    await reading?.catch(() => {});
-    return read();
+  /** One read at a time, each started at or after its call, so that it shows what was true then. */
+  const read = (after?: number, signal?: AbortSignal): Promise<Floor> => {
+    const next = last.catch(() => {}).then(() => {
+      signal?.throwIfAborted();
+      return client.readFloor(after, signal);
+    });
+    last = next;
+    return next;
   };
 
   const counts = (floor: Floor): string[] => {
-    const waiting = floor.orders.filter((order) => order.cause === "owner").length;
+    const waiting = floor.orders.filter(needsOwner).length;
     const running = floor.orders.filter((order) => order.status === "running").length;
     const asked = floor.requests.filter((request) => request.state === "asked").length;
     const unknown = client.pending().length;
@@ -141,14 +142,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
   };
 
   /** A failed read says so and never looks like an empty floor. */
-  const floorLines = async (get: () => Promise<Floor>): Promise<{ floor?: Floor; lines: string[] }> => {
-    try {
-      const floor = await get();
-      return { floor, lines: counts(floor) };
-    } catch (error) {
-      return { lines: [`the floor could not be read: ${plain((error as Error).message)}`] };
-    }
-  };
+  const unreadable = (error: Error) => [`the floor could not be read: ${plain(error.message)}`];
 
   const note = (ctx: Context, message: string, type: "info" | "warning" = "info") =>
     ctx.ui.notify(`churn: ${plain(message)}`, type);
@@ -221,7 +215,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
     // What the owner wrote, offered again when the request changed before it was sent.
     let typed = "";
     for (;;) {
-      const row = (await fresh()).requests.find((request) => request.request === id);
+      const row = (await read()).requests.find((request) => request.request === id);
       if (!row) return note(ctx, `request ${id} no longer waits for you`);
       if (!(await show(ctx, widths, requestLines(row)))) return;
       if (!binding.side) return note(ctx, READ_ONLY);
@@ -240,7 +234,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
       }
       if (!(await confirmed(ctx, action, origin, id, revision))) return;
       // The CLI compares the revision too; this shows the new version instead of a refusal.
-      if ((await fresh()).requests.find((request) => request.request === id)?.revision !== revision) {
+      if ((await read()).requests.find((request) => request.request === id)?.revision !== revision) {
         note(ctx, `request ${id} changed since you opened it: nothing was sent`, "warning");
         continue;
       }
@@ -287,7 +281,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
         [`${state}: ${first(text).slice(0, 60)} [${request.slice(0, 8)}]`, (ctx) => openRequest(ctx, request)]
       ));
     const orders = (floor?.orders ?? [])
-      .filter((order) => order.cause === "owner")
+      .filter(needsOwner)
       .map((order): Item => {
         const action = order.ownerAction as { kind: string } | undefined;
         const command = order.status === "held" || action?.kind === "release" ? `churn release ${order.order}`
@@ -317,37 +311,56 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
     return [...unknown, ...requests, ...orders, ...homes];
   }
 
-  const widget = (ctx: Context, lines: string[]) => ctx.ui.setWidget("churn", [...head(ctx), ...lines]);
+  /** In the terminal the lines are wrapped at each render, so that they also fit after a resize. */
+  const widget = (ctx: Context, lines: string[]) => {
+    const all = [...head(ctx), ...lines];
+    if (ctx.mode !== "tui") return ctx.ui.setWidget("churn", all);
+    ctx.ui.setWidget("churn", () => ({
+      render: (width) =>
+        all.flatMap((line) => widths.wrapTextWithAnsi(plain(line), width))
+          .map((line) => widths.truncateToWidth(line, width)),
+      invalidate() {},
+    }));
+  };
 
   function stop() {
-    generation++;
-    clearInterval(timer);
-    timer = undefined;
+    watching?.stop();
+    watching = undefined;
   }
 
   return {
     stop,
 
-    /** Shows the floor, and then reads it again every while until `stop`. */
+    /** Watches the floor for this terminal until `stop`. */
     async start(ctx: Context): Promise<void> {
       stop();
-      const mine = generation;
-      timer = setInterval(async () => {
-        if (reading) return;
-        const { lines } = await floorLines(read);
-        // A stopped console's context is stale.
-        if (mine === generation) widget(ctx, lines);
-      }, REFRESH_MS);
-      timer.unref?.();
-      const { lines } = await floorLines(read);
-      if (mine === generation) widget(ctx, lines);
+      // Two terminals may open one session, so the process is named too. A reload keeps both.
+      const terminal = `${ctx.sessionManager.getSessionId().replace(/[^\w-]/g, "_")}-${process.pid}`;
+      watching = monitor({
+        file: join(dirname(binding.sessions), "monitor", `${terminal}.json`),
+        read,
+        notify: (message, type) => note(ctx, message, type),
+        draw: (floor, lines) =>
+          widget(ctx, floor instanceof Error ? unreadable(floor) : [...counts(floor), ...lines]),
+      });
+      await watching.start();
     },
 
     async menu(ctx: Context): Promise<void> {
       for (;;) {
-        const { floor, lines } = await floorLines(fresh);
-        widget(ctx, lines);
+        let floor: Floor | undefined;
+        let lines: string[];
+        try {
+          floor = await read();
+          lines = counts(floor);
+        } catch (error) {
+          lines = unreadable(error as Error);
+        }
+        if (floor && watching) watching.show(floor);
+        else widget(ctx, lines);
         const items = inbox(floor);
+        const notices = floor ? (watching?.unacknowledged(floor) ?? 0) : 0;
+        if (notices) items.push([`Acknowledge notices (${notices})`, async () => watching?.acknowledge(floor!)]);
         const title = [...head(ctx), ...lines, ...(binding.side ? [] : [READ_ONLY])].join("\n");
         const choice = await ctx.ui.select(title, [
           ...items.map(([label]) => label),

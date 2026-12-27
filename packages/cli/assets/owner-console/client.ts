@@ -11,7 +11,7 @@ export interface Exec {
   exec(
     command: string,
     args: string[],
-    options: { cwd: string; timeout: number },
+    options: { cwd: string; timeout: number; signal?: AbortSignal },
   ): Promise<{ stdout: string; stderr: string; code: number; killed: boolean }>;
 }
 
@@ -73,7 +73,8 @@ export function consoleClient(pi: Exec, binding: Binding) {
   const records = operations(join(folder, "operations"));
   let writing = false;
 
-  const churn = (args: string[]) => pi.exec(binding.churn, args, { cwd: binding.repo, timeout: TIMEOUT_MS });
+  const churn = (args: string[], signal?: AbortSignal) =>
+    pi.exec(binding.churn, args, { cwd: binding.repo, timeout: TIMEOUT_MS, signal });
 
   async function call(args: string[], request: string | null): Promise<Outcome> {
     try {
@@ -132,11 +133,11 @@ export function consoleClient(pi: Exec, binding: Binding) {
 
   return {
     /** A failed read throws, so that it never looks like an empty floor. */
-    async readFloor(after?: number): Promise<Floor> {
+    async readFloor(after?: number, signal?: AbortSignal): Promise<Floor> {
       const { stdout, stderr, code, killed } = await churn([
         "driver-floor", "--repo", binding.repo, "--json", "--details",
         ...(after === undefined ? [] : ["--after", String(after)]),
-      ]);
+      ], signal);
       if (code !== 0 || killed) {
         throw new Error(stderr.trim().split("\n")[0] || `churn exited with ${code}`);
       }

@@ -324,14 +324,14 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
     model,
     ui: {
       notify: (message) => void shown.push(message),
-      setWidget: (_key, lines) => void shown.push(...lines),
+      setWidget: (_key, content) => void shown.push(...(Array.isArray(content) ? content : content().render(200))),
       select: async () => "Close",
       confirm: async () => false,
       input: async () => undefined,
       editor: async () => undefined,
       custom: async () => undefined,
     },
-    sessionManager: { getBranch: () => [] },
+    sessionManager: { getSessionId: () => "s", getBranch: () => [] },
   });
   const session = join(sessions, "s.jsonl");
   writeFileSync(session, `${JSON.stringify({ type: "session", id: "s", cwd: sessionCwd ?? repo })}\n`);

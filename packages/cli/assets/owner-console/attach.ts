@@ -51,11 +51,12 @@ export interface Context {
   mode: string;
   model?: Model;
   sessionManager: {
+    getSessionId(): string;
     getBranch(): { type: string; message?: { role?: string; content?: any } }[];
   };
   ui: {
     notify(message: string, type: "info" | "warning"): void;
-    setWidget(key: string, lines: string[]): void;
+    setWidget(key: string, content: string[] | (() => Pick<Component, "render" | "invalidate">)): void;
     select(title: string, options: string[]): Promise<string | undefined>;
     confirm(title: string, message: string): Promise<boolean>;
     input(title: string, placeholder: string): Promise<string | undefined>;
