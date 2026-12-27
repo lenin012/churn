@@ -1,17 +1,21 @@
-// What the roster shows of the owner's hold, and of why an attempt stopped.
+// What the roster shows of the owner's hold, of why an attempt stopped, and of a queued Claude worker that the
+// allowance holds.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { applyReading, readAllowance, recordHold } from "../src/allowance.ts";
 import {
   addTask, blockOrder, cancelOrder, claimTask, createOrder, type Db, holdOrder, openDb, type OwnerStep, releaseOrder,
-  replyStep, rosterRows, setMerged,
+  replyStep, rosterRows, setMerged, settleEvent,
 } from "../src/db.ts";
-import { roster } from "../src/roster.ts";
+import { addAllowanceHolds, roster } from "../src/roster.ts";
+import { makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, worker } from "./env.ts";
+import { foremanFactory } from "./foreman-factory.ts";
 
-const root = mkdtempSync(join(tmpdir(), "sf-hold-roster-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+const files = foremanFactory();
+files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\n");
+makeRepo(files);
 
 function store(name: string) {
   const db = openDb(join(root, `${name}.sqlite`));
@@ -138,4 +142,129 @@ test("the roster shows why an attempt stopped", () => {
 
   assert.deepEqual(orders.map((orderId) => shown(db, orderId).tasks[0].attempts[0].stoppedBy), ["hold", "cancel", null]);
   db.close();
+});
+
+const fromNow = (ms: number) => new Date(Date.now() + ms).toISOString();
+const HOUR_MS = 3_600_000;
+
+/** An entry whose reading, taken now, has one window at `usedPercent`. */
+function reading(usedPercent: number, window: "session" | "weekly_all" = "weekly_all") {
+  const readAt = fromNow(0);
+  const windows = [{ window, model: null, usedPercent, resetsAt: fromNow(HOUR_MS) }];
+  return { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds: [] };
+}
+
+const cache = (entry: object, top = root) =>
+  writeFileSync(join(top, "allowance.json"), JSON.stringify({ version: 1, claude: { personal: entry } }));
+
+/** An order whose one task of `role` waits for a free worker. */
+function queued(db: Db, slug: string, role = "implementer", where = repo) {
+  const { orderId, eventId } = createOrder(db, {
+    factory: "t", repo: where, slug, title: slug, goal: "g", direct: true, definitionHash: "h",
+  });
+  addTask(db, orderId, { role, brief: "b", checks: [] });
+  const claimed = claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 0,
+    minutes: { [role]: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+  });
+  assert.ok("queued" in claimed, JSON.stringify(claimed));
+  return { orderId, eventId };
+}
+
+/** The order as the roster shows it with the allowance cache under `root`. */
+async function allowed(db: Db, orderId: string) {
+  const rows = rosterRows(db);
+  await addAllowanceHolds(rows, root);
+  return roster(rows).repos.flatMap((found) => found.orders).find((o: any) => o.order === orderId) as any;
+}
+
+const unread = { role: "implementer", provider: "claude", window: "session", usedPercent: null, readAt: null };
+
+test("a held queued Claude worker shows every field, apart from the owner's hold", async () => {
+  const db = openDb(join(root, "allowance.sqlite"));
+  const { orderId } = queued(db, "a");
+  const entry = reading(96);
+  cache(entry);
+  const allowanceHold = {
+    role: "implementer", provider: "claude", window: "weekly_all", usedPercent: 96,
+    until: entry.reading.windows[0]!.resetsAt, readAt: entry.reading.readAt,
+  };
+  const both = async () => {
+    const { allowanceHold, hold, ownerAction } = await allowed(db, orderId);
+    return { allowanceHold, hold, ownerAction };
+  };
+  const unowned = { allowanceHold, hold: null, ownerAction: null };
+  assert.deepEqual(await both(), unowned);
+
+  holdOrder(db, orderId, "ann");
+  assert.deepEqual(await both(), { allowanceHold, hold: held(db, orderId, "ann"), ownerAction: release });
+
+  releaseOrder(db, orderId);
+  assert.deepEqual(await both(), unowned);
+  db.close();
+});
+
+test("a rejection with no later reading shows unknown reading details", async () => {
+  const db = openDb(join(root, "rejected.sqlite"));
+  const { orderId } = queued(db, "a");
+  // The reading is from before the rejection, so it is not shown with it.
+  cache(reading(50, "session"));
+  const resetsAt = fromNow(HOUR_MS);
+  recordHold(root, "personal", { window: "session", model: null, since: fromNow(1), until: resetsAt });
+  assert.deepEqual((await allowed(db, orderId)).allowanceHold, { ...unread, until: resetsAt });
+
+  recordHold(root, "personal", { window: "session", model: null, since: fromNow(1), until: null });
+  assert.deepEqual((await allowed(db, orderId)).allowanceHold, { ...unread, until: null });
+  db.close();
+});
+
+test("a rejection hold outlasts its reset until a reading from after it ends it", async () => {
+  const db = openDb(join(root, "reset.sqlite"));
+  const { orderId } = queued(db, "a");
+  const until = fromNow(-HOUR_MS);
+  cache({ holds: [] });
+  recordHold(root, "personal", { window: "session", model: null, since: fromNow(-2 * HOUR_MS), until });
+  assert.deepEqual((await allowed(db, orderId)).allowanceHold, { ...unread, until });
+
+  const { probe, reading: next } = reading(50, "session");
+  cache(applyReading({ ...readAllowance(root, "personal")!, probe }, next, 95));
+  assert.equal((await allowed(db, orderId)).allowanceHold, null);
+  db.close();
+});
+
+test("a stub worker, a slow allowance, no queued work, and an unloaded factory show no allowance hold", async () => {
+  const db = openDb(join(root, "unheld.sqlite"));
+  const claude = queued(db, "claude").orderId;
+  const stubbed = queued(db, "stubbed", "planner").orderId;
+  const unloaded = queued(db, "unloaded", "implementer", join(root, "missing")).orderId;
+  const { orderId: idle } = createOrder(db, {
+    factory: "t", repo, slug: "idle", title: "idle", goal: "g", direct: true, definitionHash: "h",
+  });
+
+  cache(reading(96));
+  for (const orderId of [stubbed, unloaded, idle]) assert.equal((await allowed(db, orderId)).allowanceHold, null);
+  cache(reading(85));
+  assert.equal((await allowed(db, claude)).allowanceHold, null);
+  db.close();
+});
+
+test("`sf roster --json` shows the allowance hold without asking the provider", { timeout: TEST_LIMIT_MS }, () => {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  const { orderId, eventId } = queued(db, "cli");
+  // Else the reconcile would wake a foreman for it.
+  settleEvent(db, eventId);
+  db.close();
+  const entry = reading(96);
+  cache(entry, SF_STATE_DIR);
+  const before = readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8");
+
+  const result = sf(["roster", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const [order] = JSON.parse(result.stdout).repos.flatMap((found: any) => found.orders);
+  assert.equal(order.order, orderId);
+  assert.deepEqual(order.allowanceHold, {
+    role: "implementer", provider: "claude", window: "weekly_all", usedPercent: 96,
+    until: entry.reading.windows[0]!.resetsAt, readAt: entry.reading.readAt,
+  });
+  assert.equal(readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8"), before);
 });
