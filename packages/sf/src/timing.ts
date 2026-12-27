@@ -61,6 +61,31 @@ function changedLines(repo: string, commit: string, slugs: Set<string>, attempts
   }
 }
 
+/** The tokens and refused calls of the attempts that have them, and how many do not. A recorded 0 is data. */
+function usageOf(attempts: Attempts) {
+  const counted = attempts.filter((a) => a.inputTokens !== null);
+  const refusals = attempts.flatMap((a) => a.refusedCalls ?? []);
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  return {
+    tokens: counted.length
+      ? {
+        input: sum(counted.map((a) => a.inputTokens!)),
+        cacheRead: sum(counted.map((a) => a.cacheReadTokens!)),
+        cacheCreation: sum(counted.map((a) => a.cacheCreationTokens!)),
+        output: sum(counted.map((a) => a.outputTokens!)),
+      }
+      : null,
+    refusedCalls: refusals.length ? sum(refusals) : null,
+    missingTokenRuns: attempts.length - counted.length,
+    missingRefusalRuns: attempts.length - refusals.length,
+  };
+}
+
+function cacheReadShare(tokens: ReturnType<typeof usageOf>["tokens"]): number | null {
+  const all = tokens ? tokens.input + tokens.cacheRead + tokens.cacheCreation : 0;
+  return all ? Math.round((tokens!.cacheRead / all) * 1000) / 1000 : null;
+}
+
 /** One feature, its slices and landing order counted together, or one standalone work order. */
 function measure(orders: Orders, records: Records, now: number) {
   const [first] = orders;
@@ -73,29 +98,31 @@ function measure(orders: Orders, records: Records, now: number) {
     : now;
 
   const attempts = records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
-  // Null sessions: some attempt ran before its session was recorded.
-  const roles: Record<string, { runs: number; sessions: number | null; minutes: number; running: number; unmeasured: number }> =
-    {};
-  const workers: Interval[] = [];
-  const worked: Record<string, number> = {};
-  for (const attempt of attempts) {
-    const role = (roles[attempt.role] ??= { runs: 0, sessions: null, minutes: 0, running: 0, unmeasured: 0 });
-    role.runs++;
-    const running = attempt.result === "running" && !attempt.endedAt;
-    if (running) role.running++;
-    if (!running && !attempt.endedAt) {
-      role.unmeasured++;
-      continue;
-    }
-    const interval: Interval = [Date.parse(attempt.startedAt), attempt.endedAt ? Date.parse(attempt.endedAt) : now];
-    workers.push(interval);
-    worked[attempt.role] = (worked[attempt.role] ?? 0) + interval[1] - interval[0];
-  }
-  for (const [name, role] of Object.entries(roles)) {
-    role.minutes = minutes(worked[name] ?? 0);
-    const sessions = attempts.filter((a) => a.role === name).map((a) => a.sessionId);
-    role.sessions = sessions.includes(null) ? null : new Set(sessions).size;
-  }
+  const running = (a: Attempts[number]) => a.result === "running" && !a.endedAt;
+  // None of an attempt that ended at an unknown time.
+  const intervals = (some: Attempts) => some.filter((a) => a.endedAt || running(a)).map((a): Interval =>
+    [Date.parse(a.startedAt), a.endedAt ? Date.parse(a.endedAt) : now]);
+  const group = (some: Attempts) => ({
+    runs: some.length,
+    minutes: minutes(intervals(some).reduce((total, [from, to]) => total + to - from, 0)),
+    usage: usageOf(some),
+  });
+  const roles = Object.fromEntries([...Map.groupBy(attempts, (a) => a.role)].map(([name, some]) => {
+    const sessions = some.map((a) => a.sessionId);
+    return [name, {
+      ...group(some),
+      // Null sessions: some attempt ran before its session was recorded.
+      sessions: sessions.includes(null) ? null : new Set(sessions).size,
+      running: some.filter(running).length,
+      unmeasured: some.length - intervals(some).length,
+      // The database does not say whether a role is resumed, only its name.
+      ...(name === "implementer"
+        ? { cold: group(some.filter((a) => a.resumed === 0)), resumed: group(some.filter((a) => a.resumed === 1)) }
+        : {}),
+    }];
+  }));
+  const workers = intervals(attempts);
+  const usage = usageOf(attempts);
 
   const gates = records.gates.filter((gate) => ids.has(gate.orderId)).map((gate): Interval =>
     [Date.parse(gate.startedAt), Date.parse(gate.endedAt)]);
@@ -117,10 +144,26 @@ function measure(orders: Orders, records: Records, now: number) {
     changedLines: state === "merged" && landing?.mergedCommit
       ? changedLines(landing.repo, landing.mergedCommit, new Set(orders.map((order) => order.slug)), attempts)
       : null,
+    usage: { ...usage, cacheReadShare: cacheReadShare(usage.tokens) },
   };
 }
 
 type Timing = ReturnType<typeof measure>;
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+function usageText({ tokens, refusedCalls, missingTokenRuns, missingRefusalRuns }: ReturnType<typeof usageOf>): string {
+  const partial = (missing: number) => (missing ? ` (partial: ${count(missing, "run")} without data)` : "");
+  return [
+    tokens
+      ? `${tokens.input} fresh input + ${tokens.cacheRead} cache read + ${tokens.cacheCreation} cache creation + ` +
+        `${tokens.output} output tokens${partial(missingTokenRuns)}`
+      : "tokens unavailable",
+    refusedCalls !== null
+      ? `${count(refusedCalls, "refused call")}${partial(missingRefusalRuns)}`
+      : "refused calls unavailable",
+  ].join("; ");
+}
 
 function text(t: Timing): string {
   const merged = t.state === "merged";
@@ -129,18 +172,35 @@ function text(t: Timing): string {
   return [
     `${t.title}  (${t.kind === "feature" ? "feature" : "work order"} ${t.id}), ${t.state}`,
     row("floor time", `${t.floorMinutes} min${soFar}`),
-    ...Object.entries(t.roles).map(([name, role]) =>
-      row(name, [
-        `${role.minutes} min in ${role.runs} run${role.runs === 1 ? "" : "s"}`,
-        ...(role.sessions === null ? [] : [`${role.sessions} session${role.sessions === 1 ? "" : "s"}`]),
-        ...(role.running ? [`${role.running} still running`] : []),
-        ...(role.unmeasured ? [`${role.unmeasured} of unknown length`] : []),
-      ].join(", ")),
-    ),
+    ...Object.entries(t.roles).flatMap(([name, role]) => {
+      const sub = (label: string, value: string) => `    ${label.padEnd(14)}${value}`;
+      const lines = [
+        row(name, [
+          `${role.minutes} min in ${count(role.runs, "run")}`,
+          ...(role.sessions === null ? [] : [count(role.sessions, "session")]),
+          ...(role.running ? [`${role.running} still running`] : []),
+          ...(role.unmeasured ? [`${role.unmeasured} of unknown length`] : []),
+        ].join(", ")),
+        sub("usage", usageText(role.usage)),
+      ];
+      if (!role.cold || !role.resumed) return lines;
+      for (const [label, some] of [["cold", role.cold], ["resumed", role.resumed]] as const) {
+        lines.push(sub(label, some.runs
+          ? `${some.minutes} min in ${count(some.runs, "run")}; ${usageText(some.usage)}`
+          : "no runs"));
+      }
+      const unclassified = role.runs - role.cold.runs - role.resumed.runs;
+      if (unclassified) lines.push(sub("unclassified", `${count(unclassified, "run")}, cold or resumed not recorded`));
+      return lines;
+    }),
     row("handoffs", `${t.handoffMinutes} min${soFar}${merged && t.gateMinutes === null ? ", final gate included" : ""}`),
     row("final gate", t.gateMinutes !== null ? `${t.gateMinutes} min` : merged ? "unavailable: not recorded" : "none yet"),
     row("peak workers", String(t.peakWorkers)),
     row("changed lines", t.changedLines !== null ? String(t.changedLines) : merged ? "unavailable" : "not landed"),
+    row("usage", usageText(t.usage)),
+    row("cache reads", t.usage.cacheReadShare !== null
+      ? `${(t.usage.cacheReadShare * 100).toFixed(1)} % of input tokens`
+      : "share unavailable"),
   ].join("\n");
 }
 

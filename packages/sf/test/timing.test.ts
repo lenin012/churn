@@ -44,7 +44,11 @@ const fix = worked("land", "tester-fixer/1", "c", 2);
 
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
 
-function attempt(db: Db, orderId: string, role: string, n: number, from: number, to: number | null, head?: string) {
+/** resumed, fresh input, cache read, cache creation, output, refused calls. */
+type Recorded = (number | null)[];
+
+function attempt(db: Db, orderId: string, role: string, n: number, from: number, to: number | null, head?: string,
+  recorded: Recorded = [null, null, null, null, null, null]) {
   const id = `${orderId.slice(2)}/${role}/${n}`;
   const taskId = `${orderId}#${role}${n}`;
   const task = Number(db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE order_id = ?").get(orderId)!.n) + 1;
@@ -54,8 +58,10 @@ function attempt(db: Db, orderId: string, role: string, n: number, from: number,
   ).run(taskId, orderId, task, role, at(from), at(from));
   db.prepare(
     `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at, ended_at,
-       base_commit, head_commit) VALUES (?, ?, ?, 1, '/nowhere', ?, 30, ?, ?, 'base', ?)`,
-  ).run(id, orderId, taskId, to === null ? "running" : "reported", at(from), to === null ? null : at(to), head ?? null);
+       base_commit, head_commit, resumed, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens,
+       refused_calls) VALUES (?, ?, ?, 1, '/nowhere', ?, 30, ?, ?, 'base', ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, orderId, taskId, to === null ? "running" : "reported", at(from), to === null ? null : at(to), head ?? null,
+    ...recorded);
 }
 
 function order(db: Db, slug: string, created: number, merged?: [commit: string, minute: number]) {
@@ -81,15 +87,15 @@ for (const slug of ["one", "two"]) {
   db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, 'req', ?)").run(`t/${slug}`, slug);
 }
 // Two implementers overlap from minute 4 to 8. Nothing runs from 0 to 2, 10 to 20, 28 to 30 and 36 to 40.
-attempt(db, "t/one", "implementer", 1, 2, 8, one);
-attempt(db, "t/one", "implementer", 2, 8, 10, oneAgain);
+attempt(db, "t/one", "implementer", 1, 2, 8, one, [0, 100, 800, 100, 50, 2]);
+attempt(db, "t/one", "implementer", 2, 8, 10, oneAgain, [1, 10, 900, 40, 20, 0]);
 attempt(db, "t/two", "implementer", 1, 4, 8, two);
-attempt(db, "t/land", "tester-fixer", 1, 20, 28, fix);
+attempt(db, "t/land", "tester-fixer", 1, 20, 28, fix, [1, null, null, null, null, 0]);
 recordGateRun(db, "t/land", "test", fix, at(30));
 db.prepare("UPDATE gate_runs SET ended_at = ?").run(at(36));
 // A standalone order that merged before gate runs were recorded, and one still at work.
 order(db, "old", 50, [fix, 60]);
-attempt(db, "t/old", "planner", 1, 51, 55);
+attempt(db, "t/old", "planner", 1, 51, 55, undefined, [0, 0, 0, 0, 5, 0]);
 order(db, "busy", 70);
 attempt(db, "t/busy", "implementer", 1, 71, null);
 db.close();
@@ -100,6 +106,12 @@ function sf(...args: string[]) {
   return result.stdout;
 }
 
+const tokens = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
+  ({ input, cacheRead, cacheCreation, output });
+const usage = (counted: ReturnType<typeof tokens> | null, refusedCalls: number | null, missingTokenRuns = 0,
+  missingRefusalRuns = 0) => ({ tokens: counted, refusedCalls, missingTokenRuns, missingRefusalRuns });
+const implementerTokens = tokens(110, 1700, 140, 70);
+
 const feature = {
   id: "req",
   kind: "feature",
@@ -108,13 +120,19 @@ const feature = {
   state: "merged",
   floorMinutes: 40,
   roles: {
-    implementer: { runs: 3, sessions: null, minutes: 12, running: 0, unmeasured: 0 },
-    "tester-fixer": { runs: 1, sessions: null, minutes: 8, running: 0, unmeasured: 0 },
+    implementer: {
+      runs: 3, sessions: null, minutes: 12, running: 0, unmeasured: 0,
+      usage: usage(implementerTokens, 2, 1, 1),
+      cold: { runs: 1, minutes: 6, usage: usage(tokens(100, 800, 100, 50), 2) },
+      resumed: { runs: 1, minutes: 2, usage: usage(tokens(10, 900, 40, 20), 0) },
+    },
+    "tester-fixer": { runs: 1, sessions: null, minutes: 8, running: 0, unmeasured: 0, usage: usage(null, 0, 1) },
   },
   handoffMinutes: 18,
   gateMinutes: 6,
   peakWorkers: 2,
   changedLines: 11,
+  usage: { ...usage(implementerTokens, 2, 2, 1), cacheReadShare: 0.872 },
 };
 
 test("a feature counts its slices and landing order once, and any of them names it", () => {
@@ -125,11 +143,18 @@ test("the text says what the JSON says", () => {
   assert.equal(sf("req"), `Both things  (feature req), merged
   floor time      40 min
   implementer     12 min in 3 runs
+    usage         110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 1 run without data); 2 refused calls (partial: 1 run without data)
+    cold          6 min in 1 run; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; 2 refused calls
+    resumed       2 min in 1 run; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; 0 refused calls
+    unclassified  1 run, cold or resumed not recorded
   tester-fixer    8 min in 1 run
+    usage         tokens unavailable; 0 refused calls
   handoffs        18 min
   final gate      6 min
   peak workers    2
   changed lines   11
+  usage           110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 2 runs without data); 2 refused calls (partial: 1 run without data)
+  cache reads     87.2 % of input tokens
 `);
 });
 
@@ -142,7 +167,12 @@ test("without an id it lists the project, and tells missing data from none", () 
   assert.equal(old.changedLines, null);
   assert.equal(busy.state, "open");
   assert.equal(busy.roles.implementer.running, 1);
+  assert.deepEqual(old.usage, { ...usage(tokens(0, 0, 0, 5), 0), cacheReadShare: null });
+  assert.deepEqual(busy.usage, { ...usage(null, null, 1, 1), cacheReadShare: null });
   const printed = sf();
+  assert.match(printed, /5 output tokens; 0 refused calls\n +cache reads +share unavailable/);
+  assert.match(printed, /cold +no runs\n +resumed +no runs\n +unclassified +1 run/);
+  assert.match(printed, /usage +tokens unavailable; refused calls unavailable\n +cache reads +share unavailable/);
   assert.match(printed, /handoffs +6 min, final gate included\n +final gate +unavailable: not recorded/);
   assert.match(printed, /1 still running[\s\S]+final gate +none yet[\s\S]+changed lines +not landed/);
 });
