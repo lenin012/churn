@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { findProjects, ownRepo, readFloor, repoFile } from "../src/dashboard-dat
 import {
   lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
 } from "../src/dashboard-line.ts";
-import { createOrder, type Db, migrations, openDb } from "../src/db.ts";
+import { createOrder, type Db, migrations, openDb, recordGateRun } from "../src/db.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-dashboard-data-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -107,6 +108,57 @@ test("an unknown landing time and missing measures are null", async () => {
     { mergedAt: null, floorMinutes: null, gateMinutes: null, changedLines: null, tokens: null, missingTokenRuns: 0, runs: null });
 });
 
+test("a landing has the measures that were recorded", async () => {
+  isolate();
+  const repo = checkout();
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  const commit = (lines: number, message: string) => {
+    write(join(repo, "a"), "line\n".repeat(lines));
+    git("add", "a");
+    git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "test");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "commit.gpgsign", "false");
+  const base = commit(1, "base");
+  const head = commit(4, "change a\n\nWork order measured, attempt measured/implementer/1.");
+
+  const db = openDb(database());
+  const orderId = seed(db, repo, "measured", 40);
+  db.prepare("UPDATE orders SET merged_commit = ? WHERE order_id = ?").run(head, orderId);
+  // resumed, fresh input, cache read, cache creation, output. Two are cold, and the second has no token data.
+  const recorded = [[0, 100, 800, 100, 50], [0, null, null, null, null], [1, 10, 900, 40, 20]];
+  for (const [i, usage] of recorded.entries()) {
+    const n = i + 1;
+    db.prepare(
+      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+       VALUES (?, ?, ?, 'implementer', 'b', 'passed', '[]', ?, ?)`,
+    ).run(`measured#${n}`, orderId, n, at(n), at(n));
+    db.prepare(
+      `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at, ended_at,
+         base_commit, head_commit, resumed, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens)
+       VALUES (?, ?, ?, 1, '/nowhere', 'reported', 30, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(`measured/implementer/${n}`, orderId, `measured#${n}`, at(n), at(n + 1), base, n === 1 ? head : null, ...usage);
+  }
+  recordGateRun(db, orderId, "test", head, at(30));
+  db.prepare("UPDATE gate_runs SET ended_at = ?").run(at(36));
+  db.close();
+
+  const { landed } = await readFloor();
+
+  const { floorMinutes, gateMinutes, changedLines, tokens, missingTokenRuns, runs } = landed[0]!;
+  assert.deepEqual({ floorMinutes, gateMinutes, changedLines, tokens, missingTokenRuns, runs }, {
+    floorMinutes: 40,
+    gateMinutes: 6,
+    changedLines: 3,
+    tokens: { input: 110, cacheRead: 1700, cacheCreation: 140, output: 70 },
+    missingTokenRuns: 1,
+    runs: { cold: 2, resumed: 1 },
+  });
+});
+
 const worker = (role: string, model?: string) => `---
 description: The ${role} of the test factory.
 workerRole: ${role}
@@ -148,6 +200,7 @@ blueprint:
     work:
       worker: implementer
       prompt: Do the work.
+      x-sf: { checks: [fixed] }
       to: end
 `,
   ".factory/workers/foreman/worker.md": worker("foreman").replace("---\nDo", "harness:\n  type: pi\n  model: fake/fake\n---\nDo"),
@@ -190,10 +243,32 @@ test("the allowance of each account shows its windows and verdicts, and is not c
     allowance.flatMap(({ account, verdicts }) => verdicts.map(({ model, level }) => [account, model, level])).sort(),
     [["personal", "opus", "hold"], ["personal", "sonnet", "open"], ["work", "sonnet", "slow"]],
   );
+  assert.deepEqual(
+    allowance.flatMap(({ verdicts }) => verdicts.filter((verdict) => verdict.window)
+      .map(({ model, window, windowModel }) => [model, window, windowModel])),
+    [["opus", "weekly_scoped", "Opus"], ["sonnet", "weekly_all", null]],
+  );
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /does not load/);
   assert.doesNotMatch(warnings[0]!, /secret/);
   assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("an old reading gives a slow verdict that names no window", async () => {
+  isolate([factory("personal", "sonnet")]);
+  const now = new Date(Date.UTC(2026, 0, 1, 12));
+  const readAt = new Date(now.getTime() - 6 * 60_000).toISOString();
+  const resetsAt = new Date(now.getTime() + 3_600_000).toISOString();
+  const windows = ["session", "weekly_all"].map((window) => ({ window, model: null, usedPercent: 10, resetsAt }));
+  write(join(process.env.SF_STATE_DIR!, "allowance.json"), JSON.stringify({
+    version: 1,
+    claude: { personal: { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds: [] } },
+  }));
+
+  const { allowance } = await readFloor(now);
+
+  assert.equal(allowance[0]!.readAt, readAt);
+  assert.deepEqual(allowance[0]!.verdicts, [{ level: "slow", windowModel: null, model: "sonnet" }]);
 });
 
 test("each project's roadmap gives what runs and what is next", async () => {

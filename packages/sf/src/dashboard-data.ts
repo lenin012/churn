@@ -139,7 +139,10 @@ async function allowanceOf(projects: Project[], registered: Set<string>, top: st
     const windows = (entry.reading?.windows ?? []).map((window) => (
       window.resetsAt !== null && Date.parse(window.resetsAt) <= now.getTime() ? { ...window, usedPercent: null } : window
     ));
-    const verdicts = [...models].map((model) => ({ model, ...evaluateAllowance(entry, thresholds, model, now) }));
+    const verdicts = [...models].map((model) => {
+      const verdict = evaluateAllowance(entry, thresholds, model, now);
+      return { ...verdict, windowModel: verdict.model ?? null, model };
+    });
     return [{ account, readAt: entry.reading?.readAt ?? null, windows, verdicts }];
   });
   return { allowance, warnings };

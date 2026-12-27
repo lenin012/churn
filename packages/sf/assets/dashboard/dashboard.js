@@ -102,6 +102,15 @@ function el(tag, attrs = {}, ...children) {
 
   const windowName = ({ window, model }) => `${window.replaceAll("_", " ")}${model ? ` ${model}` : ""}`;
 
+  function verdictOf({ level, window, windowModel, until }) {
+    // Not a limit that was reached: a start asks the provider again, and this page does not.
+    if (level === "slow" && !window) return [text("span", "no fresh, complete reading", "quiet")];
+    return [
+      text("span", level, level),
+      window ? text("span", `${windowName({ window, model: windowModel })} window, until ${known(until, clock)}`, "quiet") : null,
+    ];
+  }
+
   function account({ account, readAt, windows, verdicts }) {
     return el("article", { class: "entry" },
       el("h3", { text: account }),
@@ -112,8 +121,7 @@ function el(tag, attrs = {}, ...children) {
         text("span", `resets ${known(window.resetsAt, clock)}`, "quiet")))),
       el("ul", { class: "items" }, ...verdicts.map((verdict) => el("li", {},
         text("span", verdict.model),
-        text("span", verdict.level, verdict.level),
-        verdict.window ? text("span", `${windowName({ window: verdict.window })} window, until ${known(verdict.until, clock)}`, "quiet") : null))));
+        ...verdictOf(verdict)))));
   }
 
   function project({ project, items, later, evaluate, link }) {
