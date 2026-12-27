@@ -27,11 +27,19 @@ No share is reserved for the owner's interactive use. A missing, failed or stale
 
 **Starts.** The foreman's and the queue's starts are queued. A direct `sf start` is refused at hold, and at slow while a worker runs: it gives the reason, and the reset time when known, creates no attempt or terminal, and the caller retries.
 
+**A queued start stores an allowance key**, `["claude", account, model]` as JSON, as its last claim resolved it. It may be missing or stale, so dispatch judges each queued start by the role of its task as the factory has it then, not by the key.
+
+**The queue is first in, first out among the eligible.** The oldest queued start that the allowance and the free workers allow goes first, so a newer one of another model passes an older one that is held, or that slow keeps out while a worker runs. An order that waits for a dependency or is held is not eligible.
+
+**The claim is checked again before launch.** The claim judges the verdict inside its own transaction. A queued start reads the allowance again after that, and before it makes a terminal it rechecks in one transaction: a refusal puts the start back into its event and its old place, and spends no attempt. A claim whose starter ended before it made a terminal is put back the same way by reconcile.
+
+**Wakes and reconcile fill the queue.** The end of an attempt, a wake, `sf reconcile`, `sf roster` and `sf start` each start what is eligible, also when nothing is running.
+
 **Resume** happens at the next applicable command after the reset, if a fresh reading allows it. No process sleeps until then, so [0025](0025-no-daemon-tables-events-herdr-app.md) gets no new exception. The foreman, curator and lead are not deferred, and Codex is not read.
 
 **The roster** keeps the owner's `hold` ([0056](0056-owner-holds-and-uncounted-stops.md)) and adds `allowanceHold`, whose `until` is a time, not an order. Both can apply. An allowance hold never sets `ownerAction` to `release`.
 
-This changes [0031](0031-a-work-order-waits-for-a-free-worker.md): a start can wait while no attempt runs. It changes [0035](0035-one-long-lived-driver-per-project.md): projects share `allowance.json`, and nothing else.
+This changes [0031](0031-a-work-order-waits-for-a-free-worker.md): a start can wait while no attempt runs, and a newer start can pass an older one. It changes [0035](0035-one-long-lived-driver-per-project.md): projects share `allowance.json`, and nothing else.
 
 ## Consequences
 

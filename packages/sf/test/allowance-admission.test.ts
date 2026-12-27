@@ -1,10 +1,11 @@
-// How the database admits a start against a ready verdict on the allowance.
+// How the database admits a start against a ready verdict on the allowance, and then the whole policy end to end: the
+// real pi as foreman against a fake model, and a stand-in `claude` as both the usage probe and the worker.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, markStopped, migrations, openDb, orderById, orderHistory,
   putBack, recheckClaim, setTerminal, type StartAllowance,
@@ -12,9 +13,12 @@ import {
 import foreman, { type ForemanContext } from "../src/foreman.ts";
 import type { Factory } from "../src/start.ts";
 import { startAllowances } from "../src/worker-allowance.ts";
-
-const root = mkdtempSync(join(tmpdir(), "sf-allowance-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+import {
+  finished, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_CONFIG_DIR, SF_STATE_DIR, sf, start, started, terminals,
+  TEST_LIMIT_MS, until, worker,
+} from "./env.ts";
+import { fakeModel, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
 
 const open: StartAllowance = { key: "k", level: "open", reason: "" };
 const slow: StartAllowance = { key: "k", level: "slow", reason: "the allowance is slow" };
@@ -236,4 +240,247 @@ test("at 96% the foreman's start is queued for the allowance, and the order is n
     [1, eventId, JSON.stringify(["claude", "main", "sonnet"])],
   ]);
   assert.deepEqual(rows(db, "SELECT 1 FROM attempts"), []);
+});
+
+// What follows shares one repository, and each test leaves it with nothing queued or running.
+const files = foremanFactory();
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace("attempts: 2\n", "attempts: 2\n    workers: 3\n");
+const onClaude = (model: string) => `harness:\n  type: claude-code\n  model: ${model}\n`;
+files[".factory/workers/implementer/worker.md"] = worker("custom", onClaude("sonnet"));
+files[".factory/workers/planner/worker.md"] = worker("spec", onClaude("opus"));
+files[".factory/workers/stubbed/worker.md"] = worker("custom");
+makeRepo(files);
+writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+const bin = join(root, "bin");
+mkdirSync(bin);
+writeFileSync(
+  join(SF_CONFIG_DIR!, "config.yaml"),
+  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)} } }\n`,
+);
+// `-p` is the usage probe, which reads its percentages from `usage.json`. Else it is a worker, which waits while
+// `gate-<slug>` exists, writes what the check wants, and reports in its transcript.
+writeFileSync(
+  join(bin, "claude"),
+  `#!${process.execPath}
+const fs = require("fs"), path = require("path");
+const root = ${JSON.stringify(root)};
+const argv = process.argv.slice(2);
+const after = (flag) => argv[argv.indexOf(flag) + 1];
+const print = (...events) => events.forEach((event) => console.log(JSON.stringify(event)));
+if (argv[0] === "-p") {
+  const used = JSON.parse(fs.readFileSync(root + "/usage.json"));
+  const resets_at = new Date(Date.now() + 3600000).toISOString();
+  const row = (kind, percent, more) => ({ kind, percent, resets_at, ...more });
+  const limits = [row("session", used.session), row("weekly_all", 10),
+    row("weekly_scoped", used.opus, { scope: { model: { display_name: "Opus" } } })];
+  print({ type: "assistant", usage_report: { rate_limits: { limits } } }, { type: "result", is_error: false });
+} else {
+  const slug = path.basename(process.cwd()).split(".sf-")[1];
+  fs.appendFileSync(root + "/launches", slug + " " + after("--model") + "\\n");
+  (function work() {
+    if (fs.existsSync(root + "/gate-" + slug)) return setTimeout(work, 50);
+    fs.writeFileSync("fixed", "yes");
+    const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
+    fs.mkdirSync(dir, { recursive: true });
+    const message = { id: "m", content: [{ type: "text", text: "Did it.\\nOUTCOME: done" }] };
+    fs.writeFileSync(path.join(dir, after("--session-id") + ".jsonl"), JSON.stringify({ type: "assistant", message }) + "\\n");
+  })();
+}
+`,
+);
+chmodSync(join(bin, "claude"), 0o755);
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
+const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+
+/** Moves every time in the cache two hours back: the reading is stale, a probe is due, and each reset has passed. */
+function age() {
+  const path = join(SF_STATE_DIR!, "allowance.json");
+  if (!existsSync(path)) return;
+  const earlier = (_: string, at: string) => JSON.stringify(new Date(Date.parse(at) - 7_200_000).toISOString());
+  writeFileSync(path, readFileSync(path, "utf8").replace(/"(\d{4}-\d\d-\d\dT[\d:.]+Z)"/g, earlier));
+}
+/** What the next probe says, which is due at once. */
+function usage(session: number, opus = 10) {
+  writeFileSync(join(root, "usage.json"), JSON.stringify({ session, opus }));
+  age();
+}
+
+function project(sql: string, ...values: string[]): any[] {
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { timeout: 5_000 });
+  try {
+    return db.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+const orderRow = (slug: string) => project("SELECT state FROM orders WHERE slug = ?", slug)[0];
+const queuedRow = (slug: string) => project("SELECT * FROM queued_starts WHERE order_id = ?", `t/${slug}`)[0];
+const attemptsOf = (slug: string) => project("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
+const running = () => project("SELECT order_id FROM tasks WHERE state = 'running'").length;
+const terminalsOf = async (slug: string) => (await terminals()).filter((t) => t.labels["sf.order"] === slug);
+const launches = () => (existsSync(join(root, "launches")) ? readFileSync(join(root, "launches"), "utf8") : "");
+const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+const unsettled = (slug: string) => project("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
+/** `sf reconcile`, or another command that must succeed. */
+const run = (args = ["reconcile"]) => {
+  const result = sf(args);
+  assert.equal(result.status, 0, result.stderr);
+};
+
+/** Hands in an order whose foreman starts one task of `role`, and waits until the foreman is done with that. */
+async function handIn(slug: string, role = "implementer") {
+  model.scripts[slug] = (prompt) =>
+    prompt.includes("a new work order")
+      ? [["add_task", { role, brief: "Do it." }], ["start_attempt", { task: 1 }]]
+      : [];
+  const goal = join(root, `${slug}.goal`);
+  writeFileSync(goal, `The goal of ${slug}.\n`);
+  run(["order","--title", slug, "--goal-file", goal, "--direct"]);
+  await until(() => !waking(slug) && unsettled(slug) === 0, `the foreman on ${slug}`);
+}
+
+async function assertQueued(slug: string) {
+  assert.ok(queuedRow(slug), `${slug} is queued`);
+  assert.equal(orderRow(slug).state, "open");
+  assert.deepEqual(attemptsOf(slug), []);
+  assert.deepEqual(await terminalsOf(slug), []);
+}
+
+const settled = (slug: string) =>
+  until(
+    () => !queuedRow(slug) && attemptsOf(slug).some((a) => a.result === "reported") && !project(
+      "SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`,
+    ).length && unsettled(slug) === 0 && !waking(slug),
+    `${slug} to settle`,
+  );
+
+test("at 96% a direct start is refused and the foreman's is queued, and an ungated worker starts", options, async () => {
+  usage(96);
+  const refused = start("implementer", "direct", "unused");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /on hold: the session window, which resets at \d{4}-\S+Z\. No attempt was started/);
+  assert.equal(orderRow("direct"), undefined);
+  assert.deepEqual(await terminalsOf("direct"), []);
+
+  await handIn("held");
+  await assertQueued("held");
+  assert.equal(queuedRow("held").allowance_key, JSON.stringify(["claude", "personal", "sonnet"]));
+
+  const free = started("stubbed", "free", "write fixed yes\nsay Did it.\\nOUTCOME: done");
+  await finished(free.terminal);
+  assert.equal(attemptsOf("free")[0].result, "reported");
+  assert.equal(launches(), "");
+
+  // The key is only a record of the last claim: a queued start without one is judged by its task's role.
+  project("UPDATE queued_starts SET allowance_key = NULL");
+  usage(10);
+  run();
+  await settled("held");
+  assert.equal(launches(), "held sonnet\n");
+});
+
+test("at 85% only one Claude worker of the factory runs, and the next starts when it ends", options, async () => {
+  usage(85);
+  const gate = join(root, "gate-one");
+  writeFileSync(gate, "");
+  let one: { terminal: string };
+  try {
+    one = started("implementer", "one", "unused");
+    const refused = start("implementer", "two", "unused");
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /on slow: the session window, .*only one task of the factory/);
+    assert.equal(orderRow("two"), undefined);
+    await handIn("three");
+    await assertQueued("three");
+  } finally {
+    rmSync(gate);
+  }
+  await finished(one.terminal);
+  await settled("three");
+});
+
+test("a newer eligible start passes a held or slow one, but not its dependencies", options, async () => {
+  usage(96);
+  await handIn("old-opus", "planner");
+  await handIn("dependent");
+  await handIn("newer");
+  project("INSERT INTO order_dependencies (order_id, depends_on) VALUES ('t/dependent', 't/old-opus')");
+
+  // Held for Opus alone.
+  usage(10, 96);
+  run();
+  await settled("newer");
+  await assertQueued("old-opus");
+  await assertQueued("dependent");
+
+  // Slow for Opus alone, while a worker runs.
+  usage(96);
+  await handIn("newest");
+  const release = join(root, "busy.release");
+  const busy = started("stubbed", "busy", `wait ${release}\nwrite fixed yes\nsay Did it.\\nOUTCOME: done`);
+  try {
+    usage(10, 85);
+    run();
+    await settled("newest");
+    await assertQueued("old-opus");
+    await assertQueued("dependent");
+  } finally {
+    writeFileSync(release, "");
+  }
+  await finished(busy.terminal);
+  await settled("old-opus");
+  await assertQueued("dependent");
+
+  project("DELETE FROM order_dependencies");
+  run();
+  await settled("dependent");
+});
+
+test("after the reset, reconcile and the roster start what is queued while nothing runs", options, async () => {
+  for (const [slug, args] of [["by-reconcile", ["reconcile"]], ["by-roster", ["roster", "--json"]]] as const) {
+    usage(96);
+    await handIn(slug);
+    // While the reading is fresh, the provider is not asked again.
+    writeFileSync(join(root, "usage.json"), JSON.stringify({ session: 50, opus: 10 }));
+    run();
+    await assertQueued(slug);
+    assert.equal(running(), 0);
+    project("UPDATE queued_starts SET allowance_key = 'stale'");
+    age();
+    run([...args]);
+    await settled(slug);
+  }
+});
+
+test("a claim whose starter is lost goes back into the same event at no charge", options, async () => {
+  usage(96);
+  await handIn("lost");
+  const before = queuedRow("lost");
+
+  // As a wake that claims at 10% and dies before it makes the terminal.
+  usage(10);
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  const claim = claimTask(db, {
+    orderId: "t/lost", n: 1, eventId: before.event_id, starterPid: spawnSync("true").pid!, attempts: 2, workers: 3,
+    minutes: { implementer: 5 }, lastRunDir: () => 0, runDir: (id) => join(root, id), fromQueue: true,
+    allowance: { implementer: { ...open, key: before.allowance_key } },
+  });
+  db.close();
+  assert.ok("attemptId" in claim, JSON.stringify(claim));
+
+  usage(96);
+  run();
+  const { queued_at, event_id } = queuedRow("lost");
+  assert.deepEqual([queued_at, event_id], [before.queued_at, before.event_id]);
+  assert.deepEqual(attemptsOf("lost").map((a) => [a.result, a.event_id]), [["not_started", null]]);
+  assert.deepEqual(await terminalsOf("lost"), []);
+  assert.equal(model.prompts.lost!.length, 1);
+
+  usage(50);
+  run();
+  await settled("lost");
+  assert.deepEqual(attemptsOf("lost").map((a) => a.result), ["not_started", "reported"]);
+  assert.equal((await terminalsOf("lost")).length, 1);
+  assert.equal(launches().split("\n").filter((line) => line.startsWith("lost ")).length, 1);
+  assert.match(model.prompts.lost!.at(-1)!, /attempts left: 1/);
 });
