@@ -227,8 +227,9 @@ test("an account's servers reach read and write roles of different projects, wit
     assert.ok(argv.includes("--strict-mcp-config"));
     assert.equal(argv[argv.indexOf("--setting-sources") + 1], "");
     assert.equal(mode(argv), "dontAsk");
+    // The live role has rules of its own for another server.
     assert.deepEqual(
-      [...allow, ...deny].filter((rule: string) => rule.startsWith("mcp__")),
+      [...allow, ...deny].filter((rule: string) => /^mcp__(docs|local)/.test(rule)),
       ["mcp__docs__search", "mcp__docs__read-page"],
     );
   }
