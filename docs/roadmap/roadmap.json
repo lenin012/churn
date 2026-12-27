@@ -294,6 +294,17 @@
       "progress": { "done": 1, "of": 2 }
     },
     {
+      "id": "codex-workers",
+      "title": "Workers move to Codex as the Claude allowance runs out",
+      "stage": "next",
+      "theme": "floor",
+      "kind": "evaluation",
+      "summary": "Every worker is Claude Code on one subscription, so the floor stops at its limit. First prove that a Codex session can do a worker's job under the factory's rules, then plan how workers move from one subscription to another.",
+      "detail": "Asked by the owner on 27 Dec, as the next thing after the driver command and the one-command approval. The seam is the agent adapter (`AgentAdapter`), which has only the Claude Code adapter and a stub today. Sent to the curator the same day as a spike in two parts. Part 1 is evidence on ten points: the launch, isolation from the owner's own Codex setup, how a role's permissions map onto Codex's sandbox, MCP servers and skills, the report and the transcript, resuming a session for a warm implementer, folder trust, the sign-in folder, what a refused request looks like and whether the allowance can be read, and one real implementer step with a review by a second Codex session. Part 2 is a plan in slices for the owner to decide on: where the second harness is declared, what triggers the move and the move back, what happens to a warm session, which roles may move, and the risk that the Codex subscription also carries the foreman, the curator and the lead. It reports to `spikes/codex-workers/REPORT.md`. A work installation is left out: Codex through a company gateway is a later question.",
+      "needsOwner": true,
+      "sources": [{ "label": "Allowance spike", "path": "../../spikes/usage-allowance/REPORT.md" }]
+    },
+    {
       "id": "spike-reads-records",
       "title": "A spike can read the factory's recorded merges",
       "stage": "later",
