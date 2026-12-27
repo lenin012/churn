@@ -1,11 +1,13 @@
 // Spike: Turborepo's local cache across worktrees. Node 24. See REPORT.md.
-//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write]>
+//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write] | estimate [--write]>
+//   node spikes/turbo-local-cache/run.mjs time --out <dir> [--preflight-only]   # a cold run takes a full-suite slot
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
+  appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmdirSync, rmSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,7 +37,7 @@ function sh(cmd, args, { cwd, env, ok = true } = {}) {
 
 function childEnv(root) {
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^(SF_|HC_|TURBO_|npm_|NODE_TEST_CONTEXT$)/i.test(key)),
+    Object.entries(process.env).filter(([key]) => !/^(SF_|HC_|TURBO_|npm_|GIT_|XDG_|WORKTRUNK_|CLAUDE|ANTHROPIC_|NODE_OPTIONS$|NODE_TEST_CONTEXT$)/i.test(key)),
   );
   return {
     ...env,
@@ -128,7 +130,9 @@ function guard({ ledger = fixedTemp(), report = REPORT } = {}) {
 
 // The only way this spike executes a task. The slot is taken before launch and returned only
 // when the run's own summary shows that every task finished and not every one executed.
-function guardedRun({ bin, cwd, env, configPath, task = "test", filters = [], extra = [], counter = guard(), stdio = "inherit" }) {
+function guardedRun({ bin, cwd, env, configPath, task = "test", filters = [], extra = [], counter = guard(), stdio = "inherit", launch }) {
+  // `launch` replaces the Turbo command line, so it must run the same task unfiltered.
+  assert(!launch || !filters.length, "guard: a launch command takes no filter");
   const all = dry({ bin, cwd, env, configPath, task });
   const scope = filters.length ? dry({ bin, cwd, env, configPath, task, filters }) : all;
   assert(all.length > 0, "guard: preflight found no task");
@@ -139,12 +143,12 @@ function guardedRun({ bin, cwd, env, configPath, task = "test", filters = [], ex
   if (!bounded) counter.reserve();
   const runs = join(cwd, ".turbo/runs");
   const before = new Set(existsSync(runs) ? readdirSync(runs) : []);
-  const run = spawnSync(
+  const [command, args] = launch ?? [
     bin,
     ["--skip-infer", "run", task, "--summarize", "--continue=always", "--concurrency=1",
       ...(configPath ? [`--root-turbo-json=${configPath}`] : []), ...filters.map((f) => `--filter=${f}`), ...extra],
-    { cwd, env, stdio },
-  );
+  ];
+  const run = spawnSync(command, args, { cwd, env, stdio });
   const added = existsSync(runs) ? readdirSync(runs).filter((name) => !before.has(name)) : [];
   const tasks = added.length === 1 ? JSON.parse(readFileSync(join(runs, added[0]), "utf8")).tasks : [];
   const executed = tasks.filter((t) => t.cache?.status !== "HIT").length;
@@ -152,7 +156,10 @@ function guardedRun({ bin, cwd, env, configPath, task = "test", filters = [], ex
     !run.signal && run.status === 0 && !run.error &&
     tasks.length === scope.length && tasks.every((t) => t.execution?.exitCode === 0 || t.cache?.status === "HIT");
   if (!bounded && reliable && executed < all.length) counter.release();
-  return { status: run.status, signal: run.signal, bounded, reliable, executed, tasks: tasks.length, all: all.length };
+  return {
+    status: run.status, signal: run.signal, bounded, reliable, executed, tasks: tasks.length, all: all.length,
+    ...(launch && { file: added.length === 1 ? join(runs, added[0]) : undefined }),
+  };
 }
 
 function guardTest() {
@@ -427,10 +434,280 @@ function replay(write) {
   writeFileSync(REPORT, report.replace(marked, (_, start, end) => `${start}${section}\n${end}`));
 }
 
+// ---- Timings: one cold prime and two replays, through the root npm scripts. ----
+
+const PACKAGES = ["agents", "contracts", "definition", "hc", "journal", "sf", "wt"].map((n) => `@sf/${n}`);
+const COMMENT = "// spike: one comment, never committed\n";
+const PREFLIGHT = [
+  ["definition", ["test/load.test.ts"]],
+  ["agents", ["test/claude-code.test.ts"]],
+  ["hc", ["test/**/*.test.ts"]],
+  ["sf", ["test/root-test-runner.test.ts"]],
+];
+
+const seconds = (ms) => Math.round(ms) / 1000;
+const load = () => loadavg().map((n) => n.toFixed(2)).join(" ");
+
+// Runs a command with its output in a file, and measures it.
+function measured(log, body) {
+  const fd = openSync(log, "w");
+  const loadBefore = load();
+  const start = performance.now();
+  try {
+    const result = body(["ignore", fd, fd]);
+    return { ...result, wall: seconds(performance.now() - start), loadBefore, loadAfter: load(), log };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// The last `ℹ duration_ms` under each npm header of a log; for a cache hit these are replayed lines.
+function durations(log) {
+  const found = {};
+  let name;
+  for (const line of readFileSync(log, "utf8").split("\n")) {
+    name = line.match(/^> (@sf\/[\w-]+)@\S+ test$/)?.[1] ?? name;
+    const count = line.match(/^ℹ (tests|pass|fail|cancelled|skipped|duration_ms) (\d+(?:\.\d+)?)$/);
+    if (name && count) (found[name] ??= {})[count[1]] = Number(count[2]);
+  }
+  return found;
+}
+
+function summaryTasks(file) {
+  return JSON.parse(readFileSync(file, "utf8")).tasks.map((t) => ({
+    package: t.package, hash: t.hash, cache: t.cache, exitCode: t.execution?.exitCode,
+    elapsed: t.execution ? seconds(t.execution.endTime - t.execution.startTime) : undefined,
+    cached: t.resolvedTaskDefinition?.cache,
+  }));
+}
+
+// Processes with a command line, or an open file or socket, under one of these fresh directories are this run's own.
+function stopStrays(dirs) {
+  const own = new Set();
+  const named = (text) => dirs.some((dir) => text.includes(`${dir}/`) || text.endsWith(dir));
+  for (const line of sh("ps", ["-axww", "-o", "pid=,command="]).stdout.split("\n")) {
+    if (named(line)) own.add(Number(line.trim().split(" ")[0]));
+  }
+  let pid;
+  for (const line of sh("lsof", ["-nP", "-Fpn", "-u", String(process.getuid())], { ok: false }).stdout.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n") && named(line.slice(1))) own.add(pid);
+  }
+  own.delete(process.pid);
+  const stopped = [];
+  for (const id of own) {
+    const command = sh("ps", ["-o", "command=", "-p", String(id)], { ok: false }).stdout.trim().slice(0, 120);
+    if (!command) continue; // Already gone.
+    try {
+      process.kill(id, "SIGTERM");
+      stopped.push({ pid: id, command });
+    } catch {}
+  }
+  return stopped;
+}
+
+// Retries, because a server that was just stopped may still be writing.
+const removeHome = (home) => rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+
+// hc's socket path is HOME plus 66 bytes plus the session name, at most 103 bytes, so this HOME is short.
+function shortHome() {
+  const home = realpathSync(mkdtempSync("/tmp/sfh-"));
+  process.once("exit", () => removeHome(home));
+  return home;
+}
+
+function time(out, preflightOnly) {
+  mkdirSync(out, { recursive: true });
+  const data = { pin: PIN, node: process.version, cpus: availableParallelism(), started: new Date().toISOString() };
+  const save = () => writeFileSync(join(out, "data.json"), JSON.stringify(data, null, 2));
+  withClone(({ root, env: cloned, git, bin, configPath, clone }) => {
+    const base = { ...cloned, HOME: shortHome(), HC_SESSION: "sf-tc" };
+    writeFileSync(join(base.HOME, ".gitconfig"), "[init]\n\tdefaultBranch = main\n[user]\n\tname = sf spike\n\temail = spike@example.invalid\n");
+    const env = { ...base, TURBO_ROOT_TURBO_JSON: configPath };
+    const npm = join(dirname(process.execPath), "npm");
+    try {
+      const [A, B] = ["A", "B"].map((name) => {
+        const wt = join(root, name);
+        git("worktree", "add", "-q", "--detach", wt, PIN);
+        sh(npm, ["ci", "--prefer-offline", "--no-audit", "--no-fund"], { cwd: wt, env: base });
+        return wt;
+      });
+      const caches = () => Object.fromEntries([["clone", clone], ["A", A], ["B", B]].map(([name, dir]) => {
+        const cache = join(dir, ".turbo/cache");
+        return [name, existsSync(cache) ? readdirSync(cache).sort() : null];
+      }));
+      data.cacheBefore = caches();
+      assert(Object.values(data.cacheBefore).every((v) => v === null), "a cache exists before the prime");
+
+      data.preflight = PREFLIGHT.map(([name, files]) => {
+        const result = measured(join(out, `preflight-${name}.log`), (stdio) => {
+          const run = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files],
+            { cwd: join(A, "packages", name), env: base, stdio, timeout: 180_000 });
+          return { status: run.status };
+        });
+        const text = readFileSync(result.log, "utf8");
+        const count = (key) => Number(text.match(new RegExp(`^ℹ ${key} (\\d+)$`, "m"))?.[1]);
+        console.log(`preflight ${name}: status=${result.status} tests=${count("tests")} fail=${count("fail")} skipped=${count("skipped")} wall=${result.wall}s`);
+        return { name, files, ...result, tests: count("tests"), fail: count("fail"), skipped: count("skipped") };
+      });
+      save();
+      assert(data.preflight.every((p) => p.status === 0), `preflight failed; see ${out}. No full-suite slot was taken.`);
+      assert.equal(sh("git", ["-C", A, "status", "--porcelain"], { env }).stdout, "");
+      if (preflightOnly) return;
+
+      // Uncached typecheck, which also shows what a summary reports for a task that ran.
+      const runs = join(A, ".turbo/runs");
+      data.typecheck = measured(join(out, "typecheck.log"), (stdio) => ({
+        status: spawnSync(npm, ["run", "typecheck"], { cwd: A, env: { ...env, TURBO_RUN_SUMMARY: "true" }, stdio }).status,
+      }));
+      data.typecheck.tasks = summaryTasks(join(runs, readdirSync(runs)[0]));
+      save();
+      console.log(`typecheck: status=${data.typecheck.status} wall=${data.typecheck.wall}s`);
+      assert.equal(data.typecheck.status, 0, "typecheck failed");
+      assert.equal(data.typecheck.tasks.length, PACKAGES.length);
+      assert(data.typecheck.tasks.every((t) => t.exitCode === 0 && t.cache.status === "MISS" && t.cached === false),
+        `unexpected summary statuses: ${JSON.stringify(data.typecheck.tasks)}`);
+      data.cacheAfterTypecheck = caches();
+
+      const dryOf = (cwd) => {
+        const raw = JSON.parse(sh(bin, ["--skip-infer", "run", "test", "--dry=json"], { cwd, env }).stdout);
+        return { global: raw.globalCacheInputs, tasks: raw.tasks.filter((t) => t.command !== "<NONEXISTENT>") };
+      };
+      const brief = (dry) => dry.tasks.map((t) => ({ package: t.package, hash: t.hash, status: t.cache.status, cached: t.resolvedTaskDefinition.cache }));
+
+      // Replay's hashes for the pin and for the last landing it replayed, without an install.
+      const replayTree = join(root, "replay");
+      git("worktree", "add", "-q", "--detach", replayTree, PIN);
+      data.replayHashes = Object.fromEntries([PIN, git("log", "-1", "--format=%H", "8d3c590").trim()].map((sha) => {
+        sh("git", ["-C", replayTree, "checkout", "-q", "--detach", sha], { env });
+        const tasks = dry({ bin, cwd: replayTree, env: base, configPath });
+        return [sha.slice(0, 7), Object.fromEntries(tasks.map((t) => [t.package, t.hash]))];
+      }));
+      git("worktree", "remove", "--force", replayTree);
+
+      const suite = (label, cwd) => {
+        const step = { dry: brief(dryOf(cwd)) };
+        console.log(`${label} dry: ${step.dry.map((t) => `${t.package}=${t.status}`).join(" ")}`);
+        data[label] = step;
+        save();
+        try {
+          Object.assign(step, measured(join(out, `${label}.log`), (stdio) =>
+            guardedRun({ bin, cwd, env: { ...env, TURBO_RUN_SUMMARY: "true" }, stdio, launch: [npm, ["test"]] })));
+        } catch (error) {
+          step.refused = error.message;
+          console.log(`${label}: ${error.message}`);
+          save();
+          return step;
+        }
+        step.tasks = step.file ? summaryTasks(step.file) : [];
+        step.durations = durations(step.log);
+        step.used = guard().used();
+        step.header = readFileSync(step.log, "utf8").split("\n").filter((l) => /^\s*(•|Tasks:|Cached:|Time:|Failed:)/.test(l));
+        save();
+        console.log(`${label}: status=${step.status} wall=${step.wall}s used=${step.used} ${step.tasks.map((t) => `${t.package}=${t.cache.status}/${t.elapsed}s`).join(" ")}`);
+        return step;
+      };
+
+      const prime = suite("prime", A);
+      data.cacheAfterPrime = caches();
+      save();
+      if (prime.status !== 0) return console.log(`prime failed; evidence in ${out}`);
+
+      const same = suite("same", B);
+      data.cacheAfterSame = caches();
+      if (same.dry.some((t) => t.status !== "HIT") || same.tasks?.some((t) => t.cache.status !== "HIT")) {
+        const [a, b] = [dryOf(A), dryOf(B)];
+        data.hashDiff = {
+          global: JSON.stringify(a.global) === JSON.stringify(b.global) ? "equal" : { A: a.global, B: b.global },
+          tasks: a.tasks.filter((t) => b.tasks.find((u) => u.taskId === t.taskId).hash !== t.hash).map((t) => t.taskId),
+        };
+      }
+
+      const source = join(B, "packages/contracts/src/index.ts");
+      appendFileSync(source, COMMENT);
+      data.changed = sh("git", ["-C", B, "diff", "--stat"], { env }).stdout.trim();
+      suite("change", B);
+      data.cacheAfterChange = caches();
+      save();
+    } finally {
+      data.strays = stopStrays([root, base.HOME]);
+      save();
+      removeHome(base.HOME);
+      console.log(`cleanup: ${base.HOME} exists=${existsSync(base.HOME)}`);
+      data.finished = new Date().toISOString();
+      save();
+      console.log(`stray processes stopped: ${JSON.stringify(data.strays)}`);
+    }
+  });
+}
+
+// ---- Estimate: measured cold package times applied to the stored replay cells. ----
+
+const TIMES = /^<!-- times (\{.*\}) -->$/m;
+
+function estimate(write) {
+  const report = readFileSync(REPORT, "utf8");
+  const stored = report.match(TIMES);
+  assert(stored, "no measured times line in REPORT.md");
+  const { packages, overhead } = JSON.parse(stored[1]);
+  assert.deepEqual(Object.keys(packages).sort(), PACKAGES);
+  const pinTime = Number(sh("git", ["-C", source, "log", "-1", "--format=%ct", PIN]).stdout.trim());
+  const windowDays = (pinTime - SINCE) / 86400;
+  const replayed = report.split("<!-- replay:start -->")[1].split("<!-- replay:end -->")[0];
+  const parts = replayed.split("## Main reflog tips");
+  const n = (x) => x.toFixed(1);
+  const out = [
+    "Computed from measured cold package times and computed replay hits. Nothing here is a measured saving.",
+    "",
+    `- Gross for a sample = Σ over its entries and packages of (hit ? the package's cold elapsed time : 0).`,
+    `- Full window: 2026-12-26T00:00:00Z to the pin's committer time ${new Date(pinTime * 1000).toISOString()} = ${windowDays.toFixed(3)} days.`,
+    `- Span: the sample's earliest to latest committer time.`,
+    `- Qualified net = gross − entries × ${overhead} s, the measured wall time of the all-hit replay run.`,
+  ];
+  for (const [title, text] of [["First-parent landings", parts[0]], ["Main reflog tips", parts[1]]]) {
+    const rows = [...text.matchAll(/^\| [0-9a-f]{7} \| (\d\d-\d\dT[\d:]{8}) \| (?:\w+ \| )?`([Hm-]{7})` \|/gm)].map((m) => ({
+      time: Date.parse(`2026-${m[1]}Z`) / 1000, cells: m[2],
+    }));
+    assert(rows.length > 0);
+    const gross = (list) => list.reduce((sum, r) => sum + PACKAGES.reduce((s, name, i) => s + (r.cells[i] === "H" ? packages[name] : 0), 0), 0);
+    const total = gross(rows);
+    const times = rows.map((r) => r.time);
+    const spanDays = (Math.max(...times) - Math.min(...times)) / 86400;
+    const net = total - rows.length * overhead;
+    out.push("", `### ${title}`, "", "| package | hits | cold s | gross s |", "|---|---|---|---|");
+    PACKAGES.forEach((name, i) => {
+      const hits = rows.filter((r) => r.cells[i] === "H").length;
+      out.push(`| ${name} | ${hits} | ${packages[name]} | ${n(hits * packages[name])} |`);
+    });
+    out.push(
+      "",
+      `- Entries: ${rows.length}. Gross: ${n(total)} s = ${n(total / 3600)} h; ${n(total / rows.length)} s per entry.`,
+      `- Full window: ${n(total / 3600 / windowDays)} h/day, ${n(rows.length / windowDays)} entries/day.`,
+      `- Span (${spanDays.toFixed(3)} days): ${n(total / 3600 / spanDays)} h/day, ${n(rows.length / spanDays)} entries/day.`,
+      `- Qualified net: ${n(net)} s = ${n(net / 3600)} h; ${n(net / rows.length)} s per entry; ${n(net / 3600 / windowDays)} h/day over the full window, ${n(net / 3600 / spanDays)} over the span.`,
+      "",
+      "| UTC day | entries | gross s | gross h | qualified net h |",
+      "|---|---|---|---|---|",
+    );
+    const days = [...new Set(times.map((t) => new Date(t * 1000).toISOString().slice(0, 10)))].sort();
+    for (const day of days) {
+      const list = rows.filter((r) => new Date(r.time * 1000).toISOString().startsWith(day));
+      const sum = gross(list);
+      out.push(`| ${day} | ${list.length} | ${n(sum)} | ${n(sum / 3600)} | ${n((sum - list.length * overhead) / 3600)} |`);
+    }
+  }
+  if (!write) return console.log(out.join("\n"));
+  const marked = /(<!-- estimate:start -->\n)[\s\S]*?(<!-- estimate:end -->)/;
+  assert(marked.test(report), "no estimate markers in REPORT.md");
+  writeFileSync(REPORT, report.replace(marked, (_, start, end) => `${start}${out.join("\n")}\n${end}`));
+}
+
 assert.equal(process.versions.node.split(".")[0], "24", "run with Node 24 (24.20.0 preferred)");
 console.error(`node ${process.version}`);
 const [phase, ...rest] = process.argv.slice(2);
 if (phase === "verify-config") verifyConfig();
 else if (phase === "guard-test") guardTest();
 else if (phase === "replay") replay(rest.includes("--write"));
-else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write]>");
+else if (phase === "time" && rest[0] === "--out" && rest[1]) time(rest[1], rest.includes("--preflight-only"));
+else if (phase === "estimate") estimate(rest.includes("--write"));
+else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | time --out <dir> [--preflight-only]>");

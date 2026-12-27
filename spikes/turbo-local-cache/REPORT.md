@@ -1,10 +1,24 @@
 # Turborepo's local cache across worktrees
 
-Full-suite executions used: 0 of 2
+Full-suite executions used: 1 of 2
 
-**Status: step 1.** The script base, the cap guard and the historical hash replay. No test of this repository ran, no model or API credit was spent (cap: zero), and nothing was logged in to.
+**Status: step 2.** Step 1 built the script base, the cap guard and the historical hash replay; it ran no test of this repository. Step 2 timed one cold run, one same-commit replay, one run after a one-line change, and the typecheck, and priced the step 1 hits with the cold times. One full-suite execution was used, no model or API credit was spent (cap: zero), and nothing was logged in to.
 
 ## Summary
+
+| step 2, one sample each (measured) | wall | packages executed / replayed |
+|---|---|---|
+| Uncached `npm run typecheck` | 1.461 s | 7 / 0 |
+| Cold `npm test` in worktree A | 354.191 s | 7 / 0 |
+| Same commit, `npm test` in worktree B | 1.037 s | 0 / 7 |
+| B with one comment added to `contracts` | 0.508 s | 1 / 6 |
+
+- **The cache crossed linked worktrees** with no cache directory set: B replayed all seven results that A wrote.
+- **`@sf/sf` is 314.5 s of the 354.0 s** of package time (computed, 88.9%), and it hits on only 36.8% of landings.
+- **The one-line `contracts` change reran no consumer.** All six other packages depend on `contracts` and were replayed.
+- **Estimated, not measured:** applying the cold times to the step 1 hits gives the figures under [Estimate](#estimate-of-time-avoided).
+
+The step 1 hit rates:
 
 | sample (computed from measured hashes) | all packages | `@sf/sf` | `@sf/sf`, package-touching | `@sf/sf`, other |
 |---|---|---|---|---|
@@ -25,7 +39,12 @@ $N spikes/turbo-local-cache/run.mjs verify-config
 $N spikes/turbo-local-cache/run.mjs guard-test
 $N spikes/turbo-local-cache/run.mjs replay           # prints the section below
 $N spikes/turbo-local-cache/run.mjs replay --write   # puts it into this file
+$N spikes/turbo-local-cache/run.mjs estimate --write # reprices the stored hits; runs no task
+$N spikes/turbo-local-cache/run.mjs time --out <dir> --preflight-only   # no full-suite slot
+$N spikes/turbo-local-cache/run.mjs time --out <dir>                    # takes a slot
 ```
+
+One slot is left. A rerun of `time` would use it for its cold run, and the guard would then refuse both replays. `<dir>` receives `data.json` and every log; step 2's went to the session's scratchpad and are not committed.
 
 Run with Node 24.20.0. Each phase makes a fresh temporary root, clones the git common directory (`--no-hardlinks --single-branch --branch main`), sets the clone's `main` to the pin, removes the remote, runs `npm ci --prefer-offline` there (reading the usual npm cache in the home directory), and removes the root at the end. It strips inherited `SF_*`, `HC_*`, `TURBO_*`, `npm_*` and `NODE_TEST_CONTEXT`, and sets a throwaway `HOME`, `SF_STATE_DIR`, `SF_CONFIG_DIR`, a test `HC_SESSION` and `TURBO_TELEMETRY_DISABLED=1`. Turbo is the platform binary of that install, with `--skip-infer`, also for the replay's worktree, which has no install. The source repository is only read.
 
@@ -79,10 +98,165 @@ Limits: it guards only runs made through this script. It was not exercised with 
 
 ## Not verified
 
-- No cache was written or read for this repository's tasks: every figure in the replay is from dry hashes. Restores across worktrees, saved time and test results are for later steps.
+- The step 1 replay wrote and read no cache: its figures are from dry hashes. Step 2 observed restores for one commit and one changed commit only.
+- Timings are one sample each, on one machine (12 CPUs), with whatever else was running. No repeat gives a spread. The run order was not varied.
+- The load averages rose from 2.23 (1 min) before the cold run to 11.40 after it. How much came from the suite and how much from other work was not measured.
+- The sandbox differs from a gate run: a short throwaway `HOME`, a `.gitconfig` with only `init.defaultBranch` and a name and email, no `XDG_*` or `CLAUDE*` variables.
+- Whether a replayed result is correct when an outside input changed, and any behavior across different Node versions, machines or clones.
+- Cache size, growth and eviction, and concurrent use of the shared cache.
 - Whether Node's version or the platform changes these hashes. Historical commits were hashed with the pin's installed Turbo and Node 24.20.0, not with what ran then.
 - Whether the reflog is complete, and that every `wt step push` entry is a factory merge: the class comes from the entry's subject.
 - The guard under two concurrent processes, and `SIGINT` cleanup of the temporary root.
+
+## Step 2: timings
+
+Phase `time`, Node 24.20.0, 12 CPUs, started 2026-12-27T09:39:33Z. One temporary clone of the pin; two detached linked worktrees, A and B, each with its own `npm ci --prefer-offline`; `TURBO_ROOT_TURBO_JSON` set to the baseline file; no `TURBO_CACHE_DIR`. Before anything ran, none of the clone, A and B had a `.turbo/cache`. After the typecheck the clone's was empty.
+
+<!-- times {"packages":{"@sf/agents":2.323,"@sf/contracts":0.182,"@sf/definition":1.278,"@sf/hc":6.477,"@sf/journal":0.216,"@sf/sf":314.548,"@sf/wt":29.011},"overhead":1.037} -->
+
+### Preflight
+
+Four selections run with `node --import tsx --test` in A, each from its package directory, on the clone's default branch `main`: `definition` `load.test.ts`, `agents` `claude-code.test.ts`, all of `hc`, and `sf` `root-test-runner.test.ts`.
+
+The first attempt failed in `hc`, before any slot was taken (`tests 19`, `fail 8`, stopped at the 600 s limit):
+
+```
+{"error":{"hint":"use a shorter HC_SESSION (or socket in the config)","kind":"usage","message":"the socket path for session \"sf-spike-turbo-cache\" is too long here (170 bytes; this system allows 103)"}}
+```
+
+The cause was the throwaway `HOME` under the long per-user temporary directory. The `time` phase now makes `HOME` as `/tmp/sfh-*` and uses the session `sf-tc`. The next preflight, and the one in the measured run:
+
+```
+preflight definition: status=0 tests=124 fail=0 skipped=0 wall=0.543s
+preflight agents: status=0 tests=22 fail=0 skipped=0 wall=0.923s
+preflight hc: status=0 tests=23 fail=0 skipped=0 wall=6.535s
+preflight sf: status=0 tests=2 fail=0 skipped=0 wall=2.077s
+```
+
+### Typecheck
+
+`npm run typecheck`: exit 0, **1.461 s** (measured). Its summary file lists seven tasks, each `status: MISS`, `exitCode: 0`, `resolvedTaskDefinition.cache: false`. This also showed, before the first slot, that a summary written through the npm script carries the fields the guard reads. `guard-test` passed again with the changed guard.
+
+### Cold run, A
+
+`npm test` with `TURBO_RUN_SUMMARY=true`, through `guardedRun`. Exit 0, **354.191 s** (measured). Load (1, 5, 15 min): 2.23 3.50 13.76 before, 11.40 25.76 23.38 after.
+
+```
+   • Remote caching disabled, using shared worktree cache
+  Tasks:    7 successful, 7 total
+ Cached:    0 cached, 7 total
+   Time:    5m54.041s
+```
+
+| package | status | elapsed s (summary) | `ℹ duration_ms` (log) | tests / fail / skipped |
+|---|---|---|---|---|
+| @sf/agents | MISS | 2.323 | 2209.6 | 53 / 0 / 0 |
+| @sf/contracts | MISS | 0.182 | 58.2 | 1 / 0 / 0 |
+| @sf/definition | MISS | 1.278 | 1128.1 | 138 / 0 / 0 |
+| @sf/hc | MISS | 6.477 | 6344.6 | 23 / 0 / 0 |
+| @sf/journal | MISS | 0.216 | 86.4 | 8 / 0 / 0 |
+| @sf/sf | MISS | 314.548 | 314420.8 | 791 / 0 / 0 |
+| @sf/wt | MISS | 29.011 | 28892.4 | 26 / 0 / 0 |
+
+The package times sum to 354.035 s (computed), 0.156 s under the wall time. Each summary time is 0.11 to 0.15 s over the test runner's own duration (computed). The supplied gate figures, for scale only and not measured here, are `0e37203` 354 s, `246b0b9` 374 s, `a09055c` 365 s, `3f0a407` 398 s and `6ac3bcb` 380 s.
+
+After it, the clone's `.turbo/cache` held seven `<hash>.tar.zst` entries, each with a manifest and a meta file, and neither A nor B had a cache directory.
+
+### Same commit, B
+
+The dry run predicted seven `HIT`. `npm test`: exit 0, **1.037 s** (measured), run once.
+
+```
+   • Remote caching disabled, using shared worktree cache
+cache hit, replaying logs 7c2115120fb682f0
+  Tasks:    7 successful, 7 total
+ Cached:    7 cached, 7 total
+   Time:    19ms >>> FULL TURBO
+```
+
+All seven tasks report `status: HIT`, `source: LOCAL`, `local: true`, `remote: false`. Their `timeSaved` values are the cold elapsed times to within 1 ms. The log holds A's `ℹ` lines, `duration_ms` included, so apart from the `cache hit` lines a replayed section reads like a run.
+
+### One comment in `contracts`, B
+
+`// spike: one comment, never committed` appended to `packages/contracts/src/index.ts` (`1 file changed, 1 insertion(+)`). The dry run predicted one `MISS`. `npm test`: exit 0, **0.508 s** (measured).
+
+| package | status | hash | elapsed s |
+|---|---|---|---|
+| @sf/contracts | MISS, executed | `8629259be59c5a58` → `6865877b4feb5360` | 0.357 |
+| @sf/agents, definition, hc, journal, sf, wt | HIT, replayed | unchanged | 0 |
+
+Each of the six replayed packages lists `@sf/contracts` as a manifest dependency, directly. The baseline has no task edges, so their old passes were reported for a tree they never ran on. A comment cannot change their results; a real change to `contracts` would be replayed over in the same way.
+
+### Hashes against the replay
+
+The replay's report stores hit cells, not hashes, so `time` took dry hashes again, without an install, at the pin and at `8d3c590`, the replay's last landing. Those two sets are equal to each other and to the seven hashes of the cold run. The pin is not a row of the replay: it changes only `docs/roadmap/`, which the eligibility rule drops. No discrepancy was found.
+
+### Guard and cleanup
+
+- Full-suite executions: **one**, the cold run. The same-commit replay took the second slot before launch and returned it (0 executed); the changed run did too (1 of 7 executed). Ledger and report both read 1.
+- Each phase removed its temporary root and printed `exists=false`. The measured run then crashed removing the short `HOME` (`ENOTEMPTY`, after all four results were saved), because a just-stopped server was still writing; the exit handler removed it. The list of processes stopped in that run was lost with the crash. The removal now retries, and a later preflight-only run ended cleanly after stopping its own `hc` server and holder. Afterwards there was no `/tmp/sfh-*`, no temporary root and no process naming them.
+
+## Estimate of time avoided
+
+<!-- estimate:start -->
+Computed from measured cold package times and computed replay hits. Nothing here is a measured saving.
+
+- Gross for a sample = Σ over its entries and packages of (hit ? the package's cold elapsed time : 0).
+- Full window: 2026-12-26T00:00:00Z to the pin's committer time 2026-12-27T09:15:04.000Z = 1.385 days.
+- Span: the sample's earliest to latest committer time.
+- Qualified net = gross − entries × 1.037 s, the measured wall time of the all-hit replay run.
+
+### First-parent landings
+
+| package | hits | cold s | gross s |
+|---|---|---|---|
+| @sf/agents | 280 | 2.323 | 650.4 |
+| @sf/contracts | 285 | 0.182 | 51.9 |
+| @sf/definition | 289 | 1.278 | 369.3 |
+| @sf/hc | 294 | 6.477 | 1904.2 |
+| @sf/journal | 293 | 0.216 | 63.3 |
+| @sf/sf | 110 | 314.548 | 34600.3 |
+| @sf/wt | 295 | 29.011 | 8558.2 |
+
+- Entries: 299. Gross: 46197.7 s = 12.8 h; 154.5 s per entry.
+- Full window: 9.3 h/day, 215.8 entries/day.
+- Span (1.201 days): 10.7 h/day, 248.9 entries/day.
+- Qualified net: 45887.6 s = 12.7 h; 153.5 s per entry; 9.2 h/day over the full window, 10.6 over the span.
+
+| UTC day | entries | gross s | gross h | qualified net h |
+|---|---|---|---|---|
+| 2026-12-26 | 169 | 27284.7 | 7.6 | 7.5 |
+| 2026-12-27 | 130 | 18913.0 | 5.3 | 5.2 |
+
+### Main reflog tips
+
+| package | hits | cold s | gross s |
+|---|---|---|---|
+| @sf/agents | 85 | 2.323 | 197.5 |
+| @sf/contracts | 88 | 0.182 | 16.0 |
+| @sf/definition | 88 | 1.278 | 112.5 |
+| @sf/hc | 94 | 6.477 | 608.8 |
+| @sf/journal | 92 | 0.216 | 19.9 |
+| @sf/sf | 37 | 314.548 | 11638.3 |
+| @sf/wt | 94 | 29.011 | 2727.0 |
+
+- Entries: 98. Gross: 15320.0 s = 4.3 h; 156.3 s per entry.
+- Full window: 3.1 h/day, 70.7 entries/day.
+- Span (1.201 days): 3.5 h/day, 81.6 entries/day.
+- Qualified net: 15218.3 s = 4.2 h; 155.3 s per entry; 3.1 h/day over the full window, 3.5 over the span.
+
+| UTC day | entries | gross s | gross h | qualified net h |
+|---|---|---|---|---|
+| 2026-12-26 | 79 | 12733.0 | 3.5 | 3.5 |
+| 2026-12-27 | 19 | 2586.9 | 0.7 | 0.7 |
+<!-- estimate:end -->
+
+Read these figures with their limits:
+
+- **One cold sample prices everything.** Package times at the pin are applied to every earlier tree, where the suites were smaller or larger and the machine load differed. `@sf/sf` dominates, so the totals follow its one figure.
+- **A landing or a reflog tip is not a gate run.** A gate can run more than once for a commit, or not at all (a direct commit), and the two samples overlap: they must not be added.
+- **Hits are computed** from dry hashes and assume that every earlier entry ran, passed and stayed cached. A hit does not mean the skip was safe.
+- **The overhead is from the all-hit run**, which includes npm and Turbo start-up and seven restores. It is charged once per entry, also to entries with no hit, and nothing was subtracted for writing the cache on a miss.
 
 <!-- replay:start -->
 ## First-parent landings
