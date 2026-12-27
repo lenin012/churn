@@ -20,6 +20,7 @@ import {
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
 import { pathsForNew } from "./state.ts";
+import { startAllowances } from "./worker-allowance.ts";
 
 /** `attempt.json`: what `sf attempt` needs to run the agent and judge it. */
 export interface AttemptRecord {
@@ -387,7 +388,8 @@ export async function start(options: StartOptions): Promise<void> {
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";
     const stageChecks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
     mkdirSync(paths.attempts(order), { recursive: true, mode: 0o700 });
-    const claim = claimAttempt(db, {
+    const allowance = (await startAllowances(factory, repo, paths.top, [role.name]))[role.name];
+    const request = {
       factory: definition.id,
       repo,
       slug: order,
@@ -400,7 +402,15 @@ export async function start(options: StartOptions): Promise<void> {
       minutes: role.limits.minutes,
       lastRunDir: lastRunDir(paths.attempts(order), role.name),
       runDir: paths.attempt,
-    });
+      allowance,
+    };
+    let claim: ReturnType<typeof claimAttempt>;
+    try {
+      claim = claimAttempt(db, request);
+    } catch (error) {
+      if ((error as Error).message !== allowance?.reason) throw error;
+      throw new Error(`${allowance.reason}. No attempt was started; try again later.`);
+    }
     if ("existing" in claim) return print(claim.existing.terminal, claim.existing.runDir);
     const { attemptId: id, runDir, startedAt, checks } = claim;
     const attempt = { id, order, role: role.name, repo, title, brief, checks, runDir, startedAt };

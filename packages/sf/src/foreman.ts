@@ -1,7 +1,9 @@
 // The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@sf/journal";
-import { addReviewedTask, addTask, blockOrder,claimTask, mergeRefusal, openDb, recordDecision, replyStep } from "./db.ts";
+import {
+  addReviewedTask, addTask, blockOrder, claimTask, mergeRefusal, openDb, recordDecision, replyStep, type StartAllowance,
+} from "./db.ts";
 
 /** What the tools of one run act on. */
 export interface ForemanContext {
@@ -20,6 +22,8 @@ export interface ForemanContext {
   review?: string;
   /** The role of the factory's verify stage, the tester-fixer's, if it has one. */
   verify?: string;
+  /** By role, the verdict on the Claude allowance of each worker on Claude, as it was when the run began. */
+  allowance?: Record<string, StartAllowance>;
 }
 
 // The parts of pi's ExtensionAPI used here; pi itself is not a dependency of this package.
@@ -112,8 +116,13 @@ export default function foreman(pi: Pi) {
         minutes: Object.fromEntries(Object.entries(context.roles).map(([name, role]) => [name, role.minutes])),
         lastRunDir: (role) => lastRunDir(paths.attempts(context.slug), role),
         runDir: paths.attempt,
+        allowance: context.allowance,
       });
       if ("refused" in claim) return `refused: ${claim.refused}`;
+      if ("queued" in claim && claim.why) {
+        return `task ${task} waits, because ${claim.why}. It starts by itself when the allowance allows. ` +
+          "Do not block the order. Stop now.";
+      }
       if ("queued" in claim) return `task ${task} waits for a free worker and starts by itself when one ends. Stop now.`;
       return `attempt ${claim.attemptId} starts when you stop`;
     },

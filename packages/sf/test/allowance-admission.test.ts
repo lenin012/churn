@@ -1,14 +1,17 @@
 // How the database admits a start against a ready verdict on the allowance.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import {
-  addTask, claimAttempt, claimTask, createOrder, type Db, markStopped, migrations, openDb, orderHistory, putBack,
-  recheckClaim, setTerminal, type StartAllowance,
+  addTask, claimAttempt, claimTask, createOrder, type Db, markStopped, migrations, openDb, orderById, orderHistory,
+  putBack, recheckClaim, setTerminal, type StartAllowance,
 } from "../src/db.ts";
+import foreman, { type ForemanContext } from "../src/foreman.ts";
+import type { Factory } from "../src/start.ts";
+import { startAllowances } from "../src/worker-allowance.ts";
 
 const root = mkdtempSync(join(tmpdir(), "sf-allowance-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -162,4 +165,75 @@ test("a queued start of an older database has no allowance key", () => {
   const db = openDb(path);
   assert.deepEqual(queue(db), [{ order_id: "t/o", n: 1, note: null, event_id: "e", queued_at: "at", allowance_key: null }]);
   db.close();
+});
+
+test("at 96% the foreman's start is queued for the allowance, and the order is not blocked", async (t) => {
+  // It is also the top and the state directory: `openDb` of the foreman's tools finds `sf.sqlite` in it.
+  const state = mkdtempSync(join(root, "foreman-"));
+
+  // A fresh reading, so that nothing asks the provider.
+  const readAt = new Date().toISOString();
+  const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+  const windows = [
+    { window: "session", model: null, usedPercent: 96, resetsAt },
+    { window: "weekly_all", model: null, usedPercent: 10, resetsAt },
+  ];
+  const account = { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds: [] };
+  writeFileSync(join(state, "allowance.json"), JSON.stringify({ version: 1, claude: { main: account } }));
+
+  const role = (name: string, kind: string, type: string) => ({ name, kind, harness: { type, model: "sonnet" } });
+  const factory = {
+    definition: {
+      account: "main",
+      foreman: "foreman",
+      roles: {
+        foreman: role("foreman", "foreman", "claude-code"),
+        lead: role("lead", "lead", "claude-code"),
+        implementer: role("implementer", "implement", "claude-code"),
+        stubbed: role("stubbed", "implement", "stub"),
+      },
+    },
+    config: { accounts: {}, allowance: { claude: { slowPercent: 80, holdPercent: 95 } } },
+  } as unknown as Factory;
+  const allowance = await startAllowances(factory, state, state, ["foreman", "lead", "implementer", "stubbed"]);
+  assert.deepEqual(Object.keys(allowance), ["implementer"]);
+  assert.deepEqual(Object.keys(allowance.implementer!).sort(), ["key", "level", "reason"]);
+  assert.equal(allowance.implementer!.level, "hold");
+  assert.ok(allowance.implementer!.reason.includes(`session window, which resets at ${resetsAt}`));
+
+  const db = openDb(join(state, "sf.sqlite"));
+  t.after(() => db.close());
+  const { orderId, slug, eventId } = createOrder(db, {
+    factory: "t", repo: state, slug: "held", title: "Held", goal: "Do it.", direct: true, definitionHash: "h",
+  });
+  addTask(db, orderId, { role: "implementer", brief: "Do it.", checks: [] });
+
+  const context: ForemanContext = {
+    state,
+    order: orderId,
+    slug,
+    event: eventId,
+    wakePid: process.pid,
+    roles: { implementer: { minutes: 5, checks: [] } },
+    attempts: 2,
+    workers: 1,
+    merge: false,
+    allowance,
+  };
+  const earlier = process.env.SF_FOREMAN;
+  t.after(() => {
+    if (earlier === undefined) delete process.env.SF_FOREMAN;
+    else process.env.SF_FOREMAN = earlier;
+  });
+  process.env.SF_FOREMAN = JSON.stringify(context);
+  const tools = new Map<string, Parameters<Parameters<typeof foreman>[0]["registerTool"]>[0]>();
+  foreman({ registerTool: (tool) => void tools.set(tool.name, tool), on: () => {} });
+
+  const answer = (await tools.get("start_attempt")!.execute("call", { task: 1 })).content[0]!.text;
+  assert.match(answer, /resets at .* Do not block the order\. Stop now\./);
+  assert.equal(orderById(db, orderId).state, "open");
+  assert.deepEqual(queue(db).map((row) => [row.n, row.event_id, row.allowance_key]), [
+    [1, eventId, JSON.stringify(["claude", "main", "sonnet"])],
+  ]);
+  assert.deepEqual(rows(db, "SELECT 1 FROM attempts"), []);
 });

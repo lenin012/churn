@@ -9,11 +9,11 @@ import { lastRunDir, type StatePaths } from "@sf/journal";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
-  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb,
-  type Order, orderById, orderHistory, ownerHold, pendingStops, queuedStart, removeForemanRun, repairStep, setNotStarted,
-  setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
+  heldForLead, isLanding, lock, locked, longestQueued, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent,
+  openDb, type Order, orderById, orderHistory, ownerHold, pendingStops, queuedStart, recheckClaim, removeForemanRun,
+  repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
-import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
+import { autoWakeDetached, mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
@@ -21,6 +21,7 @@ import { finishStop, reconcile } from "./reconcile.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
+import { startAllowances, workerRoles } from "./worker-allowance.ts";
 
 const CLOSING_MS = 30_000;
 const LOG_LINES = 40;
@@ -30,12 +31,10 @@ function log(text: string) {
   for (const line of text.split("\n")) console.log(`${new Date().toISOString()} ${line}`);
 }
 
-const workerRoles = ({ roles, foreman }: Factory["definition"]) =>
-  Object.values(roles).filter((role) => role.name !== foreman && !["curator", "lead", "driver"].includes(role.kind));
-
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
-  const { definition } = await loadFactory(order.repo);
+  const factory = await loadFactory(order.repo);
+  const { definition } = factory;
   const roles = Object.fromEntries(
     workerRoles(definition).map((role) => {
       const checks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
@@ -55,6 +54,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     merge: definition.merge.policy === "auto",
     review: reviewRole(definition),
     verify: verifyRole(definition),
+    allowance: await startAllowances(factory, order.repo, paths.top, Object.keys(roles)),
   };
   const prompt = eventPrompt(orderHistory(db, order.orderId), event, {
     roles: Object.keys(roles),
@@ -128,6 +128,18 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       ) : []),
     ].join("\n\n");
     await freeName(hc, order.slug, role, paths.root);
+    // Read again, because the claim may be old by now.
+    const allowance = (await startAllowances(factory, order.repo, paths.top, [role]))[role];
+    const refusal = allowance && recheckClaim(db, id, allowance);
+    if (refusal) {
+      // One that could not be put back must not stay running. One that the owner stopped is left to the stop.
+      if (unstartedAttempt(db, event.eventId)?.attemptId === id) setNotStarted(db, id, refusal);
+      log(`did not start ${id}: ${refusal}`);
+      for (const other of longestQueued(db, 2).filter((o) => o.orderId !== order.orderId).slice(0, 1)) {
+        autoWakeDetached(paths, other);
+      }
+      return;
+    }
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
@@ -172,6 +184,8 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   }
   const { limits } = factory.definition;
   mkdirSync(paths.attempts(order.slug), { recursive: true, mode: 0o700 });
+  const task = orderHistory(db, orderId).tasks.find((t) => t.n === queued.n);
+  const allowance = await startAllowances(factory, order.repo, paths.top, task ? [task.role] : []);
   const claim = claimTask(db, {
     orderId,
     n: queued.n,
@@ -186,9 +200,10 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
     lastRunDir: (role) => lastRunDir(paths.attempts(order.slug), role),
     runDir: paths.attempt,
     fromQueue: true,
+    allowance,
   });
   if ("refused" in claim) return giveUp(claim.refused);
-  if ("queued" in claim) return log(`task ${queued.n} still waits for a free worker`);
+  if ("queued" in claim) return log(`task ${queued.n} still waits for ${claim.why ? `the allowance: ${claim.why}` : "a free worker"}`);
   await startClaimed(db, hc, paths, order, queued.event);
 }
 
