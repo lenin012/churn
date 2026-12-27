@@ -15,7 +15,12 @@ export function sandbox(role: Role) {
   mkdirSync(worktree);
   mkdirSync(runDir, { recursive: true });
   writeFileSync(briefPath, "# Run churn-1/implement/1\n");
-  const env = { HOME: join(root, "home") };
+  const env = {
+    HOME: join(root, "home"),
+    CHURN_STATE_DIR: join(root, "state"),
+    CHURN_CONFIG_DIR: join(root, "home/.config/churn"),
+    HC_SESSION: "churn-test",
+  };
   const request: LaunchRequest = {
     runId: "churn-1/implement/1",
     role,

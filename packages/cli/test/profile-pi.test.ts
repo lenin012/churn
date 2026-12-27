@@ -74,11 +74,11 @@ function signInDir(name: string, auth = '{"synthetic":true}') {
 const one = signInDir("one");
 const two = signInDir("two");
 
-const sided = (personal = one, work = two) =>
+const sided = (personal = one, work = two, extra = "") =>
   writeFileSync(
     join(CHURN_CONFIG_DIR!, "config.yaml"),
     `side: personal\nfactories: [{ path: ${repo} }]\ntrees: [{ path: ${root}, accounts: [personal] }]\n` +
-      `accounts:\n  personal: ${personal ? `{ piSignInDir: ${personal} }` : "{}"}\n  work: { piSignInDir: ${work} }\n`,
+      `accounts:\n  personal: ${personal ? `{ piSignInDir: ${personal}${extra} }` : "{}"}\n  work: { piSignInDir: ${work} }\n`,
   );
 
 const signIn = async (account = "personal") => piSignIn(await loadUserConfig(CHURN_CONFIG_DIR!), account);
@@ -142,6 +142,38 @@ test("every role sees only the sign-in of the account", { timeout: TEST_LIMIT_MS
     db.close();
   }
   assert.equal(dirs.size, 2);
+});
+
+test("an account's MCP servers change nothing for pi", { timeout: TEST_LIMIT_MS }, async () => {
+  const db = openDb(paths().db);
+  for (const slug of ["e", "f"]) {
+    createOrder(db, { factory: "t", repo: "/mcp", slug, title: slug, goal: "g", direct: true, definitionHash: "h" });
+  }
+  const context = { state: paths().root, slug: "mcp", merge: false } as ForemanContext;
+  const round = async () => {
+    const auth = await signIn();
+    await runPi(role, context, paths(), "prompt", { auth, command: standIn });
+    const run = { paths: paths(), id: "r-mcp", repo, prompt: "Request", answers: [], auth };
+    await assert.rejects(runCurator(role, { mustAsk: [], publicNames: [] }, run, { command: standIn }), /without a draft/);
+    await assert.rejects(
+      runLead(db, role, { paths: paths(), repo: "/mcp", auth }, { command: standIn }),
+      /without setting the waits/,
+    );
+    const runs = seen();
+    assert.equal(runs.length, 3);
+    for (const { args } of runs) assert.ok(args.includes("--no-mcp"), args.join(" "));
+    return runs.map(({ args, links, anthropic }) => ({ args, links, anthropic }));
+  };
+  const mcpServers = { docs: { url: "https://example.test/mcp", tools: ["search"] } };
+  try {
+    sided();
+    const without = await round();
+    sided(one, two, `, mcpServers: ${JSON.stringify(mcpServers)}`);
+    assert.deepEqual((await loadUserConfig(CHURN_CONFIG_DIR!)).accounts.personal!.mcpServers, mcpServers);
+    assert.deepEqual(await round(), without);
+  } finally {
+    db.close();
+  }
 });
 
 test("an entry that is not the link is kept, and pi does not get it", () => {

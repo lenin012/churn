@@ -39,6 +39,15 @@ function shellWriteWarning({ access, unlisted }: Role["permissions"]) {
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
+/** A server's name as Claude Code writes it in a tool's name, where two spellings can become one. */
+const toolPrefix = (server: string) => server.replace(/[^A-Za-z0-9_-]/g, "_");
+
+/** ADR 0074: the account's servers, without those that the project declares itself, which are the project's alone. */
+function accountServers({ role, account }: LaunchRequest) {
+  const own = new Set(Object.keys(role.mcpServers).map(toolPrefix));
+  return Object.entries(account.mcpServers ?? {}).filter(([name]) => !own.has(name));
+}
+
 function permissions(request: LaunchRequest, runDir: string, brief: string, configDir: string) {
   const { role, churnPath } = request;
   const state = rulePath(dirname(dirname(churnPath)));
@@ -55,6 +64,7 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
       `Read(${rulePath(runDir)}/plugin/**)`,
+      ...accountServers(request).flatMap(([name, { tools }]) => tools.map((tool) => `mcp__${name}__${tool}`)),
     ],
     deny: [
       ...role.permissions.deny,
@@ -114,7 +124,10 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     ...(role.hooks.length && { hooks: hooks(role.hooks) }),
   });
   const mcp = json("mcp.json", {
-    mcpServers: Object.fromEntries(Object.entries(role.mcpServers).map(([name, s]) => [name, mcpServer(s)])),
+    mcpServers: Object.fromEntries([
+      ...Object.entries(role.mcpServers).map(([name, s]) => [name, mcpServer(s)]),
+      ...accountServers(request).map(([name, { tools: _, ...server }]) => [name, mcpServer(server)]),
+    ]),
   });
   const instructions = write(
     "instructions.md",

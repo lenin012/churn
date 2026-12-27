@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Role } from "@churn/contracts";
+import type { Account, Role } from "@churn/contracts";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { sandbox, sessionId } from "./helpers.ts";
 
@@ -183,6 +183,98 @@ test("renders guidance, MCP servers, and skills", async () => {
   });
   assert.equal(read("plugin/skills/release/scripts/run.sh"), "true\n");
   assert.equal(argv[argv.indexOf("--plugin-dir") + 1], join(request.runDir, "plugin"));
+});
+
+const bare: Account = { env: {}, secretEnv: {} };
+const withServers = (mcpServers: Account["mcpServers"]): Account => ({ ...bare, mcpServers });
+
+/** What a launch in this sandbox gives Claude Code, with the sandbox's random name taken out. */
+async function rendered({ root, request, adapter }: ReturnType<typeof sandbox>, account: Account) {
+  const { argv } = await adapter.prepare({ ...request, account });
+  const read = (name: string) => readFileSync(join(request.runDir, name), "utf8");
+  const all = {
+    argv,
+    settings: JSON.parse(read("settings.json")),
+    mcp: JSON.parse(read("mcp.json")),
+    instructions: read("instructions.md"),
+  };
+  return JSON.parse(JSON.stringify(all).replaceAll(root, "<root>")) as typeof all;
+}
+
+const launched = (role: Role, account: Account) => rendered(sandbox(role), account);
+
+const mode = (argv: string[]) => argv[argv.indexOf("--permission-mode") + 1];
+
+const accountA = withServers({
+  docs: { url: "https://a.example.test/mcp", headers: { "X-Team": "a" }, tools: ["search", "read-page"] },
+  local: { command: "node", args: ["a.mjs"], env: { A: "b" }, tools: [] },
+});
+
+test("an account's servers reach read and write roles of different projects, with exact grants", async () => {
+  for (const [role, access] of [[roles.reviewer!, "read"], [liveRoles.implementer!, "write"]] as const) {
+    const as: Role = { ...role, mcpServers: {}, permissions: { ...role.permissions, access, unlisted: "deny" } };
+    const without = await launched(as, bare);
+    const { argv, settings, mcp, instructions } = await launched(as, accountA);
+    assert.deepEqual(mcp.mcpServers, {
+      docs: { type: "http", url: "https://a.example.test/mcp", headers: { "X-Team": "a" } },
+      local: { command: "node", args: ["a.mjs"], env: { A: "b" } },
+    });
+    const { allow, deny } = settings.permissions;
+    assert.deepEqual(allow, [...without.settings.permissions.allow, "mcp__docs__search", "mcp__docs__read-page"]);
+    assert.deepEqual(deny, without.settings.permissions.deny);
+    assert.deepEqual(argv, without.argv);
+    assert.equal(instructions, without.instructions);
+    assert.ok(argv.includes("--strict-mcp-config"));
+    assert.equal(argv[argv.indexOf("--setting-sources") + 1], "");
+    assert.equal(mode(argv), "dontAsk");
+    assert.deepEqual(
+      [...allow, ...deny].filter((rule: string) => rule.startsWith("mcp__")),
+      ["mcp__docs__search", "mcp__docs__read-page"],
+    );
+  }
+});
+
+test("an account's servers change no permission mode and lift no deny", async () => {
+  for (const unlisted of ["auto", "ask"] as const) {
+    for (const access of ["read", "write"] as const) {
+      const as: Role = { ...full, permissions: { access, unlisted, allow: [], deny: ["mcp__docs__search"] } };
+      const without = await launched({ ...as, mcpServers: {} }, bare);
+      const { argv, settings } = await launched({ ...as, mcpServers: {} }, accountA);
+      assert.equal(mode(argv), mode(without.argv), `${access} ${unlisted}`);
+      assert.deepEqual(settings.permissions.deny, without.settings.permissions.deny, `${access} ${unlisted}`);
+      assert.ok(settings.permissions.deny.includes("mcp__docs__search"), `${access} ${unlisted}`);
+    }
+  }
+});
+
+test("a server that the project declares stays the project's", async () => {
+  const as: Role = {
+    ...full,
+    mcpServers: { docs: { url: "https://project.example.test/mcp" }, "my.docs": { command: "project" } },
+    permissions: { access: "read", unlisted: "deny", allow: ["mcp__docs__fetch"], deny: [] },
+  };
+  const server = { url: "https://account.example.test/mcp", tools: ["search"] };
+  const { settings, mcp } = await launched(as, withServers({ docs: server, my_docs: server, other: server }));
+  assert.deepEqual(mcp.mcpServers, {
+    docs: { type: "http", url: "https://project.example.test/mcp" },
+    "my.docs": { command: "project" },
+    other: { type: "http", url: "https://account.example.test/mcp" },
+  });
+  assert.deepEqual(
+    settings.permissions.allow.filter((rule: string) => rule.startsWith("mcp__")),
+    ["mcp__docs__fetch", "mcp__other__search"],
+  );
+});
+
+test("an account without servers, or another account's, changes nothing", async () => {
+  assert.deepEqual(await launched(full, bare), await launched(full, withServers({})));
+
+  const box = sandbox(full);
+  await rendered(box, accountA);
+  const other = withServers({ wiki: { url: "https://b.example.test/mcp", tools: ["find"] } });
+  const after = JSON.stringify(await rendered(box, other));
+  assert.ok(after.includes("mcp__wiki__find"));
+  for (const left of ["a.example.test", "a.mjs", "mcp__docs__", "X-Team"]) assert.ok(!after.includes(left), left);
 });
 
 test("warns only a dontAsk role not to write files through the shell", async () => {
