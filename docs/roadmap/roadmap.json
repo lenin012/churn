@@ -191,6 +191,15 @@
     },
 
     {
+      "id": "pi-console",
+      "title": "An owner's factory console in Pi",
+      "stage": "running",
+      "theme": "driver",
+      "kind": "feature",
+      "summary": "Open Pi in a project's terminal, see what needs you and hand work to Churn at once, with no model between you and the controls. An assistant is there when you want to reason, and a fresh conversation loses nothing.",
+      "detail": "Asked by the owner on 27 Dec, as a written request. The console is a client of Churn, not a driver, a worker or a scheduler: a Pi extension installed once for an installation, bound to one project and to the account's approved route before any inference. It shows the floor on open, runs the curator cycle (submit, answer, read a full draft, revise, hand in, retry) with no model turn, keeps up in the background, recovers in a fresh session, and gives the assistant a small briefing and read-only retrieval for its first question. It does not merge, push, approve a home or answer for the owner. The owner's choices: `churn console` as the launcher if stock Pi cannot hold the route, one `/churn` command, `churn driver-floor --details` with guards on `churn curate answer` and `hand-in`, and read-only inspection on an installation with no side. Handed in the same day as one feature of eight slices with ADR 0075 (proposed), which must keep ADRs 0035 and 0047 and the proposed 0072. By the owner's approved revision, the workers read the docs and examples of the installed Pi 1.11.0 first, the ADR traces each Pi capability to them, slice 3 ends with a real load check in Pi, and a missing capability blocks the order."
+    },
+    {
       "id": "driver-chat",
       "title": "A driver you talk to in the desk",
       "stage": "later",
