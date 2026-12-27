@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@sf/journal";
 import {
-  addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
+  addInput, addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
   holdOrder, longestQueued, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedStart, releasedOrders,
   releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, unhandledOrders, waitsFor,
 } from "../src/db.ts";
@@ -345,6 +345,38 @@ const start = (db: Db, orderId: string, eventId: string, fromQueue = false) =>
   });
 const ids = (orders: { orderId: string }[]) => orders.map((order) => order.orderId);
 
+test("a stopped task that is queued or claimed another way is not resumed again", () => {
+  const { db, order, claim } = holds("stale-resume");
+  const resumeOf = (orderId: string) => db.prepare("SELECT resume FROM holds WHERE order_id = ?").get(orderId)!.resume;
+
+  // The foreman's start is queued while the order is held.
+  const { orderId: queued, eventId } = order("queued");
+  const first = claim(queued, eventId);
+  holdOrder(db, queued, "ann");
+  settleStopped(db, first);
+  assert.deepEqual(start(db, queued, "decided"), { queued: true });
+  assert.equal(resumeOf(queued), "[]");
+  releaseOrder(db, queued);
+  const run = start(db, queued, "decided", true);
+  assert.ok("attemptId" in run, JSON.stringify(run));
+  finishAttempt(db, run.attemptId, false);
+  assert.deepEqual(queuedRows(db), []);
+
+  // A blocked order is released, reopened by a reply, and its task is started.
+  const { orderId: blocked, eventId: blockedEvent } = order("blocked");
+  const stopped = claim(blocked, blockedEvent);
+  holdOrder(db, blocked, "ann");
+  settleStopped(db, stopped);
+  blockOrder(db, blocked, "stuck", replyStep(blocked));
+  releaseOrder(db, blocked);
+  const again = start(db, blocked, addInput(db, blocked, "go on"));
+  assert.ok("attemptId" in again, JSON.stringify(again));
+  assert.equal(resumeOf(blocked), "[]");
+  finishAttempt(db, again.attemptId, false);
+  assert.deepEqual(queuedRows(db), []);
+  db.close();
+});
+
 test("a held order is not selected to start or to wake, and its start is queued", () => {
   const { db, order } = holds("selection");
   const { orderId, eventId } = order("a");
@@ -486,6 +518,13 @@ test("a held order that could merge is refused to the owner and to the foreman",
   assert.deepEqual(all(db, "SELECT 1 FROM merges"), []);
   releaseOrder(db, orderId);
   assert.equal(mergeRefusal(db, orderId, "owner"), undefined);
+
+  // The hold is named only when nothing else refuses.
+  const { orderId: empty } = order("empty");
+  holdOrder(db, empty, "ann");
+  assert.equal(mergeRefusal(db, empty, "foreman"), "the work order has no task");
+  holdOrder(db, orderId, "ann");
+  assert.equal(mergeRefusal(db, orderId, "foreman", true), "the change has no review");
   db.close();
 });
 
@@ -623,6 +662,22 @@ test("a manual order resumes without its old events reaching the foreman", optio
   assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["stopped", "reported"]);
   assert.equal(model.prompts["hold-manual"], undefined);
   assert.equal(rowOf(orderId).state, "open");
+});
+
+test("sf wake still hands a manual order's events to the foreman", options, async () => {
+  const orderId = "t/wake-manual";
+  withDb((db) => {
+    const claimed = claimAttempt(db, {
+      factory: "t", repo, slug: "wake-manual", title: "m", goal: "g", definitionHash: "h", role: "implementer",
+      checks: [], minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id),
+    });
+    assert.ok("attemptId" in claimed);
+    finishAttempt(db, claimed.attemptId, true);
+  });
+
+  assert.equal(sf(["wake", orderId]).status, 0);
+  await until(() => model.prompts["wake-manual"] && !waking(orderId), "the foreman to be asked");
+  assert.equal(unsettledOf(orderId), 0);
 });
 
 test("a reconcile recovers the wake that a merge lost, but not past a wait of the lead", options, async () => {

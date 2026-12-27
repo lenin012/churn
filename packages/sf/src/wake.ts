@@ -225,8 +225,9 @@ export async function wakeRun(orderId: string): Promise<void> {
     const idleReason = () => `foreman took no action: ${said}`;
     // A definition that no longer loads leaves the rule of a factory without a review.
     const hasReview = () => loadFactory(repo).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
-    // An order that was never handed to the foreman is worked by hand: a queued start is all that a wake does for it.
-    const manual = !orderHistory(db, orderId).firstInput;
+    // An order that was never handed to the foreman is worked by hand: a queued start is all that an automatic wake does
+    // for it. The owner's `sf wake` handles its events.
+    const manual = process.env.SF_AUTO_WAKE === "1" && !orderHistory(db, orderId).firstInput;
     for (let event: Event | undefined; !manual && !ownerHold(db, orderId) && (event = nextEvent(db, orderId)); ) {
       const order = orderById(db, orderId);
       const landing = order.state !== "merged" && landingDone(db, orderId, event);

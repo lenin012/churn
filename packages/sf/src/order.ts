@@ -6,7 +6,7 @@ import { statePaths } from "@sf/journal";
 import {
   addInput, createOrder, holdOrder, locked, once, openDb, orderById, ownerHold, pendingStops, releaseOrder,
 } from "./db.ts";
-import { leadDetached, wakeDetached } from "./detach.ts";
+import { autoWakeDetached, leadDetached, wakeDetached } from "./detach.ts";
 import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
@@ -71,7 +71,7 @@ export function release(orderId: string): void {
   const { slug, wake } = releaseOrder(db, orderId);
   db.close();
   console.log(JSON.stringify({ order: orderId, slug }));
-  if (wake) wakeDetached(paths, { orderId, slug });
+  if (wake) autoWakeDetached(paths, { orderId, slug });
 }
 
 export async function hold(orderId: string, until?: string): Promise<void> {

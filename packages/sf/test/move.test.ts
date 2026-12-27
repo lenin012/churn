@@ -70,6 +70,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "decisions", { event_id: `${name}-z`, tool: "t", args: "{}", result: "r", is_error: 0, at });
   insert(db, "queued_starts", { order_id: order, n: 1, event_id: `${name}-z`, queued_at: at });
   insert(db, "order_dependencies", { order_id: order, depends_on: first });
+  insert(db, "holds", { order_id: order, held_by: "ann", at, until: first });
   insert(db, "check_passes", {
     order_id: order, name: "test", tree_sha: "t", command: "x", exit_code: 0, log_path: `/old/${name}/pass.log`,
     output_sha256: "s", ran_at: at,

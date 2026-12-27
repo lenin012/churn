@@ -530,6 +530,7 @@ function insertAttempt(
     runDir, attempt.minutes, attempt.at);
   addAttemptOutbox(db, attemptId, "attempt.started");
   setTaskState(db, attempt.taskId, "running");
+  dropResume(db, attempt.taskId);
   return { attemptId, runDir };
 }
 
@@ -1549,6 +1550,16 @@ function queueResume(db: Db, orderId: string) {
   db.prepare("UPDATE holds SET resume = ? WHERE order_id = ?").run(JSON.stringify(resume), orderId);
 }
 
+/** A task that is started or queued some other way is not resumed again. Call inside a transaction. */
+function dropResume(db: Db, taskId: string) {
+  const row = db
+    .prepare("SELECT order_id, n, resume FROM tasks JOIN holds USING (order_id) WHERE task_id = ?")
+    .get(taskId);
+  if (!row) return;
+  const resume = (JSON.parse(row.resume as string) as Resume[]).filter((next) => next.n !== row.n);
+  db.prepare("UPDATE holds SET resume = ? WHERE order_id = ?").run(JSON.stringify(resume), row.order_id!);
+}
+
 /**
  * Ends the owner's hold of a work order, drops the lead's waits, and keeps the lead from making it wait again. A block
  * and the required waits stay. `wake` says whether it can start now. An order held for the lead stays so until the
@@ -1816,14 +1827,17 @@ export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false
   // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
   if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
   if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
-  if (ownerHold(db, orderId)) return `${heldRefusal(orderId)}${by === "foreman" ? ". Stop now." : ""}`;
   if (by === "foreman" && newestKind(db, orderId) === "merge_failed") {
     return "the merge failed, and only a later event allows another";
   }
   if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
   const task = db.prepare("SELECT n, state FROM tasks WHERE order_id = ? AND state != 'passed' ORDER BY n").get(orderId);
   if (task) return `task ${task.n} is ${task.state}`;
-  return review ? reviewRefusal(db, orderId) : undefined;
+  const unapproved = review ? reviewRefusal(db, orderId) : undefined;
+  if (unapproved) return unapproved;
+  // Last, so that it defers only a merge that would otherwise happen.
+  if (ownerHold(db, orderId)) return `${heldRefusal(orderId)}${by === "foreman" ? ". Stop now." : ""}`;
+  return undefined;
 }
 
 /** Whether the foreman asked for a merge on this event and was not refused. */
@@ -2278,6 +2292,7 @@ export function claimTask(
         `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (order_id) DO NOTHING`,
       ).run(claim.orderId, claim.n, claim.note ?? null, claim.eventId, now());
+      dropResume(db, task.task_id as string);
       return { queued: true };
     }
 
