@@ -40,8 +40,8 @@ function addTask(db: Db, orderId: string, state = "passed") {
   });
 }
 
-function addRequest(db: Db, repo: string, id: string, state = "drafted", pid = process.pid) {
-  insert(db, "requests", { request_id: id, repo, text: "x", state, runner_pid: pid, created_at: at, updated_at: at });
+function addRequest(db: Db, repo: string, id: string, state = "drafted", pid = process.pid, origin = "owner") {
+  insert(db, "requests", { request_id: id, repo, text: "x", state, origin, runner_pid: pid, created_at: at, updated_at: at });
 }
 
 function addMerge(db: Db, orderId: string, pid: number) {
@@ -268,8 +268,8 @@ function addRecords(db: Db, repo: string, slug: string) {
   });
 }
 
-function addRequestWithFiles(db: Db, repo: string, id: string) {
-  addRequest(db, repo, id);
+function addRequestWithFiles(db: Db, repo: string, id: string, origin = "owner") {
+  addRequest(db, repo, id, "drafted", process.pid, origin);
   write(inShared("requests", id, "curate.log"));
 }
 
@@ -343,6 +343,27 @@ test("sf move-state moves one repository's records into its project directory", 
   const once = state();
   assert.deepEqual(moveState(), moved(0, 0));
   assert.deepEqual(state(), once);
+});
+
+test("sf move-state keeps the origin of each request", { timeout: TEST_LIMIT_MS }, () => {
+  seed();
+  using(inShared("sf.sqlite"), (db) => addRequestWithFiles(db, repo, "outside", "external"));
+  const origins = () =>
+    Object.fromEntries(
+      JSON.parse(ran(["curate", "list", "--json"])).requests
+        .filter((r: any) => r.request === "mine" || r.request === "outside")
+        .map((r: any) => [r.request, r.origin]),
+    );
+  const expected = { mine: "owner", outside: "external" };
+  assert.deepEqual(origins(), expected);
+
+  assert.deepEqual(moveState(), moved(2, 2));
+
+  using(projectDb, (db) => {
+    const rows = db.prepare("SELECT request_id, origin FROM requests").all();
+    assert.deepEqual(Object.fromEntries(rows.map((row) => [row.request_id, row.origin])), expected);
+  });
+  assert.deepEqual(origins(), expected);
 });
 
 test("a new work order after the move is stored in the project directory", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
