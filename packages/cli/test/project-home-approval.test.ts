@@ -3,12 +3,13 @@ import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
 } from "./env.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileProof, hasPassingProof, migrations, openDb } from "../src/db.ts";
+import { statePaths } from "@churn/journal";
+import { createOrder, fileProof, hasPassingProof, migrations, openDb } from "../src/db.ts";
 import { agentDir } from "../src/pi.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -68,6 +69,9 @@ const command = (word: string) =>
 const home = join(root, "home");
 mkdirSync(home);
 git(home, "init", "-q", "-b", "main");
+git(home, "config", "user.name", "test");
+git(home, "config", "user.email", "test@example.invalid");
+git(home, "config", "commit.gpgsign", "false");
 
 /** Commits a factory whose one check prints `word`, and with `runFiles` also a line for a file; returns the commit. */
 function factory(word: string, runFiles = false) {
@@ -302,4 +306,86 @@ test("a change of guidance only runs no command", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(ran(), "");
   assert.equal(config(), commented(head));
+});
+
+// A finished patch of the home.
+
+/** A state directory of its own, so that patch records do not leak between tests. */
+const freshState = () => mkdtempSync(join(root, "patches-"));
+
+/** The patch that turns `base` into a commit with these checks; leaves the home at `base`. */
+function patchOf(base: string, checks: Parameters<typeof declaring>[0]) {
+  declaring(checks);
+  // Not `git`, which trims the final newline and corrupts the patch.
+  const patch = execFileSync("git", ["-C", home, "diff", "--binary", "--full-index", "--no-renames", base, "HEAD"]);
+  git(home, "reset", "-q", "--hard", base);
+  return patch;
+}
+
+/** A merged work order whose patch of the home is ready. */
+function finishedOrder(state: string, slug: string, base: string, patch: Buffer, readyAt: string) {
+  const path = join(state, `${slug}.patch`);
+  writeFileSync(path, patch);
+  const db = openDb(statePaths({ ...process.env, CHURN_STATE_DIR: state }, "t").db);
+  const { orderId } = createOrder(db, {
+    factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", homeCommit: base, homePatch: true,
+  });
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(orderId);
+  db.prepare("UPDATE events SET settled_at = created_at WHERE order_id = ?").run(orderId);
+  db.prepare("UPDATE home_patches SET patch_path = ?, ready_at = ? WHERE order_id = ?").run(path, readyAt, orderId);
+  db.close();
+  return { orderId, path };
+}
+
+function shownPatch(state: string) {
+  const roster = churn(["roster", "--json"], { CHURN_STATE_DIR: state });
+  assert.equal(roster.status, 0, roster.stderr);
+  return JSON.parse(roster.stdout).repos[0].orders[0].homePatch;
+}
+
+function commitInHome(...messages: string[]) {
+  git(home, "add", ".");
+  git(home, "commit", "-q", "--allow-empty", ...messages.flatMap((message) => ["-m", message]));
+}
+
+function unrelated() {
+  writeFileSync(join(home, "notes.txt"), `${Math.random()}\n`);
+  commitInHome("unrelated");
+}
+
+/** A home approved at a new base, with a finished order that changes its check. */
+function ready() {
+  const base = declaring({ keep: echo("keep") });
+  approved(base);
+  const state = freshState();
+  const patch = patchOf(base, { keep: echo("patched") });
+  return { base, state, ...finishedOrder(state, "adapted", base, patch, new Date().toISOString()) };
+}
+
+test("the roster shows a patch that no commit of the home holds", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, path } = ready();
+  assert.equal(shownPatch(state).base, base);
+  unrelated();
+  assert.equal(shownPatch(state).patch, path);
+
+  git(home, "apply", "--index", path);
+  writeFileSync(join(home, ".factory/factory.yaml"), `${readFileSync(join(home, ".factory/factory.yaml"), "utf8")}# Edited.\n`);
+  commitInHome("edited");
+  assert.equal(shownPatch(state).patch, path);
+});
+
+test("the roster hides a patch that was applied and committed by hand", { timeout: TEST_LIMIT_MS }, () => {
+  for (const before of [() => {}, unrelated]) {
+    const { state, path } = ready();
+    before();
+    git(home, "apply", "--index", path);
+    commitInHome("applied");
+    assert.equal(shownPatch(state), undefined);
+  }
+});
+
+test("the roster hides a patch whose order a commit of the home names", { timeout: TEST_LIMIT_MS }, () => {
+  const { state, orderId } = ready();
+  commitInHome("by another way", `Churn-Order: ${orderId}`);
+  assert.equal(shownPatch(state), undefined);
 });

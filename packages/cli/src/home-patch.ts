@@ -2,7 +2,9 @@
 // patch of the home for the owner to apply. Nothing of it is committed.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { ProjectHome } from "@churn/contracts";
 import { homeSource, loadDefinition, loadUserConfig } from "@churn/definition";
 import { wtDriver } from "@churn/wt";
 import { homeOf, quoted } from "./project-home.ts";
@@ -10,7 +12,65 @@ import { homeOf, quoted } from "./project-home.ts";
 /** Where the copy of the home is, in the order's worktree. */
 export const HOME_COPY = ".churn-home";
 
-const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: Infinity });
+// Piped, so that a failed read prints nothing.
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-C", dir, ...args], { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
+
+/** A repository of its own that borrows the home's objects, so that nothing is written to the home. */
+function scratchOf(home: string, parent: string): string {
+  const scratch = mkdtempSync(join(parent, "patch-"));
+  try {
+    git(scratch, "init", "-q", "--bare");
+    const objects = git(home, "rev-parse", "--path-format=absolute", "--git-path", "objects").toString();
+    writeFileSync(join(scratch, "objects/info/alternates"), objects);
+    return scratch;
+  } catch (error) {
+    rmSync(scratch, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+const inScratch = (scratch: string, workTree: string, index: string, ...args: string[]) =>
+  execFileSync(
+    "git",
+    ["--git-dir", scratch, "--work-tree", workTree, "-c", "core.autocrlf=false", ...args],
+    { env: { ...process.env, GIT_INDEX_FILE: join(scratch, index) }, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+/** The tree that the patch file makes of `base`. Throws if it does not apply. */
+function patchedTree(scratch: string, base: string, patch: string): string {
+  const run = (...args: string[]) => inScratch(scratch, scratch, "patched", ...args);
+  run("read-tree", base);
+  run("apply", "--cached", "--whitespace=nowarn", patch);
+  return run("write-tree").toString().trim();
+}
+
+/**
+ * Whether a commit of the home since `base` holds the order's patch: one names the order, or makes exactly the patch's
+ * changes. Anything that cannot be read is taken as not applied.
+ */
+export function isApplied(home: ProjectHome, { orderId, base, patch }: { orderId: string; base: string; patch: string }): boolean {
+  let scratch: string | undefined;
+  try {
+    const commits = git(
+      home.path, "log", "-z", "--no-show-signature", "--format=%H%n%(trailers:key=Churn-Order,valueonly)",
+      "HEAD", home.commit, `^${base}`, "--",
+    ).toString().split("\0").filter(Boolean).map((record) => record.split("\n"));
+    // Before the patch file is touched.
+    if (!commits.length) return false;
+    if (commits.some(([, ...orders]) => orders.includes(orderId))) return true;
+
+    const dir = (scratch = scratchOf(home.path, tmpdir()));
+    const changes = (...args: string[]) =>
+      inScratch(dir, dir, "compared", "diff-tree", "-r", "-z", "--no-abbrev", "--no-renames", ...args);
+    const wanted = changes(base, patchedTree(dir, base, patch));
+    return commits.some(([commit]) => changes("--root", "--no-commit-id", commit!).equals(wanted));
+  } catch {
+    return false;
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
+}
 
 export const homeSection = `
 
@@ -71,18 +131,9 @@ export async function makePatch(
   const home = homeOf(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), repo);
   if (!home) throw new Error(`${repo} has no project home under factories: in config.yaml`);
 
-  // A repository of its own that borrows the home's objects, so that nothing is written to the home.
-  const scratch = mkdtempSync(join(runDir, "patch-"));
+  const scratch = scratchOf(home.path, runDir);
   try {
-    git(scratch, "init", "-q", "--bare");
-    const objects = git(home.path, "rev-parse", "--path-format=absolute", "--git-path", "objects").toString();
-    writeFileSync(join(scratch, "objects/info/alternates"), objects);
-    const run = (index: string, ...args: string[]) =>
-      execFileSync(
-        "git",
-        ["--git-dir", scratch, "--work-tree", join(worktree, HOME_COPY), "-c", "core.autocrlf=false", ...args],
-        { env: { ...process.env, GIT_INDEX_FILE: join(scratch, index) }, maxBuffer: Infinity },
-      );
+    const run = (index: string, ...args: string[]) => inScratch(scratch, join(worktree, HOME_COPY), index, ...args);
     run("made", "read-tree", commit);
     run("made", "add", "-A", "-f");
     const patch = run(
@@ -93,9 +144,7 @@ export async function makePatch(
     const path = join(runDir, "home.patch");
     writeFileSync(path, patch);
 
-    run("checked", "read-tree", commit);
-    run("checked", "apply", "--cached", path);
-    const tree = run("checked", "write-tree").toString().trim();
+    const tree = patchedTree(scratch, commit, path);
     const loaded = await loadDefinition(homeSource(repo, scratch, tree));
     if (!loaded.ok) {
       const errors = loaded.problems.filter((p) => p.level === "error").map((p) => `.factory/${p.file}${p.path}: ${p.message}`);

@@ -3,7 +3,7 @@ import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contr
 import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
-import { patchCommand } from "./home-patch.ts";
+import { isApplied, patchCommand }from "./home-patch.ts";
 import { homeOf } from "./project-home.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
@@ -61,8 +61,11 @@ function readingOf(entry: AccountAllowance | undefined, window: AllowanceWindow[
   return { usedPercent: row.usedPercent, readAt: reading!.readAt };
 }
 
-/** Sets `homePatch` on the rows whose patch is ready and still fits: the approved commit of the home is its base. */
-async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void> {
+/**
+ * Sets `homePatch` on the rows whose patch is ready, still fits (the approved commit of the home is its base), and is in
+ * no commit of the home yet.
+ */
+export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void> {
   const ready = (rows as any[]).filter((order) => order.home_patch?.patch);
   if (!ready.length) return;
   let config: UserConfig;
@@ -80,7 +83,9 @@ async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void
       continue;
     }
     const { base, patch } = order.home_patch;
-    if (home && home.commit === base) order.homePatch = { patch, base, command: patchCommand(home.path, patch) };
+    if (home && home.commit === base && !isApplied(home, { orderId: order.order_id, base, patch })) {
+      order.homePatch = { patch, base, command: patchCommand(home.path, patch) };
+    }
   }
 }
 
