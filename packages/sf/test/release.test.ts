@@ -5,8 +5,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  addTask, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, holdOrder, openDb, orderById, ownerHold,
-  queuedStart, releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, waitsFor,
+  addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
+  holdOrder, longestQueued, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedStart, releasedOrders,
+  releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, unhandledOrders, waitsFor,
 } from "../src/db.ts";
 import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -326,6 +327,176 @@ test("a merge of the awaited order ends only the hold, and a release also overru
   releaseOrder(db, blocked);
   assert.deepEqual([orderById(db, blocked).state, orderById(db, blocked).reason], ["blocked", "stuck"]);
   assert.equal(queuedRows(db).length, 1);
+  db.close();
+});
+
+/** Asks to start the order's first task for an event. */
+const start = (db: Db, orderId: string, eventId: string, fromQueue = false) =>
+  claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 3, workers: 100,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id), fromQueue,
+  });
+const ids = (orders: { orderId: string }[]) => orders.map((order) => order.orderId);
+
+test("a held order is not selected to start or to wake, and its start is queued", () => {
+  const { db, order } = holds("selection");
+  const { orderId, eventId } = order("a");
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  holdOrder(db, orderId, "ann");
+
+  assert.deepEqual(start(db, orderId, eventId), { queued: true });
+  assert.equal(queuedStart(db, orderId)!.event.eventId, eventId);
+  assert.deepEqual(start(db, orderId, eventId, true), { queued: true });
+  assert.equal(queuedRows(db).length, 1);
+  assert.deepEqual(all(db, "SELECT 1 FROM attempts"), []);
+  assert.deepEqual([longestQueued(db, 9), releasedOrders(db), unhandledOrders(db)], [[], [], []]);
+  db.prepare("UPDATE orders SET lead_pid = 1 WHERE order_id = ?").run(orderId);
+  assert.deepEqual(endLeadRun(db, repo, 1), []);
+
+  releaseOrder(db, orderId);
+  for (const selected of [longestQueued(db, 9), releasedOrders(db), unhandledOrders(db)]) {
+    assert.deepEqual(ids(selected), [orderId]);
+  }
+  db.prepare("UPDATE orders SET lead_pid = 1 WHERE order_id = ?").run(orderId);
+  assert.deepEqual(ids(endLeadRun(db, repo, 1)), [orderId]);
+  db.close();
+});
+
+test("a lost wake of a lifted hold is recovered once the required and lead waits have merged", () => {
+  for (const lift of ["release", "expiry"]) {
+    const { db, order } = holds(`recover-${lift}`);
+    const { orderId: target } = order("target");
+    const { orderId: required } = order("required");
+    const { orderId: led } = order("led");
+    const { orderId } = order("a", { dependsOn: [required] });
+    setLeadWaits(db, repo, [{ order: orderId, waitsFor: [led], reason: "why" }]);
+    holdOrder(db, orderId, "ann", target);
+    const woken = () => ids(releasedOrders(db)).includes(orderId);
+
+    if (lift === "release") releaseOrder(db, orderId);
+    else setMerged(db, target, "c");
+    assert.equal(woken(), false);
+    setMerged(db, required, "c");
+    // Only the explicit release overrules the lead.
+    assert.equal(woken(), lift === "release");
+    setMerged(db, led, "c");
+    assert.equal(woken(), true);
+    blockOrder(db, orderId, "stuck", replyStep(orderId));
+    releaseOrder(db, orderId);
+    assert.equal(woken(), false);
+    assert.equal(orderById(db, orderId).state, "blocked");
+    db.close();
+  }
+});
+
+test("a lifted hold wakes queued resumed work, but hands no manual order's events to the foreman", () => {
+  const { db } = holds("manual-wake");
+  const manual = {
+    factory: "t", repo, slug: "m", title: "m", goal: "g", definitionHash: "h", role: "implementer", checks: [],
+    minutes: 1, lastRunDir: 0, runDir: (id: string) => join(root, id),
+  };
+  const first = claimAttempt(db, manual);
+  assert.ok("attemptId" in first);
+  finishAttempt(db, first.attemptId, true);
+  holdOrder(db, "t/m", "ann");
+  releaseOrder(db, "t/m");
+  assert.deepEqual([releasedOrders(db), unhandledOrders(db)], [[], []]);
+
+  const second = claimAttempt(db, manual);
+  assert.ok("attemptId" in second);
+  holdOrder(db, "t/m", "ann");
+  settleStopped(db, second.attemptId);
+  releaseOrder(db, "t/m");
+  db.prepare("UPDATE events SET settled_at = 'then'").run();
+  assert.deepEqual(ids(releasedOrders(db)), ["t/m"]);
+  db.close();
+});
+
+test("a held order refuses a manual attempt, but still answers for an event that has one", () => {
+  const { db, order } = holds("attempt");
+  const { orderId } = order("a");
+  const claim = (eventId: string) =>
+    claimAttempt(db, {
+      factory: "t", repo, slug: "a", title: "a", goal: "g", definitionHash: "h", role: "implementer", checks: [],
+      eventId, minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id),
+    });
+  claim("first");
+  holdOrder(db, orderId, "ann");
+  const before = all(db, "SELECT * FROM attempts");
+
+  assert.throws(
+    () => claim("second"),
+    (error: Error) => error.message.startsWith(HELD) && error.message.includes(`sf release ${orderId}`),
+  );
+  assert.ok("existing" in claim("first"));
+  assert.deepEqual(all(db, "SELECT * FROM attempts"), before);
+  db.close();
+});
+
+test("a queued start outlasts a stop that is not settled", () => {
+  const { db, order, claim } = holds("pending");
+  const { orderId, eventId } = order("a");
+  const id = claim(orderId, "other");
+  db.prepare("INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, 1, NULL, ?, 'q')")
+    .run(orderId, eventId);
+  holdOrder(db, orderId, "ann");
+
+  assert.equal(queuedStart(db, orderId), undefined);
+  assert.equal(queuedRows(db).length, 1);
+  releaseOrder(db, orderId);
+  assert.equal(queuedStart(db, orderId), undefined);
+  assert.equal(queuedRows(db).length, 1);
+  settleStopped(db, id);
+  assert.equal(queuedStart(db, orderId)!.event.eventId, eventId);
+  db.close();
+});
+
+test("a held order is not blocked for being idle", () => {
+  const { db, order } = holds("idle");
+  const { orderId, eventId } = order("a");
+  settleEvent(db, eventId);
+  holdOrder(db, orderId, "ann");
+
+  assert.equal(blockIfIdle(db, orderId, "idle"), false);
+  assert.equal(orderById(db, orderId).state, "open");
+  releaseOrder(db, orderId);
+  assert.equal(blockIfIdle(db, orderId, "idle"), true);
+  db.close();
+});
+
+test("a held order that could merge is refused to the owner and to the foreman", () => {
+  const { db, order, claim } = holds("merge");
+  const { orderId, eventId } = order("a");
+  finishAttempt(db, claim(orderId, eventId), true);
+  assert.equal(mergeRefusal(db, orderId, "owner"), undefined);
+  holdOrder(db, orderId, "ann");
+
+  for (const by of ["owner", "foreman"] as const) {
+    const refusal = addMerge(db, orderId, by, () => assert.fail("the merge started"));
+    assert.ok(refusal!.startsWith(HELD), refusal);
+    assert.equal(refusal!.endsWith("Stop now."), by === "foreman");
+  }
+  assert.deepEqual(all(db, "SELECT 1 FROM merges"), []);
+  releaseOrder(db, orderId);
+  assert.equal(mergeRefusal(db, orderId, "owner"), undefined);
+  db.close();
+});
+
+test("the lead sees the order that a hold lasts until, once, and cannot clear the hold", () => {
+  const { db, order } = holds("digest");
+  const { orderId: target } = order("target");
+  const { orderId } = order("a");
+  const { orderId: both } = order("both", { dependsOn: [target] });
+  holdOrder(db, orderId, "ann", target);
+  holdOrder(db, both, "ann", target);
+  const waitsIn = (id: string) => queueDigest(db, repo).find((row) => row.id === id)!.waits.map((wait) => wait.order);
+
+  assert.deepEqual([waitsIn(orderId), waitsIn(both)], [[target], [target]]);
+  setLeadWaits(db, repo, [{ order: orderId, waitsFor: [], reason: "why" }]);
+  assert.equal(ownerHold(db, orderId)!.until, target);
+  assert.throws(() => setLeadWaits(db, repo, [{ order: target, waitsFor: [orderId], reason: "why" }]), /make a cycle/);
+  releaseOrder(db, orderId);
+  assert.deepEqual(waitsIn(orderId), []);
   db.close();
 });
 

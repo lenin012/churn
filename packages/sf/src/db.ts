@@ -471,6 +471,7 @@ export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { term
       `sf/${claim.slug}`, claim.definitionHash, at, at);
     const orderId = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!
       .order_id as string;
+    if (ownerHold(db, orderId)) throw new Error(heldRefusal(orderId));
     const stopping = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId);
     if (stopping) throw new Error(`attempt ${stopping.attempt_id} of ${orderId} is still being stopped`);
 
@@ -1209,6 +1210,14 @@ export function waitsFor(
 const isWaiting = `EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
   WHERE order_dependencies.order_id = orders.order_id AND dependency.state != 'merged')`;
 const isUnfinished = `state IN ('open', 'blocked')`;
+/** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
+const isEffective = `h.released_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM orders target WHERE target.order_id = h.until AND target.state = 'merged')`;
+/** Whether the owner holds the order in the row of `orders`. */
+const isHeld = `EXISTS (SELECT 1 FROM holds h WHERE h.order_id = orders.order_id AND ${isEffective})`;
+/** Starts the refusal of what the owner's hold of an order does not allow. */
+export const HELD = "the owner holds the work order";
+const heldRefusal = (orderId: string) => `${HELD}: run \`sf release ${orderId}\` to lift the hold`;
 /** Whether the order in the row of `orders` has started. */
 const hasStarted = `EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = orders.order_id AND result != 'not_started')`;
 
@@ -1230,9 +1239,19 @@ export function queueDigest(db: Db, repo: string) {
         files: JSON.parse((row.files as string | null) ?? "[]") as string[],
         started: Boolean(row.started),
         released: Boolean(row.owner_released),
-        waits: waitsFor(db, row.order_id as string).map(({ order, reason }) => ({ order, reason })),
+        waits: digestWaits(db, row.order_id as string),
       })),
   );
+}
+
+/** The order's waits, with the order that the owner holds it until. */
+function digestWaits(db: Db, orderId: string): { order: string; reason: string | null }[] {
+  const waits: { order: string; reason: string | null }[] = waitsFor(db, orderId).map(({ order, reason }) => ({ order, reason }));
+  const until = ownerHold(db, orderId)?.until;
+  if (until && !waits.some(({ order }) => order === until)) {
+    waits.push({ order: until, reason: "the owner holds it until that order merges" });
+  }
+  return waits;
 }
 
 /** Removes the lead's waits of a repository's unstarted work orders. Call inside a transaction. */
@@ -1306,19 +1325,24 @@ function assertNoCycle(db: Db, repo: string) {
 }
 
 /**
- * The open orders whose dependencies have all merged and that have an event to handle or a queued start. Without that
- * last part, a reconcile would also wake the orders that are already under way. A queued start counts while a task is
- * running only with `whileBusy`: every wake reconciles, so without it two queued orders would wake each other for ever
- * while the workers are busy. The end of the running attempt starts them through `longestQueued`.
+ * The open orders that waited for a merge or were held, that no longer are, and that have an event to handle or a queued
+ * start. Without the first part, a reconcile would also wake the orders that are already under way. A hold alone does not
+ * hand an order to the foreman: its events count only with an input. A queued start counts while a task is running only
+ * with `whileBusy`: every wake reconciles, so without it two queued orders would wake each other for ever while the
+ * workers are busy. The end of the running attempt starts them through `longestQueued`.
  */
 export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: string; slug: string }[] {
+  const waited = `EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)`;
+  const wasHeld = `EXISTS (SELECT 1 FROM holds WHERE order_id = orders.order_id)`;
   return db
     .prepare(
       `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
-       AND EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)
-       AND NOT ${isWaiting} AND lead_pid IS NULL
+       AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
        AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
+           AND (${waited}
+             OR ${wasHeld} AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input'))
          OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id)
+           AND (${waited} OR ${wasHeld})
            AND (? OR NOT EXISTS (SELECT 1 FROM tasks WHERE state = 'running')))`,
     )
     .all(Number(whileBusy))
@@ -1329,8 +1353,9 @@ export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: st
 export function unhandledOrders(db: Db): { orderId: string; slug: string }[] {
   return db
     .prepare(
-      // A held order is woken when the lead's run ends.
+      // An order held for the lead is woken when the lead's run ends.
       `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open' AND lead_pid IS NULL AND NOT ${isWaiting}
+       AND NOT ${isHeld}
        AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input')
        AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)`,
     )
@@ -1396,7 +1421,7 @@ export function endLeadRun(
     return db
       .prepare(
         `SELECT order_id AS orderId, slug FROM orders WHERE repo = ? AND state = 'open' AND lead_pid IS NULL
-         AND NOT ${isWaiting}
+         AND NOT ${isWaiting} AND NOT ${isHeld}
          AND (EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
            OR EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id))`,
       )
@@ -1420,12 +1445,6 @@ export function addInput(db: Db, orderId: string, text: string): string {
     return insertInput(db, orderId, { text });
   });
 }
-
-/** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
-const isEffective = `h.released_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM orders target WHERE target.order_id = h.until AND target.state = 'merged')`;
-/** Whether the owner holds the order in the row of `orders`. */
-const isHeld = `EXISTS (SELECT 1 FROM holds h WHERE h.order_id = orders.order_id AND ${isEffective})`;
 
 /** The owner's hold that is in effect on the order. */
 export function ownerHold(db: Db, orderId: string): { by: string; at: string; until: string | null } | undefined {
@@ -1797,6 +1816,7 @@ export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false
   // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
   if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
   if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
+  if (ownerHold(db, orderId)) return `${heldRefusal(orderId)}${by === "foreman" ? ". Stop now." : ""}`;
   if (by === "foreman" && newestKind(db, orderId) === "merge_failed") {
     return "the merge failed, and only a later event allows another";
   }
@@ -2040,6 +2060,7 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
  */
 export function blockIfIdle(db: Db, orderId: string, reason: string, review = false): boolean {
   return transaction(db, () => {
+    if (ownerHold(db, orderId)) return false;
     const unapproved = review && reviewRefusal(db, orderId) !== undefined;
     const idle = db
       .prepare(
@@ -2189,8 +2210,8 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
 }
 
 /**
- * Claims an attempt of a task for an event, queues the start while every worker is busy or the order waits, or says why
- * not.
+ * Claims an attempt of a task for an event, queues the start while every worker is busy or the order waits or is held,
+ * or says why not.
  */
 export function claimTask(
   db: Db,
@@ -2233,7 +2254,7 @@ export function claimTask(
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
     const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
-    if (Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length) {
+    if (Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length || ownerHold(db, claim.orderId)) {
       db.prepare(
         `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (order_id) DO NOTHING`,
@@ -2272,6 +2293,8 @@ export function queuedStart(db: Db, orderId: string): { n: number; note: string 
       )
       .get(orderId);
     if (!row) {
+      // Its task runs until the stop is settled, and can start after that.
+      if (db.prepare(`SELECT 1 FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId)) return undefined;
       db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
       return undefined;
     }
@@ -2287,7 +2310,7 @@ export function queuedStart(db: Db, orderId: string): { n: number; note: string 
 export function longestQueued(db: Db, limit: number): { orderId: string; slug: string }[] {
   return db
     .prepare(
-      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting}
+      `SELECT order_id AS orderId, slug FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting} AND NOT ${isHeld}
        ORDER BY queued_at, queued_starts.rowid LIMIT ?`,
     )
     .all(limit)
