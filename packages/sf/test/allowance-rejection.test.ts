@@ -1,15 +1,23 @@
-// How an attempt that the allowance ended is stored (ADR 0060).
+// How an attempt that the allowance ended is stored (ADR 0060), and what its retry finds: a stand-in `claude` is both
+// the usage probe and a worker that ends on the limit, and the real pi is the foreman against a fake model.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import {
-  addInput, addTask, cancelOrder, claimAttempt, claimTask, createOrder, type Db, holdOrder, migrations, nextEvent,
-  openDb, orderById, orderHistory, outboxAfter, queuedCandidates, recordProof, settleEvent, settleRejected,
-  unfinishedAttempts, unstartedAttempt,
+  addInput, addTask, allowanceEndedBefore, cancelOrder, claimAttempt, claimTask, createOrder, type Db, holdOrder,
+  migrations, nextEvent, openDb, orderById, orderHistory, originEvent, outboxAfter, queuedCandidates, recordMergeFailure,
+  recordProof, setNotStarted, settleEvent, settleRejected, unfinishedAttempts, unstartedAttempt,
 } from "../src/db.ts";
+import {
+  finished, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root as envRoot, SF_CONFIG_DIR, SF_STATE_DIR, sf, started,
+  terminals, TEST_LIMIT_MS, until, worker,
+} from "./env.ts";
+import { fakeModel, type Reply, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
 
 const root = mkdtempSync(join(tmpdir(), "sf-rejection-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -194,4 +202,197 @@ test("the third rejection since the owner's last input blocks the order", () => 
   assert.deepEqual(queue(db), []);
   assert.equal(orderHistory(db, orderId).tasks[0]!.used, 0);
   db.close();
+});
+
+test("a retry goes back to the event and the unfinished work of the attempts that the allowance ended", () => {
+  const { db, orderId, started } = setup("origin");
+  assert.ok(recordMergeFailure(db, orderId, { cause: "check", commit: "c", checks: [] }, 2));
+  const merge = nextEvent(db, orderId)!;
+  const first = started(merge.eventId);
+  assert.equal(allowanceEndedBefore(db, first), undefined);
+  settleRejected(db, first, ending);
+  settleEvent(db, merge.eventId);
+  const second = started(`ended:${first}`);
+  settleRejected(db, second, ending);
+  const unstarted = started(`ended:${second}`);
+  setNotStarted(db, unstarted, "no terminal");
+  const third = started("third");
+
+  const ended = { eventId: `ended:${second}`, kind: "attempt_ended", payload: {} } as const;
+  assert.deepEqual(originEvent(db, ended), merge);
+  assert.equal(allowanceEndedBefore(db, third), second);
+
+  // One that is charged is the newest work, so nothing is left to the allowance.
+  db.prepare("UPDATE attempts SET result = 'no_report' WHERE attempt_id = ?").run(third);
+  db.prepare("UPDATE tasks SET state = 'failed'").run();
+  assert.equal(allowanceEndedBefore(db, started("fourth")), undefined);
+  db.close();
+});
+
+const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
+const resetsAt = new Date(resetSeconds * 1000).toISOString();
+const rejected = JSON.stringify({
+  type: "assistant",
+  timestamp: new Date().toISOString(),
+  isApiErrorMessage: true,
+  message: { id: "e", content: [{ type: "text", text: "You have hit your limit." }] },
+  quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetSeconds },
+});
+
+const files = foremanFactory();
+files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\n");
+files["tracked.txt"] = "committed\n";
+makeRepo(files);
+writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
+const bin = join(envRoot, "bin");
+mkdirSync(bin);
+writeFileSync(
+  join(SF_CONFIG_DIR!, "config.yaml"),
+  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)} } }\n`,
+);
+const changed = Buffer.from("changed, not committed\n");
+const added = Buffer.from([0, 1, 2, 255, 10]);
+// `-p` is the usage probe, which reads a low usage. Else it is a worker: the first of a worktree leaves a tracked and an
+// untracked change, and each ends on the limit.
+writeFileSync(
+  join(bin, "claude"),
+  `#!${process.execPath}
+const fs = require("fs"), path = require("path");
+const argv = process.argv.slice(2);
+if (argv[0] === "-p") {
+  const limits = ["session", "weekly_all"].map((kind) => ({ kind, percent: 10, resets_at: ${JSON.stringify(resetsAt)} }));
+  for (const event of [{ type: "assistant", usage_report: { rate_limits: { limits } } }, { type: "result", is_error: false }])
+    console.log(JSON.stringify(event));
+  process.exit(0);
+}
+if (!fs.existsSync("untracked.bin")) {
+  fs.writeFileSync("tracked.txt", Buffer.from(${JSON.stringify([...changed])}));
+  fs.writeFileSync("untracked.bin", Buffer.from(${JSON.stringify([...added])}));
+}
+const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
+fs.mkdirSync(dir, { recursive: true });
+const session = argv[argv.indexOf("--session-id") + 1];
+fs.writeFileSync(path.join(dir, session + ".jsonl"), ${JSON.stringify(`${rejected}\n`)});
+`,
+);
+chmodSync(join(bin, "claude"), 0o755);
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
+const options = { timeout: TEST_LIMIT_MS * 2 };
+
+const allowanceFile = join(SF_STATE_DIR!, "allowance.json");
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+/** A reading of a low usage, taken `age` ago, and these holds. */
+function writeAllowance(age: number, holds: object[]) {
+  const readAt = ago(age);
+  const windows = ["session", "weekly_all"].map((window) => ({ window, model: null, usedPercent: 10, resetsAt }));
+  const account = { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds };
+  mkdirSync(SF_STATE_DIR!, { recursive: true });
+  writeFileSync(allowanceFile, JSON.stringify({ version: 1, claude: { personal: account } }));
+}
+const holds = (): object[] => JSON.parse(readFileSync(allowanceFile, "utf8")).claude.personal.holds;
+/** As if the reset of every hold had passed, after the last reading: the next start asks the probe. */
+const passReset = () => writeAllowance(200_000, holds().map((hold) => ({ ...hold, since: ago(180_000), until: ago(150_000) })));
+
+function project<T>(run: (db: Db) => T): T {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+const attemptsOf = (slug: string) =>
+  project((db) => rows(db, `SELECT * FROM attempts WHERE order_id = 't/${slug}' ORDER BY rowid`)) as any[];
+const orderRow = (slug: string) => project((db) => rows(db, `SELECT * FROM orders WHERE order_id = 't/${slug}'`))[0] as any;
+const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+const runFile = (attempt: any, name: string) => readFileSync(join(attempt.run_dir, name), "utf8");
+const worktreeOf = (attempt: any) => JSON.parse(runFile(attempt, "attempt.json")).worktree as string;
+
+/** Waits for the order's `n`th attempt to end on the limit, and for what follows it. */
+async function rejectedAttempt(slug: string, n: number) {
+  await until(() => attemptsOf(slug)[n - 1]?.allowance && !waking(slug), `attempt ${n} of ${slug} to be rejected`);
+  for (const { address, labels } of await terminals()) if (labels["sf.order"] === slug) await finished(address);
+  await until(() => !waking(slug), `the wake of ${slug} to end`);
+}
+
+test("a direct start is told of the unfinished work that the allowance left", options, async () => {
+  writeAllowance(0, []);
+  await finished(started("implementer", "by-hand", "unused").terminal);
+  const [first] = attemptsOf("by-hand");
+  assert.doesNotMatch(runFile(first, "brief.md"), /Continue the unfinished work/);
+
+  passReset();
+  await finished(started("implementer", "by-hand", "unused").terminal);
+  const second = attemptsOf("by-hand")[1];
+  assert.match(runFile(second, "brief.md"), new RegExp(`ended the attempt \`${first.attempt_id}\``));
+});
+
+test("a rejected retry keeps the work and the failed merge check, and the third one blocks", { ...options, skip: withoutPi }, async () => {
+  writeAllowance(0, []);
+  const replies: Reply[] = [
+    [["add_task", { role: "implementer", brief: "Do it." }]],
+    [["start_attempt", { task: 1 }]],
+    [["start_attempt", { task: 1 }]],
+  ];
+  model.scripts.merged = () => replies.shift() ?? [];
+  const goal = join(envRoot, "merged.goal");
+  writeFileSync(goal, "The goal of merged.\n");
+  const ordered = sf(["order", "--title", "merged", "--goal-file", goal, "--direct"]);
+  assert.equal(ordered.status, 0, ordered.stderr);
+  await until(() => orderRow("merged")?.state === "blocked" && !waking("merged"), "the order to have its task");
+
+  const logPath = join(envRoot, "merge.log");
+  writeFileSync(logPath, "MERGE-CHECK-FAILED-HERE\n");
+  const failure = { cause: "check", commit: "abc", checks: [{ name: "fixed", logPath }] } as const;
+  project((db) => recordMergeFailure(db, "t/merged", { ...failure, checks: [...failure.checks] }, 2));
+  const woken = sf(["wake", "t/merged"]);
+  assert.equal(woken.status, 0, woken.stderr);
+  await rejectedAttempt("merged", 1);
+
+  const worktree = worktreeOf(attemptsOf("merged")[0]);
+  const head = git(worktree, "rev-parse", "HEAD");
+  // The retry must not be rebased onto it.
+  git(repo, "commit", "-q", "--allow-empty", "-m", "main moves");
+  const workKept = () => {
+    assert.deepEqual(readFileSync(join(worktree, "tracked.txt")), changed);
+    assert.deepEqual(readFileSync(join(worktree, "untracked.bin")), added);
+    assert.equal(git(worktree, "rev-parse", "HEAD"), head);
+  };
+
+  for (const n of [2, 3]) {
+    // Before the reset, nothing starts.
+    assert.equal(sf(["reconcile"]).status, 0);
+    await until(() => !waking("merged"), "the wake to end");
+    assert.equal(attemptsOf("merged").length, n - 1);
+
+    passReset();
+    const reconciled = sf(["reconcile"]);
+    assert.equal(reconciled.status, 0, reconciled.stderr);
+    await rejectedAttempt("merged", n);
+    const attempts = attemptsOf("merged");
+    const brief = runFile(attempts[n - 1], "brief.md");
+    assert.match(brief, new RegExp(`ended the attempt \`${attempts[n - 2].attempt_id}\``));
+    assert.match(brief, /MERGE-CHECK-FAILED-HERE/);
+    workKept();
+    assert.equal(project((db) => orderHistory(db, "t/merged").tasks[0]!.used), 0);
+  }
+
+  assert.equal(model.prompts.merged!.length, 2);
+  assert.equal(orderRow("merged").state, "blocked");
+  assert.equal(JSON.parse(orderRow("merged").owner_action).action.kind, "fix");
+  passReset();
+  assert.equal(sf(["reconcile"]).status, 0);
+  await until(() => !waking("merged"), "the wake to end");
+  assert.equal(attemptsOf("merged").length, 3);
+
+  const text = join(envRoot, "said.txt");
+  writeFileSync(text, "I waited for the allowance.\n");
+  const said = sf(["say", "t/merged", "--text-file", text]);
+  assert.equal(said.status, 0, said.stderr);
+  // `sf say` only records the input where automatic wakes are off.
+  assert.equal(sf(["wake", "t/merged"]).status, 0);
+  await rejectedAttempt("merged", 4);
+  assert.equal(orderRow("merged").state, "open");
+  assert.equal(model.prompts.merged!.length, 3);
+  workKept();
 });

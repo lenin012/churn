@@ -906,6 +906,38 @@ export function settleRejected(
   });
 }
 
+/**
+ * The attempt whose unfinished work a new one finds in the worktree: the order's newest earlier one that ran, if the
+ * allowance ended it (ADR 0060).
+ */
+export function allowanceEndedBefore(db: Db, attemptId: string): string | undefined {
+  const row = db
+    .prepare(
+      `SELECT earlier.attempt_id, earlier.allowance FROM attempts earlier
+       JOIN attempts this ON this.order_id = earlier.order_id AND earlier.rowid < this.rowid
+       WHERE this.attempt_id = ? AND earlier.result NOT IN ('not_started', 'stopped')
+       ORDER BY earlier.rowid DESC LIMIT 1`,
+    )
+    .get(attemptId);
+  return row?.allowance ? (row.attempt_id as string) : undefined;
+}
+
+/**
+ * The event that a retry goes back to: the ends of attempts that the allowance ended are followed to the event that
+ * started them, which says what the worker is to do.
+ */
+export function originEvent(db: Db, event: Event): Event {
+  const earlier = db.prepare(
+    `SELECT events.event_id, kind, payload FROM attempts JOIN events ON events.event_id = attempts.event_id
+     WHERE 'ended:' || attempt_id = ? AND allowance IS NOT NULL`,
+  );
+  let found = event;
+  for (let row; (row = earlier.get(found.eventId)); ) {
+    found = { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) };
+  }
+  return found;
+}
+
 /** `reviewedChange` is given for a completed review, and is stored with its end. */
 export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?: string, reviewedChange?: string) {
   transaction(db, () => {

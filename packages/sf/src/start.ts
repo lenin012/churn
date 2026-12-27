@@ -14,8 +14,8 @@ import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/jo
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
-  attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport, openDb, orderOfAttempt,
-  setBaseCommit, setFeatureBase, setNotStarted, setTerminal,
+  allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
+  openDb, orderOfAttempt, setBaseCommit, setFeatureBase, setNotStarted, setTerminal,
 } from "./db.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
@@ -173,6 +173,13 @@ If the right resolution is to delete a file, run \`sf rm <path>\` exactly as wri
 Do not empty the file or leave it half done.
 ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subject) => `- ${subject}`).join("\n")}\n` : ""}`;
 
+const unfinishedSection = (attemptId: string) => `
+
+## Continue the unfinished work
+
+The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
+Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
+
 /**
  * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
  * missing after a slice landed held that work, so it is not made again.
@@ -279,6 +286,8 @@ export async function launchAttempt(
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
+    const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
+    if (ended) section += unfinishedSection(ended);
     let review: AttemptRecord["review"];
     const reportOf = (order: string, kind: "spec" | "implement") =>
       newestPassedReport(db, order, Object.values(definition.roles).filter((r) => r.kind === kind).map((r) => r.name));

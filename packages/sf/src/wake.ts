@@ -10,7 +10,8 @@ import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
   heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent,
-  openDb, type Order, orderById, orderHistory, ownerHold, pendingStops, queuedStart, recheckClaim, removeForemanRun,
+  openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
+  removeForemanRun,
   repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
@@ -101,9 +102,11 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
   try {
     const factory = await loadFactory(order.repo);
     // A verifier's retry has another event, and must still be told what the merge found.
+    // So must a retry after an attempt that the allowance ended.
+    const origin = originEvent(db, event);
     const merge: MergeFailure | undefined = factory.definition.roles[role]?.kind === "verify"
       ? newestCheckFailure(db, order.orderId)
-      : event.kind === "merge_failed" ? event.payload : undefined;
+      : origin.kind === "merge_failed" ? origin.payload : undefined;
     const { target } = factory.definition.merge;
     const mergeChecks = merge?.cause === "check" ? merge.checks : [];
     // Shared by every log excerpt of the brief.
