@@ -457,6 +457,12 @@ export function attemptByEvent(db: Db, eventId: string): { terminal: string | nu
   return row && { terminal: row.terminal as string | null, runDir: row.run_dir as string };
 }
 
+/** A cancelled order takes no more work. Call inside a transaction. */
+function refuseCancelled(db: Db, orderId: string) {
+  const state = db.prepare("SELECT state FROM orders WHERE order_id = ?").get(orderId)?.state;
+  if (state === "cancelled") throw new Error(`work order ${orderId} is cancelled`);
+}
+
 /** Inserts the attempt, and its order and task if they are new. */
 export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { terminal: string | null; runDir: string } } {
   return transaction(db, () => {
@@ -471,6 +477,7 @@ export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { term
       `sf/${claim.slug}`, claim.definitionHash, at, at);
     const orderId = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!
       .order_id as string;
+    refuseCancelled(db, orderId);
     if (ownerHold(db, orderId)) throw new Error(heldRefusal(orderId));
     const stopping = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId);
     if (stopping) throw new Error(`attempt ${stopping.attempt_id} of ${orderId} is still being stopped`);
@@ -1657,7 +1664,7 @@ export function recordDecision(
     decision.eventId, decision.model, decision.tool, decision.args, decision.result, Number(decision.isError), now());
 }
 
-/** A merged order stays merged. Says whether the order was open before. */
+/** A merged or cancelled order stays as it is. Says whether the order was open before. */
 export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep): boolean {
   return transaction(db, () => block(db, orderId, reason, step));
 }
@@ -1668,9 +1675,9 @@ function block(db: Db, orderId: string, reason: string, step: OwnerStep = { acti
   db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
   db.prepare(
     `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, updated_at = ?
-     WHERE order_id = ? AND state != 'merged'`,
+     WHERE order_id = ? AND state NOT IN ('merged', 'cancelled')`,
   ).run(reason, JSON.stringify(step), now(), orderId);
-  if (order && order.state !== "blocked" && order.state !== "merged") {
+  if (order?.state === "open") {
     addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
   }
   return order?.state === "open";
@@ -2114,6 +2121,7 @@ export function settleUnlessHeld(
 /** Adds a waiting task and returns its number. */
 export function addTask(db: Db, orderId: string, task: { role: string; brief: string; checks: string[] }): number {
   return transaction(db, () => {
+    refuseCancelled(db, orderId);
     const n = Number(db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM tasks WHERE order_id = ?").get(orderId)!.n);
     const at = now();
     db.prepare(

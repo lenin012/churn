@@ -230,9 +230,10 @@ export async function wakeRun(orderId: string): Promise<void> {
     const manual = process.env.SF_AUTO_WAKE === "1" && !orderHistory(db, orderId).firstInput;
     for (let event: Event | undefined; !manual && !ownerHold(db, orderId) && (event = nextEvent(db, orderId)); ) {
       const order = orderById(db, orderId);
-      const landing = order.state !== "merged" && landingDone(db, orderId, event);
-      // A merged order has nothing left to decide.
-      if (order.state !== "merged" && !landing && !wasDecided(db, event.eventId)) {
+      const ended = order.state === "merged" || order.state === "cancelled";
+      const landing = !ended && landingDone(db, orderId, event);
+      // A merged or cancelled order has nothing left to decide.
+      if (!ended && !landing && !wasDecided(db, event.eventId)) {
         const rejected = blockRejected(db, orderId, event.eventId);
         if (rejected) {
           log(rejected);
