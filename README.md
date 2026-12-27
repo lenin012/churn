@@ -31,7 +31,7 @@ Nothing is pushed: nothing is sent to GitHub.
 - `pi`, signed in, with access to the models named in the starter's [foreman](packages/sf/assets/starter-factory/workers/foreman/worker.md), [curator](packages/sf/assets/starter-factory/workers/curator/worker.md) and [lead](packages/sf/assets/starter-factory/workers/lead/worker.md) files. `pi` runs these three.
 - `hc`, which runs the workers' terminals.
 - `wt`, which makes the separate copies of the code.
-- herdr-app, the app where you watch the work.
+- herdr-app, the app where you run the driver (your Claude Code session, below) and hand in work. You watch the work on the [dashboard](#watch-the-work).
 
 ## Set up (once)
 
@@ -82,17 +82,17 @@ factories:
    sf onboard "$REPO"
    ```
    You should see a summary and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
-3. Watch that order.
+3. Watch that order. In a second terminal, set up as in step 1, start the [dashboard](#watch-the-work) and open the address that it prints.
    ```sh
-   sf roster --json
+   sf dashboard
    ```
-   Wait until it stops with `ownerAction.kind` set to `merge`. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
+   Wait until the order shows under **Needs you** with a `sf merge` command. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
 4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#2-onboard-the-repository) says what to check.
 5. Merge it. Put the printed order id in place of `<order id>`.
    ```sh
    sf merge <order id>
    ```
-   The new checks run on the exact commit that would land. A failed check lands nothing. To confirm success, look for `merged` in the roster.
+   The new checks run on the exact commit that would land. A failed check lands nothing. To confirm success, look for the order under **Landed** on the dashboard.
 
 herdr-app's **New work order** works after the first worker starts, because that creates the installed `sf` command that herdr-app uses.
 
@@ -105,8 +105,20 @@ herdr-app's **New work order** works after the first worker starts, because that
    > `docs/HELLO.md` has a second line that says goodbye. The first line is unchanged. No other file changes.
 5. For small work, turn on **Small change: skip the plan**.
 6. Press **Hand in**.
-7. Watch the **Factory roster** (the list of work orders and their progress).
-8. Press **Merge** only if it appears. Ordinary approved work lands by itself, because the starter sets `merge.policy: auto`. Only you decide whether to change that.
+7. Watch the order on the [dashboard](#watch-the-work).
+8. Merge only if the dashboard asks for it under **Needs you**: run the command that it shows, or press **Merge** in herdr-app. Ordinary approved work lands by itself, because the starter sets `merge.policy: auto`. Only you decide whether to change that.
+
+## Watch the work
+
+The dashboard is a page in your browser that shows every project: what needs you, the work on the line, what landed, and the allowance.
+
+```sh
+sf dashboard
+```
+
+It prints `http://127.0.0.1:4173/`. Open that address. If the port is in use, give another with `sf dashboard --port <n>`. Press Ctrl-C to stop it.
+
+The dashboard only shows. To act, tell the [driver session](#drive-a-factory-from-claude-code), or run the commands that it prints.
 
 ## Drive a factory from Claude Code
 

@@ -55,7 +55,7 @@ git -C "$REPO" tag before-factory
    You should see a summary and one question, `Proceed? [y/N]`. After `y`, it writes a starter `.factory/`, commits only `.factory/` on your local default branch, registers the factory in your `config.yaml` and hands in a planned work order. At the end it prints the order id, `<id>/adapt-the-factory`. Nothing is pushed.
 
    The summary may carry an advisory about commit signing or git hooks. Onboarding disables neither, and the commit stops after two minutes, so a prompt for a passphrase or a slow hook can fail it.
-2. **Watch the order.** Watch `<id>/adapt-the-factory` with `sf roster --json`, or in herdr-app's **Factory roster**. The starter's checks are placeholders that prove nothing, so wait for this order to land before you submit other work. The order replaces them, citing the file and line in your repository behind each choice, and keeps the roles and the blueprint. If it blocks with a question (`needs_input`), write the answer in a file and run:
+2. **Watch the order.** In a second terminal, set up as in section 1, run `sf dashboard` and open the address that it prints, `http://127.0.0.1:4173/`. If the port is in use, add `--port <n>`. Press Ctrl-C to stop it. The dashboard only shows: you act through the driver session or the commands that it prints. herdr-app is for the driver and for handing in work. The starter's checks are placeholders that prove nothing, so wait for this order to land before you submit other work. The order replaces them, citing the file and line in your repository behind each choice, and keeps the roles and the blueprint. If it blocks with a question (`needs_input`), write the answer in a file and run:
    ```sh
    sf say <id>/adapt-the-factory --text-file <file>
    ```
@@ -113,7 +113,7 @@ Do not cancel the first order. Its slug is fixed, and onboarding does not submit
 
 ## 5. Steer the work
 
-A blocked order says what it needs. The roster shows the reason, and `ownerAction` in `sf roster --json` names the step.
+Watch the floor on the dashboard, which you start with `sf dashboard` and stop with Ctrl-C. It only shows: you act through the driver session or the commands that it prints. A blocked order says what it needs. The dashboard lists it under **Needs you**, with the reason and the command, and `ownerAction` in `sf roster --json` names the step.
 
 | `ownerAction.kind` | What to do |
 |---|---|
@@ -155,7 +155,7 @@ allowance:
     holdPercent: 95
 ```
 
-After a reset, held work starts at the next `sf` command, such as an open roster. No timer restarts it. The foreman, curator and lead run on the `pi` sign-in, whose allowance the factory does not read.
+After a reset, held work starts at the next `sf` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on the `pi` sign-in, whose allowance the factory does not read.
 
 ## 7. Where things are
 
@@ -170,7 +170,7 @@ After a reset, held work starts at the next `sf` command, such as an open roster
 
 ## 8. Known gaps
 
-These hold today. Each is on the [roadmap](roadmap/roadmap.json).
+These hold today. Each is on the [roadmap page](http://127.0.0.1:4173/projects/sf/roadmap/), which `sf dashboard` serves from [its data](roadmap/roadmap.json).
 
 - **No work repositories** until the factory tells a work setup from a personal one (`profiles`).
 - **A check runs with your environment**, outside the worker's permission rules (`checks-environment`). Protect the files that decide what a check runs, such as `package.json` and CI scripts.
