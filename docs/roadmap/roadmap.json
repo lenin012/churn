@@ -422,6 +422,15 @@
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
+      "id": "pull-request-route",
+      "title": "A work order leaves as a pull request",
+      "stage": "later",
+      "theme": "proof",
+      "kind": "feature",
+      "summary": "A change lands only by a local merge into the default branch. A repository whose default branch is protected on its host needs the proved branch pushed and a pull request opened in its place.",
+      "detail": "Found on 27 Dec while listing what a work repository needs before it is onboarded. It follows `push-gate`, and the Churn description promises it. Open: who opens the pull request, what the factory does when the host's review asks for changes, and how the local default branch follows the remote after the host merges."
+    },
+    {
       "id": "hc-failed-start",
       "title": "The hc driver reports a failed start of hc",
       "stage": "later",
@@ -634,11 +643,11 @@
     {
       "id": "rebrand-churn",
       "title": "Rebrand the software factory as Churn ±",
-      "stage": "later",
+      "stage": "next",
       "theme": "setup",
       "kind": "feature",
       "summary": "The factory takes the name Churn, the tagline \"Issues in. Diffs out.\", a ± mark in diff green and diff red, and a blunt voice that reads like a commit message.",
-      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names.",
+      "detail": "The command becomes `churn` in place of `sf`, and the rename reaches the package scope, the state directory, the `SF_*` variables, the desk mods and this page. The write-up adds four words (a churn, `churnd`, hunk, net); the ADR vocabulary says work order and attempt today, so the new words need an ADR. Its description promises GitHub issues in and pull requests out, which the factory does not do yet: work is handed in by hand and nothing pushes. Three checks before launch are yours: trademarks, domains and handles, and the GitHub organisation and package names. On 27 Dec the owner said the rebrand must happen. It goes in before more repositories are onboarded, because the name is in the command, the package scope, the state directory, the `SF_*` variables and the `x-sf` keys of every `.factory/`, and each onboarded repository would have to be moved later. It is best built with the project home, which changes the same places.",
       "needsOwner": true,
       "sources": [{ "label": "Brand write-up", "path": "../brand/churn.md" }]
     },
