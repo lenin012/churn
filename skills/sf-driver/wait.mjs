@@ -102,9 +102,19 @@ async function wait(handled, after) {
       }
     }
 
-    for (const { request, repo: requestRepo, state, updatedAt, entries } of requests) {
+    // One line for the orders that one limit holds, keyed by the limit alone: its reading changes between polls.
+    const holds = Map.groupBy(orders.filter((order) => order.allowanceHold), ({ allowanceHold }) => {
+      const { window, model, until } = allowanceHold;
+      return ["allowance-hold", window, encodeURIComponent(model ?? ""), until ?? ""].join(":");
+    });
+    for (const [key, held] of holds) {
+      add("allowance-hold", key, { until: held[0].allowanceHold.until, orders: held.map((order) => order.order) });
+    }
+
+    for (const { request, repo: requestRepo, state, reason, updatedAt, entries } of requests) {
       if (requestRepo !== repo) continue;
       if (state === "asked") add("answer", `answer:${request}:${updatedAt}`, { request });
+      if (state === "failed") add("request-failed", `request-failed:${request}:${updatedAt}`, { request, message: reason });
       if (state !== "drafted") continue;
       const draft = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature");
       // The factory hands in a single order without assumptions by itself, so it is reported only if it stays drafted.

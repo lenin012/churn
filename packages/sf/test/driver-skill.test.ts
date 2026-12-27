@@ -243,6 +243,72 @@ test("a handled key is not printed again, and a new one for the same order is", 
   assert.deepEqual(delays, times(2));
 });
 
+const failed = (id: string, reason: string, updatedAt = "u1", requestRepo = repo) => ({
+  ...request(id, "failed", [], requestRepo), reason, updatedAt,
+});
+
+test("a failed request of this project is reported with its exact message, once for each version", () => {
+  const message = `the curator said "no": it's 100% over; retry (later)?`;
+  const first = curate(failed("r1", message), failed("x", "elsewhere", "u1", "/elsewhere"));
+  const line = (updatedAt: string) =>
+    ({ reason: "request-failed", key: `request-failed:r1:${updatedAt}`, request: "r1", message });
+  assert.deepEqual(reported({ curate: [first] }).lines, [line("u1")]);
+  const again = reported({ curate: [first] }, { args: ["request-failed:r1:u1"], env: short });
+  assert.deepEqual(again.lines, [heartbeat]);
+  const later = reported(
+    { curate: [first, curate(failed("r1", message, "u2"))] }, { args: ["request-failed:r1:u1"] },
+  );
+  assert.deepEqual([later.lines, later.delays], [[line("u2")], times(1)]);
+});
+
+const reset = "2026-01-01T05:00:00.000Z";
+const limit = (extra: object = {}) => ({
+  role: "implementer", provider: "claude", window: "session", model: null, used: 99, readAt: "t1", until: null, ...extra,
+});
+const limited = (id: string, hold: object = {}, extra: object = {}) =>
+  order(id, { queued: { role: "implementer" }, allowanceHold: limit(hold), ...extra });
+const allowance = (key: string, until: string | null, ...orders: string[]) =>
+  ({ reason: "allowance-hold", key, until, orders });
+
+test("the orders that one limit holds are one line, whose key is the limit alone", () => {
+  const key = "allowance-hold:session::";
+  const elsewhere = { repo: "/elsewhere", orders: [limited("x", { window: "weekly" })] };
+  const two = { repos: [elsewhere, ...roster(limited("a"), limited("b", { used: 100, readAt: "t2" })).repos] };
+  assert.deepEqual(reported({ roster: [two] }).lines, [allowance(key, null, "a", "b")]);
+  const changed = roster(limited("c", { used: 50, readAt: "t3" }));
+  assert.deepEqual(reported({ roster: [two, changed] }, { args: [key], env: short }).lines, [heartbeat]);
+});
+
+test("another window, model or reset is another key, without spaces", () => {
+  const { lines } = reported({
+    roster: [roster(
+      limited("a"),
+      limited("window", { window: "weekly" }),
+      limited("model", { model: "Claude Opus 4" }),
+      limited("reset", { until: reset }),
+    )],
+  }, { args: ["allowance-hold:session::"] });
+  assert.deepEqual(lines, [
+    allowance("allowance-hold:weekly::", null, "window"),
+    allowance("allowance-hold:session:Claude%20Opus%204:", null, "model"),
+    allowance(`allowance-hold:session::${reset}`, reset, "reset"),
+  ]);
+});
+
+test("an allowance hold leaves the order's other reason as it is", () => {
+  const { lines } = reported({
+    roster: [roster(
+      limited("held", {}, { hold: { at: "h1", until: null } }),
+      limited("stuck", {}, { state: "blocked", ownerAction: { kind: "reply" } }),
+    )],
+  });
+  assert.deepEqual(lines, [
+    { reason: "held", key: "held:held:h1", order: "held", until: null },
+    { reason: "blocked", key: "blocked:stuck:u1", order: "stuck", ownerAction: { kind: "reply" } },
+    allowance("allowance-hold:session::", null, "held", "stuck"),
+  ]);
+});
+
 const merges = (cursor: number, ...ids: string[]) => ({
   events: ids.map((id) => ({ seq: cursor, name: "order.merged", at: "t", data: { repo, id, state: "merged" } })),
   cursor,
