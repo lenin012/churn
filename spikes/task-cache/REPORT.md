@@ -444,3 +444,114 @@ Safeguards, none built or measured:
 `sf check` (spiker attempt 3): `typecheck passed`, `test passed: no files to run`. The typecheck does not cover `spikes/`, and the spike has no test files of its own.
 
 No API credit was spent, and no cache tool was installed.
+
+# Step 3: the proof change and the tools, on paper
+
+No cache tool was installed or run, nothing was implemented, no ADR was drafted and the merge gate is unchanged. Code and ADRs were read at commit `a1ca787`. No API credit was spent.
+
+## Result
+
+- Reusing a package test result is a new kind of proof. It needs a new ADR that revises the merge rule of ADR 0048. A tool's cache hit alone is not that proof.
+- If it is pursued, I recommend a small input hash in `sf merge`, for the `test` check only, with `install` and `typecheck` still executed. Turborepo and Nx both need the same proof records built around them, and add configuration that a candidate branch or a worker-writable cache could influence unless `sf` guards it.
+- Whether it is worth it is open. With step 2's inventory the estimate is 10 of 72 `sf` hits, 2150 of 15372 recorded `sf` seconds (14.0%) and 4811 of 18399 seconds over all packages (26.1%), from stand-in records. None is shown to be safe.
+
+## Statuses
+
+`rg -n "^- Status" docs/adr/00{28,33,36,46,48,49,50,51,52,53}-*.md`: 0028, 0033, 0036, 0046, 0048 and 0051 are accepted. **0049, 0050, 0052 and 0053 are proposed.** The code already does what 0050 describes (`packages/sf/src/test-line.ts`, `merge.ts:219`), but only the owner accepts it.
+
+## What happens today
+
+From `packages/sf/src/merge.ts` (`prove`, lines 73-116; `land`, 132-193), `checks.ts` (`passOrRun`), `attempt.ts:260-311` and `db.ts:2322` (`hasPassingProof`):
+
+- This factory has `workerDefault: false` and `runFiles`, so it has 0048's full gate. A merge of a new commit needs a merge-made proof of every declared check for that exact commit. A proof whose log is in an attempt's run directory does not count.
+- **Same-commit exception.** A proof that an earlier merge of the order made for the same commit is kept, and that check is not run again. The lookup is by order, check name, commit and pass. It does not compare the command, the toolchain or the environment.
+- A merge that lands nothing (`head === target`) runs no check.
+- The merge calls `runCheck` directly, not `passOrRun`. It never reads the same-tree passes of 0033.
+- **Same-tree station reuse (0033) is narrower.** `check_passes` is keyed by order, check or file, git tree and command. `sf check` and the attempt's end use it. It never crosses orders, and under the full gate it never proves a landing: 0048 replaced 0033's "a pass of a worker's run counts at the merge".
+- A factory with neither `workerDefault: false` nor `runFiles` keeps the older rule: the merge accepts an attempt's proof for the same commit.
+
+| | Execute the candidate check (today) | Reuse by declared input equivalence (not built) |
+|---|---|---|
+| What ran | the check's command in the candidate's worktree | the command on an earlier **source commit** |
+| Claim | this command passed on this commit | it passed on another commit, and every declared input that can change the result is equal |
+| Rests on | exit status, log and its SHA-256 | the same from the source, plus the completeness of the declaration |
+| Fails when | the test is flaky, or the machine differs later | also when an input is not declared (step 2 found such inputs) |
+
+## The decision a new ADR would revise
+
+0048, "A factory with either key has the full merge gate": "every declared check must have a proof that a merge made for that commit [...] Those without one are run in declared order, under the repository's merge lock, in full. A proof from an attempt does not count. A proof of an earlier merge of the same commit does."
+
+The smallest change: **for the `test` check, a merge's proof of a candidate commit may be made of one result per package, each either executed on that commit or reused from an execution that an earlier merge of this project made, under equal inputs.** Keep the rest: attempt proofs do not count, `install` and `typecheck` run, a failure is never reused, and every declared check still needs a proof.
+
+The ADR must also say that it changes the wording of 0028 ("the commit that the checks passed on"; step 2, "is run on it"), and 0050's "a merge still rebases, runs the install, the typecheck and the full suite". 0052 (slices run no check) and 0053 (a landing order runs the full gate), both proposed, would need the same note for landing orders. 0053 keeps tester-fixer runs diagnostic, so they are never sources.
+
+**Keeping 0028's candidate binding.** The proof names the candidate commit, is built after the rebase and before the fast-forward, and `main` is fast-forwarded to exactly that commit. On `target_moved` the new head gets new fingerprints and a new proof. The check that the worktree did not change stays, also when every package is reused.
+
+**Keeping the line and the lock of 0050.** Lookup, validation, execution, recording and the fast-forward all happen inside the merge's turn, under the repository lock. A merge with only hits still waits its turn. Each executed package is a check run with `onStart`, one at a time, so the ticket keeps one process group. No lookup runs ahead of the turn.
+
+## What a candidate proof would record
+
+One record per candidate commit, check and package:
+
+| Field | Content |
+|---|---|
+| candidate | commit and tree, order |
+| package, check, command | for example `sf`, `test`, the exact command and timeout from the target's definition |
+| specification | its version and hash, read from the target, never from the candidate branch |
+| fingerprints | candidate's and source's, equal, each with its list of entries: path, mode and git blob, and for a relevant absence "absent" |
+| environment | platform, architecture; versions of Node, npm, `git`, `wt`, `hc`, `pi` (or "absent") and `gpg`; `package-lock.json` blob; the values or digests of the declared variables; the environment the command was given |
+| source | the execution's id, order, commit and time; exit code, not timed out, test counts with no failed, cancelled or skipped test |
+| log | path that is never overwritten, and SHA-256 |
+| kind | `executed` (source is itself) or `reused` |
+
+- **The chain ends in a real execution in one step.** A reused record points directly at an `executed` record, never at another reused one. A replayed log is not an execution.
+- **Run the package** if anything is missing or invalid: no source record; unknown specification version; an input that cannot be read or resolved; any difference in inputs, command or environment; a log that is gone or does not match its hash; a source with a skip, a failure or a timeout; a source not made by a merge; or the owner asking for a full run. An error in the lookup is a miss, not a pass.
+- **New storage.** Today `proofs` rows are replaced on a rerun (`db.ts:780`) and `merge/<head7>/<check>.log` is opened with `"w"` (`checks.ts`, `runCheck`), so neither can be a durable source as it is.
+- **New granularity.** Today `test` is one command, `npm test`, with one exit code and one log. The new proof needs one command, result and log per package, such as `npm run test -w @sf/sf`. The `ℹ duration_ms` lines that the replay read are not such a result. Old proofs should not be turned into sources.
+- **Declaration.** `.factory/**` is already a protected path. A specification kept elsewhere (`turbo.json`, `nx.json`, a new file) would have to be added to `protectedPaths`; none of these is covered today.
+
+## Tools compared
+
+Versions from `npm view <name> version time` on 2026-12-26: `turbo` 2.11.17 (2026-12-17), `nx` 24.2.1 (2026-12-23). The web docs are not versioned and were fetched on 2026-12-26; that they describe exactly these releases is not verified. **All tool behavior below is as documented, none was tried. Every "integration" item is my design, not a tool feature.**
+
+| Criterion | Turborepo (shared local cache) | Nx (local cache) | Input hash in `sf merge` |
+|---|---|---|---|
+| Repository files and dependencies | Default: the package's source-controlled files, its `package.json` and lockfile changes that affect it [T1]. A dependency's sources are not in that table; `test` needs `dependsOn` with transit nodes to miss on them [T3]. Outside files: `$TURBO_ROOT$` inputs or `globalDependencies` [T2] | File sets with `{projectRoot}` and `{workspaceRoot}`; `^` inputs for dependencies, to be declared for `test`; gitignored files are left out unless `includeIgnored` [N2] | Git object ids of the package, its allowed imports, the root files and step 2's inventory. All of it written and maintained here |
+| Protected paths, who controls the key | `turbo.json` is read from the checkout that runs, so from the candidate (integration risk). Add it, and any per-package one, to `protectedPaths` | Same for `nx.json` and `project.json` | `sf` can read the specification from the target, as it does `protectedPaths` |
+| npm workspaces, root `npm test` | Uses npm workspaces and `package.json` scripts; wants `devEngines.packageManager` or `packageManager` in the root [T5]. Root `npm test` would call `turbo run test`, or stay as it is for people | Makes targets from `package.json` scripts [N4]; `nx init` adds it [N5] | No change to workspaces or `npm test`. `sf` runs `npm run test -w <name>` |
+| Order and concurrency | Default 10 tasks at once [T6]. `npm test --workspaces` runs one package after another [P1], so set `--concurrency=1` for this timing-sensitive suite | `parallel` is configurable [N3]; set 1 | Sequential by construction |
+| Node 24, direct TS, `node --test` | Runs the script; with no build there are no `outputs`, so only logs are cached [T1] | Caches terminal output and declared outputs [N1] | Runs the script |
+| Default hash | Root `package.json`, lockfile, root internal dependencies, task definition, package files [T1] | Project files, configuration, external dependency versions, "runtime values, such as the operating system and CPU architecture", arguments [N1] | None: only what is listed |
+| Outside inputs, environment, tools | `env`, `globalEnv`; strict mode filters undeclared variables, which does not guarantee a failure [T4]. No runtime-command input appears in the pages read; a digest of tool versions passed in `globalEnv` is an integration idea | `env` and `runtime` inputs, such as `node --version`; `externalDependencies` [N2] | `sf` records and compares each value itself |
+| Storage and worktrees | Linked worktrees share the main worktree's `.turbo/cache`; setting `cacheDir` ends the sharing [T1]. Workers can write there (integration risk): use a cache of the merge's own with `--cache-dir` | `~/.nx/<id>/cache`, "shared by every checkout of the workspace"; `nx reset` clears it; entries unused for 7 days are removed [N3]. Workers can write there too. That `wt` worktrees get one id is not verified | Records in the project's database and logs in the state directory: shared by every worktree, outside the repository |
+| Proof integration | A hit replays the old log [T1]. `sf` must map the hash to its own execution record, and run with `--force` when it has none. `--summarize` writes run metadata [T6] | A hit prints the stored output [N1]. Same need for a mapping and a forced run | The lookup is the proof record |
+| Adoption | One dev dependency with per-platform binaries, `turbo.json`, `.gitignore`, root manifest [T5]; owner merges; proof code and ADR | One package with many dependencies (`npm view nx@24.2.1 dependencies`), `nx.json`, a daemon and an analytics prompt [N3]; owner merges; proof code and ADR. TypeScript peers are optional and stop below 7 (`npm view nx@24.2.1 peerDependencies peerDependenciesMeta`); this repository has 7.1.2 | No dependency. The most own code: fingerprints, inventory, records, rules for misses |
+| Rollback and removal | Remove the dependency, `turbo.json`, `.turbo` and the `sf` integration. Not tried | `nx reset`, then remove the dependency, configuration and integration. I found no official removal page (one guessed URL returned 404) | Turn reuse off so every package runs; old records stay readable. Remove the code and tables' use. Not tried |
+
+For all three: the proof records, the schema migration, the ADR and the step 2 safeguards are the same work, and none of the defaults covers the live-repository reads, the `hc`/`wt`/`git` state or the ambient environment of step 2. `npm test` runs `node --import tsx --test`, so the installed `tsx` is an input. Node 24.20.0 also strips types itself, and reads no `tsconfig.json` for that [D1]; each test file runs in its own process by default [D2].
+
+## Sources
+
+- [T1] <https://turborepo.dev/docs/crafting-your-repository/caching>
+- [T2] <https://turborepo.dev/docs/reference/configuration> (`inputs`, `$TURBO_ROOT$`, `globalDependencies`, `cacheDir`, `envMode`)
+- [T3] <https://turborepo.dev/docs/crafting-your-repository/configuring-tasks> ("Dependent tasks that can be run in parallel")
+- [T4] <https://turborepo.dev/docs/crafting-your-repository/using-environment-variables>
+- [T5] <https://turborepo.dev/docs/getting-started/add-to-existing-repository>
+- [T6] <https://turborepo.dev/docs/reference/run> (`--concurrency`, `--force`, `--summarize`)
+- [N1] <https://nx.dev/docs/features/cache-task-results>
+- [N2] <https://nx.dev/docs/reference/inputs>
+- [N3] <https://nx.dev/docs/reference/nx-json>, <https://nx.dev/docs/reference/environment-variables>, <https://nx.dev/docs/getting-started/tutorials/caching>
+- [N4] <https://nx.dev/docs/reference/project-configuration> ("Ignoring package.json scripts")
+- [N5] <https://nx.dev/docs/getting-started/start-with-existing-project>
+- [P1] <https://github.com/npm/cli/blob/v11.6.2/docs/lib/content/using-npm/workspaces.md> (the local npm is 11.21.3)
+- [D1] <https://github.com/nodejs/node/blob/v24.20.0/doc/api/typescript.md>
+- [D2] <https://github.com/nodejs/node/blob/v24.20.0/doc/api/test.md>
+
+To read a page again as text: `curl -sSL <page URL>.md` for the T and N pages, and the `raw.githubusercontent.com` form of the P and D URLs.
+
+## Not verified in step 3
+
+- Any behavior of Turborepo or Nx: hits, misses, hashes on this repository, `wt` worktrees, TypeScript 7, per-package logs, failed-task handling and removal.
+- The proposed records, rules and ADR wording. Nothing was built.
+- Whether telemetry, the Nx daemon or either cache directory works under the factory's permission rules.
+- The savings of matching any earlier merge execution instead of only the previous landing.
