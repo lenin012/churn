@@ -235,6 +235,15 @@ test("denies .env files by name and leaves .env.example readable", async () => {
   assert.ok(!denied(".env.example"));
 });
 
+test("denies edits of a project home, and allows it nothing", async () => {
+  const { request, adapter } = sandbox(full);
+  const settings = () => JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
+  await adapter.prepare(request);
+  const without = settings();
+  await adapter.prepare({ ...request, home: "/homes/project" });
+  assert.deepEqual(settings(), { allow: without.allow, deny: [...without.deny, "Edit(//homes/project/**)"] });
+});
+
 test("lets a worker run churn check, a write role churn rm, and no other churn command", async () => {
   for (const [name, bare, named] of [
     ["implementer", true, false], ["reviewer", false, false], ["planner", true, true],

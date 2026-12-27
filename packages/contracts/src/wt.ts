@@ -31,8 +31,8 @@ export class WtError extends Error {
 }
 
 export interface WtDriver {
-  /** Creates or adopts. `base` is used, and creation hooks run, only when the branch does not exist. Success does not prove that the hooks ran: a failed creation is adopted by the next call. */
-  ensure(repo: string, branch: string, base: string): Promise<Worktree>;
+  /** Creates or adopts. `base` is used, and creation hooks run, only when the branch does not exist. Success does not prove that the hooks ran: a failed creation is adopted by the next call. With `projectHooks: false`, only the owner's own hooks run, and none of the repository's. */
+  ensure(repo: string, branch: string, base: string, options?: { projectHooks?: boolean }): Promise<Worktree>;
   /** Undefined also when the worktree's directory is gone. */
   find(repo: string, branch: string): Promise<Worktree | undefined>;
   /**

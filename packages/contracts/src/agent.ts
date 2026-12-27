@@ -12,6 +12,7 @@ export interface LaunchRequest {
   renderPrompt?: true; // give a resumed session this launch's instructions, not those it was started with
   churnPath: string; // absolute path of the `churn` executable
   account: Account; // only `env` may be used, for example to find the transcript folder
+  home?: string; // real path of the project home, which the agent may not edit
 }
 
 export interface Launch {

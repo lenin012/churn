@@ -350,6 +350,24 @@ test("creation hooks come from the base, not from the checkout wt is called in",
   assert.ok(!existsSync(stray));
 });
 
+test("without project hooks, the owner's hooks run and the repository's do not", async (t) => {
+  const own = join(TMP, "own-hook");
+  const theirs = join(TMP, "project-hook");
+  const repo = makeRepo(`pre-start = "touch '${theirs}'"\npost-start = "touch '${theirs}'"\n`);
+  writeFileSync(process.env.WORKTRUNK_CONFIG_PATH!, `pre-start = "touch '${own}'"\n`);
+  t.after(() => rmSync(process.env.WORKTRUNK_CONFIG_PATH!, { force: true }));
+  await wt.ensure(repo, "work", "main", { projectHooks: false });
+  assert.ok(existsSync(own));
+  assert.ok(!existsSync(theirs));
+});
+
+test("without project hooks, having no hooks at all is no error", async () => {
+  for (const repo of [makeRepo(), makeRepo(`pre-start = "exit 9"\n`)]) {
+    const { path } = await wt.ensure(repo, "work", "main", { projectHooks: false });
+    assert.ok(existsSync(path));
+  }
+});
+
 test("a failed pre-start makes ensure throw", async () => {
   const repo = makeRepo(`pre-start = "exit 9"\n`);
   await assert.rejects(wt.ensure(repo, "work", "main"), (e) => e instanceof WtError && /exit code 9/.test(e.message));

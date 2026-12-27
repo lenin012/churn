@@ -116,24 +116,26 @@ async function find(repo: string, branch: string): Promise<Worktree | undefined>
  * branch or hold uncommitted edits. So wt creates without hooks, and the creation
  * hooks then run inside the new worktree, where their text comes from `base`.
  */
-async function create(repo: string, branch: string, base: string) {
+async function create(repo: string, branch: string, base: string, projectHooks: boolean) {
   const { path } = await wtJson(repo, ["switch", "--create", branch, "--base", base, "--no-cd", "--no-hooks"]);
+  // wt's filter for the hooks of the owner's config, without the repository's.
+  const filter = projectHooks ? [] : ["user:"];
   for (const hook of ["pre-start", "post-start"]) {
-    await output("wt", ["-C", path, "hook", hook, `--base=${base}`, "-y"]);
+    await output("wt", ["-C", path, "hook", hook, ...filter, `--base=${base}`, "-y"]);
   }
 }
 
-async function ensure(repo: string, branch: string, base: string): Promise<Worktree> {
+const ensure: WtDriver["ensure"] = async (repo, branch, base, { projectHooks = true } = {}) => {
   const row = await findRow(repo, branch);
   if (row?.worktree?.prunable) {
     await wtJson(repo, ["remove", branch, "--no-delete-branch", "--foreground", "--no-hooks"]);
   }
   if (row) await wtJson(repo, ["switch", branch, "--no-cd", "--no-hooks"]);
-  else await create(repo, branch, base);
+  else await create(repo, branch, base, projectHooks);
   const worktree = await find(repo, branch);
   if (!worktree) throw new Error(`wt made no worktree for ${branch}`);
   return worktree;
-}
+};
 
 async function resolve(repo: string, ref: string): Promise<string | undefined> {
   const result = await run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);

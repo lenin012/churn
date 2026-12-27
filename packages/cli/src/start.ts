@@ -18,7 +18,7 @@ import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
-import { sourceFor } from "./project-home.ts";
+import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
   changeId, featureSections, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
@@ -130,6 +130,8 @@ export interface Factory {
   config: UserConfig;
   /** The commit of the project home that the definition was read at; null without a home. */
   homeCommit: string | null;
+  /** The real path of the project home, if there is one. */
+  home?: string;
   assertAccount: (dir: string) => void;
 }
 
@@ -153,7 +155,7 @@ export async function loadFactory(repo: string, pin?: string | null): Promise<Fa
     if (problem) throw new Error(problem.message);
   };
   assertAccount(repo);
-  return { definition, hash, config, homeCommit, assertAccount };
+  return { definition, hash, config, homeCommit, home: homeOf(config, repo)?.path, assertAccount };
 }
 
 /** The adapter of the role, after checking that its agent may work in the repository. */
@@ -296,7 +298,8 @@ export async function launchAttempt(
     const source = landing && !(await wtDriver.resolve(repo, `refs/heads/${branch}`))
       ? await landingSource(repo, landing)
       : target;
-    const worktree = await wtDriver.ensure(repo, branch, source);
+    // With a home, no configuration of the code repository runs.
+    const worktree = await wtDriver.ensure(repo, branch, source, { projectHooks: !factory.home });
     assertAccount(worktree.path);
 
     // The attempt starts on the current target, unless that would take work out from under it.
@@ -356,6 +359,7 @@ export async function launchAttempt(
       renderPrompt: session.renderPrompt,
       churnPath: paths.churn,
       account,
+      home: factory.home,
     });
     const record: AttemptRecord = {
       id,

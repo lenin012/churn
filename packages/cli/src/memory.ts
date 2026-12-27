@@ -29,6 +29,11 @@ function refusedCalls(runDir: string): { tool: string; input: string }[] {
 export function writeMemory(db: Db, paths: StatePaths, order: Order, log: (text: string) => void): void {
   try {
     if (!existsSync(join(order.repo, ".ai-memory.toml"))) return;
+    // With a project home, only a committed marker opts in.
+    if (order.homeCommit !== null) {
+      const marker = `${mergeRecord(db, order.orderId).commit}:.ai-memory.toml`;
+      if (spawnSync("git", ["-C", order.repo, "cat-file", "-e", marker]).status !== 0) return;
+    }
     // No --workspace or --project: ai-memory takes them from the marker in the working directory.
     const args = [
       "write-page", "--path", `orders/${order.slug}.md`, "--title", order.title,

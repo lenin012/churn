@@ -71,6 +71,8 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
       `Edit(${state}/**)`,
       `Read(${config}/**)`,
       `Edit(${config}/**)`,
+      // The factory is the owner's to change.
+      ...(request.home ? [`Edit(${rulePath(request.home)}/**)`] : []),
     ],
   };
 }
