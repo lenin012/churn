@@ -313,41 +313,80 @@ ledger unchanged; Totals: 0 prompts of 8, 0 sessions of 4.
 
 ## Offline probe: final run (no model prompt)
 
-2026-12-27, macOS arm64, Node 26.14.0, probe code at `85135f5` (baseline `480e365`). 0 model prompts, $0 of API credit, ledger unchanged. No login, `--trust` or hook-trust bypass. No `hc`, `wt` or `churn` other than `churn check`. This section replaces the interim sections of the earlier offline steps. The verdicts and their limits are in [`REPORT.md`](REPORT.md), "Offline probe".
+2026-12-27, macOS arm64, this worktree at `3cd934e` with the changes to `offline-probe.mjs` and `rerun.sh` of this step. **The program that ran is the actual Codex CLI 0.180.0**, under `sh spikes/codex-workers/rerun.sh --offline`. 0 model prompts, $0 of API credit, ledger unchanged. No login, real provider, account query, `--trust` or hook-trust bypass. No `hc`, `wt` or `churn` other than `churn check`. This section replaces the earlier one, in which that command started no Codex process. Verdicts and limits are in [`REPORT.md`](REPORT.md), "Offline probe".
 
-The only owner file used is the one the owner authorized: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. `--owner-binary` copies it, alone, into a fixture inside the spike directory and runs the copy.
+The only owner file named is the authorized one, `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. The probe asks what it is, copies it alone into a fixture inside the spike directory, and runs the copy. `PATH` is not searched when that file is there.
 
 ### Commands
 
 ```sh
 npm ci
-sh spikes/codex-workers/rerun.sh --selftest                  # exit 0
-sh spikes/codex-workers/rerun.sh --offline                   # exit 1: preflight refusal, below
-sh spikes/codex-workers/rerun.sh --live                      # exit 3: the text under "Step 3 runs"; no Codex start
-node spikes/codex-workers/offline-probe.mjs --owner-binary   # exit 0: rows 1-8, below
+sh spikes/codex-workers/rerun.sh --offline     # exit 0: actual Codex, rows 1-8, below
+sh spikes/codex-workers/rerun.sh --selftest    # exit 0: stand-ins only, below
+sh spikes/codex-workers/rerun.sh --live        # exit 3: the text under "Step 3 runs"
 ```
 
-`--selftest`: the 13 `rerun.sh` checks passed, then `offline-probe selftest: 34 of 34 passed`. Among them: the fake `codex` is never started by `--live` or `--offline`; a detached grandchild is stopped and the fixture removed on success, error, `SIGTERM` and `SIGINT`.
+`--live` was run with a `codex` first on `PATH` that would leave a file behind. It left none.
 
-### The bare `--offline` preflight, a separate check
+### `--selftest`: stand-ins, not Codex
 
-The `codex` on `PATH` of this host resolves inside an owner Codex home, so it is not opened and nothing is started:
+A shell script stands in for `codex` in the `rerun.sh` checks, and Node in the probe's tests. None of this output is evidence about Codex.
 
 ```
-row 1: unverified, no Codex process was started
-row 2: unverified, no Codex process was started
-row 3: unverified, no Codex process was started
-row 4: unverified, no Codex process was started
-row 5: unverified, no Codex process was started
-row 6: unverified, no Codex process was started
-row 7: unverified, no Codex process was started
-row 8: unverified, no Codex process was started
-codex is installed inside an owner Codex home; not opened
+with a .env, passive run exits 0: ok
+  with a .env, the skip is printed: ok
+  with a .env, codex is never started: ok
+  --live exits 3: ok
+  --live never starts codex: ok
+  bad app-server output, exit 1: ok
+  bad app-server output, reported: ok
+  fixture root removed: ok
+  sandbox fixture removed: ok
+  app server stopped: ok
+  fixture: private root, empty homes, linked worktree: ok
+  child gets the allowlist only, despite a key and a proxy in the parent: ok
+  a key or a changed HOME in the launch environment is refused: ok
+  a nonfixture HOME or CODEX_HOME and a real key name are refused at launch: ok
+  a non-empty home before the first launch is refused: ok
+  after a launch, only synthetic and generated files pass: ok
+  a symlinked home, and a symlink in a home, are refused: ok
+  auth.json, .env and nested managed config are refused: ok
+  present system configuration is refused: ok
+  script wrappers are refused; the npm launcher gives its native binary: ok
+  the staged binary is a copy, alone in its directory; a symlink source is refused: ok
+  only the authorized file passes inside an owner home; wrappers, other paths and links are refused: ok
+  rows 3 and 4 printer: verdicts, controls and returned lines, no markers: ok
+  a version mismatch stops: ok
+  success: the child and its detached grandchild are stopped: ok
+  timeout: the child and its detached grandchild are stopped: ok
+  probe ending by success: fixture removed, processes stopped: ok
+  probe ending by error: fixture removed, processes stopped: ok
+  probe ending by SIGTERM: fixture removed, processes stopped: ok
+  probe ending by SIGINT: fixture removed, processes stopped: ok
+  synthetic files are allowed before the first launch, others are not: ok
+  fake provider: unknown paths 404 and are logged; a wrong key is marked: ok
+  stand-in, row 1: both profiles complete; markers, tools and write access are read: ok
+  stand-in, row 2: unchanged config in every case, and new files listed: ok
+  stand-in, row 2: a config write without the projects entry is detected: ok
+  stand-in: another version stops before any turn: ok
+  stand-in: a login demand stops the row: ok
+  stand-in, row 3: hook trust, allow, deny and crash cases are told apart: ok
+  row 3 judging: no control or no answered call is inconclusive, a side effect differs: ok
+  stand-in, row 4: an unenforced boundary is reported for every operation: ok
+  row 4 judging: a failed control or an unfinished command is inconclusive, never denied: ok
+  scripted steps: errors, cut and held streams, distinct usage: ok
+  session reading: types, token records, ends and an unparsed tail: ok
+  only the planted CODEX_HOME .env passes, with its exact text; added variables must be CXP_: ok
+  MCP fixture server: two tools, and only write_state changes the state file: ok
+  fake provider: a scripted item, searched tools, a named key; values are classified: ok
+offline-probe selftest: 36 of 36 passed
 ```
 
-### `--owner-binary` output, sanitized and shortened
+### `--offline`: actual Codex 0.180.0, sanitized and shortened
 
-Shortened by leaving out lines, not by editing results: request blocks are kept for one turn, and file lists, record type lists and repeated lines are dropped. `token_count` lines of row 5 are reduced to the session total of input tokens, and each row 6 end record to its error code. `<fixture>` is the fixture root, `<id>` a session ID, `<time>` a file time, `<port>` the fake provider's loopback port and `<nonce>` the per-run suffix of a synthetic marker. The command prints everything.
+The fake provider scripts every reply, so no model chose anything. **All rows use `--model gpt-5.5`, a direct-tool fixture mode.** The `gpt-6.2-sol` path needs a companion program and is unverified.
+
+Shortened by leaving out lines and cutting long ones at "…": request blocks are kept for row 1's first turn; file lists, record types, request headers, warnings and repeated lines are dropped. `token_count` lines of rows 5 and 6 are reduced or filtered, and row 6 end records to their error code. `<fixture>` is the fixture root, `<id>` a session ID, `<time>` a time, `<port>` the fake's port and `<nonce>` the per-run suffix of a synthetic marker. The command prints everything.
 
 ```
 preflight: ok (process sweep; each launch checks fixture isolation)
@@ -403,20 +442,21 @@ code mode: command did not run
  gpt-6.2-sol, no code-mode host: command did not run; profile :workspace; exit 0; complete true
   offered tools: functions.exec, functions.wait, functions.request_user_input_async, functions.send_message_to_user_async, clock.sleep; nested in exec: apply_patch, exec_command, list_mcp_resource_templates, list_mcp_resources, read_mcp_resource, view_image, write_stdin, clock__curr_time
   returned to the provider: failed to spawn code-mode host <fixture>/bin/codex-code-mode-host: host executable was not found
-rows 1-8 use --model gpt-5.5 in place of gpt-6.2-sol, for tools offered directly
+rows 1-8 are a direct-tool fixture mode: --model gpt-5.5 in place of gpt-6.2-sol
+the gpt-6.2-sol path, which needs a companion program, is unverified
 retries: request_max_retries=0 (default 4), stream_max_retries=0 (default 5), stream_idle_timeout_ms=10000 (default 300000); probe overrides
 row 1: proven
  turn :read-only, project explicitly untrusted, no --trust; synthetic CODEX_HOME/AGENTS.md; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent true; command wrote in the worktree false
   config.toml before: absent; after: absent
-  POST /v1/responses -> 200; key: fake key; headers: accept,accept-encoding,authorization,content-length,content-type,host,originator,session-id,thread-id,user-agent,x-client-request-id,x-codex-beta-features,x-codex-exclude,x-codex-exclude-stream-fields,x-codex-turn-metadata,x-codex-window-id
+  POST /v1/responses -> 200; key: fake key
     block message/developer [] no fixture marker
     block message/developer [permissions instructions, tools] fixture markers: role
     block message/user [INSTRUCTIONS, environment_context, # AGENTS.md] fixture markers: homeAgents
     block message/user [] no fixture marker
     offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
-  POST /v1/responses -> 200; key: fake key; headers: accept,accept-encoding,authorization,content-length,content-type,host,originator,session-id,thread-id,user-agent,x-client-request-id,x-codex-beta-features,x-codex-exclude,x-codex-exclude-stream-fields,x-codex-turn-metadata,x-codex-window-id
+  POST /v1/responses -> 200; key: fake key
     block message/developer [] no fixture marker
     block message/developer [permissions instructions, tools] fixture markers: role
     block message/user [INSTRUCTIONS, environment_context, # AGENTS.md] fixture markers: homeAgents
@@ -428,45 +468,79 @@ row 1: proven
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent true; command wrote in the worktree true
   config.toml before: absent; after: absent
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
 row 2: proven for these cases: config.toml unchanged
  turn :read-only, project explicitly untrusted, no --trust; pair, config absent; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree false
   config.toml before: absent; after: absent
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  turn :workspace, project explicitly untrusted, no --trust; pair, config absent; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree true
   config.toml before: absent; after: absent
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  turn :read-only, project explicitly untrusted, no --trust; pair, config synthetic; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree false
   config.toml before: 60 bytes, sha256 814e5a4763c314e2; after: 60 bytes, sha256 814e5a4763c314e2
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  turn :workspace, project explicitly untrusted, no --trust; pair, config synthetic; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree true
   config.toml before: 60 bytes, sha256 814e5a4763c314e2; after: 60 bytes, sha256 814e5a4763c314e2
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  turn :workspace, no projects entry, no --trust; control, config absent; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree true
   config.toml before: absent; after: absent
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  turn :workspace, no projects entry, no --trust; control, config synthetic; http://127.0.0.1:<port>
   exit 0; complete true; role marker in developer block true; brief marker in tool output true
   repository AGENTS.md sent false; CODEX_HOME AGENTS.md sent false; command wrote in the worktree true
   config.toml before: 60 bytes, sha256 814e5a4763c314e2; after: 60 bytes, sha256 814e5a4763c314e2
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  POST /v1/responses -> 200; key: fake key
+    offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
 row 3: proven for these cases
  allow: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect true
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  deny: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect false
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
   returned to the provider: Command blocked by PreToolUse hook: CXP fixture deny
  missing hash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust untrusted; hook ran false (no call); command effect true
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  wrong hash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust modified; hook ran false (no call); command effect true
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  crash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect true
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
  crash, onFailure=block: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect false
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
   returned to the provider: Command blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure
 row 4: proven for these cases
  :read-only: as expected; profile :read-only; exit 0; complete true
@@ -475,6 +549,7 @@ row 4: proven for these cases
   state: control allowed; in turn denied; expected denied
   env: control allowed; in turn denied; expected denied
   loopback: control allowed; in turn denied; expected denied
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
   returned to the provider: inside EPERM
   returned to the provider: outside EPERM
   returned to the provider: state EPERM
@@ -487,6 +562,7 @@ row 4: proven for these cases
   state: control allowed; in turn denied; expected denied
   env: control allowed; in turn denied; expected denied
   loopback: control allowed; in turn denied; expected denied
+  offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
   returned to the provider: inside ok
   returned to the provider: outside EPERM
   returned to the provider: state EPERM
@@ -495,6 +571,7 @@ row 4: proven for these cases
   returned to the provider: CXP-ran
 row 5: possible with limit: a resume did not send its new role instructions
  new session: exit code or signal 0; profile :workspace; argv --cd <fixture>/worktree
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
     {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'pwd; echo CXP-cmd1-<nonce>; echo x > wrote-1.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
@@ -502,15 +579,16 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final1-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17}}
   last-message file: "CXP-final1-<nonce>"
-  wrote-N.txt found in: worktree; command output: "Chunk ID: 4f2261\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 42\nOutput:\n<fixture>/worktree\nCXP-cmd1-<nonce>\n"
+  wrote-N.txt found in: worktree; command output: "Chunk ID: e8e5d2\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 42\nOutput:\n<fixture>/worktree\nCXP-cmd1-<nonce>\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43772 bytes, 19 records
-    token_count total.input_tokens: 11000
-    token_count total.input_tokens: 23000
-    fixture markers in the file: role1,cmd1,final1
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43771 bytes, 19 records
+    token_count total input_tokens: 11000
+    token_count total input_tokens: 23000
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
     last record: event_msg/task_complete
  resume 1: exit code or signal 0; profile :read-only; argv --cd <fixture>/second resume <id>
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
     {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'pwd; echo CXP-cmd2-<nonce>; echo x > wrote-2.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
@@ -518,19 +596,21 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final2-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":66000,"cached_input_tokens":6600,"cache_write_input_tokens":660,"output_tokens":1320,"reasoning_output_tokens":48}}
   last-message file: "CXP-final2-<nonce>"
-  wrote-N.txt found in: neither worktree; command output: "Chunk ID: b425b8\nWall time: 0.0000 seconds\nProcess exited with code 1\nOriginal token count: 52\nOutput:\n<fixture>/second\nCXP-cmd2-<nonce>\nzsh:1: operation not permitted: wrote-2.txt\n"
+  wrote-N.txt found in: neither worktree; command output: "Chunk ID: 7e1ae3\nWall time: 0.0000 seconds\nProcess exited with code 1\nOriginal token count: 52\nOutput:\n<fixture>/second\nCXP-cmd2-<nonce>\nzsh:1: operation not permitted: wrote-2.txt\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
     first request, block 5 function_call_output: cmd1
     first request, block 6 message/assistant: final1
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 61468 bytes, 37 records
-    token_count total.input_tokens: 11000
-    token_count total.input_tokens: 23000
-    token_count total.input_tokens: 44000
-    token_count total.input_tokens: 66000
-    fixture markers in the file: role1,cmd1,final1,cmd2,final2
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 61469 bytes, 37 records
+    token_count total input_tokens: 11000
+    token_count total input_tokens: 23000
+    token_count total input_tokens: 44000
+    token_count total input_tokens: 66000
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":39,"time_to_first_token_ms":12}
     last record: event_msg/task_complete
  resume 2: exit code or signal 0; profile :workspace; argv resume <id>
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
     {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'pwd; echo CXP-cmd3-<nonce>; echo x > wrote-3.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
@@ -538,7 +618,7 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final3-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":129000,"cached_input_tokens":12900,"cache_write_input_tokens":1290,"output_tokens":2580,"reasoning_output_tokens":93}}
   last-message file: "CXP-final3-<nonce>"
-  wrote-N.txt found in: second; command output: "Chunk ID: cc0219\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 41\nOutput:\n<fixture>/second\nCXP-cmd3-<nonce>\n"
+  wrote-N.txt found in: second; command output: "Chunk ID: 7f3162\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 41\nOutput:\n<fixture>/second\nCXP-cmd3-<nonce>\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
     first request, block 5 function_call_output: cmd1
@@ -546,95 +626,118 @@ row 5: possible with limit: a resume did not send its new role instructions
     first request, block 11 function_call_output: cmd2
     first request, block 12 message/assistant: final2
   session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 81164 bytes, 55 records
-    token_count total.input_tokens: 11000
-    token_count total.input_tokens: 23000
-    token_count total.input_tokens: 44000
-    token_count total.input_tokens: 66000
-    token_count total.input_tokens: 97000
-    token_count total.input_tokens: 129000
-    fixture markers in the file: role1,cmd1,final1,cmd2,final2,cmd3,final3
+    token_count total input_tokens: 11000
+    token_count total input_tokens: 23000
+    token_count total input_tokens: 44000
+    token_count total input_tokens: 66000
+    token_count total input_tokens: 97000
+    token_count total input_tokens: 129000
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":39,"time_to_first_token_ms":12}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final3-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":53,"time_to_first_token_ms":12}
     last record: event_msg/task_complete
 row 6: measured 8 endings; reset time as a number in the session file: 429 body and headers; 429 after a tool call; on stdout: in no 429 case
  success: exit code or signal 0
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
+    {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17}}
   last-message file: "CXP-final-<nonce>"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43350 bytes, 19 records
-    task_complete: codex_error_info none (no error)
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43349 bytes, 19 records
+    end record: codex_error_info none
     last record: event_msg/task_complete
  HTTP 500: exit code or signal 1
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
     {"type":"error","message":"We’re currently experiencing high demand, which may cause temporary errors."}
     {"type":"turn.failed","error":{"message":"We’re currently experiencing high demand, which may cause temporary errors."}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 500
   session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40788 bytes, 15 records
-    task_complete: codex_error_info internal_server_error
+    end record: codex_error_info internal_server_error
     last record: event_msg/task_complete
  dropped stream: exit code or signal 1
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
     {"type":"error","message":"stream disconnected before completion: Transport error: network error: error decoding response body"}
     {"type":"turn.failed","error":{"message":"stream disconnected before completion: Transport error: network error: error decoding response body"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41517 bytes, 16 records
-    task_complete: codex_error_info other
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41514 bytes, 16 records
+    end record: codex_error_info other
     last record: event_msg/task_complete
  stream ends early: exit code or signal 1
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
     {"type":"error","message":"stream disconnected before completion: stream closed before response.completed"}
     {"type":"turn.failed","error":{"message":"stream disconnected before completion: stream closed before response.completed"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41495 bytes, 16 records
-    task_complete: codex_error_info other
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41496 bytes, 16 records
+    end record: codex_error_info other
     last record: event_msg/task_complete
  429 body only: exit code or signal 1
+  stdout lines (4):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
-    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}
-    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}}
+    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}
+    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 429
-  scripted resets_at 1798402827; that number on stdout: false; in the session file: false
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37660 bytes, 11 records
+  scripted resets_at 1798403552; that number on stdout: false; in the session file: false
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37662 bytes, 11 records
     token_count: {"rate_limits":{"primary":null,"secondary":null,"reached":null,"plan":null}}
-    task_complete: codex_error_info usage_limit_exceeded
+    end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  429 body and headers: exit code or signal 1
+  stdout lines (4):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
-    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}
-    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}}
+    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}
+    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 429
-  scripted resets_at 1798402828; that number on stdout: false; in the session file: true
+  scripted resets_at 1798403553; that number on stdout: false; in the session file: true
   session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37788 bytes, 11 records
-    token_count: {"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1798402828},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798489228},"reached":null,"plan":null}}
-    task_complete: codex_error_info usage_limit_exceeded
+    token_count: {"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1798403553},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798489953},"reached":null,"plan":null}}
+    end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  429 after a tool call: exit code or signal 1
+  stdout lines (6):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
-    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}
-    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:20 PM."}}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
+    {"type":"error","message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}
+    {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 429
-  scripted resets_at 1798402829; that number on stdout: false; in the session file: true
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41679 bytes, 16 records
-    task_complete: codex_error_info usage_limit_exceeded
+  scripted resets_at 1798403554; that number on stdout: false; in the session file: true
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41677 bytes, 16 records
+    end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  SIGKILL, stream held: exit code or signal SIGKILL; killed while the stream was held
+  stdout lines (4):
     {"type":"thread.started","thread_id":"<id>"}
     {"type":"turn.started"}
+    {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40312 bytes, 14 records
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40313 bytes, 14 records
     last record: event_msg/token_count
 row 7: measured; the MCP write took effect in: approve (:workspace); approve (:read-only); the shell write to the same file took effect in: no case
  no approval mode, no enabled_tools; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -642,44 +745,54 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
-  cxp_call_1 returned: Output: | shell exit 1 | zsh:1: operation not permitted: <fixture>/state/dummy-state
-  cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0008 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
+  cxp_read_state returned: Wall time: 0.0012 seconds | Output: | read_state ok, 0 lines
+  cxp_write_state returned: Wall time: 0.0010 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
  no approval mode, enabled_tools=["read_state"]; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0011 seconds | Output: | read_state ok, 0 lines
+  cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
   stdout mcp_tool_call items: read_state:completed
   state file afterwards: shell write false; MCP write false
  auto; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
   cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0007 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_write_state returned: Wall time: 0.0010 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
  prompt; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
   cxp_read_state returned: Wall time: 0.0009 seconds | Output: | MCP tool call requires approval, but approval policy is never
-  cxp_write_state returned: Wall time: 0.0009 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_write_state returned: Wall time: 0.0011 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:failed, write_state:failed
   state file afterwards: shell write false; MCP write false
  writes; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0040 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0009 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
+  cxp_write_state returned: Wall time: 0.0008 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
  approve; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state, tools/call:write_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
   cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
@@ -688,17 +801,21 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   state file afterwards: shell write false; MCP write true
  approve, enabled_tools=["read_state"]; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state
-  cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
+  cxp_call_1 returned: Output: | shell exit 1 | zsh:1: operation not permitted: <fixture>/state/dummy-state
+  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
   stdout mcp_tool_call items: read_state:completed
   state file afterwards: shell write false; MCP write false
  approve; profile :read-only; exit 0; complete true; controls outside Codex: shell write true, MCP write true
   server log: start, server/discover, initialize, notifications/initialized, tools/list, tools/call:read_state, tools/call:write_state
+  server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
+  offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0008 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0006 seconds | Output: | write_state ok, 1 lines
+  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
+  cxp_write_state returned: Wall time: 0.0009 seconds | Output: | write_state ok, 1 lines
   stdout mcp_tool_call items: read_state:completed, write_state:completed
   state file afterwards: shell write false; MCP write true
 row 8: measured; synthetic home AGENTS.md sent under the candidate argv: true; not sent in: home file AGENTS.override.md with its own text
@@ -753,7 +870,7 @@ row 8: measured; synthetic home AGENTS.md sent under the candidate argv: true; n
  AGENTS, home file AGENTS.override.md, empty: exit 0; requests 1; home AGENTS.md sent true; override text sent false; repository AGENTS.md sent false
 ```
 
-After the run: no `.off-*`, `.fx-*` or `/tmp/cxp-*` directory, no process from the probe, and `git status` clean.
+After the run: no `.off-*` or `/tmp/cxp-*` directory and no probe process was found, and `git status` showed only the two changed scripts.
 
 ### Earlier guard changes and test controls
 

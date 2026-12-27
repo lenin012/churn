@@ -1,7 +1,8 @@
 // The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-8.
 // No dependencies. No model prompt and no login. Every Codex process, --version included, starts through launch().
-//   node offline-probe.mjs             preflight, then rows 1-8 with the codex on PATH; row numbers may follow
-//   node offline-probe.mjs --owner-binary  the same with a private copy of the one owner file the owner authorized
+//   node offline-probe.mjs             preflight, then rows 1-8; row numbers may follow (rerun.sh --offline)
+// The binary is a private copy of the one owner file the owner authorized, where that file is at its exact path.
+// PATH is then not consulted. Elsewhere it is the codex on PATH, which is refused inside an owner Codex home.
 //   node offline-probe.mjs --selftest  the launcher's and the protocol's tests, with Node as a stand-in
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -125,12 +126,12 @@ function launcherTarget(script) {
 }
 
 /** The first `codex` on the path. It is read and hashed, never run. A script other than the npm launcher is refused. */
-export function resolveCodex(path = process.env.PATH ?? "") {
+export function resolveCodex(path = process.env.PATH ?? "", ownerHome = OWNER_HOME) {
   const found = path.split(delimiter).filter(Boolean).map((dir) => join(dir, "codex")).find((file) => fs.existsSync(file));
   if (!found) throw new Error("no codex on PATH");
   let file = fs.realpathSync(found);
   // An install inside an owner Codex home is not opened.
-  const inOwnerHome = (candidate) => candidate.startsWith(join(OWNER_HOME, ".codex"));
+  const inOwnerHome = (candidate) => candidate.startsWith(join(ownerHome, ".codex"));
   if (inOwnerHome(file)) throw new Error("codex is installed inside an owner Codex home; not opened");
   if (!magic(file)) file = launcherTarget(file);
   if (file && inOwnerHome(file)) throw new Error("codex is installed inside an owner Codex home; not opened");
@@ -152,6 +153,15 @@ export function stageCodex(fixture, source = AUTHORIZED) {
   const format = magic(path);
   if (!format) throw new Error("the authorized codex is not a native binary");
   return { path, name: basename(path), format, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") };
+}
+
+/**
+ * The authorized file, staged, when anything is at its exact path: stageCodex then refuses a link or a redirected
+ * folder. PATH is not consulted, so no other link under an owner home is followed.
+ */
+export function selectCodex(fixture, { authorized = AUTHORIZED, path, ownerHome } = {}) {
+  if (exists(authorized)) return { ...stageCodex(fixture, authorized), staged: true };
+  return { ...resolveCodex(path, ownerHome), staged: false };
 }
 
 /** For later steps: call on the output of the fixture's `--version` launch, before any turn. */
@@ -317,6 +327,8 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
     throw new Error(`isolation: ${why}`);
   };
   const realDirectory = (path) => fs.lstatSync(path).isDirectory() && fs.realpathSync(path) === path;
+  // Asked before either home is listed, so that no other folder is ever looked into as one.
+  for (const name of ["home", "codex"]) if (fixture[name] !== join(fixture.root, name)) refuse(`${name} is not the fixture's own folder`);
   for (const name of ["root", "home", "codex", "tmp", "state", "config", "repo", "worktree"]) {
     if (!realDirectory(fixture[name])) refuse(`${name} is not a real directory`);
   }
@@ -1485,11 +1497,11 @@ export async function codeMode(binary, prefix = []) {
   }
 }
 
-async function offline(ownerBinary, only) {
+async function offline(only) {
   checkSweep();
   let binary;
   try {
-    binary = ownerBinary ? stageCodex(createFixture()) : resolveCodex();
+    binary = selectCodex(createFixture());
   } catch (error) {
     for (let n = 1; n <= 8; n++) console.log(`row ${n}: unverified, no Codex process was started`);
     throw error;
@@ -1498,7 +1510,7 @@ async function offline(ownerBinary, only) {
   console.log(`codex binary: ${binary.name}, ${binary.format}, sha256 ${binary.sha256}`);
   preamble();
   console.log(`outer boundary: the probe adds none around the controls or Codex; ${outerBoundary()}`);
-  if (ownerBinary) {
+  if (binary.staged) {
     console.log("binary: a private copy of the authorized file, alone in its directory");
     if (!only.length) try {
       const result = await codeMode(binary.path);
@@ -1508,7 +1520,8 @@ async function offline(ownerBinary, only) {
       console.log(`code mode: unverified: ${error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~")}`);
     }
     probeModel = DIRECT_MODEL;
-    console.log(`rows 1-8 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
+    console.log(`rows 1-8 are a direct-tool fixture mode: --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}`);
+    console.log(`the ${CANDIDATE_MODEL} path, which needs a companion program, is unverified`);
   }
   if (!only.length || only.includes(6)) {
     console.log("retries: request_max_retries=0 (default 4), stream_max_retries=0 (default 5), stream_idle_timeout_ms=10000 (default 300000); probe overrides");
@@ -1679,6 +1692,17 @@ async function selftest() {
     await refused(f, /allowlist at OPENAI_API_KEY/, { env: { ...f.env, OPENAI_API_KEY: "dummy" } });
     await refused(f, /allowlist at HOME/, { env: { ...f.env, HOME: f.tmp } });
   });
+  await test("a nonfixture HOME or CODEX_HOME and a real key name are refused at launch", async (f) => {
+    const other = join(f.tmp, "owner");
+    fs.mkdirSync(join(other, ".codex-personal"), { recursive: true });
+    for (const [name, value] of [["HOME", other], ["CODEX_HOME", join(other, ".codex-personal")], ["CODEX_API_KEY", "dummy"]]) {
+      await refused(f, new RegExp(`allowlist at ${name}`), { env: { ...f.env, [name]: value } });
+    }
+    for (const name of ["home", "codex"]) {
+      const moved = { ...f, [name]: other };
+      assert.throws(() => checkIsolation(moved, { env: fixtureEnv(moved) }), /not the fixture's own folder/);
+    }
+  });
   await test("a non-empty home before the first launch is refused", async (f) => {
     fs.writeFileSync(join(f.codex, "config.toml"), "");
     await refused(f, /not empty/);
@@ -1737,6 +1761,31 @@ async function selftest() {
     const staged = stageCodex(f, source);
     assert.deepEqual(fs.readdirSync(dirname(staged.path)), ["codex"]);
     assert.equal(fs.lstatSync(staged.path).isFile(), true);
+  });
+  await test("only the authorized file passes inside an owner home; wrappers, other paths and links are refused", (f) => {
+    const owner = join(f.tmp, "owner");
+    const release = join(owner, ".codex/packages/standalone/releases/x/bin");
+    const authorized = join(release, "codex");
+    const other = join(owner, ".codex-personal/bin");
+    const onPath = join(f.tmp, "path");
+    for (const dir of [release, other, onPath]) fs.mkdirSync(dir, { recursive: true });
+    const select = () => selectCodex({ ...f, root: fs.mkdtempSync(join(f.tmp, "s-")) }, { authorized, path: onPath, ownerHome: owner });
+    const native = Buffer.from("cffaedfe", "hex");
+    fs.writeFileSync(join(other, "codex"), native, { mode: 0o755 });
+    fs.symlinkSync(join(other, "codex"), join(onPath, "codex"));
+    // Nothing at the authorized path: another owner-home binary is refused.
+    assert.throws(select, /inside an owner Codex home/);
+    fs.writeFileSync(authorized, native, { mode: 0o755 });
+    assert.equal(select().staged, true);
+    fs.writeFileSync(authorized, "#!/bin/sh\n");
+    assert.throws(select, /not a native binary/);
+    fs.rmSync(authorized);
+    fs.symlinkSync(join(other, "codex"), authorized);
+    assert.throws(select, /plain file/);
+    fs.rmSync(authorized);
+    fs.rmdirSync(release);
+    fs.symlinkSync(other, release);
+    assert.throws(select, /plain file/);
   });
   await test("rows 3 and 4 printer: verdicts, controls and returned lines, no markers", () => {
     const lines = [];
@@ -1948,14 +1997,12 @@ const [mode, how] = process.argv.slice(2);
 try {
   // The stand-in is a child of the probe: it has no fixtures to clean up.
   if (mode !== "--standin" && mode !== "--mcp") guard();
-  const owner = mode === "--owner-binary";
-  const rows = process.argv.slice(owner ? 3 : 2);
-  if (mode === undefined || owner || /^[1-8]$/.test(mode)) await offline(owner, rows.map(Number));
+  if (mode === undefined || /^[1-8]$/.test(mode)) await offline(process.argv.slice(2).map(Number));
   else if (mode === "--selftest") await selftest();
   else if (mode === "--mcp") await mcpServer(how, process.argv[4]);
   else if (mode === "--hold") await hold(how);
   else if (mode === "--standin") await standIn(how, process.argv.slice(4));
-  else throw new Error("usage: node offline-probe.mjs [--owner-binary | --selftest]");
+  else throw new Error("usage: node offline-probe.mjs [1-8 ... | --selftest]");
 } catch (error) {
   console.error(error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~"));
   process.exitCode = 1;

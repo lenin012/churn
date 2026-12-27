@@ -3,9 +3,11 @@
 # installed version, help, login status, bundled models and the sandbox, rule, prompt, hook and skill probes. Codex
 # loads that file before it reads its arguments, so while it exists no codex program is started and those
 # measurements stay historical (evidence.md). It sends no model prompt and runs no hc or wt command.
-# --offline: offline-probe.mjs, which reads nothing in the personal home. Its preflight starts no codex program yet.
-# --selftest: the passive run, --live and --offline against a fixture HOME and a fake codex, then the offline
-# probe's own tests with Node as the stand-in. No real Codex is started.
+# --offline: offline-probe.mjs, which reads nothing in the personal home. It runs real Codex 0.180.0 in throwaway
+# homes against a fake provider on 127.0.0.1: a private copy of the one owner file the owner authorized, where
+# that exists, and otherwise the codex on PATH.
+# --selftest: the passive run and --live against a fixture HOME and a fake codex, then the offline probe's own
+# tests with Node as the stand-in. No real Codex is started.
 # --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
 # (REPORT.md row 10). It runs nothing, reserves no ledger row and sends no prompt.
 set -eu
@@ -46,10 +48,6 @@ END
   rc=0; fake --live || rc=$?
   check "--live exits 3" test "$rc" = 3
   check "--live never starts codex" test ! -e "$t/calls"
-  rc=0; fake --offline || rc=$?
-  check "--offline refuses a script codex, with a .env present" grep -q 'script or wrapper' "$t/out"
-  check "--offline exits 1 on it" test "$rc" = 1
-  check "--offline never starts codex" test ! -e "$t/calls"
 
   rm "$t/home/.codex-personal/.env"
   rc=0; fake || rc=$?

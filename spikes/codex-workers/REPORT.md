@@ -17,7 +17,7 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 | 9 | Allowance and rejection | nothing observed on a real login | offline shape, source |
 | 10 | Live trial | **not run, refused** | command |
 
-"Offline" means the real 0.180.0 binary against the fake provider. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
+"Offline" means the real 0.180.0 binary against the fake provider, in the direct-tool fixture mode `gpt-5.5`. The `gpt-6.2-sol` path, which needs a companion program, is unverified. All offline rows were reproduced by actual Codex under `sh rerun.sh --offline`. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
 
 ## How to rerun
 
@@ -25,12 +25,11 @@ macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then 
 npm ci
 sh spikes/codex-workers/rerun.sh             # passive: no model prompt, no hc or wt command
 sh spikes/codex-workers/rerun.sh --live      # refused, exit 3: runs nothing (row 10)
-sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with fake programs; no real codex
-sh spikes/codex-workers/rerun.sh --offline   # offline probe with the codex on PATH; refused on this host
-node spikes/codex-workers/offline-probe.mjs --owner-binary   # offline probe as it was run here; row numbers may follow
+sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with stand-ins; no real Codex
+sh spikes/codex-workers/rerun.sh --offline   # real Codex 0.180.0 against the fake provider, all eight probe rows
 ```
 
-The last command is the one that works on this host; see "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
+The last command is described under "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
 
 ### What the spike read and loaded
 
@@ -56,20 +55,22 @@ The real binary, run against a fake Responses server on `127.0.0.1:<port>`, with
 
 ```sh
 npm ci
-node spikes/codex-workers/offline-probe.mjs --owner-binary      # all of P1-P8
-node spikes/codex-workers/offline-probe.mjs --owner-binary 7 8  # chosen rows
+sh spikes/codex-workers/rerun.sh --offline                 # all of P1-P8; exit 0 on this host
+node spikes/codex-workers/offline-probe.mjs 7 8            # chosen rows
 ```
 
-`--owner-binary` uses one file, which the owner authorized: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. It copies that file alone into a fixture and runs the copy, so that Codex finds no programs packed beside it. No other owner file is named by the probe; what the Codex processes themselves open was not traced.
+The owner authorized one file: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. Where something is at that exact path, the probe takes it and nothing else, and does not search `PATH`. It refuses the path if it is a symlink, goes through a redirected folder, or is not a native binary. It copies the file alone into a fixture and runs the copy, so that Codex finds no programs packed beside it. No other owner file is named by the probe; what the Codex processes themselves open was not traced.
 
-`sh rerun.sh --offline` is a separate path and **was refused here**: the `codex` on `PATH` resolves inside an owner Codex home, so it is not opened and no process starts. By the code, on a host with a native 0.180.0 install outside those homes it would run that binary in place with `gpt-6.2-sol` for every row. That was not run. The header of `rerun.sh`, which says the offline preflight starts no `codex` yet, is out of date. Reconciling the two entry points is left to a later task.
+Where nothing is at that path, the probe runs the `codex` on `PATH`, in place and with `gpt-6.2-sol`, and refuses one that resolves inside an owner Codex home, a script or a wrapper. That path was tested with fixtures only.
 
 ### Preflight
 
 - Before anything starts: processes can be listed, so stray children can be stopped; the binary is a plain native file at the exact authorized path.
-- Before every launch: fixture folders are real folders under a private root; the homes were empty before the first launch and hold only planted or Codex-generated names; no login, `.env` (except P8's synthetic one) or managed configuration file; no `/etc/codex` or managed preferences on the host; the child's environment is exactly an allowlist, with nothing inherited.
+- Before every launch: fixture folders are real folders under a private root; the homes were empty before the first launch and hold only planted or Codex-generated names; `HOME` and `CODEX_HOME` are the fixture's own folders; no login, `.env` (except P8's synthetic one) or managed configuration file; no `/etc/codex` or managed preferences on the host; the child's environment is exactly an allowlist, with nothing inherited.
 - Before every turn: `--version` must be `codex-cli 0.180.0`.
 - Each launch gets its own process group and at most 60 s, the probe 15 minutes. Children are swept and fixtures removed on success, error and signals. `SIGKILL` of the probe itself runs no cleanup, and a child that leaves its group before the 100 ms poll sees it, and works outside the fixture, would not be found.
+
+Fixture checks in `--selftest`, with fake files, show that: the authorized path passes; another binary in an owner home, a script there, a symlink at the path and a symlinked folder above it are refused; a launch with another `HOME` or `CODEX_HOME`, a fixture whose home is moved, `OPENAI_API_KEY`, `CODEX_API_KEY` and `auth.json` are refused.
 
 The binary's SHA-256 was `80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c`.
 
@@ -92,7 +93,7 @@ The full list of `-c` settings, each with its file and line at tag `rust-v0.180.
 
 ### Network boundary
 
-**The probe enforced no operating-system network boundary**, and found no seatbelt around itself. Codex's profiles denied a loopback connection from the model's shell command (P4); that bounds tool commands, not the Codex process or an MCP server. Connections the source does not let these settings turn off, or that were not traced:
+**The probe enforced no operating-system network boundary**, and found no seatbelt around itself. The Codex process ran with the network of the host. What kept its requests local was configuration: the provider and base URLs point at `127.0.0.1`, there is no login, and the features listed above are off. Codex's profiles denied a loopback connection from the model's shell command (P4); that bounds tool commands, not the Codex process or an MCP server. Connections the source does not let these settings turn off, or that were not traced:
 
 - the interactive TUI fetches an announcement from `raw.githubusercontent.com` unconditionally (`tui/src/lib.rs:1299`, `tui/src/tooltips.rs:188`); only `exec` was run;
 - plugin startup sync to `github.com`, `api.github.com` and `chatgpt.com` is off only because `features.plugins=false` (`core-plugins/src/manager.rs:3315`);
@@ -115,7 +116,7 @@ The fake's log shows only what reached the fake. It cannot show that nothing els
 | P7 MCP server by `-c` | **measured** | stdio only; one dummy file |
 | P8 synthetic `.env` and `AGENTS.md` | **measured** | synthetic files, `env_key` provider |
 
-One recorded run of each case in this final run; rows 1-8 gave the same verdicts as in the earlier steps.
+One recorded run of each case in this final run, under `sh rerun.sh --offline` with the actual binary; rows 1-8 gave the same verdicts as in the earlier steps.
 
 ## 1. Version and launch
 
@@ -733,4 +734,4 @@ The plan's file lists come from reading this repository; no slice was tried.
 
 ## Final run checks
 
-`npm ci`, then: `rerun.sh --selftest` exit 0 (13 checks and 34 of 34); `rerun.sh --offline` exit 1, the preflight refusal; `rerun.sh --live` exit 3 with no Codex start; `offline-probe.mjs --owner-binary` exit 0. No fixture or probe process was left, the ledger is unchanged at 0 prompts and 0 sessions, and only files under `spikes/codex-workers/` differ from the baseline in the spike's own work. The passive run was not repeated. Output is in [`evidence.md`](evidence.md). Earlier steps' checks are recorded there too.
+`npm ci`, then: `rerun.sh --offline` exit 0, actual Codex 0.180.0, eight rows; `rerun.sh --selftest` exit 0 (10 checks and 36 of 36, stand-ins only); `rerun.sh --live` exit 3, and a `codex` planted first on `PATH` was not started; then `churn check`. No fixture or probe process was found afterwards, the ledger is unchanged at 0 prompts and 0 sessions, and only files under `spikes/codex-workers/` changed. The passive run was not repeated. Output is in [`evidence.md`](evidence.md). Earlier steps' checks are recorded there too.
