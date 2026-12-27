@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type IncomingHttpHeaders, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -59,9 +59,10 @@ after(async () => {
 });
 
 /** Sends `path` as it is, which `fetch` would not. */
-function get(path: string, { method = "GET", host = `127.0.0.1:${port}` } = {}) {
+function get(path: string, options: { method?: string; to?: number; host?: string } = {}) {
+  const { method = "GET", to = port, host = `127.0.0.1:${to}` } = options;
   return new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
-    request({ host: "127.0.0.1", port, path, method, headers: { host } }, (response) => {
+    request({ host: "127.0.0.1", port: to, path, method, headers: { host } }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk) => (body += chunk));
@@ -96,6 +97,32 @@ test("the pages, the assets and each project's roadmap are served", async () => 
   for (const name of ["one", "two"]) {
     assert.equal(await found(`/projects/${keys[name]}/roadmap/`), "the roadmap.html");
     assert.equal(JSON.parse(await found(`/projects/${keys[name]}/roadmap/roadmap.json`)).project, name);
+  }
+});
+
+test("the onboarding page draws the guide, which leads with a project home", async () => {
+  // This repository's own page and guide.
+  const own = await serveDashboard(0);
+  const to = (own.address() as AddressInfo).port;
+  try {
+    const page = await get("/onboarding/", { to });
+    assert.equal(page.status, 200);
+    assert.match(page.body, /data-files="\/projects\/churn\/files\/"/);
+    assert.ok(page.body.includes("const SOURCE = `${FILES}docs/ONBOARDING.md`;"));
+    const served = await get("/projects/churn/files/docs/ONBOARDING.md", { to });
+    assert.equal(served.status, 200);
+    const guide = readFileSync(new URL("../../../docs/ONBOARDING.md", import.meta.url), "utf8");
+    assert.equal(served.body, guide);
+
+    const first = guide.split(/^## /m).find((section) => /^\d+\. /.test(section))!;
+    for (const step of ['churn onboard "$REPO"', "project home", "apply --index", 'churn home approve "$REPO"']) {
+      assert.ok(first.includes(step), step);
+    }
+    for (const step of ["churn home migrate", "churn home relink", "To undo", "adr/0069-project-homes-pin-declarations.md#rollout-and-undo"]) {
+      assert.ok(guide.includes(step), step);
+    }
+  } finally {
+    await new Promise((resolve) => own.close(resolve));
   }
 });
 

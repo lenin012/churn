@@ -68,7 +68,7 @@ factories:
 
 ## Give a repository its factory
 
-`churn onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#1-before-you-start).
+`churn onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#before-you-start).
 
 1. Set up your terminal. `CHURN_HOME` is your copy of Churn, and `REPO` is the repository you are setting up. Change both paths.
    ```sh
@@ -87,7 +87,7 @@ factories:
    churn dashboard
    ```
    Wait until the order shows under **Needs you** with a `churn merge` command. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
-4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#2-onboard-the-repository) says what to check.
+4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#onboard-the-repository) says what to check.
 5. Merge it. Put the printed order id in place of `<order id>`.
    ```sh
    churn merge <order id>
