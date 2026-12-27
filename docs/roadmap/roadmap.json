@@ -588,12 +588,12 @@
     {
       "id": "turborepo",
       "title": "Turborepo runs the repository's tasks",
-      "stage": "next",
+      "stage": "done",
       "theme": "setup",
       "kind": "feature",
       "summary": "The root scripts run each package in turn with `npm run --workspaces`. Turborepo becomes the task runner, with a stated place for new projects beside `packages/`.",
-      "detail": "Asked by the owner on 27 Dec, because more projects and functions will be added. Sent to the curator the same day. It is the task runner only: no declared check takes a result from Turborepo's cache, which the task cache spike advised against and which would need an ADR of its own. Telemetry is off and there is no remote cache. No package is moved or renamed; the rename to Churn follows.",
-      "sources": [{ "label": "Task cache spike", "path": "../../spikes/task-cache/REPORT.md" }]
+      "detail": "Asked by the owner on 27 Dec, because more projects and functions will be added. Sent to the curator the same day. It is the task runner only: no declared check takes a result from Turborepo's cache, which the task cache spike advised against and which would need an ADR of its own. Telemetry is off and there is no remote cache. No package is moved or renamed; the rename to Churn follows. Merged on 27 Dec, 23 minutes after hand-in, with `turbo` 2.11.17 pinned. Workers cannot reach the npm registry or the documentation, so the driver added the dependency and supplied the release's flags. The `test` check at its merge took 398 s, against 354, 374 and 365 s for the three landings before it, with two other workers running; that is under the 411 s at which the concurrency would be looked at again. New projects go under `apps/*`. Two follow-ups were sent the same day: `turbo.json` becomes a protected path, and `sf` stops a check with SIGTERM before SIGKILL on every path, because a Turborepo task outlives a SIGKILL of the check's process group.",
+      "sources": [{ "label": "ADR 0066", "path": "../adr/0066-run-workspace-tasks-with-turborepo.md" }, { "label": "Task cache spike", "path": "../../spikes/task-cache/REPORT.md" }]
     },
     {
       "id": "profiles",
