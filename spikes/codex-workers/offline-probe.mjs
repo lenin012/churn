@@ -1,6 +1,6 @@
-// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-4.
+// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-6.
 // No dependencies. No model prompt and no login. Every Codex process, --version included, starts through launch().
-//   node offline-probe.mjs             preflight, then rows 1-4 with the codex on PATH
+//   node offline-probe.mjs             preflight, then rows 1-6 with the codex on PATH; row numbers may follow
 //   node offline-probe.mjs --owner-binary  the same with a private copy of the one owner file the owner authorized
 //   node offline-probe.mjs --selftest  the launcher's and the protocol's tests, with Node as a stand-in
 import { execFileSync, spawn } from "node:child_process";
@@ -335,7 +335,7 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
  * The only way a child is started. It checks isolation again, gives the child its own process group and at most
  * 60 s, and leaves no verified descendant behind.
  */
-export async function launch(fixture, binary, args, { ms = LAUNCH_MS, converse, ...options } = {}) {
+export async function launch(fixture, binary, args, { ms = LAUNCH_MS, converse, spawned, ...options } = {}) {
   const env = options.env ?? fixture.env;
   const cwd = options.cwd ?? fixture.worktree;
   checkIsolation(fixture, { ...options, env, cwd });
@@ -343,6 +343,7 @@ export async function launch(fixture, binary, args, { ms = LAUNCH_MS, converse, 
   const child = spawn(binary, args, { env, cwd, detached: true, stdio: [converse ? "pipe" : "ignore", "pipe", "pipe"] });
   child.stdin?.on("error", () => {});
   if (child.pid) fixture.groups.add(child.pid);
+  spawned?.(child);
   let stdout = "";
   let stderr = "";
   child.stdout?.on("data", (chunk) => stdout.length < 8_000_000 && (stdout += chunk));
@@ -473,6 +474,7 @@ export async function startProvider(script) {
       const returned = (Array.isArray(body.input) ? body.input : []).find((item) => item.call_id === "cxp_call" && item.output !== undefined);
       if (returned) record.output = textOf(returned.output);
       const n = requests.length;
+      if (script.steps) return play(script.steps[n - 1] ?? { http: 599 }, n, body, offered, record, response);
       const shell = ["exec_command", "shell_command"].find((name) => offered.nested.includes(name) || offered.names.some((t) => t === name || t.endsWith(`.${name}`)));
       let item = { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: script.markers.final }] };
       if (!returned && shell && n <= 6) {
@@ -490,6 +492,33 @@ export async function startProvider(script) {
     requests,
     close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))),
   };
+}
+
+/** One scripted step: a shell call, a final message, an HTTP error, or a stream that is cut or held open. */
+function play(step, n, body, offered, record, response) {
+  const outputs = (Array.isArray(body.input) ? body.input : []).filter((item) => item.output !== undefined);
+  if (outputs.length) record.output = textOf(outputs.at(-1).output);
+  record.status = step.http ?? 200;
+  if (step.http) {
+    response.writeHead(step.http, { "content-type": "application/json", ...step.headers });
+    return response.end(JSON.stringify(step.body ?? { error: { message: "CXP scripted error" } }));
+  }
+  response.writeHead(200, { "content-type": "text/event-stream", ...step.headers });
+  const created = sse([{ type: "response.created", response: { id: `resp_${n}` } }]);
+  if (step.drop) return response.write(created, () => response.socket.destroy());
+  if (step.early) return response.end(created);
+  if (step.hold) return response.write(created, step.hold);
+  const shell = offered.names.find((name) => name === "exec_command" || name === "shell_command");
+  const item = step.command
+    ? { type: "function_call", call_id: `cxp_call_${n}`, name: shell ?? "exec_command", arguments: JSON.stringify({ cmd: step.command }) }
+    : { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: step.final }] };
+  response.end(
+    sse([
+      { type: "response.created", response: { id: `resp_${n}` } },
+      { type: "response.output_item.done", item },
+      { type: "response.completed", response: { id: `resp_${n}`, usage: step.usage ?? usage } },
+    ]),
+  );
 }
 
 // ---- rows 1 and 2
@@ -889,6 +918,225 @@ function printCase(r) {
   for (const line of r.error ?? []) console.log(`  output: ${line}`);
 }
 
+// ---- rows 5 and 6: session records, resume and endings
+
+/** Different numbers in every field of every request, so a sum or a difference can be told apart. */
+export const scripted = (turn, request) => {
+  const input = 10000 * turn + 1000 * request;
+  const output = 200 * turn + 20 * request;
+  return {
+    input_tokens: input,
+    input_tokens_details: { cached_tokens: 1000 * turn + 100 * request, cache_write_tokens: 100 * turn + 10 * request },
+    output_tokens: output,
+    output_tokens_details: { reasoning_tokens: 7 * turn + request },
+    total_tokens: input + output,
+  };
+};
+
+const epoch = () => Math.floor(Date.now() / 1000);
+const limitHeaders = (used, resetAt) => ({
+  "x-codex-primary-used-percent": String(used),
+  "x-codex-primary-window-minutes": "300",
+  "x-codex-primary-reset-at": String(resetAt),
+  "x-codex-secondary-used-percent": "34",
+  "x-codex-secondary-window-minutes": "10080",
+  "x-codex-secondary-reset-at": String(resetAt + 86400),
+});
+// The body shape read by codex-api/src/api_bridge.rs:245-300 and 433 at TAG.
+const limitBody = (resetAt) => ({
+  error: { type: "usage_limit_reached", message: "The usage limit has been reached", plan_type: "pro", resets_at: resetAt, limit_window_minutes: 300 },
+});
+
+const clean = (f, key, text) => text.replaceAll(f.root, "<fixture>").replaceAll(key, "<fake key>").replaceAll(OWNER_HOME, "~");
+
+const sessionFiles = (f) => {
+  const dir = join(f.codex, "sessions");
+  return exists(dir) ? files(dir).filter((path) => path.endsWith(".jsonl")).map((path) => join(dir, path)) : [];
+};
+
+const parseLines = (text) =>
+  text.split("\n").filter(Boolean).map((line) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return { type: "unparsed" };
+    }
+  });
+
+const recordName = (r) => (r.payload?.type ? `${r.type}/${r.payload.type}${r.payload.role ? `(${r.payload.role})` : ""}` : r.type);
+
+/** Record types and the fields a factory would read. No instruction or message text but the fixture's final marker. */
+export function readSession(text) {
+  const records = parseLines(text);
+  const of = (name) => records.filter((r) => recordName(r) === name).map((r) => r.payload);
+  return {
+    lines: records.length,
+    types: records.map(recordName),
+    meta: records.filter((r) => r.type === "session_meta").map((r) => r.payload),
+    contexts: records.filter((r) => r.type === "turn_context").map((r) => r.payload),
+    tokens: of("event_msg/token_count"),
+    usageRecords: records.filter((r) => r.type === "token_usage_record").map((r) => r.payload),
+    ends: records.filter((r) => ["task_complete", "turn_complete", "turn_aborted", "error", "stream_error"].includes(r.payload?.type)).map((r) => r.payload),
+    last: records.at(-1),
+  };
+}
+
+/** One `exec --json` turn against its own provider, with what stdout, the last-message file and the session file hold. */
+async function session(f, binary, prefix, { steps, profile = ":workspace", role, cd = f.worktree, resume, kill: killWhenHeld }) {
+  const key = `fake-${randomBytes(8).toString("hex")}`;
+  const out = join(f.root, "run", "last-message.txt");
+  fs.rmSync(out, { force: true });
+  let child;
+  let held = false;
+  if (killWhenHeld) {
+    const stream = steps.find((step) => step.hold === true);
+    stream.hold = () => ((held = true), setTimeout(() => child.kill("SIGKILL"), 1500));
+  }
+  const provider = await startProvider({ key, markers: f.markers, steps });
+  try {
+    const args = turnArgs(f, { url: provider.url, key, profile, untrusted: true, role, brief: f.brief, out, model: probeModel });
+    if (cd !== f.worktree) args.splice(args.indexOf("--cd"), 2, ...(cd ? ["--cd", cd] : []));
+    if (resume) args.splice(-1, 0, "resume", resume);
+    const { code, stdout, stderr } = await launch(f, binary, [...prefix, ...args], { spawned: (c) => (child = c) });
+    const paths = sessionFiles(f);
+    const bytes = paths.length === 1 ? fs.readFileSync(paths[0]) : undefined;
+    return {
+      code,
+      held,
+      events: parseLines(stdout),
+      stdout: clean(f, key, stdout).split("\n").filter(Boolean),
+      stderr: clean(f, key, stderr).split("\n").filter(Boolean).slice(-4),
+      lastMessage: exists(out) ? fs.readFileSync(out, "utf8") : undefined,
+      paths: paths.map((path) => path.slice(f.root.length + 1)),
+      bytes,
+      session: bytes && readSession(bytes.toString()),
+      requests: provider.requests,
+      markers: f.markers,
+      clean: (text) => clean(f, key, text),
+      argv: args.filter((arg, i) => ["--cd", "resume"].includes(arg) || ["--cd", "resume"].includes(args[i - 1])).map((arg) => clean(f, key, arg)),
+    };
+  } finally {
+    await provider.close();
+  }
+}
+
+const RESUME_TURNS = [
+  { n: 1, profile: ":workspace", where: "worktree" },
+  { n: 2, profile: ":read-only", where: "second" },
+  { n: 3, profile: ":workspace", where: undefined },
+];
+
+export async function row5(binary, prefix = []) {
+  const f = await prepare(binary, prefix);
+  try {
+    const second = join(f.root, "second");
+    execFileSync("git", ["-C", f.repo, "worktree", "add", "-q", "-b", "second", second], { env: f.env, stdio: "pipe" });
+    const nonce = randomBytes(4).toString("hex");
+    for (const { n } of RESUME_TURNS) for (const name of ["role", "cmd", "final"]) f.markers[`${name}${n}`] = `CXP-${name}${n}-${nonce}`;
+    const results = [];
+    let id;
+    for (const { n, profile, where } of RESUME_TURNS) {
+      const command = `pwd; echo ${f.markers[`cmd${n}`]}; echo x > wrote-${n}.txt`;
+      const steps = [
+        { command, usage: scripted(n, 1), headers: limitHeaders(10 + n, epoch() + 3600) },
+        { final: f.markers[`final${n}`], usage: scripted(n, 2), headers: limitHeaders(20 + n, epoch() + 3600) },
+      ];
+      const cd = where === "second" ? second : where && f.worktree;
+      const r = await session(f, binary, prefix, { steps, profile, cd: cd ?? null, resume: id, role: f.markers[`role${n}`] });
+      results.push({
+        ...r,
+        case: n === 1 ? "new session" : `resume ${n - 1}`,
+        profile,
+        wrote: [f.worktree, second].filter((dir) => exists(join(dir, `wrote-${n}.txt`))).map((dir) => basename(dir)),
+        output: r.requests.find((q) => q.output?.includes(f.markers[`cmd${n}`]))?.output,
+      });
+      const first = r.events[0];
+      if (n === 1) id = first?.thread_id ?? r.events.find((e) => e.thread_id)?.thread_id;
+      if (!id || r.code !== 0) break;
+    }
+    const [a, ...rest] = results;
+    const failed = [];
+    if (a.events[0]?.type !== "thread.started") failed.push("the first event is not thread.started");
+    if (results.length < RESUME_TURNS.length || results.some((r) => r.code !== 0)) failed.push("a turn did not complete");
+    if (rest.some((r, i) => r.paths.join() !== a.paths.join() || !r.bytes?.subarray(0, results[i].bytes.length).equals(results[i].bytes))) failed.push("a resume did not append to the same file");
+    if (rest.some((r, i) => !r.requests[0]?.blocks.some((b) => b.markers.includes(`role${i + 2}`)))) failed.push("a resume did not send its new role instructions");
+    return { results, verdict: failed.length ? `possible with limit: ${failed.join("; ")}` : "proven for these cases" };
+  } finally {
+    destroy(f);
+  }
+}
+
+export const ENDINGS = ["success", "HTTP 500", "dropped stream", "stream ends early", "429 body only", "429 body and headers", "429 after a tool call", "SIGKILL, stream held"];
+
+function endingSteps(name, f, resetAt) {
+  const call = { command: "echo done > effect.txt", usage: scripted(1, 1), headers: limitHeaders(12, resetAt) };
+  const limit = { http: 429, body: limitBody(resetAt) };
+  return {
+    success: [call, { final: f.markers.final, usage: scripted(1, 2), headers: limitHeaders(13, resetAt) }],
+    "HTTP 500": [call, { http: 500 }],
+    "dropped stream": [call, { drop: true }],
+    "stream ends early": [call, { early: true }],
+    "429 body only": [limit],
+    "429 body and headers": [{ ...limit, headers: limitHeaders(100, resetAt) }],
+    "429 after a tool call": [call, { ...limit, headers: limitHeaders(100, resetAt) }],
+    "SIGKILL, stream held": [call, { hold: true }],
+  }[name];
+}
+
+export async function row6(binary, prefix = []) {
+  const results = [];
+  for (const name of ENDINGS) {
+    const f = await prepare(binary, prefix);
+    try {
+      const resetAt = epoch() + 7200;
+      const r = await session(f, binary, prefix, { steps: endingSteps(name, f, resetAt), role: f.markers.role, kill: name.startsWith("SIGKILL") });
+      const file = r.bytes?.toString() ?? "";
+      results.push({
+        ...r,
+        case: name,
+        resetAt,
+        reset: name.startsWith("429") ? { stdout: r.stdout.join("\n").includes(String(resetAt)), sessionFile: file.includes(String(resetAt)) } : undefined,
+      });
+    } finally {
+      destroy(f);
+    }
+  }
+  const recorded = results.filter((r) => r.case.startsWith("429") && r.reset.sessionFile).map((r) => r.case);
+  return {
+    results,
+    verdict: `measured ${results.length} endings; reset time as a number in the session file: ${recorded.join("; ") || "in no 429 case"}; on stdout: ${results.filter((r) => r.reset?.stdout).map((r) => r.case).join("; ") || "in no 429 case"}`,
+  };
+}
+
+function printSession(r) {
+  const cut = (text) => r.clean(text).slice(0, 400);
+  console.log(` ${r.case}: exit code or signal ${r.code}${r.profile ? `; profile ${r.profile}; argv ${r.argv.join(" ") || "no --cd"}` : ""}${r.held ? "; killed while the stream was held" : ""}`);
+  console.log(`  stdout lines (${r.stdout.length}):`);
+  for (const line of r.stdout) console.log(`    ${line.slice(0, 400)}`);
+  for (const line of r.stderr) console.log(`  stderr: ${line.slice(0, 300)}`);
+  console.log(`  last-message file: ${r.lastMessage === undefined ? "absent" : JSON.stringify(r.lastMessage)}`);
+  if (r.wrote) console.log(`  wrote-N.txt found in: ${r.wrote.join(",") || "neither worktree"}; command output: ${cut(JSON.stringify(r.output ?? null))}`);
+  console.log(`  requests: ${r.requests.map((q) => `${q.method} ${q.path} -> ${q.status}`).join(", ")}`);
+  if (r.profile) {
+    r.requests[0]?.blocks.forEach((b, i) => b.markers.length && console.log(`    first request, block ${i} ${b.type}${b.role ? `/${b.role}` : ""}: ${b.markers.join(",")}`));
+  }
+  if (r.reset) console.log(`  scripted resets_at ${r.resetAt}; that number on stdout: ${r.reset.stdout}; in the session file: ${r.reset.sessionFile}`);
+  const s = r.session;
+  if (!s) return console.log(`  session files: ${r.paths.join(", ") || "none"}`);
+  console.log(`  session file ${r.paths[0]}: ${r.bytes.length} bytes, ${s.lines} records`);
+  console.log(`    types: ${s.types.join(" ")}`);
+  const meta = s.meta[0];
+  if (meta) console.log(`    session_meta keys: ${Object.keys(meta).join(",")}; id ${meta.id}; history_mode ${meta.history_mode}`);
+  const context = s.contexts.at(-1);
+  if (context) console.log(`    last turn_context: ${cut(JSON.stringify({ keys: Object.keys(context), cwd: context.cwd, model: context.model, effort: context.effort, sandbox: context.sandbox_policy?.type, profile: context.permission_profile?.type }))}`);
+  for (const t of s.tokens) console.log(`    token_count: ${cut(JSON.stringify({ total: t.info?.total_token_usage, last: t.info?.last_token_usage, window: t.info?.model_context_window, rate_limits: t.rate_limits && { primary: t.rate_limits.primary, secondary: t.rate_limits.secondary, reached: t.rate_limits.rate_limit_reached_type, plan: t.rate_limits.plan_type } }))}`);
+  for (const u of s.usageRecords) console.log(`    token_usage_record: ${cut(JSON.stringify(u))}`);
+  const marked = Object.entries(r.markers).filter(([, marker]) => r.bytes.includes(marker)).map(([name]) => name);
+  console.log(`    fixture markers in the file: ${marked.join(",") || "none"}`);
+  for (const end of s.ends) console.log(`    end record: ${cut(JSON.stringify(end))}`);
+  console.log(`    last record: ${recordName(s.last)}`);
+}
+
 // ---- the offline run
 
 function preamble() {
@@ -926,13 +1174,13 @@ export async function codeMode(binary, prefix = []) {
   }
 }
 
-async function offline(ownerBinary) {
+async function offline(ownerBinary, only) {
   checkSweep();
   let binary;
   try {
     binary = ownerBinary ? stageCodex(createFixture()) : resolveCodex();
   } catch (error) {
-    for (let n = 1; n <= 4; n++) console.log(`row ${n}: unverified, no Codex process was started`);
+    for (let n = 1; n <= 6; n++) console.log(`row ${n}: unverified, no Codex process was started`);
     throw error;
   }
   console.log("preflight: ok (process sweep; each launch checks fixture isolation)");
@@ -941,7 +1189,7 @@ async function offline(ownerBinary) {
   console.log(`outer boundary: the probe adds none around the controls or Codex; ${outerBoundary()}`);
   if (ownerBinary) {
     console.log("binary: a private copy of the authorized file, alone in its directory");
-    try {
+    if (!only.length) try {
       const result = await codeMode(binary.path);
       console.log(`code mode: ${result.judged}`);
       printCase(result);
@@ -949,9 +1197,13 @@ async function offline(ownerBinary) {
       console.log(`code mode: unverified: ${error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~")}`);
     }
     probeModel = DIRECT_MODEL;
-    console.log(`rows 1-4 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
+    console.log(`rows 1-6 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
   }
-  for (const [n, row, print] of [[1, row1, printTurn], [2, row2, printTurn], [3, row3, printCase], [4, row4, printCase]]) {
+  if (!only.length || only.includes(6)) {
+    console.log("retries: request_max_retries=0 (default 4), stream_max_retries=0 (default 5), stream_idle_timeout_ms=10000 (default 300000); probe overrides");
+  }
+  const rows = [[1, row1, printTurn], [2, row2, printTurn], [3, row3, printCase], [4, row4, printCase], [5, row5, printSession], [6, row6, printSession]];
+  for (const [n, row, print] of rows.filter(([n]) => !only.length || only.includes(n))) {
     try {
       const { results, verdict } = await row(binary.path);
       console.log(`row ${n}: ${verdict}`);
@@ -961,7 +1213,7 @@ async function offline(ownerBinary) {
       process.exitCode = 1;
     }
   }
-  for (let n = 5; n <= 8; n++) console.log(`row ${n}: not run`);
+  for (let n = 7; n <= 8; n++) console.log(`row ${n}: not run`);
 }
 
 // ---- the stand-in: a Node program that speaks just enough of `codex exec` to test the protocol
@@ -1310,6 +1562,29 @@ async function selftest() {
     assert.equal(judgeAccess(":read-only", { ...all, loopback: false }, none).at(-1).got, "inconclusive");
     assert.ok(judgeAccess(":read-only", all, { ...none, finished: false }).every((o) => o.got === "inconclusive"));
   });
+  await test("scripted steps: errors, cut and held streams, distinct usage", async () => {
+    let held = false;
+    const steps = [{ http: 429, body: limitBody(1) }, { drop: true }, { early: true }, { final: "x", usage: scripted(2, 1) }, { hold: () => (held = true) }];
+    const provider = await startProvider({ key: "fake", markers: {}, steps });
+    const post = () => fetch(`${provider.url}/v1/responses`, { method: "POST", body: "{}" });
+    try {
+      assert.equal((await post()).status, 429);
+      await assert.rejects(post().then((r) => r.text()));
+      assert.doesNotMatch(await (await post()).text(), /response.completed/);
+      assert.match(await (await post()).text(), /"input_tokens":21000/);
+      await post();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(held, true);
+    } finally {
+      await provider.close();
+    }
+  });
+  await test("session reading: types, token records, ends and an unparsed tail", () => {
+    const lines = [{ type: "session_meta", payload: { id: "a" } }, { type: "event_msg", payload: { type: "token_count" } }, { type: "event_msg", payload: { type: "task_complete" } }];
+    const s = readSession(`${lines.map((l) => JSON.stringify(l)).join("\n")}\n{"ty`);
+    assert.deepEqual(s.types, ["session_meta", "event_msg/token_count", "event_msg/task_complete", "unparsed"]);
+    assert.deepEqual([s.meta.length, s.tokens.length, s.ends.length, s.last.type], [1, 1, 1, "unparsed"]);
+  });
   console.log(`offline-probe selftest: ${results.filter(Boolean).length} of ${results.length} passed`);
   if (results.includes(false)) process.exitCode = 1;
 }
@@ -1318,7 +1593,9 @@ const [mode, how] = process.argv.slice(2);
 try {
   // The stand-in is a child of the probe: it has no fixtures to clean up.
   if (mode !== "--standin") guard();
-  if (mode === undefined || mode === "--owner-binary") await offline(mode !== undefined);
+  const owner = mode === "--owner-binary";
+  const rows = process.argv.slice(owner ? 3 : 2);
+  if (mode === undefined || owner || /^[1-6]$/.test(mode)) await offline(owner, rows.map(Number));
   else if (mode === "--selftest") await selftest();
   else if (mode === "--hold") await hold(how);
   else if (mode === "--standin") await standIn(how, process.argv.slice(4));

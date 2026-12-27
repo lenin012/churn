@@ -575,3 +575,116 @@ The first run stopped rows 2 and 3 with `CODEX_HOME holds an unexpected file`, b
 - The binary ran from a copy, so nothing here covers behavior that depends on the standalone install layout.
 - Each case ran once in the completed run. The hook matcher was `*` and only a shell call was made; `apply_patch` and other tools were not tried.
 - No OS network confinement. The fake's log and the fixture listener cannot rule out other traffic.
+
+## Offline probe, rows 5–6: session records, resume and endings (no model prompt)
+
+2026-12-27, macOS arm64. 0 model prompts and $0 of API credit. The ledger is unchanged. Only `offline-probe.mjs` and this file changed; `REPORT.md` was not edited, so what it says from source in its sections 5 and 6 is replaced by the measurements here where they differ. No login, `--trust` or hook-trust bypass, and no `hc`, `wt` or `churn` other than `churn check`.
+
+Same binary and guard as rows 1–4 (`--owner-binary`: a private copy of the one authorized file, SHA-256 `80203a1d…1316c`, `codex-cli 0.180.0`, every process through `launch()` with fixture homes, fake provider on `127.0.0.1`). **Measured with `--model gpt-5.5` and direct tools, in place of the candidate `gpt-6.2-sol`**, whose tool path needs a companion program that is not authorized. Nothing here is shown for the candidate model.
+
+```sh
+node spikes/codex-workers/offline-probe.mjs --owner-binary 5 6   # these two rows only; exit 0
+node spikes/codex-workers/offline-probe.mjs --owner-binary       # rows 1-6; exit 0
+```
+
+The command prints every stdout line, the request log and the session file's record types and fields. Excerpts are below; IDs and times differ on each run.
+
+Retry settings in every run are probe overrides: `request_max_retries=0` (default 4), `stream_max_retries=0` (default 5), `stream_idle_timeout_ms=10000` (default 300000). **With default retries, the number of requests and the time to a failed ending were not measured.**
+
+### Row 5: possible with limit
+
+A resume does not send changed role instructions. The rest held.
+
+**First event and ID.** The first stdout line of every turn, and the first with the ID:
+
+```
+{"type":"thread.started","thread_id":"01a2b8ab-7e9e-74b1-9858-69ce809bb303"}
+```
+
+A successful turn prints six lines: `thread.started`, `turn.started`, `item.started` and `item.completed` for the command, `item.completed` with `agent_message`, `turn.completed`.
+
+**Session file.** `codex/sessions/2026/12/27/rollout-2026-12-27T13-02-56-<thread_id>.jsonl`, relative to the fixture root (`history_mode` `paginated`). Record types of one turn:
+
+```
+session_meta event_msg/task_started response_item/message(developer) response_item/message(user) world_state turn_context
+event_msg/thread_settings_applied response_item/message(user) event_msg/item_completed response_item/function_call token_usage_record
+event_msg/item_completed response_item/function_call_output event_msg/token_count event_msg/item_completed
+response_item/message(assistant) token_usage_record event_msg/token_count event_msg/task_complete
+```
+
+**Final message.** It was in the `-o` file, the `agent_message` item, the assistant `response_item` and `task_complete.last_agent_message`.
+
+**Resume.** `codex exec <flags> resume <thread_id> <prompt>`, never `--last`. The flags go before `resume`.
+
+| Turn | Flags that differ | `pwd` of the command | Write | `turn.completed` `input_tokens` | File bytes |
+|---|---|---|---|---|---|
+| new | `--cd worktree`, `:workspace` | `worktree` | wrote | 23000 | 43769 |
+| resume 1 | `--cd second`, `:read-only` | `second` | `operation not permitted` | 66000 | 61466 |
+| resume 2 | no `--cd`, `:workspace` | `second` | wrote | 129000 | 81159 |
+
+- The same `thread.started` ID came back, and the same file grew; its earlier bytes did not change.
+- `--cd` and the permission profile given by `-c` took effect on resume. **Without `--cd`, the resume ran in the session's last directory (`second`), not in the process's working directory (`worktree`).**
+- The earlier command outputs and final messages were in the resumed requests.
+- **The new `developer_instructions` were not sent.** Each resume passed its own role marker by `-c`. The first request of each resume held only the first turn's marker, in the first developer block, and the session file holds no later role marker. Whether a compaction would pick up the new text was not measured.
+
+**Token fields.** Each of the six requests was scripted with its own numbers. Request *r* of turn *t*: input `10000t+1000r`, cached `1000t+100r`, cache write `100t+10r`, output `200t+20r`, reasoning `7t+r`, total input plus output.
+
+| Where | Holds |
+|---|---|
+| `token_usage_record.usage` | one request's numbers, with `response_id`, `turn_id`, `session_id` |
+| `token_count.info.last_token_usage` | one request's numbers |
+| `token_count.info.total_token_usage` | the sum over the whole session, resumes included |
+| `turn.completed.usage` on stdout | **the sum over the whole session, not the turn**: 23000, then 66000, then 129000 |
+
+`turn.completed.usage` has `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens` and `reasoning_output_tokens`, and no total. A factory that resumes must subtract the total it saw before.
+
+### Row 6: endings
+
+One new session each. Except the first two 429 cases, the first request ran a command and the second request ended the turn.
+
+| Ending | Exit | Last stdout event | `-o` file | Last session record | `task_complete.error.codex_error_info` |
+|---|---|---|---|---|---|
+| success | 0 | `turn.completed` | final message | `task_complete` | no error |
+| HTTP 500 | 1 | `turn.failed` | empty | `task_complete` | `internal_server_error` |
+| connection destroyed mid-stream | 1 | `turn.failed` | empty | `task_complete` | `other` |
+| stream ends without `response.completed` | 1 | `turn.failed` | empty | `task_complete` | `other` |
+| 429, body only | 1 | `turn.failed` | empty | `task_complete` | `usage_limit_exceeded` |
+| 429, body and headers | 1 | `turn.failed` | empty | `task_complete` | `usage_limit_exceeded` |
+| 429 after a tool call | 1 | `turn.failed` | empty | `task_complete` | `usage_limit_exceeded` |
+| `SIGKILL`, stream held open | signal `SIGKILL` | the command's `item.completed` | empty | `token_count` | no `task_complete` |
+
+The failed messages on stdout (`error`, then `turn.failed` with the same text):
+
+```
+We’re currently experiencing high demand, which may cause temporary errors.
+stream disconnected before completion: Transport error: network error: error decoding response body
+stream disconnected before completion: stream closed before response.completed
+You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:03 PM.
+```
+
+**The 429.** The body is the shape read from `codex-api/src/api_bridge.rs` at the tag, not a recorded server reply: `{"error":{"type":"usage_limit_reached","message":…,"plan_type":"pro","resets_at":<now + 2 h>,"limit_window_minutes":300}}`. The headers are `x-codex-primary-*` and `-secondary-*` (`used-percent`, `window-minutes`, `reset-at`), with the same reset time.
+
+- **Stdout never carries the reset time as data.** It has only the local clock time in the message text, with no date, and the stdout events have no error code.
+- **With the headers**, the session file keeps it: `token_count.rate_limits.primary` = `{"used_percent":100,"window_minutes":300,"resets_at":<the scripted number>}`, with `secondary` too.
+- **With the body alone**, the file has a `token_count` whose `primary` and `secondary` are `null`. The number is nowhere in the file; only the clock time in the error message survives.
+- `plan_type` and `rate_limit_reached_type` were `null` in `rate_limits` in all 429 cases.
+
+**What is missing after a failure.** No ending but success has `turn.completed`, so stdout gives no token counts; the session file keeps those of the completed request. After the dropped stream and the early end, a second `token_count` repeats the totals with `primary` and `secondary` `null`, so the last `token_count` is not the last allowance reading. After `SIGKILL` there is no `task_complete` and no `turn.failed`.
+
+**The `-o` file exists but is empty in every failed case, `SIGKILL` included.** By source it is opened before the agent starts (`exec/src/lib.rs:1166-1174`), so its existence shows nothing.
+
+**Also seen.** With stdin at end of file, `exec` prints `Reading additional input from stdin. Close stdin to start the turn.` on stderr; a launcher must not leave stdin open. `-c web_search` and `-c agents.enabled` print deprecation warnings.
+
+### Checks
+
+- `sh spikes/codex-workers/rerun.sh --selftest`: exit 0, `offline-probe selftest: 31 of 31 passed`. The two new tests cover the scripted errors and cut or held streams, and the session-file reading. The Node stand-in does not imitate sessions or resume.
+- The full `--owner-binary` run after these changes: rows 1–4 as recorded above; row 5 `possible with limit`; row 6 measured all eight endings.
+- `sh rerun.sh --offline`: exit 1, refused as before (the `codex` on `PATH` is inside an owner Codex home). `--live`: exit 3.
+- `churn check`: typecheck passed; no test files.
+- Afterwards no `.off-*` or `/tmp/cxp-*` directory, and no process from a fixture. `pgrep` showed the owner's own `codex app-server` daemons, which the probe did not start and did not touch.
+
+### Limits
+
+- One run of each case is recorded here. The provider is a fake: the real service's error bodies, headers and usage numbers were not seen.
+- `SIGKILL` hit the Codex process 1.5 s after the stream was held. A kill during a write, or resuming a session after a failure or a kill, was not tried.
+- Compaction, the compressed `.zst` form of old session files, and the interactive TUI were not measured.
