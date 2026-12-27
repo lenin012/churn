@@ -2,9 +2,11 @@
 // inputs equal those of the immediately prior landing, where it passed. It writes only to stdout and, for the time of
 // the run, a temporary copy of the database.
 //
-//   node spikes/task-cache/replay.mjs <state dir> --until <ISO time> [--repo <dir>] [--inventory] [--stand-in <report>]
+//   node spikes/task-cache/replay.mjs <state dir> --until <ISO time> [--repo <dir>] [--inventory] [--split] [--stand-in <report>]
 //
 // --inventory appends a second result, whose keys also hold the tracked files that tests read outside their package.
+// --split appends the step 4 result: the rerun rate of @sf/sf, seconds skipped per day, and an estimate for several
+// test tasks inside @sf/sf.
 // --stand-in takes the records from the two tables of REPORT.md and not from the database, which workers may not read.
 //
 // The window is 2026-12-26T00:00:00Z to --until, both included. --repo is the checkout whose orders are replayed; the
@@ -13,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 
@@ -30,6 +32,7 @@ const { values, positionals } = parseArgs({
     until: { type: "string" },
     repo: { type: "string" },
     inventory: { type: "boolean" },
+    split: { type: "boolean" },
     "stand-in": { type: "string" },
   },
 });
@@ -581,13 +584,34 @@ function inventory() {
   ];
 }
 
+const under = (path, entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry);
+function changedUnder(prior, commit, entry) {
+  const [a, b] = [tree(prior), tree(commit)];
+  return [...new Set([...a.keys(), ...b.keys()])].filter((p) => under(p, entry) && a.get(p) !== b.get(p)).sort();
+}
+
+/** The rows with each package also missing on a change to one of its entries. `removed` takes the hits that go. */
+function withInventory(removed = []) {
+  const INVENTORY = inventory();
+  return rows.map((row) => {
+    if (!row.r.prior) return row;
+    const classes = new Map(row.classes);
+    let skipped = row.skipped;
+    for (const [dir, cls] of row.classes) {
+      const changed = INVENTORY.filter((e) => e.dir === dir).flatMap((e) => changedUnder(row.r.prior.commit, row.r.commit, e.path));
+      if (!changed.length || cls === "miss") continue;
+      classes.set(dir, "miss");
+      if (cls !== "hit") continue;
+      const seconds = row.run.packages.get(dir);
+      skipped -= seconds ?? 0;
+      removed.push([row.r.commit.slice(0, 7), dir, s(seconds), changed.join(", ")]);
+    }
+    return { ...row, classes, skipped };
+  });
+}
+
 function sensitivity() {
   const INVENTORY = inventory();
-  const under = (path, entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry);
-  const changedUnder = (prior, commit, entry) => {
-    const [a, b] = [tree(prior), tree(commit)];
-    return [...new Set([...a.keys(), ...b.keys()])].filter((p) => under(p, entry) && a.get(p) !== b.get(p)).sort();
-  };
   const show = (commit, path) => (tree(commit).has(path) ? git("show", `${commit}:${path}`) : "");
   const evaluated = rows.filter((row) => row.r.prior);
   const commits = [...new Set(evaluated.flatMap((row) => [row.r.prior.commit, row.r.commit]))];
@@ -618,21 +642,7 @@ function sensitivity() {
   }
 
   const removed = [];
-  const adjusted = rows.map((row) => {
-    if (!row.r.prior) return row;
-    const classes = new Map(row.classes);
-    let skipped = row.skipped;
-    for (const [dir, cls] of row.classes) {
-      const changed = INVENTORY.filter((e) => e.dir === dir).flatMap((e) => changedUnder(row.r.prior.commit, row.r.commit, e.path));
-      if (!changed.length || cls === "miss") continue;
-      classes.set(dir, "miss");
-      if (cls !== "hit") continue;
-      const seconds = row.run.packages.get(dir);
-      skipped -= seconds ?? 0;
-      removed.push([row.r.commit.slice(0, 7), dir, s(seconds), changed.join(", ")]);
-    }
-    return { ...row, classes, skipped };
-  });
+  const adjusted = withInventory(removed);
 
   console.log(`\n## Inventory sensitivity\n`);
   console.log(`${INVENTORY.length} entries. A package also misses when one of its entries differs from the prior landing, absent or present. This is a sensitivity analysis of the listed files, not proof that a hit is safe.\n`);
@@ -668,4 +678,241 @@ function sensitivity() {
   console.log("- Not in any key: Git and wt state of this repository, environment, installed tools and node_modules, machine, load and clock.");
 }
 
+// --- Several test tasks inside @sf/sf ---
+
+const SF_TEST = /^packages\/sf\/test\/.*\.test\.ts$/;
+
+const sources = new Map();
+/** A tracked file's text, read once for each blob. */
+function source(commit, path) {
+  const entry = tree(commit).get(path);
+  if (!sources.has(entry)) sources.set(entry, git("cat-file", "blob", entry.split(" ")[2]));
+  return sources.get(entry);
+}
+
+/**
+ * The tracked paths that can change the result of one sf test file, from its imports and those of its helpers. A file
+ * that reaches src/main.ts can run any command, so it gets all of src and the whole of every package that sf may use.
+ */
+function fileInputs(commit, test) {
+  const all = tree(commit);
+  const packages = layout(commit);
+  const inputs = new Set([...all.keys()].filter((p) => /^packages\/sf\/(?!src\/|test\/)/.test(p)));
+  const under = (prefix) => [...all.keys()].filter((p) => p.startsWith(prefix));
+  const whole = (dir) => closure(dir, packages).forEach((d) => d !== "sf" && under(`packages/${d}/`).forEach((p) => inputs.add(p)));
+  const queue = [test];
+  let cli = false;
+  const visit = () => {
+    while (queue.length) {
+      const path = queue.pop();
+      if (inputs.has(path) || !all.has(path)) continue;
+      inputs.add(path);
+      if (!/\.(ts|mjs)$/.test(path)) continue;
+      for (const [, , spec] of source(commit, path).matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|new URL\(\s*)(["'`])([^"'`\n]+)\1/g)) {
+        const dir = spec.match(/^@sf\/([\w-]+)/)?.[1];
+        if (dir) whole(dir);
+        else if (!spec.startsWith(".")) continue;
+        // A computed module name: any source file.
+        else if (spec.includes("${")) queue.push(...under("packages/sf/src/"));
+        else queue.push(posix.join(posix.dirname(path), spec));
+      }
+    }
+  };
+  visit();
+  if (inputs.has("packages/sf/src/main.ts")) {
+    cli = true;
+    whole("sf");
+    queue.push(...under("packages/sf/src/"));
+    visit();
+  }
+  return { inputs, cli };
+}
+
+/**
+ * The seconds of each top-level test of the sf section of a log, given to a test file by the test's name in the source.
+ * A name that fits no file or more than one stays unmapped.
+ */
+function fileSeconds(log, commit, files) {
+  const exact = new Map();
+  const patterns = [];
+  const add = (map, key, file) => map.set(key, (map.get(key) ?? new Set()).add(file));
+  for (const file of files) {
+    for (const [, quote, name] of source(commit, file).matchAll(/\btest\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      const text = name.replace(/\\(["'`\\])/g, "$1");
+      if (quote === "`" && text.includes("${")) {
+        const literal = text.split(/\$\{[^}]*\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        patterns.push([new RegExp(`^${literal.join(".*")}$`), file]);
+      } else add(exact, text, file);
+    }
+  }
+  const seconds = new Map(files.map((f) => [f, 0]));
+  let inSf = false;
+  let unmapped = 0;
+  let ambiguous = 0;
+  let total = 0;
+  for (const line of log.split("\n")) {
+    if (line.startsWith("> @sf/")) inSf = line.startsWith("> @sf/sf@");
+    // The reporter ends with the counts, after which it repeats failures and skips.
+    else if (inSf && line.startsWith("ℹ tests ")) inSf = false;
+    const found = inSf && line.match(/^[✔﹣] (.*) \((\d+(?:\.\d+)?)ms\)(?: # .*)?$/);
+    if (!found) continue;
+    const [, name, ms] = found;
+    const fit = exact.get(name) ?? new Set(patterns.filter(([p]) => p.test(name)).map(([, f]) => f));
+    total += ms / 1000;
+    if (fit.size === 1) seconds.set([...fit][0], seconds.get([...fit][0]) + ms / 1000);
+    else if (fit.size) ambiguous += ms / 1000;
+    else unmapped += ms / 1000;
+  }
+  return { seconds, unmapped, ambiguous, total };
+}
+
+/** Elapsed time of `jobs` started in order on `workers`, as `node --test` starts files. */
+function makespan(jobs, workers) {
+  const free = Array(workers).fill(0);
+  for (const job of jobs) free[free.indexOf(Math.min(...free))] += job;
+  return Math.max(...free);
+}
+
+function split() {
+  // node --test runs os.availableParallelism() - 1 files at once, and the machine of the recorded runs has 12.
+  const WORKERS = 11;
+  const evaluated = rows.filter((row) => row.r.prior);
+  const sum = (xs, f = (x) => x) => xs.reduce((a, x) => a + f(x), 0);
+  const pct = (n, d) => `${n} / ${d} (${((100 * n) / d).toFixed(1)}%)`;
+  const external = inventory().filter((e) => e.dir === "sf");
+  const readers = (file) => external.filter((e) => e.reader === file).map((e) => e.path);
+  const changed = (prior, commit, paths) => {
+    const [a, b] = [tree(prior), tree(commit)];
+    return [...paths].some((p) =>
+      p.endsWith("/")
+        ? [...new Set([...a.keys(), ...b.keys()])].some((q) => q.startsWith(p) && a.get(q) !== b.get(q))
+        : a.get(p) !== b.get(p),
+    );
+  };
+  const sfMiss = (row, keys) =>
+    row.classes.get("sf") !== "hit" || (keys === "inventory" && changed(row.r.prior.commit, row.r.commit, external.map((e) => e.path)));
+
+  console.log(`\n## @sf/sf reruns and test tasks\n`);
+  const excluded = rows.length - evaluated.length;
+  console.log(`Coverage: ${evaluated.length} of ${rows.length} landings have a known prior (${excluded} unknown); ${slices} feature slices are left out; their changes are in their feature's landing.\n`);
+  // Unknowns and slices counted wholly for or against, so that no exclusion decides the trigger.
+  table(
+    ["keys", "confirmed reruns / known", "unproven or unknown", "if every unknown and slice were a hit", "if every one were a rerun"],
+    ["baseline", "inventory"].map((keys) => {
+      const missed = evaluated.filter((row) => sfMiss(row, keys));
+      const unproven = missed.filter((row) => row.classes.get("sf") === "equal, unproven").length;
+      const reruns = missed.length - unproven;
+      const all = rows.length + slices;
+      return [keys, pct(reruns, evaluated.length), unproven + excluded, pct(reruns, all), pct(reruns + unproven + excluded + slices, all)];
+    }),
+  );
+
+  // Would a cache that matches any earlier landing, and not only the prior one, hit more?
+  const sfKey = (commit) => {
+    const dirs = closure("sf", layout(commit));
+    return [...tree(commit)]
+      .filter(([p]) => ROOT_INPUT.test(p) || dirs.has(p.match(/^packages\/([^/]+)\//)?.[1]))
+      .map((e) => e.join(" "))
+      .sort()
+      .join("\n");
+  };
+  const earlier = evaluated.filter((row, i) => {
+    if (row.classes.get("sf") === "hit") return false;
+    const key = sfKey(row.r.commit);
+    return evaluated.slice(0, i).some((e) => sfKey(e.r.commit) === key);
+  });
+  console.log(`Misses whose baseline sf inputs equal those of an earlier replayed landing: ${earlier.length}.\n`);
+
+  const times = rows.filter((row) => row.r.status === "placed").map((row) => Date.parse(row.r.time));
+  const span = (Math.max(...times) - Math.min(...times)) / 3_600_000;
+  const window = (Date.parse(until) - Date.parse(SINCE)) / 3_600_000;
+  console.log(`Span: ${span.toFixed(3)} h from the first to the last landing (window ${window.toFixed(3)} h). Rate: ${rows.length} landings, ${((24 * rows.length) / span).toFixed(1)} a day over the span, ${((24 * rows.length) / window).toFixed(1)} over the window.\n`);
+
+  // Each sf test file of each landing.
+  const cache = new Map();
+  const inputsOf = (commit, file) => {
+    const key = `${commit} ${file}`;
+    return cache.get(key) ?? cache.set(key, fileInputs(commit, file)).get(key);
+  };
+  const landings = evaluated.map((row) => {
+    const { commit } = row.r;
+    const prior = row.r.prior.commit;
+    const files = [...tree(commit).keys()].filter((p) => SF_TEST.test(p)).sort();
+    const hit = { baseline: new Set(), inventory: new Set() };
+    for (const file of files) {
+      // A file with no pass in the prior landing's run must run.
+      if (!tree(prior).has(file) || !row.priorRun.packages.has("sf") || row.inputs.root.length) continue;
+      const paths = new Set([...inputsOf(prior, file).inputs, ...inputsOf(commit, file).inputs]);
+      if (changed(prior, commit, paths)) continue;
+      hit.baseline.add(file);
+      if (!changed(prior, commit, readers(file))) hit.inventory.add(file);
+    }
+    if (row.classes.get("sf") === "hit" && hit.baseline.size !== files.length) throw new Error(`${commit}: a package hit has a file miss`);
+    const log = row.run.path ? readFileSync(row.run.path, "utf8") : "";
+    return { row, files, hit, time: fileSeconds(log, commit, files), recorded: row.run.packages.get("sf") };
+  });
+
+  const last = landings.at(-1);
+  const cli = last.files.filter((f) => inputsOf(last.row.r.commit, f).cli);
+  console.log(`Test files at the last landing: ${last.files.length}, of which ${cli.length} reach src/main.ts. The others: ${last.files.filter((f) => !cli.includes(f)).map((f) => basename(f)).join(", ")}.\n`);
+
+  const timed = landings.filter((l) => l.recorded !== undefined);
+  const testSeconds = sum(timed, (l) => l.time.total);
+  console.log(`Test durations: ${timed.length} of ${landings.length} landings have an sf run. Of ${s(testSeconds)} summed test seconds, ${s(sum(timed, (l) => l.time.unmapped))} fit no file and ${s(sum(timed, (l) => l.time.ambiguous))} fit more than one. A sum of test durations is work, not elapsed time: it is ${(testSeconds / sum(timed, (l) => l.recorded)).toFixed(2)} times the recorded package seconds.`);
+  const ratios = timed.map((l) => makespan(l.files.map((f) => l.time.seconds.get(f)), WORKERS) / l.recorded).sort((a, b) => a - b);
+  console.log(`Simulated elapsed over recorded, all files on ${WORKERS} workers: min ${ratios[0].toFixed(2)}, median ${ratios[ratios.length >> 1].toFixed(2)}, max ${ratios.at(-1).toFixed(2)}.\n`);
+
+  // Tasks: a set of files that runs or is skipped as one.
+  const groupings = {
+    "one task per file": (file) => file,
+    "four tasks: CLI, review, driver-skill, other": (file, l) =>
+      /\/(review|driver-skill)\.test\.ts$/.test(file) ? basename(file) : inputsOf(l.row.r.commit, file).cli ? "cli" : "other",
+  };
+  const body = [];
+  for (const keys of ["baseline", "inventory"]) {
+    for (const [label, group] of Object.entries(groupings)) {
+      let files = 0;
+      let skippedFiles = 0;
+      let helped = 0;
+      let work = 0;
+      // Two models of elapsed time: the simulated schedule, and a share equal to the share of test work skipped.
+      const elapsed = [0, 0];
+      for (const l of landings) {
+        if (!sfMiss(l.row, keys)) continue;
+        const missed = new Set(l.files.filter((f) => !l.hit[keys].has(f)).map((f) => group(f, l)));
+        const skip = l.files.filter((f) => !missed.has(group(f, l)));
+        files += l.files.length;
+        skippedFiles += skip.length;
+        if (skip.length) helped++;
+        if (l.recorded === undefined) continue;
+        work += sum(skip, (f) => l.time.seconds.get(f));
+        const jobs = (set) => set.map((f) => l.time.seconds.get(f));
+        const rest = l.files.filter((f) => !skip.includes(f));
+        // The little time that fits no file runs again, as one job, unless nothing else does.
+        const unplaced = rest.length ? l.time.unmapped + l.time.ambiguous : 0;
+        if (!skip.length) continue;
+        elapsed[0] += l.recorded * Math.max(0, 1 - makespan([...jobs(rest), unplaced], WORKERS) / makespan(jobs(l.files), WORKERS));
+        elapsed[1] += (l.recorded * sum(jobs(skip))) / l.time.total;
+      }
+      const missed = landings.filter((l) => sfMiss(l.row, keys)).length;
+      body.push([keys, label, missed, helped, `${skippedFiles} / ${files}`, s(work), s(elapsed[0]), s(elapsed[1]), `${((24 * Math.min(...elapsed)) / window).toFixed(0)} to ${((24 * Math.max(...elapsed)) / span).toFixed(0)}`]);
+    }
+  }
+  console.log("Beyond the package cache: only landings where the package misses. Files that run again are assumed to run in one `node --test` call.\n");
+  table(["keys", "tasks", "package misses", "misses with a skipped file", "files skipped", "test work skipped, summed s", "elapsed s skipped, schedule model", "elapsed s skipped, work-share model", "s/day, lowest to highest"], body);
+
+  console.log("### Package cache, seconds per day\n");
+  table(
+    ["keys", "scope", "s skipped", `s/day over the window (×24/${window.toFixed(3)})`, `s/day over the span (×24/${span.toFixed(3)})`],
+    ["baseline", "inventory"].flatMap((keys) => {
+      const used = keys === "baseline" ? rows : withInventory();
+      return [
+        ["@sf/sf", sum(used.filter((row) => row.classes.get("sf") === "hit"), (row) => row.run.packages.get("sf") ?? 0)],
+        ["all packages", sum(used.filter((row) => row.suite !== undefined), (row) => row.skipped)],
+      ].map(([scope, total]) => [keys, scope, s(total), ((24 * total) / window).toFixed(0), ((24 * total) / span).toFixed(0)]);
+    }),
+  );
+}
+
 if (values.inventory) sensitivity();
+if (values.split) split();

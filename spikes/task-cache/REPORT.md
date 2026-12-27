@@ -1,3 +1,21 @@
+# Recommendation: none
+
+**Do not build a package test cache now, with Turborepo, Nx or a hash inside `sf merge`.** This is the one recommendation of the spike. Step 3's preference for a hash in `sf merge` says only which mechanism to use if the owner decides to build one anyway.
+
+| Weighed | |
+|---|---|
+| Rerun trigger | Met. `@sf/sf` would still run on 57 of 72 landings (baseline) or 62 of 72 (inventory). |
+| Modeled saving, inventory keys | 4811.115 of 18398.597 summed package seconds (26.1%), about 4100 to 4900 s a day at this window's rate. `@sf/sf`: 2150.115 of 15372.049 (14.0%). |
+| Test tasks inside `@sf/sf`, on top | Estimated 1050 to 1248 elapsed s over the window with a task per file, about 900 to 1260 s a day. |
+| Proof requirement | A new ADR that lets a merge reuse a result it did not execute, new records and logs per execution, and a hand-kept inventory of outside inputs ([step 3](#step-3-the-proof-change-and-the-tools-on-paper)). |
+| Safety of the saving | Not shown. Tool versions, `hc`, `wt` and `pi` state and the environment are in no file key, and no skip was checked against a test result. |
+
+The saving is not small, but it is test seconds, not landing time, from one 28-hour window, and it would be bought by weakening what a merge proof says. That is a judgment, and the owner's to make.
+
+This changes nothing by itself: the merge gate is as it was, and the request stays a draft until the owner hands it in (ADR 0046).
+
+Worth a new look if the tests that read the live repository are moved out of what is cached (step 2, safeguard 1; not measured) and a rate has been measured with slices on feature branches.
+
 # Package test cache: historical baseline (step 1)
 
 ## Status
@@ -452,7 +470,7 @@ No cache tool was installed or run, nothing was implemented, no ADR was drafted 
 ## Result
 
 - Reusing a package test result is a new kind of proof. It needs a new ADR that revises the merge rule of ADR 0048. A tool's cache hit alone is not that proof.
-- If it is pursued, I recommend a small input hash in `sf merge`, for the `test` check only, with `install` and `typecheck` still executed. Turborepo and Nx both need the same proof records built around them, and add configuration that a candidate branch or a worker-writable cache could influence unless `sf` guards it.
+- If it is pursued (step 4 recommends that it is not, for now), the mechanism I would use is a small input hash in `sf merge`, for the `test` check only, with `install` and `typecheck` still executed. Turborepo and Nx both need the same proof records built around them, and add configuration that a candidate branch or a worker-writable cache could influence unless `sf` guards it.
 - Whether it is worth it is open. With step 2's inventory the estimate is 10 of 72 `sf` hits, 2150 of 15372 recorded `sf` seconds (14.0%) and 4811 of 18399 seconds over all packages (26.1%), from stand-in records. None is shown to be safe.
 
 ## Statuses
@@ -555,3 +573,103 @@ To read a page again as text: `curl -sSL <page URL>.md` for the T and N pages, a
 - The proposed records, rules and ADR wording. Nothing was built.
 - Whether telemetry, the Nx daemon or either cache directory works under the factory's permission rules.
 - The savings of matching any earlier merge execution instead of only the previous landing.
+
+# Step 4: the trigger, a split of `@sf/sf`, and seconds per day
+
+## Command
+
+```sh
+node spikes/task-cache/replay.mjs ~/.local/state/software-factories --until 2026-12-27T04:00:00Z --stand-in spikes/task-cache/REPORT.md --split
+```
+
+`--split` appends one section, "@sf/sf reruns and test tasks", to stdout. It can be given with `--inventory`, whose section then comes first. Without `--split`, stdout is what it was before this step: the output with no option (207 non-empty lines, SHA-256 `548d0e46…`) and with `--inventory` (308, `deaf3a5e…`) was `cmp` equal to that of the script at commit `3ad2cc4`, run from a temporary copy beside it. Two `--split` runs were equal. All runs used the stand-in records under Node 24.20.0.
+
+The other commands of this step, with `$A` for the arguments above without `--split`:
+
+```sh
+git show 3ad2cc4:spikes/task-cache/replay.mjs > spikes/task-cache/.old.mjs   # removed afterwards with sf rm
+node spikes/task-cache/.old.mjs $A [--inventory] | shasum -a 256
+node spikes/task-cache/replay.mjs $A [--inventory] | shasum -a 256
+git rev-list --first-parent main                                             # where the slice commits are
+grep -c 'running test on' ~/.local/state/software-factories/projects/sf/orders/<slice>/merge.log
+sysctl -n hw.ncpu                                                            # 12
+sf check
+```
+
+## Do most landings still rerun `@sf/sf`?
+
+Yes. A rerun here is a modeled miss: an input differs from the prior landing's.
+
+| keys | confirmed reruns / known | unproven or unknown | if every unknown and slice were a hit | if every one were a rerun |
+|---|---|---|---|---|
+| baseline (computed) | 57 / 72 (79.2%) | 0 | 57 / 85 (67.1%) | 70 / 85 (82.4%) |
+| inventory (computed) | 62 / 72 (86.1%) | 0 | 62 / 85 (72.9%) | 75 / 85 (88.2%) |
+
+- So the skip rate of `@sf/sf` is 15 / 72 (20.8%) in the baseline and 10 / 72 (13.9%) with the inventory.
+- All 72 landings have a known prior. No miss is "equal, unproven".
+- The 13 feature slices ran no test at their merge: none of their `merge.log` files has a `running test on` line. Their changes are in their three features' landing orders, which are counted. Even as 13 hits they would not change the answer.
+- No miss has `sf` inputs equal to those of an earlier replayed landing, so matching any earlier landing of the window, not only the prior one, would add no baseline `sf` hit. Executions before the window or of other commits were not compared.
+
+## Several test tasks inside `@sf/sf`
+
+What `--split` models:
+
+- **Inputs of a test file**, at both commits: itself, its relative imports and `new URL` paths, followed through helpers and sources; the whole of each workspace package it imports, with what that one may import; `@sf/sf`'s files outside `src/` and `test/`; the root files of the package keys.
+- A file that reaches `src/main.ts` also gets all of `src/` and every package that `sf` may use. That is 38 of 46 files at the last landing. The other 8 are `allowance`, `curator`, `draft`, `feature-sections`, `lead-run`, `memory-page`, `osc7577` and `tools`.
+- **Outside inputs** (inventory keys): step 2's entries, only on the file that reads them: `review.test.ts` and `driver-skill.test.ts`.
+- A new file, or a landing that changed a root input, runs.
+- **Durations**: each `✔ name (ms)` line of the `sf` section of the landing's log, given to the file whose source has that test name. All 72 landings have one. Of 86384.767 summed test seconds, 0.624 fit no file and none fit two.
+- Files that run again share one `node --test` call.
+
+A sum of test durations is 5.62 times the recorded package seconds, because files run at once. It is not elapsed time. So elapsed time is estimated two ways:
+
+- **Schedule model:** start the files in order on 11 workers (`node --test` uses one less than the 12 cores here), each with its recorded duration. With all files this gives 0.98 to 1.00 (median 0.99) of the recorded package time. It assumes that a file does not get faster when fewer run beside it.
+- **Work-share model:** the package time falls by the share of test work skipped.
+
+Only landings where the package misses are counted, so this is on top of the package cache.
+
+| keys | tasks | package misses | misses with a skipped file | files skipped | test work skipped, summed s | elapsed s, schedule | elapsed s, work share | s/day |
+|---|---|---|---|---|---|---|---|---|
+| baseline | per file | 57 | 55 | 231 / 1478 | 4603.984 | 401.965 | 599.894 | 345 to 606 |
+| baseline | four | 57 | 18 | 135 / 1478 | 2393.578 | 249.339 | 298.502 | 214 to 301 |
+| inventory | per file | 62 | 60 | 320 / 1567 | 7849.570 | 1049.852 | 1247.767 | 900 to 1260 |
+| inventory | four | 62 | 23 | 224 / 1567 | 5639.164 | 897.227 | 946.376 | 769 to 956 |
+
+"Four" is: the files that reach `main.ts`, `review.test.ts`, `driver-skill.test.ts`, and the rest. "s/day" is from the lower model over 28 h to the higher over 23.764 h. All elapsed figures are estimates.
+
+- With the inventory, the package cache and a task per file together would skip an estimated 3200 to 3398 of 15372.049 `sf` seconds (20.8 to 22.1%), and 5861 to 6059 of 18398.597 over all packages (31.9 to 32.9%). This adds estimated elapsed seconds to computed sums of package durations.
+- The inventory rows gain more than the baseline rows because the files that read outside inputs run alone when only those change. The five `sf` hits that step 2 removes are such landings.
+- These estimates hold for a mechanism that passes the missed files to one `node --test` call. One task per file in a tool, run one at a time as step 3 proposes, would give up the concurrency above. I did not model its cost, or try any tool.
+- A split also needs a proof record per file or group, on top of step 3's per package.
+
+## Seconds per day
+
+Recorded: 72 landings, the first at 2026-12-26T04:11:39Z and the last at 2026-12-27T03:57:29Z. That is 23.764 h inside the 28 h window: 72.7 landings a day over the span, 61.7 over the window. A day's figure is `seconds skipped × 24 / hours`.
+
+| keys | scope | s skipped (computed) | per landing | s/day, × 24 / 28 | s/day, × 24 / 23.764 |
+|---|---|---|---|---|---|
+| baseline | `@sf/sf` | 2798.003 | 38.9 | 2398 | 2826 |
+| baseline | all packages | 5522.844 | 76.7 | 4734 | 5578 |
+| inventory | `@sf/sf` | 2150.115 | 29.9 | 1843 | 2171 |
+| inventory | all packages | 4811.115 | 66.8 | 4124 | 4859 |
+
+- The two columns differ only by the denominator. That is not a confidence interval.
+- One window is one sample. The recorded suite grew from about 127 s at its start to about 300 s at its end, and landings per day depend on the work and on how features now land.
+- These are sums of package durations. The packages run one after another, so they are near the test check's time, but end-to-end landing time also has the wait in line, the rebase, the install, the typecheck and the review. No end-to-end saving was measured.
+
+## What cannot be estimated
+
+- Which skips would have been safe: no historical commit's tests were run.
+- How long a subset of files really takes, with less load.
+- The time a cache adds: fingerprints, lookups, and a separate run for each package.
+- A daily rate for later weeks.
+
+## Not verified in step 4
+
+- `--split` on the owner's database. The stand-in gave the owner's baseline figures (step 1's cross-check), with times cut to the second.
+- The per-file inputs against a runtime trace. They come from a text match of `from`, `import` and `new URL`; a path built another way is missed. Type-only imports count, which can only remove hits.
+- The mapping of names to files beyond the counts above. A name that fits one file in the sources is taken to be from it.
+- That the recorded runs used 11 workers, other than by the fit of the schedule model.
+- The script has no test files of its own. `sf check` (spiker attempt 5): `typecheck passed`, `test passed: no files to run`. Its typecheck does not cover `spikes/`.
+
+No API credit was spent, no tool was installed, and nothing outside `spikes/task-cache/` changed.
