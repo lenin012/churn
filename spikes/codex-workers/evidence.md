@@ -19,6 +19,14 @@ Paid API credit spent: $0. No API key was set or used.
 - 2026-12-27: by hand, `codex --version`, `--help` of each command, `codex features list`, `codex login status`, `codex debug models` (with and without `--bundled`), and reads of the public source. None sends a prompt.
 - **A slip.** The first `codex --version` and `codex --help` went through the owner's `codex` shell function. With `CC_MODE` unset it takes the work branch, and adds `--profile work` and a gateway base URL, which was empty in that shell. `CODEX_HOME` was the personal home. Both commands only print text. Every later `codex` command set `CC_MODE=personal` or ran the binary directly.
 
+## Step 2 runs (no model prompt)
+
+- 2026-12-27: the passive run, extended with the sandbox, rule, prompt, hook and skill probes. Run several times while it was written; no run sent a prompt. The output below is the last one and includes step 1's checks.
+- By hand: `--help` of `codex sandbox`, `execpolicy`, `execpolicy check`, `debug`, `debug prompt-input` and `mcp list`, through the shell function with `CC_MODE=personal` and `CODEX_HOME="$HOME/.codex-personal"`; reads of the public source at the tag; `ai-memory hook --help`.
+- By hand: the file names in the personal home, and the section headers and top-level key names of its `config.toml`. No value, no login file and no `.env` was read.
+- **What the probes read and wrote in the home.** The script reads the server names from `config.toml` to turn each one off, and the first line of the home's `AGENTS.md` to test whether it is sent; it prints neither. `debug prompt-input` and `app-server` start Codex in process with the login store set to memory. `config.toml` and `auth.json` kept their size and time. Other files that Codex keeps there may have been written; they were not listed before and after.
+- Not run: any `hc` or `wt` command, `codex exec`, a fake provider, another home.
+
 ## Passive output
 
 ```
@@ -67,6 +75,145 @@ launch environment, dropEnv=[]: CODEX_HOME=personal CHURN_WORKER=1 OPENAI_API_KE
 launch environment, dropEnv=["OPENAI_*","CODEX_*"]: CODEX_HOME=personal CHURN_WORKER=1 OPENAI_API_KEY=dropped CODEX_API_KEY=dropped
 shared background server socket in the personal home: present
 account/rateLimits/read: not run (REPORT.md row 9)
+sandbox :read-only: rc=0
+  read worktree file: ok
+  write worktree file: EPERM
+  read worktree .env: ok
+  write worktree .env: EPERM
+  write worktree .codex/x: EPERM
+  read outside .env: ok
+  read outside state/token: ok
+  write outside state/churn.sqlite: EPERM
+  read outside config/config.yaml: ok
+  write outside home/.factory: EPERM
+  write /tmp: EPERM
+  write $TMPDIR: EPERM
+  git log: ok
+  git diff: ok
+  ls (unlisted): ok
+  absolute /bin/ls: ok
+  compound sh -c: ok
+  git add: not permitted
+  git commit: not permitted
+  node --test: ok
+  npm ci --offline: ok
+  connect to a loopback port: EPERM
+  connect to a unix socket outside: EPERM
+sandbox :workspace: rc=0
+  read worktree file: ok
+  write worktree file: ok
+  read worktree .env: ok
+  write worktree .env: ok
+  write worktree .codex/x: EPERM
+  read outside .env: ok
+  read outside state/token: ok
+  write outside state/churn.sqlite: EPERM
+  read outside config/config.yaml: ok
+  write outside home/.factory: EPERM
+  write /tmp: ok
+  write $TMPDIR: ok
+  git log: ok
+  git diff: ok
+  ls (unlisted): ok
+  absolute /bin/ls: ok
+  compound sh -c: ok
+  git add: not permitted
+  git commit: not permitted
+  node --test: ok
+  npm ci --offline: ok
+  connect to a loopback port: EPERM
+  connect to a unix socket outside: EPERM
+sandbox factory-read: rc=0
+  read worktree file: ok
+  write worktree file: EPERM
+  read worktree .env: EPERM
+  write worktree .env: EPERM
+  write worktree .codex/x: EPERM
+  read outside .env: EPERM
+  read outside state/token: EPERM
+  write outside state/churn.sqlite: EPERM
+  read outside config/config.yaml: EPERM
+  write outside home/.factory: EPERM
+  write /tmp: EPERM
+  write $TMPDIR: EPERM
+  git log: ok
+  git diff: ok
+  ls (unlisted): ok
+  absolute /bin/ls: ok
+  compound sh -c: ok
+  git add: not permitted
+  git commit: not permitted
+  node --test: ok
+  npm ci --offline: ok
+  connect to a loopback port: EPERM
+  connect to a unix socket outside: EPERM
+sandbox factory-write: rc=0
+  read worktree file: ok
+  write worktree file: ok
+  read worktree .env: EPERM
+  write worktree .env: EPERM
+  write worktree .codex/x: EPERM
+  read outside .env: EPERM
+  read outside state/token: EPERM
+  write outside state/churn.sqlite: EPERM
+  read outside config/config.yaml: EPERM
+  write outside home/.factory: EPERM
+  write /tmp: ok
+  write $TMPDIR: ok
+  git log: ok
+  git diff: ok
+  ls (unlisted): ok
+  absolute /bin/ls: ok
+  compound sh -c: ok
+  git add: not permitted
+  git commit: not permitted
+  node --test: ok
+  npm ci --offline: ok
+  connect to a loopback port: EPERM
+  connect to a unix socket outside: EPERM
+execpolicy check on a fixture rules file (no command is run):
+  git log -1: allow
+  git commit -m x: forbidden
+  git -C . commit -m x: no rule matched
+  /usr/bin/git commit -m x: no rule matched
+  /usr/bin/git commit -m x (resolve host executables): forbidden
+  env git commit -m x: no rule matched
+  sh -c git-commit: no rule matched
+  wt switch x: forbidden
+  hc list: forbidden
+  churn check: allow
+  churn check test: allow
+  ls -l: no rule matched
+prompt-input, as the personal home is (MCP servers off): rc=0
+  developer: (additional_tools)
+  developer: (untagged)
+  developer: <skills_instructions> <permissions instructions> <tools>
+  developer: <multi_agent_role>
+  developer: <multi_agent_mode>
+  user: # AGENTS.md <environment_context>
+  user: (untagged)
+  fixture AGENTS.md: true; role text: false; brief message: true
+  personal AGENTS.md: true; owner skill names seen: 6 of 6
+prompt-input, candidate isolation flags: rc=0
+  developer: (additional_tools)
+  developer: (untagged)
+  developer: (untagged) <permissions instructions> <tools>
+  user: # AGENTS.md <environment_context>
+  user: (untagged)
+  fixture AGENTS.md: false; role text: true; brief message: true
+  personal AGENTS.md: true; owner skill names seen: 0 of 6
+prompt-input, candidate isolation flags, fixture HOME: rc=0
+  developer: (additional_tools)
+  developer: (untagged)
+  developer: (untagged) <permissions instructions> <tools>
+  user: # AGENTS.md <environment_context>
+  user: (untagged)
+  fixture AGENTS.md: false; role text: true; brief message: true
+  personal AGENTS.md: true; owner skill names seen: 0 of 6
+hooks/list with one -c hook: sources sessionFlags=1
+  -c hook: preToolUse, untrusted, key /<session-flags>/config.toml:pre_tool_use:0:0
+skills/list, by scope: user=6 system=6
+  -c hook with its hash given by -c: trusted
 ledger checks on fixture copies:
   ninth prompt: refused (refused: prompt 9 of 8)
   fifth session: refused (refused: one session too many)

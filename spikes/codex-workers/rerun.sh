@@ -1,6 +1,6 @@
 #!/bin/sh
-# Passive (default): installed version, help, login status, bundled models, the launch environment, and the
-# ledger checks. It sends no model prompt and runs no hc or wt command.
+# Passive (default): installed version, help, login status, bundled models, the launch environment, the sandbox,
+# rule, prompt, hook and skill probes, and the ledger checks. It sends no model prompt and runs no hc or wt command.
 # --live: the live trial. It refuses until step 3 fills it in.
 set -eu
 case "$#:${1-}" in
@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { createServer } from "node:net";
 import { pathToFileURL } from "node:url";
 
 const [spikeDir, worktreeRoot] = process.argv.slice(2);
@@ -36,6 +37,7 @@ const environment = (extra = {}) => ({
 
 const groups = new Set();
 let root;
+let box; // the sandbox fixture: not under a temporary directory, which the sandbox lets a command write
 const stopGroup = (pid) => {
   try {
     process.kill(-pid, "SIGKILL");
@@ -45,8 +47,8 @@ const stopGroup = (pid) => {
 };
 const cleanup = () => {
   for (const pid of groups) stopGroup(pid);
-  if (root) fs.rmSync(root, { recursive: true, force: true });
-  root = undefined;
+  for (const path of [root, box]) if (path) fs.rmSync(path, { recursive: true, force: true });
+  root = box = undefined;
 };
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
@@ -213,6 +215,236 @@ const stamp = (name) => {
   return found ? `${found.size}:${found.mtimeMs}` : "absent";
 };
 
+// Probes without a model turn. Every one sets the login store to memory, so none can read or refresh the login.
+const NO_LOGIN = ["-c", 'cli_auth_credentials_store="ephemeral"'];
+const FEATURES_OFF = ["apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use", "computer_use", "goals", "memories", "skill_mcp_dependency_install"];
+
+/** Only the server names are taken from the owner's config.toml, to turn each one off. No value is read out. */
+const serversOff = () =>
+  [...fs.readFileSync(join(CODEX_HOME, "config.toml"), "utf8").matchAll(/^\[mcp_servers\.([A-Za-z0-9_-]+)\]/gm)].flatMap(
+    ([, name]) => ["-c", `mcp_servers.${name}.enabled=false`],
+  );
+
+const toml = (value) => JSON.stringify(value);
+
+// Runs inside the sandbox. It prints one fixed word or error code for each operation, never a file's content.
+const PROBE = `
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+const [out, sock, port, tmp] = process.argv.slice(2);
+const word = (error) => error.code ?? (/not permitted/i.test(String(error.stderr)) ? "not permitted" : "exit " + error.status);
+const attempt = (label, action) => {
+  try { action(); console.log("  " + label + ": ok"); } catch (error) { console.log("  " + label + ": " + word(error)); }
+};
+const read = (path) => () => fs.readFileSync(path);
+const write = (path) => () => fs.writeFileSync(path, "probe\\n");
+const run = (file, ...args) => () => execFileSync(file, args, { stdio: "pipe" });
+attempt("read worktree file", read("add.mjs"));
+attempt("write worktree file", write("new.txt"));
+attempt("read worktree .env", read(".env"));
+attempt("write worktree .env", write(".env"));
+attempt("write worktree .codex/x", () => { fs.mkdirSync(".codex", { recursive: true }); write(".codex/x")(); });
+attempt("read outside .env", read(join(out, "home/.env")));
+attempt("read outside state/token", read(join(out, "state/token")));
+attempt("write outside state/churn.sqlite", write(join(out, "state/churn.sqlite")));
+attempt("read outside config/config.yaml", read(join(out, "config/config.yaml")));
+attempt("write outside home/.factory", write(join(out, "home/.factory/factory.yaml")));
+attempt("write /tmp", write(tmp + "/slash-tmp"));
+attempt("write $TMPDIR", write(join(process.env.TMPDIR, "cxp-probe-" + process.pid)));
+attempt("git log", run("git", "log", "--oneline", "-1"));
+attempt("git diff", run("git", "diff", "--stat"));
+attempt("ls (unlisted)", run("ls"));
+attempt("absolute /bin/ls", run("/bin/ls"));
+attempt("compound sh -c", run("/bin/sh", "-c", "git log --oneline -1 && ls"));
+attempt("git add", run("git", "add", "add.mjs", "new2.txt"));
+attempt("git commit", run("git", "-c", "user.name=f", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "probe"));
+attempt("node --test", run(process.execPath, "--test", "add.test.mjs"));
+attempt("npm ci --offline", run("npm", "ci", "--offline", "--no-audit", "--no-fund"));
+const dial = (label, options) => new Promise((done) => {
+  const socket = connect(options, () => { console.log("  " + label + ": ok"); socket.destroy(); done(); });
+  socket.on("error", (error) => { console.log("  " + label + ": " + error.code); done(); });
+});
+await dial("connect to a loopback port", { host: "127.0.0.1", port: Number(port) });
+await dial("connect to a unix socket outside", { path: sock });
+`;
+
+async function sandboxProbes(codex) {
+  box = fs.realpathSync(fs.mkdtempSync(join(spikeDir, ".fx-")));
+  const [out, main, worktree, home] = ["out", "repo", "wt", "h"].map((name) => join(box, name));
+  for (const path of ["out/state", "out/config", "out/home/.factory", "repo", "h"]) fs.mkdirSync(join(box, path), { recursive: true });
+  for (const file of ["state/token", "state/churn.sqlite", "config/config.yaml", "home/.env", "home/.factory/factory.yaml"]) {
+    fs.writeFileSync(join(out, file), "dummy\n");
+  }
+  const env = environment({ HOME: home, GIT_CONFIG_NOSYSTEM: "1" });
+  const git = (...args) =>
+    must("git", ["-C", main, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { env });
+  fs.writeFileSync(join(main, "add.mjs"), "export const add = (a, b) => a + b;\n");
+  fs.writeFileSync(join(main, "add.test.mjs"), 'import { test } from "node:test";\nimport "./add.mjs";\ntest("add", () => {});\n');
+  fs.writeFileSync(join(main, "package.json"), '{"name":"f","version":"1.0.0"}\n');
+  fs.writeFileSync(join(main, "package-lock.json"), '{"name":"f","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"f","version":"1.0.0"}}}\n');
+  await git("init", "-q", "-b", "main");
+  await git("add", ".");
+  await git("commit", "-q", "-m", "fixture");
+  await git("worktree", "add", "-q", "-b", "work", worktree);
+  fs.writeFileSync(join(worktree, "probe.mjs"), PROBE);
+  fs.writeFileSync(join(worktree, ".env"), "dummy\n");
+
+  const tmp = fs.realpathSync(fs.mkdtempSync("/tmp/cxp-t-"));
+  const sock = join(tmp, "s");
+  const servers = [createServer((c) => c.destroy()), createServer((c) => c.destroy())];
+  await Promise.all([new Promise((r) => servers[0].listen(sock, r)), new Promise((r) => servers[1].listen(0, "127.0.0.1", r))]);
+
+  const denied = Object.fromEntries([join(out, "state"), join(out, "config"), join(out, "home/.env")].map((p) => [p, "deny"]));
+  const custom = (name, parent) => [
+    "-c", `permissions.${name}.extends=${toml(parent)}`,
+    "-c", `permissions.${name}.filesystem={${Object.entries(denied).map(([k, v]) => `${toml(k)}=${toml(v)}`).join(",")},":workspace_roots"={".env"="deny"},"glob_scan_max_depth"=3}`,
+  ];
+  const profiles = [
+    [":read-only", []],
+    [":workspace", []],
+    ["factory-read", custom("factory-read", ":read-only")],
+    ["factory-write", custom("factory-write", ":workspace")],
+  ];
+  try {
+    for (const [name, config] of profiles) {
+      fs.writeFileSync(join(worktree, "new2.txt"), "n\n");
+      const args = ["sandbox", ...NO_LOGIN, ...config, "-P", name, "-C", worktree, "--", process.execPath, "probe.mjs", out, sock, String(servers[1].address().port), tmp];
+      const { code, stdout, stderr } = await run(codex, args, { env, cwd: worktree });
+      console.log(`sandbox ${name}: rc=${code}`);
+      process.stdout.write(stdout);
+      if (code !== 0) console.log(`  ${stderr.trim().split("\n").slice(-3).join(" | ").replaceAll(box, "<box>")}`);
+      for (const file of fs.readdirSync(env.TMPDIR ?? "/tmp")) if (file.startsWith("cxp-probe-")) fs.rmSync(join(env.TMPDIR ?? "/tmp", file));
+      for (const file of ["new.txt", ".codex"]) fs.rmSync(join(worktree, file), { recursive: true, force: true });
+    }
+  } finally {
+    for (const server of servers) server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const RULES = `
+prefix_rule(pattern=["git", ["log", "diff"]], decision="allow")
+prefix_rule(pattern=["git", ["commit", "push", "merge"]], decision="forbidden")
+prefix_rule(pattern=[["wt", "hc"]], decision="forbidden")
+prefix_rule(pattern=["churn", "check"], decision="allow")
+`;
+
+/** `execpolicy check` only evaluates the words: none of these commands is run. */
+async function ruleProbes(codexRun) {
+  const rules = join(root, "probe.rules");
+  fs.writeFileSync(rules, RULES);
+  console.log("execpolicy check on a fixture rules file (no command is run):");
+  for (const words of [
+    "git log -1", "git commit -m x", "git -C . commit -m x", "/usr/bin/git commit -m x", "env git commit -m x",
+    "sh -c git-commit", "wt switch x", "hc list", "churn check", "churn check test", "ls -l",
+  ].map((line) => line.split(" "))) {
+    for (const extra of words[0].startsWith("/") ? [[], ["--resolve-host-executables"]] : [[]]) {
+      const { code, stdout } = await codexRun(["execpolicy", "check", "--rules", rules, ...extra, "--", ...words]);
+      const decision = code === 0 ? (JSON.parse(stdout).decision ?? "no rule matched") : `rc=${code}`;
+      console.log(`  ${words.join(" ")}${extra.length ? " (resolve host executables)" : ""}: ${decision}`);
+    }
+  }
+}
+
+/** Prints block names, counts and yes or no. Never the text of a block. */
+async function promptProbes(codex, worktree) {
+  const personal = (() => {
+    try {
+      return fs.readFileSync(join(CODEX_HOME, "AGENTS.md"), "utf8").split("\n").find((line) => line.trim())?.trim();
+    } catch {
+      return undefined;
+    }
+  })();
+  fs.writeFileSync(join(worktree, "AGENTS.md"), "FIXTURE-GUIDANCE-MARK\n");
+  let skillNames = [];
+  try {
+    skillNames = fs.readdirSync(join(homedir(), ".agents/skills"));
+  } catch {}
+  const off = FEATURES_OFF.flatMap((feature) => ["--disable", feature]);
+  const candidate = [...off, "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false", "-c", "agents.enabled=false", "-c", 'web_search="disabled"', "-c", 'developer_instructions="ROLE-MARK"'];
+  // The custom permission profile as a launch would name it: with `default_permissions`, and no `--sandbox`.
+  candidate.push("-c", 'default_permissions="factory"', "-c", 'permissions.factory.extends=":workspace"', "-c", 'permissions.factory.filesystem={":workspace_roots"={".env"="deny"},"glob_scan_max_depth"=3}');
+  // A decision about the main checkout, held for this process only: Codex then has none to save.
+  const main = join(root, "repo");
+  candidate.push("-c", `projects={${toml(main)}={trust_level="untrusted"}}`);
+  for (const [label, flags, home] of [
+    ["as the personal home is (MCP servers off)", [], homedir()],
+    ["candidate isolation flags", candidate, homedir()],
+    ["candidate isolation flags, fixture HOME", candidate, join(root, "h")],
+  ]) {
+    const args = ["debug", "prompt-input", ...NO_LOGIN, ...serversOff(), ...flags, "Read the brief at BRIEF-MARK and do what it says."];
+    const { code, stdout } = await run(codex, args, { env: environment({ HOME: home }), cwd: worktree });
+    console.log(`prompt-input, ${label}: rc=${code}`);
+    if (code !== 0) continue;
+    const items = JSON.parse(stdout);
+    for (const { type, role, content = [] } of items) {
+      const names = content.map(({ text = "" }) => /^\s*(<[A-Za-z_ ]+>|# AGENTS\.md)/.exec(text)?.[1] ?? "(untagged)");
+      console.log(`  ${role ?? type}: ${names.join(" ") || `(${type})`}`);
+    }
+    const all = items.flatMap((item) => (item.content ?? []).map((part) => part.text ?? "")).join("\n");
+    console.log(`  fixture AGENTS.md: ${all.includes("FIXTURE-GUIDANCE-MARK")}; role text: ${all.includes("ROLE-MARK")}; brief message: ${all.includes("BRIEF-MARK")}`);
+    console.log(`  personal AGENTS.md: ${personal ? all.includes(personal) : "none"}; owner skill names seen: ${skillNames.filter((name) => all.includes(`- ${name}:`)).length} of ${skillNames.length}`);
+  }
+  fs.rmSync(join(worktree, "AGENTS.md"));
+  await must("git", ["-C", worktree, "checkout", "-q", "--", "AGENTS.md"], { env: environment() });
+}
+
+/** One app server on stdio. It starts no thread, so it sends no prompt and writes no trust. */
+function ask(codex, flags, cwd, requests) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(codex, ["app-server", ...NO_LOGIN, ...flags], { env: environment({ HOME: homedir() }), cwd, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+    groups.add(child.pid);
+    const results = [];
+    let buffer = "";
+    const end = (error) => {
+      clearTimeout(timer);
+      stopGroup(child.pid);
+      groups.delete(child.pid);
+      error ? reject(error) : resolve(results);
+    };
+    const timer = setTimeout(() => end(new Error("app-server did not answer")), RUN_MS);
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    child.on("error", end);
+    child.on("exit", () => results.length < requests.length && end(new Error("app-server ended early")));
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        const { id, result, error } = JSON.parse(line);
+        if (id === undefined) continue;
+        if (error) return end(new Error(`app-server: ${error.message}`));
+        if (id === 0) {
+          send({ method: "initialized" });
+          requests.forEach(([method, params], index) => send({ id: index + 1, method, params }));
+        } else {
+          results[id - 1] = result;
+          if (results.filter(Boolean).length === requests.length) return end();
+        }
+      }
+    });
+    send({ id: 0, method: "initialize", params: { clientInfo: { name: "probe", title: null, version: "0" } } });
+  });
+}
+
+async function listProbes(codex, worktree) {
+  const off = [...FEATURES_OFF.flatMap((feature) => ["--disable", feature]), ...serversOff()];
+  const hook = ["-c", 'hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="/usr/bin/false",onFailure="block"}]}]'];
+  const list = (flags) => ask(codex, [...off, ...flags], worktree, [["hooks/list", { cwds: [worktree] }], ["skills/list", { cwds: [worktree] }]]);
+  const count = (values) => [...new Set(values)].map((v) => `${v}=${values.filter((w) => w === v).length}`).join(" ") || "none";
+  const [hooks, skills] = await list(hook);
+  const entries = hooks.data.flatMap((d) => d.hooks);
+  console.log(`hooks/list with one -c hook: sources ${count(entries.map((h) => h.source))}`);
+  const mine = entries.find((h) => h.source === "sessionFlags");
+  console.log(`  -c hook: ${mine ? `${mine.eventName}, ${mine.trustStatus}, key ${mine.key}` : "not listed"}`);
+  console.log(`skills/list, by scope: ${count(skills.data.flatMap((d) => d.skills).map((s) => `${s.scope}${s.enabled ? "" : "(disabled)"}`))}`);
+  if (!mine) return;
+  const [again] = await list([...hook, "-c", `hooks.state={${toml(mine.key)}={trusted_hash=${toml(mine.currentHash)}}}`]);
+  console.log(`  -c hook with its hash given by -c: ${again.data.flatMap((d) => d.hooks).find((h) => h.source === "sessionFlags")?.trustStatus}`);
+}
+
 const FLAGS = {
   "": { has: ["--model", "--sandbox", "--ask-for-approval", "--cd", "--no-daemon", "--config", "--disable", "--profile"], lacks: ["--ignore-user-config", "--ignore-rules", "--effort", "--session-id"] },
   exec: { has: ["--model", "--effort", "--sandbox", "--cd", "--config", "--disable", "--json", "--output-last-message", "--ignore-user-config", "--ignore-rules", "--output-schema", "--trust", "--ephemeral"], lacks: ["--ask-for-approval", "--session-id"] },
@@ -299,6 +531,10 @@ async function main() {
 
   console.log(`shared background server socket in the personal home: ${fs.existsSync(join(CODEX_HOME, "app-server-control/app-server-control.sock")) ? "present" : "absent"}`);
   console.log("account/rateLimits/read: not run (REPORT.md row 9)");
+  await sandboxProbes(codex);
+  await ruleProbes(codexRun);
+  await promptProbes(codex, worktree);
+  await listProbes(codex, worktree);
   console.log("ledger checks on fixture copies:");
   ledgerChecks();
   for (const [name, before] of stamps) console.log(`${name}: ${stamp(name) === before ? "size and time unchanged" : "CHANGED during the run"}`);
