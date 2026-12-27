@@ -16,6 +16,7 @@ import {
 } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
@@ -359,15 +360,27 @@ export async function attempt(runDir: string): Promise<void> {
     endedAt: new Date().toISOString(),
   };
   const db = openDb(paths.db);
-  const settled = notStarted ? settleNotStarted(db, record.id, notStarted) : undefined;
-  if (!(notStarted ? settled : recordResult(db, record.id, summary))) {
-    // Settled without this wrapper, which therefore adds nothing.
+  const rejection = confirmedRejection(record, direction, result);
+  let settled: { newlyBlocked?: string } | undefined;
+  if (rejection) {
+    // `confirmedRejection` has admitted only these results. A failure leaves the attempt running, to be settled again.
+    const ending = { ...summary, result: result as "no_report" | "over_minutes" };
+    settled = await settleRejection(db, paths.top, record, runDir, rejection, ending).catch((error: Error) => {
+      console.error(error.message);
+      return undefined;
+    });
+  } else if (notStarted) {
+    settled = settleNotStarted(db, record.id, notStarted);
+  }
+  if (!(rejection || notStarted ? settled : recordResult(db, record.id, summary))) {
+    // Stopped, or settled without this wrapper, which therefore adds nothing.
     db.close();
     await hc.close();
     process.exitCode = 1;
     return;
   }
-  await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
+  // `settleRejection` has written its own.
+  if (!rejection) await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
   let checked: boolean[] | undefined;
   let failure: string | undefined;
   let reviewed: string | undefined;
@@ -387,7 +400,10 @@ export async function attempt(runDir: string): Promise<void> {
       console.error(failure);
     }
   }
-  finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
+  // A rejected attempt's end is settled already, and its task waits.
+  if (!rejection) {
+    finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
+  }
   if (isStopped(db, record.id)) {
     // Stopped since its report. Whoever stops it settles it and wakes the queue.
     db.close();
@@ -395,8 +411,9 @@ export async function attempt(runDir: string): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  // The order of an attempt that did not start waits for the owner, not for the foreman.
-  const order = notStarted ? undefined : foremanOrder(db, record.id);
+  // The order of an attempt that did not start waits for the owner, not for the foreman, and one that the allowance
+  // ended starts no foreman.
+  const order = notStarted || rejection ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
   const filled = await wakeQueued(db, paths);
   if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);

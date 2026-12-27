@@ -155,6 +155,23 @@ test("an attempt of an order that the foreman does not have is only recorded", (
   db.close();
 });
 
+test("a hand-launched attempt of a handed order is only recorded", () => {
+  const { db, orderId, taskState } = setup("mixed");
+  const claimed = claimAttempt(db, {
+    factory: "t", repo: "/repo", slug: "mixed", title: "t", goal: "g", definitionHash: "h", role: "implementer",
+    checks: [], eventId: "by-hand", minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id),
+  });
+  assert.ok("attemptId" in claimed);
+
+  assert.deepEqual(settleRejected(db, claimed.attemptId, ending), { newlyBlocked: undefined });
+  assert.equal(taskState(), "waiting");
+  assert.equal(orderById(db, orderId).state, "open");
+  assert.equal(orderHistory(db, orderId).tasks[0]!.used, 0);
+  assert.deepEqual(queue(db), []);
+  assert.equal(nextEvent(db, orderId), undefined);
+  db.close();
+});
+
 test("the third rejection since the owner's last input blocks the order", () => {
   const { db, orderId, started } = setup("third");
   let eventId = "first";

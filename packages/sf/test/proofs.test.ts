@@ -640,7 +640,7 @@ test("a file at schema version 4 keeps its rows", () => {
     owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
   });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);

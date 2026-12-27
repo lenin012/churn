@@ -26,6 +26,8 @@ import { startAllowances } from "./worker-allowance.ts";
 export interface AttemptRecord {
   id: string;
   role: string;
+  /** The role's harness type. Without it the attempt is charged, whatever ended it. */
+  harness?: string;
   repo: string;
   worktree: string;
   branch: string;
@@ -306,6 +308,7 @@ export async function launchAttempt(
     const record: AttemptRecord = {
       id,
       role: role.name,
+      harness: role.harness.type,
       repo,
       worktree: worktree.path,
       branch,

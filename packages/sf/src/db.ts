@@ -324,6 +324,8 @@ export const migrations = [
    ALTER TABLE attempts ADD COLUMN queued_at TEXT;`,
   // JSON of the AllowanceRejection that ended the attempt (ADR 0060); NULL for every other attempt, which is charged.
   `ALTER TABLE attempts ADD COLUMN allowance TEXT;`,
+  // 1 for an attempt that `sf start` launched: an allowance ending of it queues no retry (ADR 0060).
+  `ALTER TABLE attempts ADD COLUMN direct INTEGER;`,
 ];
 
 export type Db = DatabaseSync;
@@ -543,6 +545,7 @@ export function claimAttempt(
       taskId: task.task_id,
       starterPid: process.pid,
       at,
+      direct: true,
     });
     return { attemptId, runDir, checks: JSON.parse(task.checks), startedAt: at };
   });
@@ -564,6 +567,7 @@ function insertAttempt(
     starterPid: number;
     at: string;
     queuedAt?: string;
+    direct?: boolean;
   },
 ) {
   const prefix = `${attempt.slug}/${attempt.role}/`;
@@ -576,10 +580,10 @@ function insertAttempt(
 
   db.prepare(
     `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, note, starter_pid, run_dir, result, minutes, started_at,
-       queued_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+       queued_at, direct)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
   ).run(attemptId, attempt.orderId, attempt.taskId, attempt.eventId ?? null, attempt.note ?? null, attempt.starterPid,
-    runDir, attempt.minutes, attempt.at, attempt.queuedAt ?? null);
+    runDir, attempt.minutes, attempt.at, attempt.queuedAt ?? null, attempt.direct ? 1 : null);
   addAttemptOutbox(db, attemptId, "attempt.started");
   setTaskState(db, attempt.taskId, "running");
   dropResume(db, attempt.taskId);
@@ -838,8 +842,9 @@ const ALLOWANCE_ENDINGS = 3;
 
 /**
  * Ends a running attempt that the allowance ended (ADR 0060): it is not charged and starts no foreman. An order that was
- * handed to the foreman gets its task queued again, or is blocked at the third such ending. Returns undefined if the
- * attempt was not running, and names the repository whose order this newly blocked.
+ * handed to the foreman gets its task queued again, or is blocked at the third such ending; neither happens for an
+ * attempt that `sf start` launched. Returns undefined if the attempt was not running, and names the repository whose
+ * order this newly blocked.
  */
 export function settleRejected(
   db: Db,
@@ -855,7 +860,7 @@ export function settleRejected(
   return transaction(db, () => {
     const row = db
       .prepare(
-        `SELECT attempts.order_id, task_id, note, n, retired_at, repo, orders.state
+        `SELECT attempts.order_id, task_id, note, direct, n, retired_at, repo, orders.state
          FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
          WHERE attempt_id = ? AND result = 'running'`,
       )
@@ -877,7 +882,7 @@ export function settleRejected(
 
     let newlyBlocked: string | undefined;
     const handed = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
-    if (handed && row.state === "open" && row.retired_at === null) {
+    if (handed && !row.direct && row.state === "open" && row.retired_at === null) {
       const { endings } = db
         .prepare(
           `SELECT COUNT(*) AS endings FROM attempts JOIN events ON events.event_id = 'ended:' || attempts.attempt_id
