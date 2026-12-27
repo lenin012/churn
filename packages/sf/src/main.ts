@@ -11,7 +11,7 @@ import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
-import { cancel, factories, hold, order, release, say } from "./order.ts";
+import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
@@ -26,6 +26,7 @@ const usage = `usage:
   sf hold <order id> [--until <order id>]
   sf release <order id>
   sf cancel <order id>
+  sf retire-task <order id> <task number> --reason <text>
   sf wake <order id>
   sf merge <order id>
   sf factories --json
@@ -106,6 +107,7 @@ async function main() {
       after: { type: "string" },
       key: { type: "string" },
       until: { type: "string" },
+      reason: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
@@ -132,6 +134,11 @@ async function main() {
     release(first);
   } else if (command === "cancel" && first && !second && !Object.keys(values).length) {
     await cancel(first);
+  } else if (
+    command === "retire-task" && positionals.length === 3 && /^[1-9]\d*$/.test(second!) &&
+    Number.isSafeInteger(Number(second)) && values.reason?.trim() && Object.keys(values).length === 1
+  ) {
+    await retire(first!, Number(second), values.reason);
   } else if (command === "wake" && first) {
     wake(first);
   } else if (command === "wake-run" && first) {

@@ -1,15 +1,88 @@
 // The owner's retirement of a failed task that a later task superseded: what it stores, admits and refuses.
+// First, because it sets the environment of the whole file.
+import {
+  finished, git, HOME, makeRepo, repo, root as envRoot, sf, SF_STATE_DIR, started, TEST_LIMIT_MS, until, worker,
+} from "./env.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { statePaths } from "@sf/journal";
 import {
   addReviewedTask, addTask, blockIfIdle, blockOrder, claimTask, createOrder, createRequest, type Db, finishAttempt,
   holdOrder, mergeRefusal, openDb, orderById, orderHistory, queuedStart, recordProof, recordTables, releaseOrder,
   requiredChecks, retireTask,
 } from "../src/db.ts";
 import { eventPrompt } from "../src/prompt.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { foremanWorker } from "./foreman-factory.ts";
+
+makeRepo({
+  ".factory/factory.yaml": `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-sf:
+  id: t
+  account: personal
+  merge:
+    target: main
+    policy: auto
+  checks:
+    fixed: { run: "test -e fixed" }
+blueprint:
+  worker: foreman
+  start:
+    to: work
+  stages:
+    work:
+      worker: implementer
+      prompt: Do the work.
+      x-sf: { checks: [fixed] }
+      to: review
+    review:
+      worker: reviewer
+      prompt: Review.
+      to:
+        - stage: work
+          when: Changes.
+          x-sf: { outcomes: [changes_requested] }
+        - stage: end
+          when: Approved.
+          x-sf: { outcomes: [approve] }
+`,
+  ".factory/workers/foreman/worker.md": foremanWorker,
+  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/reviewer/worker.md": worker("review"),
+});
+const model = await fakeModel(SF_STATE_DIR, HOME);
+
+const database = () => openDb(statePaths(process.env, "t").db);
+const query = (sql: string) => {
+  const db = database();
+  try {
+    return rows(db, sql);
+  } finally {
+    db.close();
+  }
+};
+const tables = () => {
+  const db = database();
+  try {
+    return records(db);
+  } finally {
+    db.close();
+  }
+};
 
 const root = mkdtempSync(join(tmpdir(), "sf-retire-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -209,4 +282,126 @@ test("a refused retirement changes nothing", () => {
     db.prepare("UPDATE orders SET state = ? WHERE order_id = ?").run(state, orderId);
     refuses(2, new RegExp(`is ${state}`));
   }
+});
+
+const stateOf = (slug: string) => query(`SELECT state, reason, merged_commit FROM orders WHERE slug = '${slug}'`)[0]!;
+const settled = (slug: string) =>
+  until(() => {
+    // One statement, because an attempt that ends between two would show neither its running task nor its event.
+    const still = () =>
+      !query(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL
+        UNION ALL SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
+    const done = ["blocked", "merged"].includes(String(stateOf(slug).state)) || still();
+    const waking = spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+    return done && !waking && !query("SELECT 1 FROM merges").length;
+  }, `${slug} to settle`);
+
+test("after the owner retires a superseded task, a real review and the checks land the change",
+  { timeout: TEST_LIMIT_MS, skip: withoutPi }, async () => {
+    const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
+    const startTask = (task: number): Call => ["start_attempt", { task }];
+    const reviewing = add("reviewer", "Review.\n\nstub:\nsay OUTCOME: approve");
+    model.scripts.retire = (prompt) => {
+      const ended = /\nEvent: attempt retire\/(\w+\/\d+)/.exec(prompt)?.[1];
+      if (ended === "implementer/1") {
+        return [add("implementer", "Do.\n\nstub:\nwrite fixed yes\nwrite one yes\nsay OUTCOME: done"), startTask(2)];
+      }
+      if (ended === "implementer/2") return [reviewing, ["merge", {}], ["block", { reason: "task 1 is superseded" }]];
+      if (ended === "reviewer/1") {
+        writeFileSync(join(repo, "unrelated"), "moved\n");
+        git(repo, "add", "unrelated");
+        git(repo, "commit", "-q", "-m", "unrelated");
+        return [["merge", {}]];
+      }
+      if (prompt.includes("Task 1 is retired")) return [startTask(1), reviewing, startTask(3)];
+      return [add("implementer", "Do.\n\nstub:\nsay OUTCOME: failed"), startTask(1)];
+    };
+    const decisions = () =>
+      query(`SELECT tool, result FROM decisions JOIN events USING (event_id) WHERE order_id = 't/retire'
+        ORDER BY decisions.rowid`);
+    const decided = (tool: string, result: string) =>
+      assert.ok(decisions().some((d) => d.tool === tool && d.result === result), JSON.stringify(decisions()));
+
+    const target = git(repo, "rev-parse", "main");
+    const goal = join(envRoot, "retire.goal");
+    writeFileSync(goal, "Write the files.\n");
+    const made = sf(["order", "--title", "retire", "--goal-file", goal, "--direct"]);
+    assert.equal(made.status, 0, made.stderr);
+    await settled("retire");
+
+    assert.equal(stateOf("retire").state, "blocked", String(stateOf("retire").reason));
+    decided("add_task", "refused: task 1 is failed, and a review needs every task to have passed");
+    decided("merge", "refused: task 1 is failed");
+    const refused = sf(["merge", "t/retire"]);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(refused.stderr, /task 1 is failed/);
+    assert.equal(git(repo, "rev-parse", "main"), target);
+
+    const before = tables();
+    const command = ["retire-task", "t/retire", "1", "--reason", "superseded by task 2"];
+    const malformed = [
+      command.slice(0, 3),
+      command.slice(0, 4),
+      [...command.slice(0, 4), "  "],
+      ["retire-task", "t/retire", "0", "--reason", "r"],
+      ["retire-task", "t/retire", "one", "--reason", "r"],
+      ["retire-task", "t/retire", "9007199254740993", "--reason", "r"],
+      [...command, "extra"],
+      [...command, "--until", "t/retire"],
+      ["retire-task", "t/unknown", "1", "--reason", "r"],
+    ];
+    for (const args of malformed) assert.equal(sf(args).status, 1, args.join(" "));
+    const worked = sf(command, { SF_WORKER: "1" });
+    assert.equal(worked.status, 1, worked.stdout);
+    assert.match(worked.stderr, /a worker may run no sf command/);
+    assert.deepEqual(tables(), before);
+
+    const task = () => query("SELECT state, retired_by FROM tasks WHERE order_id = 't/retire' AND n = 1");
+    const attempts = () =>
+      query(`SELECT attempts.* FROM attempts JOIN tasks USING (task_id, order_id)
+        WHERE order_id = 't/retire' AND n = 1`);
+    const original = attempts();
+    assert.equal(original.length, 1);
+    const retirement = sf(command);
+    assert.equal(retirement.status, 0, retirement.stderr);
+    const printed = JSON.parse(retirement.stdout);
+    assert.deepEqual(printed, {
+      order: "t/retire", slug: "retire", task: 1,
+      retired: { by: "owner", at: printed.retired.at, reason: "superseded by task 2" }, event: printed.event,
+    });
+    assert.ok(printed.event);
+    await until(() => stateOf("retire").state === "merged", "retire to merge");
+    await settled("retire");
+
+    decided("start_attempt", "refused: task 1 is retired");
+    assert.equal(
+      query("SELECT 1 FROM attempts WHERE order_id = 't/retire' AND attempt_id = 'retire/reviewer/1' AND outcome = 'approve'")
+        .length,
+      1,
+    );
+    const landed = git(repo, "rev-parse", "main");
+    assert.equal(stateOf("retire").merged_commit, landed);
+    assert.equal(git(repo, "show", "main:one"), "yes");
+    assert.equal(git(repo, "show", "main:unrelated"), "moved");
+    assert.ok(query(`SELECT 1 FROM proofs WHERE order_id = 't/retire' AND name = 'fixed' AND passed
+      AND commit_sha = '${landed}'`).length);
+    assert.deepEqual(task(), [{ state: "failed", retired_by: "owner" }]);
+    assert.deepEqual(attempts(), original);
+
+    const roster = sf(["roster", "--json"]);
+    assert.equal(roster.status, 0, roster.stderr);
+    const shown = JSON.parse(roster.stdout).repos.flatMap((r: any) => r.orders)
+      .find((o: any) => o.order === "t/retire");
+    for (const t of shown.tasks) assert.deepEqual(Object.keys(t), ["n", "role", "state", "attempts", "proofs"]);
+  });
+
+test("retiring a task of a manual order emits no event and starts no wake", { timeout: TEST_LIMIT_MS }, async () => {
+  await finished(started("implementer", "manual", "say OUTCOME: failed").terminal);
+  await finished(started("implementer", "manual", "write fixed yes\nsay OUTCOME: done").terminal);
+
+  const retirement = sf(["retire-task", "t/manual", "1", "--reason", "superseded"]);
+  assert.equal(retirement.status, 0, retirement.stderr);
+  assert.equal(JSON.parse(retirement.stdout).event, null);
+  // A wake makes its log before the command that starts it ends.
+  assert.ok(!existsSync(join(statePaths(process.env, "t").order("manual"), "wake.log")));
 });

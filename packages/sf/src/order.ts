@@ -5,7 +5,7 @@ import { createHcDriver } from "@sf/hc";
 import { type StatePaths, statePaths } from "@sf/journal";
 import {
   addInput, cancelOrder, createOrder, type Db, holdOrder, locked, once, openDb, orderById, ownerHold, pendingStops,
-  releaseOrder,
+  releaseOrder, retireTask,
 } from "./db.ts";
 import { autoWakeDetached, leadDetached, wakeDetached } from "./detach.ts";
 import { finishStop } from "./reconcile.ts";
@@ -100,6 +100,20 @@ export async function cancel(orderId: string): Promise<void> {
     for (const order of woken) autoWakeDetached(paths, order);
     console.log(JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting }));
     await finishStops(db, paths, stopped);
+  } finally {
+    db.close();
+  }
+}
+
+export async function retire(orderId: string, task: number, reason: string): Promise<void> {
+  const paths = pathsOfOrder(orderId);
+  const db = openDb(paths.db);
+  try {
+    const { definition } = await loadFactory(orderById(db, orderId).repo);
+    const reviewRoles = Object.values(definition.roles).filter((role) => role.kind === "review").map((role) => role.name);
+    const { slug, retired, event } = retireTask(db, orderId, task, { by: "owner", reason, reviewRoles });
+    console.log(JSON.stringify({ order: orderId, slug, task, retired, event }));
+    if (event) wakeDetached(paths, { orderId, slug });
   } finally {
     db.close();
   }
