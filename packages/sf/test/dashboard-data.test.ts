@@ -1,8 +1,270 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, test } from "node:test";
+import { statePaths } from "@sf/journal";
+import { findProjects, ownRepo, readFloor, repoFile } from "../src/dashboard-data.ts";
 import {
   lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
 } from "../src/dashboard-line.ts";
+import { createOrder, type Db, migrations, openDb } from "../src/db.ts";
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-dashboard-data-")));
+after(() => rmSync(root, { recursive: true, force: true }));
+process.env.HOME = root;
+process.env.HC_SESSION = "sf-dashboard-data-test";
+
+function write(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+/** State and config directories of its own for one test, with these registered checkouts. */
+function isolate(factories: string[] = []) {
+  const dir = join(root, randomUUID());
+  process.env.SF_STATE_DIR = join(dir, "state");
+  process.env.SF_CONFIG_DIR = join(dir, "config");
+  write(
+    join(dir, "config", "config.yaml"),
+    `accounts:\n  personal: {}\n  work: {}\n  idle: {}\nfactories:${factories.length ? "" : " []"}\n` +
+      factories.map((path) => `  - path: ${JSON.stringify(path)}\n`).join(""),
+  );
+}
+
+const database = (name = "t") => statePaths(process.env, name).db;
+
+/** A directory that stands for a checkout, with these files. */
+function checkout(files: Record<string, string> = {}) {
+  const repo = join(root, randomUUID());
+  mkdirSync(repo);
+  for (const [name, text] of Object.entries(files)) write(join(repo, name), text);
+  return repo;
+}
+
+function seed(db: Db, repo: string, slug: string, merged?: number | "unknown") {
+  const { orderId } = createOrder(db, {
+    factory: "t", repo, slug, title: `The ${slug}`, goal: "g", direct: false, definitionHash: "",
+  });
+  db.prepare("UPDATE orders SET created_at = ?, updated_at = ? WHERE order_id = ?").run(at(0), at(0), orderId);
+  if (merged === undefined) return orderId;
+  db.prepare("UPDATE orders SET state = 'merged', merged_commit = ? WHERE order_id = ?").run(`commit-${slug}`, orderId);
+  if (merged !== "unknown") {
+    db.prepare("INSERT INTO outbox (name, data, at) VALUES ('order.merged', ?, ?)")
+      .run(JSON.stringify({ id: orderId }), at(merged));
+  }
+  return orderId;
+}
+
+function seedRequest(db: Db, repo: string, id: string) {
+  db.prepare("INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at) VALUES (?, ?, 't', 'handed_in', 1, ?, ?)")
+    .run(id, repo, at(0), at(0));
+}
+
+test("the ten newest landings are listed, of orders and of both kinds of feature", async () => {
+  isolate();
+  const repo = "/nowhere/landed";
+  const db = openDb(database());
+  for (let n = 1; n <= 10; n++) seed(db, repo, `o${n}`, n);
+  seedRequest(db, repo, "whole");
+  db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES (?, 'whole', 'r', 'v')")
+    .run(seed(db, repo, "one-feature", 20));
+  seedRequest(db, repo, "sliced");
+  db.prepare(
+    `INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+     VALUES ('sliced', ?, 'Sliced', 'sf-feature/sliced', '{}', ?, ?)`,
+  ).run(repo, at(0), seed(db, repo, "land", 30));
+  for (const slug of ["s1", "s2"]) {
+    db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, 'sliced', ?)")
+      .run(seed(db, repo, slug, 15), slug);
+  }
+  db.close();
+
+  const { landed } = await readFloor();
+
+  assert.deepEqual(landed.map((landing) => landing.id),
+    ["sliced", "whole", "t/o10", "t/o9", "t/o8", "t/o7", "t/o6", "t/o5", "t/o4", "t/o3"]);
+  assert.deepEqual(
+    [landed[0]!.title, landed[0]!.project, landed[0]!.at, landed[0]!.floorMinutes, landed[0]!.commit],
+    ["Sliced", "landed", at(30), 30, "commit-"],
+  );
+});
+
+test("an unknown landing time and missing measures are null", async () => {
+  isolate();
+  const db = openDb(database());
+  seed(db, "/nowhere/unknown", "early", "unknown");
+  seed(db, "/nowhere/unknown", "known", 5);
+  db.close();
+
+  const { landed } = await readFloor();
+
+  assert.deepEqual(landed.map((landing) => landing.id), ["t/known", "t/early"]);
+  const { at: mergedAt, floorMinutes, gateMinutes, changedLines, tokens, missingTokenRuns, runs } = landed[1]!;
+  assert.deepEqual({ mergedAt, floorMinutes, gateMinutes, changedLines, tokens, missingTokenRuns, runs },
+    { mergedAt: null, floorMinutes: null, gateMinutes: null, changedLines: null, tokens: null, missingTokenRuns: 0, runs: null });
+});
+
+const worker = (role: string, model?: string) => `---
+description: The ${role} of the test factory.
+workerRole: ${role}
+${model ? `harness:\n  type: claude-code\n  model: ${model}\n` : ""}---
+Do what the brief says.
+`;
+
+/** A checkout whose factory runs its planner on opus and its implementer on sonnet, or both on `only`. */
+const factory = (account: string, only?: string) => checkout({
+  ".factory/factory.yaml": `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-sf:
+  id: t
+  account: ${account}
+  merge:
+    target: main
+  limits:
+    attempts: 2
+  checks:
+    fixed: { run: "true" }
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: planner
+      prompt: Plan.
+      to: work
+    work:
+      worker: implementer
+      prompt: Do the work.
+      to: end
+`,
+  ".factory/workers/foreman/worker.md": worker("foreman").replace("---\nDo", "harness:\n  type: pi\n  model: fake/fake\n---\nDo"),
+  ".factory/workers/planner/worker.md": worker("spec", only ?? "opus"),
+  ".factory/workers/implementer/worker.md": worker("custom", only ?? "sonnet"),
+});
+
+test("the allowance of each account shows its windows and verdicts, and is not changed", async () => {
+  const personal = factory("personal");
+  const work = factory("work", "sonnet");
+  const idle = factory("idle");
+  const broken = checkout({ ".factory/factory.yaml": "nonsense: secret" });
+  isolate([personal, work, idle, broken]);
+
+  const now = new Date(Date.UTC(2026, 0, 1, 12));
+  const readAt = new Date(now.getTime() - 60_000).toISOString();
+  const later = new Date(now.getTime() + 3_600_000).toISOString();
+  const window = (kind: string, model: string | null, usedPercent: number, resetsAt = later) =>
+    ({ window: kind, model, usedPercent, resetsAt });
+  const entry = (windows: object[]) => ({ probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds: [] });
+  const file = join(process.env.SF_STATE_DIR!, "allowance.json");
+  write(file, JSON.stringify({
+    version: 1,
+    claude: {
+      personal: entry([
+        window("session", null, 10), window("weekly_all", null, 10), window("weekly_scoped", "Opus", 96),
+        window("weekly_scoped", "Haiku", 50, readAt),
+      ]),
+      work: entry([window("session", null, 10), window("weekly_all", null, 85)]),
+    },
+  }));
+  const before = readFileSync(file, "utf8");
+
+  const { allowance, warnings } = await readFloor(now);
+
+  assert.deepEqual(allowance.map((account) => account.account), ["personal", "work"]);
+  assert.deepEqual(allowance[0]!.windows.map((row) => row.usedPercent), [10, 10, 96, null]);
+  assert.equal(allowance[0]!.readAt, readAt);
+  assert.deepEqual(
+    allowance.flatMap(({ account, verdicts }) => verdicts.map(({ model, level }) => [account, model, level])).sort(),
+    [["personal", "opus", "hold"], ["personal", "sonnet", "open"], ["work", "sonnet", "slow"]],
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /does not load/);
+  assert.doesNotMatch(warnings[0]!, /secret/);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("each project's roadmap gives what runs and what is next", async () => {
+  const roadmap = (items: object[]) => checkout({ "docs/roadmap/roadmap.json": JSON.stringify({ items }) });
+  const item = (id: string, stage: string, more: object = {}) => ({ id, title: `The ${id}`, stage, ...more });
+  const first = roadmap([
+    item("n1", "next"), item("d", "done"), item("r1", "running", { progress: { done: 1, of: 2 } }),
+    item("l", "later"), item("e", "evaluate"), item("r2", "running", { needsOwner: true }),
+  ]);
+  const second = roadmap([item("n2", "next")]);
+  const empty = roadmap([item("d2", "done")]);
+  const bad = checkout({ "docs/roadmap/roadmap.json": "{" });
+  isolate([first, second, empty, bad]);
+
+  const { next, warnings } = await readFloor();
+
+  assert.deepEqual(next.map((project) => [project.items.map((i) => i.id), project.later, project.evaluate]), [
+    [["r1", "r2", "n1"], 1, 1],
+    [["n2"], 0, 0],
+  ]);
+  assert.deepEqual(next[0]!.items[0]!.progress, { done: 1, of: 2 });
+  assert.equal(next[0]!.items[1]!.needsOwner, true);
+  assert.equal(next[0]!.link, `/projects/${next[0]!.key}/roadmap/`);
+  assert.ok(warnings.some((warning) => /roadmap .* does not parse/.test(warning)));
+});
+
+test("a checkout that is registered and recorded appears once", async () => {
+  const repo = checkout();
+  const link = join(root, randomUUID());
+  symlinkSync(repo, link);
+  isolate([link, ownRepo]);
+  const db = openDb(database());
+  seed(db, repo, "one");
+  db.close();
+
+  const { projects, warnings } = await findProjects();
+
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(projects.map((project) => project.repo), [repo, ownRepo]);
+  assert.match(projects[0]!.key, /-[0-9a-f]{8}$/);
+  assert.equal(projects[1]!.key, "sf");
+});
+
+test("only regular files under docs and spikes are served", () => {
+  const repo = checkout({ "docs/a.md": "a", "spikes/b.md": "b", "secret": "s" });
+  symlinkSync(join(repo, "secret"), join(repo, "docs/link"));
+  assert.equal(String(repoFile(repo, "docs/a.md")), "a");
+  assert.equal(String(repoFile(repo, "spikes/b.md")), "b");
+  for (const path of ["secret", "docs/../secret", "docs/link", "docs", "docs/none", "docs/\0"]) {
+    assert.equal(repoFile(repo, path), undefined, path);
+  }
+});
+
+test("an older database is named beside the healthy data, and no database changes", async () => {
+  isolate();
+  const healthy = openDb(database());
+  seed(healthy, "/nowhere/healthy", "open");
+  healthy.close();
+  openDb(database("older")).close();
+  const older = new DatabaseSync(database("older"));
+  older.prepare("UPDATE schema_version SET version = ?").run(migrations.length - 1);
+  older.close();
+  const before = [database(), database("older")].map((path) => readFileSync(path));
+
+  const { warnings, line } = await readFloor();
+
+  assert.equal(line.length, 1);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /sf reconcile/);
+  assert.deepEqual([database(), database("older")].map((path) => readFileSync(path)), before);
+});
 
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
 
