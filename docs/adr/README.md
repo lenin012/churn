@@ -56,6 +56,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | external request | A request whose words are not exactly what the owner typed: a model wrote or changed them, or they come from another source. |
 | draft | What the curator proposes for a request: one work order, or a feature whose slices each become a work order. It is not a work order until it is handed in. |
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
+| dashboard | The read-only local pages of `sf dashboard`. |
+| station | One of request, plan, build, review, test, gate on the dashboard's line. |
 
 ## Index
 
@@ -125,3 +127,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
 | [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer | proposed |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
+| [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
