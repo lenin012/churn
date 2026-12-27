@@ -204,6 +204,12 @@ export function workProblem(config: UserConfig, account: string): string | undef
   return undefined;
 }
 
+/** On a work installation, a line for each account that cannot run its work. Runs no secret command and no tool. */
+export function gatewayWarnings(config: UserConfig): string[] {
+  if (config.side !== "work") return [];
+  return Object.keys(config.accounts).flatMap((account) => workProblem(config, account) ?? []);
+}
+
 /** For intake: pi can run for the factory's account, checked before anything is written. */
 export function assertPi(config: UserConfig, definition: FactoryDefinition): void {
   if (config.side !== "work") {

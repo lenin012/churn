@@ -17,6 +17,7 @@ import { approve, migrate, relink } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
+import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
@@ -80,6 +81,12 @@ async function warnHomes(named: string[]) {
   if (!config) return;
   const problems = homeProblems(config).filter((line) => !named.includes(line));
   for (const line of [...problems, ...(await homeWarnings(config))]) console.error(line);
+}
+
+/** The accounts of a work installation that cannot run its work. A config that does not load is reported already. */
+async function warnGateway() {
+  const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!).catch(() => undefined);
+  if (config) for (const line of gatewayWarnings(config)) console.error(line);
 }
 
 /** After an owner's command, on an installation that declares no side. A config that does not load says nothing here. */
@@ -271,6 +278,7 @@ async function main() {
   } else if (command === "reconcile") {
     await reconciled(false);
     await warnRefused();
+    await warnGateway();
   } else if (command === "move-state" && !first) {
     await moveState(values.repo);
   } else if (command === "roster" && values.json) {

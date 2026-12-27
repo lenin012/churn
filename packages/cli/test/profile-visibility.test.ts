@@ -42,7 +42,29 @@ function using<T>(run: (db: Db) => T): T {
 const order = (db: Db, of: string, slug: string) =>
   createOrder(db, { factory: "t", repo: of, slug, title: slug, goal: "g", direct: true, definitionHash: "h" }).orderId;
 
-test("a refused registered repository is named, with and without orders", { timeout: TEST_LIMIT_MS }, async () => {
+// First, while there is no order and no database.
+test("incomplete work settings are named by reconcile and the floor page", { timeout: TEST_LIMIT_MS }, async () => {
+  const ran = join(root, "secret-ran");
+  writeFileSync(
+    join(CHURN_CONFIG_DIR!, "config.yaml"),
+    "side: work\n" +
+      'accounts: { personal: { env: { ANTHROPIC_BASE_URL: "https://gateway.example.invalid" }, ' +
+      "secretEnv: { ANTHROPIC_AUTH_TOKEN: G } } }\n" +
+      `secrets: { G: { command: [/bin/sh, -c, "touch ${ran}; echo sesame"] } }\n`,
+  );
+  const result = churn(["reconcile"]);
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stderr.split("\n").filter((line) => line.startsWith('account "personal"'));
+  assert.equal(lines.length, 1, result.stderr);
+  assert.match(lines[0]!, /names no pi models/);
+
+  const { warnings } = await readFloor();
+  assert.deepEqual(warnings.filter((warning) => warning.startsWith('account "personal"')), lines);
+  assert.doesNotMatch(result.stderr + warnings.join("\n"), /gateway\.example|sesame/);
+  assert.ok(!existsSync(ran));
+});
+
+test("a refused registered repository is named,with and without orders", { timeout: TEST_LIMIT_MS }, async () => {
   sided();
   const commands = [["roster", "--json"], ["reconcile"], ["timing", "--json"]];
   const named = async () => {

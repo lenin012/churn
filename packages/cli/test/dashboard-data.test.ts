@@ -255,7 +255,35 @@ test("the allowance of each account shows its windows and verdicts, and is not c
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
-test("an old reading gives a slow verdict that names no window", async () => {
+test("a configured work account is labelled as a gateway, whatever the cache holds", async () => {
+  isolate();
+  const pi = checkout({
+    "models.json": JSON.stringify({ providers: { anthropic: { baseUrl: "https://gateway.example.invalid" } } }),
+  });
+  write(
+    join(process.env.CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: work\naccounts:\n  work: { piSignInDir: ${JSON.stringify(pi)}, piModels: { default: anthropic/example-model }, ` +
+      'env: { ANTHROPIC_BASE_URL: "https://gateway.example.invalid" }, secretEnv: { ANTHROPIC_AUTH_TOKEN: G } }\n' +
+      "  personal: {}\nsecrets: { G: { env: UNSET } }\n",
+  );
+  const now = new Date(Date.UTC(2026, 0, 1, 12));
+  const readAt = new Date(now.getTime() - 60_000).toISOString();
+  const resetsAt = new Date(now.getTime() + 3_600_000).toISOString();
+  const windows = [{ window: "session", model: null, usedPercent: 99, resetsAt }];
+  const holds = [{ window: "session", model: null, since: readAt, until: resetsAt }];
+  write(join(process.env.CHURN_STATE_DIR!, "allowance.json"), JSON.stringify({
+    version: 1,
+    claude: { work: { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds } },
+  }));
+
+  const { allowance, warnings } = await readFloor(now);
+
+  assert.deepEqual(allowance, [{ account: "work", gateway: true, readAt: null, windows: [], verdicts: [] }]);
+  assert.equal(warnings.filter((warning) => warning.startsWith('account "personal"')).length, 1, warnings.join("\n"));
+  assert.ok(!warnings.some((warning) => warning.startsWith('account "work"')), warnings.join("\n"));
+});
+
+test("an old reading gives a slow verdict that names no window",async () => {
   isolate([factory("personal", "sonnet")]);
   const now = new Date(Date.UTC(2026, 0, 1, 12));
   const readAt = new Date(now.getTime() - 6 * 60_000).toISOString();

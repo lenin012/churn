@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AccountAllowance, UserConfig } from "@churn/contracts";
+import type { AccountAllowance, AllowanceVerdict, AllowanceWindow, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos } from "./admission.ts";
@@ -12,6 +12,7 @@ import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
 import { openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
 import { slugOf } from "./order.ts";
+import { gatewayWarnings, workProblem } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory } from "./start.ts";
@@ -127,8 +128,23 @@ function landedOf(records: Records[], now: number) {
     });
 }
 
+/** What the page shows of one account: its allowance, or that it uses the model gateway. */
+interface AccountCard {
+  account: string;
+  gateway?: true;
+  readAt: string | null;
+  windows: (Omit<AllowanceWindow, "usedPercent"> & { usedPercent: number | null })[];
+  verdicts: (AllowanceVerdict & { windowModel: string | null; model: string })[];
+}
+
+/** A work installation reads no allowance. An account with a problem is named in the warnings only. */
+const gatewayCards = (config: UserConfig): AccountCard[] =>
+  Object.keys(config.accounts)
+    .filter((account) => !workProblem(config, account))
+    .map((account) => ({ account, gateway: true, readAt: null, windows: [], verdicts: [] }));
+
 /** The cached reading and the verdicts of each account that a project's factory names. */
-async function allowanceOf(projects: Project[], registered: Set<string>, top: string, now: Date) {
+async function allowanceOf(projects: Project[], registered: Set<string>, top: string, now: Date, config?: UserConfig) {
   const warnings: string[] = [];
   const accounts = new Map<string, { thresholds: UserConfig["allowance"]["claude"]; models: Set<string> }>();
   for (const { name, repo } of projects) {
@@ -144,7 +160,8 @@ async function allowanceOf(projects: Project[], registered: Set<string>, top: st
       if (registered.has(repo) && !(error instanceof AdmissionError)) warnings.push(`The factory of ${name} does not load.`);
     }
   }
-  const allowance = [...accounts].flatMap(([account, { thresholds, models }]) => {
+  if (config?.side === "work") return { allowance: gatewayCards(config), warnings };
+  const allowance = [...accounts].flatMap(([account, { thresholds, models }]): AccountCard[] => {
     let entry: AccountAllowance | undefined;
     try {
       entry = readAllowance(top, account);
@@ -223,12 +240,13 @@ export async function readFloor(now = new Date()) {
   const repos = (await rosterOf(found.flatMap((database) => database.rows), top)).repos as unknown as LineRepo[];
   // A killed run is failed by the next command that writes; here it is only left out.
   const requests = requestList(found.flatMap((database) => database.requests).filter((request) => !isKilled(request)));
-  const allowance = await allowanceOf(projects, registered, top, now);
+  const gateways = config ? gatewayWarnings(config) : [];
+  const allowance = await allowanceOf(projects, registered, top, now, config);
   const next = nextOf(projects);
 
   return {
     at: now.toISOString(),
-    warnings: [...warnings, ...admissions, ...homes, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
+    warnings: [...warnings, ...admissions, ...gateways, ...homes, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
     needs: needsOf(repos, requests),
     line: lineOf(repos, requests, records.flatMap(({ orders }) => [...timingGroups(orders).values()])),
     landed: landedOf(records, now.getTime()),

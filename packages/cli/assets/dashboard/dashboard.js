@@ -136,7 +136,12 @@ function el(tag, attrs = {}, ...children) {
     ];
   }
 
-  function account({ account, readAt, windows, verdicts }) {
+  function account({ account, gateway, readAt, windows, verdicts }) {
+    if (gateway) {
+      return el("article", { class: "entry" },
+        el("h3", { text: account }),
+        text("p", "Uses the model gateway, so it has no subscription reading.", "quiet"));
+    }
     return el("article", { class: "entry" },
       el("h3", { text: account }),
       el("div", { class: "meta" }, readAt ? el("span", {}, "read ", age(readAt), " ago") : text("span", "reading not recorded")),
