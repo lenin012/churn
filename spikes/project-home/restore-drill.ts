@@ -1,6 +1,7 @@
 // Restore drill: back up a seeded factory, restore it at another path, and compare what `sf` reports.
 // Run from the repository root: node spikes/project-home/restore-drill.ts [--keep] [--json]
 // With `schema` as the first argument, it tries upgrades and rollback of the database schema instead.
+// With `preflight`, it asks what the proposed backup refusals catch.
 // With `admission`, it asks what the account rule admits, with synthetic accounts and paths, and signs a made-up release.
 // Everything happens under one temporary directory. It touches no owner state, and no model can be called.
 import assert from "node:assert/strict";
@@ -18,11 +19,12 @@ import { fileURLToPath } from "node:url";
 import { launchEnvironment } from "../../packages/agents/src/launch.ts";
 import { checkAccount } from "../../packages/definition/src/account.ts";
 import { loadUserConfig } from "../../packages/definition/src/user-config.ts";
+import { writeFileAtomic } from "../../packages/journal/src/files.ts";
 import { statePaths } from "../../packages/journal/src/paths.ts";
 import { agentDir } from "../../packages/sf/src/pi.ts";
 import {
   createOrder, type Db, dropRecords, heldForLead, migrations, openDb, openDbForReading, recordGateRun, SchemaMismatch,
-  unfinishedAttempts,
+  settleNotStarted, settleRejected, unfinishedAttempts,
 } from "../../packages/sf/src/db.ts";
 
 const script = fileURLToPath(import.meta.url);
@@ -623,7 +625,7 @@ async function schema() {
 // ---- What a backup must refuse, whether or not a process is alive. ----
 
 /** The proposed refusals on stored rows. Merges, the test line, foreman runs and locks are not here. */
-const blockers = (db: Db): string[] => db.prepare(
+const rowBlockers = (db: Db): string[] => db.prepare(
   `SELECT 'request ' || request_id AS what FROM requests WHERE state = 'running'
    UNION ALL SELECT 'lead run holds ' || order_id FROM orders WHERE lead_pid IS NOT NULL
    UNION ALL SELECT 'attempt ' || attempt_id FROM attempts WHERE
@@ -632,7 +634,62 @@ const blockers = (db: Db): string[] => db.prepare(
      OR (result = 'stopped' AND ended_at IS NULL)`,
 ).all().map((row) => row.what as string);
 
-function preflight() {
+/**
+ * The proposed refusal for a settled attempt whose result file is not there. `sf` commits the row first and writes the
+ * file afterwards, by a rename, so a file that is there is complete.
+ */
+const resultBlockers = (db: Db): string[] => db.prepare(
+  `SELECT attempt_id, run_dir FROM attempts
+   WHERE allowance IS NOT NULL OR result NOT IN ('running', 'lost', 'stopped') ORDER BY rowid`,
+).all().filter((row) => !existsSync(join(row.run_dir as string, "attempt-result.json")))
+  .map((row) => `no result file for ${row.attempt_id}`);
+
+const blockers = (db: Db): string[] => [...rowBlockers(db), ...resultBlockers(db)];
+
+/** Settles attempts with `sf`'s own functions and asks in between that commit and the write of the result file. */
+async function unwritten() {
+  const dir = join(root, "unwritten");
+  const db = openDb(join(dir, "sf.sqlite"));
+  const rejection = { window: "five_hour", resetsAt: at(300) };
+  const rejected = (result: "no_report" | "lost") => (id: string) =>
+    settleRejected(db, id, { result, endedAt: at(1), rejection });
+  const cases = [
+    ["never-started", (id: string) => settleNotStarted(db, id, "no turn began")],
+    ["rejected-by-wrapper", rejected("no_report")],
+    ["rejected-by-reconcile", rejected("lost")],
+  ] as const;
+  for (const [slug, settle] of cases) {
+    const id = `${slug}/implementer/1`;
+    const runDir = join(dir, slug);
+    mkdirSync(runDir, { recursive: true });
+    createOrder(db, { factory: "t", repo: dir, slug, title: slug, goal: "g", direct: false, definitionHash: "" });
+    db.prepare(
+      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+       VALUES (?, ?, 1, 'implementer', 'b', 'running', '[]', 'now', 'now')`,
+    ).run(`t/${slug}#1`, `t/${slug}`);
+    db.prepare(
+      `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at)
+       VALUES (?, ?, ?, 1, ?, 'running', 30, 'now')`,
+    ).run(id, `t/${slug}`, `t/${slug}#1`, runDir);
+    assert.ok(settle(id), `${slug} was not settled`);
+    const file = join(runDir, "attempt-result.json");
+    assert.deepEqual(unfinishedAttempts(db), []);
+    assert.deepEqual(rowBlockers(db), []);
+    const missing = [`no result file for ${id}`];
+    assert.deepEqual(blockers(db), missing);
+    // What a writer killed in the middle of `writeFileAtomic` leaves.
+    writeFileSync(`${file}.partial.tmp`, '{"result":');
+    assert.deepEqual(blockers(db), missing);
+    await writeFileAtomic(file, `${JSON.stringify({ result: "synthetic" })}\n`);
+    assert.deepEqual(blockers(db), []);
+    const row = db.prepare("SELECT result FROM attempts WHERE attempt_id = ?").get(id)!;
+    console.log(`${slug} (${row.result}), settled and not yet written: rows alone pass; refused without the file and ` +
+      "with a partial one; passes with the whole file");
+  }
+  db.close();
+}
+
+async function preflight() {
   const dir = join(root, "preflight");
   const db = openDb(join(dir, "sf.sqlite"));
   const dead = spawnSync(process.execPath, ["-e", ""], { env: {} }).pid;
@@ -659,6 +716,7 @@ function preflight() {
   console.log(`  unfinishedAttempts: ${unfinishedAttempts(db).length} rows`);
   console.log(`  the proposed queries refuse: ${found.join("; ")}`);
   db.close();
+  await unwritten();
 }
 
 // ---- The drill. ----

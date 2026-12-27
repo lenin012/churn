@@ -1,7 +1,8 @@
 # A project home outside the code repository
 
 Scope: evidence for deciding whether a factory's files, releases and backups can live in a project home outside the
-code repository. This report recommends and adopts nothing. No model was called and no API credit was spent. Besides
+code repository. This report recommends designs and adopts none of them. No model was called and no API credit was
+spent. Besides
 `sf check`, the only `sf` commands run were the `sf roster` and `sf timing` of Answer 3's drill, against its own temporary
 state. No `wt` or `hc` command was run. Answer 5 ran no `sf` command from an archive or an install. The answers are followed by [Answer 6](#answer-6-build-sequence-draft-decision-and-what-is-not-proven):
 the build sequence, a draft decision and what was not proven.
@@ -30,7 +31,7 @@ node spikes/project-home/restore-drill.ts --json     # also prints the before an
 node spikes/project-home/restore-drill.ts --keep     # leaves the temporary directory and prints its path
 node spikes/project-home/restore-drill.ts schema     # Answer 5: upgrades, refusals and rollback
 node spikes/project-home/restore-drill.ts admission  # Answer 5, work and personal: the account rule and a signature
-node spikes/project-home/restore-drill.ts preflight  # Answer 3: stale records that the backup must refuse
+node spikes/project-home/restore-drill.ts preflight  # Answer 3: stale records and unwritten result files
 ```
 
 It exits 1 on a failed assertion. It needs `git` on the `PATH`, for `admission` `/usr/bin/ssh-keygen`, and no dependency beyond this repository (it imports
@@ -111,7 +112,7 @@ A worker's edit in its own tree does not, because the tree is not what `loadFact
 | Commit signing | Git, at the factory's and onboarding's commits | read | Git config | nothing. A prompt can stall until the 2-minute limit. The owner's setting is not reported here | `wt/index.ts:5`, `:211-219`; `sf/onboard-preflight.ts` `commitAdvisories`; `docs/ONBOARDING.md:182` |
 | Claude Code trust, keyed by the main checkout's real path | launch, onboarding | read | outside: `.claude.json` | no worker starts; a moved repository needs trust again | `agents/claude-code.ts:191-199`; `sf/start.ts:151-154`; `sf/onboard-preflight.ts` `checkTrust` |
 | Claude transcripts, keyed by the tree's path | launch, attempt end | read | outside | no resume, no report | `agents/claude-code.ts:149-159`; `sf/session.ts:48-55` |
-| Records keyed by repository path: registration, `repo` column, locks, dashboard key | every `sf` command | read/write | outside | a moved repository loses its records' link | `def/user-config.ts:36-59`; `sf/state.ts:69-74`, `:93-96`; `sf/test-line.ts:13-15`; `sf/dashboard-data.ts:37-38` |
+| Records keyed by repository path: registration, `repo` column, locks, dashboard key | every `sf` command | read/write | outside | a moved repository loses its records' link | `def/user-config.ts:65-89`; `sf/state.ts:69-74`, `:93-96`; `sf/test-line.ts:13-15`; `sf/dashboard-data.ts:37-38` |
 | `docs/**`, `spikes/**`, `docs/roadmap/roadmap.json` | dashboard | read | disk | no roadmap or file pages | `sf/dashboard-data.ts:61-73`; `sf/dashboard-server.ts:59`, `:69` |
 | `spikes/<name>/REPORT.md` and scripts | spiker, then merge | write | tree, then commit | the spike has no result | `.factory/workers/spiker/worker.md:38-44`; ADR 0036 |
 
@@ -441,7 +442,7 @@ comes from the home and any other from the code repository, with no schema chang
 | has its own `AGENTS.md` | `[AGENTS.md, .factory/rules.md]` | project conventions stay with the project; factory rules (`sf check`, Landing) move to the home |
 | has none | `[.factory/rules.md]` | loads (I). Listing a missing `AGENTS.md` is a load error (H) |
 
-The files are given to the worker in the listed order (`agents/claude-code.ts:118`). That order is not an enforced
+The files are given to the worker in the listed order (`agents/claude-code.ts:120`). That order is not an enforced
 precedence, so `rules.md` should say that it wins over `AGENTS.md`. A worker's own list replaces the default
 (`def/roles.ts:104`, `:133`; spike row B17), so `curator` and `lead` need the same edit. `docs/adr/` stays in the code
 repository. The repository's `AGENTS.md` stays protected.
@@ -634,8 +635,11 @@ console.log("Q after `git worktree repair`:", at(tree));
 
 ## Answer 3: what to back up, one backup command, one restore path
 
-A proposal, not a decision. **Neither command exists** (`sf`'s usage lists none, `sf/main.ts:26-50`), and there is no
-pause (`grep -rniw "pause\|paused" packages/*/src` matched only two comments in `contracts/src/work.ts`). The
+A proposal, not a decision. **Neither command exists** (`sf`'s usage lists none, `sf/main.ts:26-50`), and **no pause
+of a factory is stored or enforced**. The shared contract does have the word: `ItemStatus` has a member `paused`, "by
+the owner" (`packages/contracts/src/work.ts:13`), a status of one `WorkItem` (`:64-70`). `grep -rnw ItemStatus packages/*/src`
+and `grep -rnw WorkItem packages/*/src` found no use outside that file, and `grep -rniw "pause\|paused"
+packages/*/src` found only that member and a comment about what a launch says (`:21`). The
 [restore drill](#evidence-the-restore-drill) below is a synthetic test of the data steps, not of these commands. Short
 paths are as in Answer 1; `journal/` is `packages/journal/src/`. `<project>` is `<state>/projects/<id>/`.
 
@@ -648,8 +652,8 @@ paths are as in Answer 1; `journal/` is `packages/journal/src/`. `<project>` is 
 | `.factory/`, `AGENTS.md`, guidance, `.ai-memory.toml` | include: committed in the code bundle, and the main checkout's working copy of `.factory/`, guidance and `.ai-memory.toml` as files | `sf` loads the disk, not a commit (Answer 1) | owner, orders; `def/sources.ts:44-58`, `sf/start.ts:125` |
 | Project home of Answer 2, if adopted | include as a second bundle | approved declaration commits would be pinned by rows | unbuilt |
 | `<project>/sf.sqlite` | include, as one online snapshot | orders, attempts, events, proofs, requests, merges, outbox, keys, schema version | `sf/db.ts:1`, `:382-401` |
-| Shared `<state>/sf.sqlite` | exclude. **Refuse the backup while it holds records of this repository**; run `sf move-state` first | it also holds other repositories' rows; new records still go there if it has old ones | `sf/state.ts:92-96`, `sf/move.ts:80-95` |
-| `<project>/orders/` | include | run directories (`attempt.json`, briefs, results, check logs), foreman sessions, `wake.log`, merge logs | `sf/start.ts:340-363`, `sf/attempt.ts:385`, `sf/checks.ts:226-227`, `sf/pi.ts:109-113`, `sf/detach.ts:28`, `docs/ONBOARDING.md:165`; read by `sf/wake.ts`, `sf/session.ts:43`, `sf/memory.ts:20`, `sf/check.ts:16` |
+| Shared `<state>/sf.sqlite` | exclude. **Refuse the backup while it holds records of this repository**; run `sf move-state` first | it also holds other repositories' rows; new records still go there if it has old ones | `sf/state.ts:69-74`, `sf/move.ts:71-87` |
+| `<project>/orders/` | include | run directories (`attempt.json`, briefs, results, check logs), foreman sessions, `wake.log`, merge logs | `sf/start.ts:340-363`, `sf/attempt.ts:385`, `sf/checks.ts:226-227`, `sf/pi.ts:109-113`, `sf/detach.ts:29-30`, `docs/ONBOARDING.md:165`; read by `sf/wake.ts`, `sf/session.ts:36`, `sf/memory.ts:21`, `sf/check.ts:16` |
 | `<project>/requests/` | include | curator sessions, run output, `curate.log` | `sf/curator-pi.ts:36-66`, `sf/detach.ts:32-33` |
 | `<project>/lead/` | include | run output and `lead.log`; history only, the lead runs with `--no-session` | `sf/lead-pi.ts:48-70`, `sf/detach.ts:38` |
 | `<state>/allowance.json` | exclude | a cache for all projects; missing reads as empty, and the next probe fills it. A current hold is lost until then | `sf/allowance.ts:172-196`, `:47-60` |
@@ -659,10 +663,10 @@ paths are as in Answer 1; `journal/` is `packages/journal/src/`. `<project>` is 
 | `<state>/pi-agent/`, `pi-cwd/` | exclude, recreate | `auth.json` is a link to the owner's `pi` sign-in | `sf/pi.ts:48-57`, `sf/lead-pi.ts:68-70` |
 | `<state>/token`, `daemon.*`, `definitions/` | exclude | named only by deny rules; no writer found in `packages/*/src`. The owner's state was not read | `agents/claude-code.ts:66-70` |
 | `config.yaml` | include **a redacted copy, never applied**: this repository's entry, account and `trees` rules, the names of secrets and of environment variables. No `command` argv and no `env` value | secrets are `{env: name}` or `{command: argv}`, so the file normally holds names, not values; `accounts.*.env` and an argv can hold a literal value | `def/user-config.ts:19-38`, `agents/launch.ts:7-21`, `:64-66` |
-| Secret values, Claude and `pi` sign-ins | exclude; the owner signs in again | never in a factory file by design. Logs, transcripts and `mcp.json` in a run directory can still hold one, so **treat the archive as sensitive** (mode 0700, encrypt off the machine) | `agents/claude-code.ts:100-103`, `sf/start.ts:352-355` (secret names only) |
+| Secret values, Claude and `pi` sign-ins | exclude; the owner signs in again | never in a factory file by design. Logs, transcripts and `mcp.json` in a run directory can still hold one, so **treat the archive as sensitive** (mode 0700, encrypt off the machine) | `agents/claude-code.ts:114-116`, `sf/start.ts:352-355` (secret names only) |
 | Folder trust in `.claude.json` | recreate: the owner accepts it again | keyed by the checkout's real path | `agents/claude-code.ts:191-199`, `sf/start.ts:151-154` |
 | Claude transcripts | exclude | only the next step's resume and the reading of an unended attempt need them. Without one a step starts cold. A restore at a new path starts cold anyway. The pointers (`attempts.session_id`, `transcriptPath`) stay in the included files | `sf/session.ts:40-60`, `sf/rejection.ts:25-34`; drill line "restore without transcripts" |
-| ai-memory data | exclude; its owner backs it up | one server for the machine, which `sf` only writes pages to | `sf/memory.ts:28-52`, `docs/adr/0029-workers-get-project-memory-from-ai-memory.md:23` |
+| ai-memory data | exclude; its owner backs it up | one server for the machine, which `sf` only writes pages to | `sf/memory.ts:28-52`, `docs/adr/0029-workers-get-project-memory-through-hooks.md:23` |
 | Unpushed commits, `sf/*`, `sf-feature/*`, tags | include: `git bundle create --all` | local only; the factory never needs a push. Commits reachable from no ref are not in the bundle (only `sf timing`'s line counts were seen to depend on commits) | `sf/start.ts:269-279`, `sf/timing.ts:42-52`; drill control "missing-landed-commits" |
 | Worktrees | recreate; the branch is in the bundle | `wt` makes one at the next start | `sf/start.ts:279`, `wt/index.ts:126` |
 | Uncommitted, untracked and ignored files (main checkout and worktrees, such as `.env`) | **exclude**. The backup lists the dirty worktrees and their files | a worker's unfinished edits can be large and secret | Answer 1 inventory: "Uncommitted and untracked files", "Ignored files" |
@@ -729,9 +733,11 @@ busy factory is consistent:
 | Window (from the code, none reproduced) | Effect on a copy taken then |
 |---|---|
 | the attempt's row is claimed (`sf/start.ts:448`) before `attempt.json` is written (`:363`) | a row whose run directory is incomplete |
-| `recordResult` (`sf/attempt.ts:377`) before `attempt-result.json` (`:385`) | an ended attempt without its result |
+| `recordResult` (`sf/attempt.ts:377`) before `attempt-result.json` (`:385`) | a recorded result without its file |
+| `settleNotStarted` commits `not_started` (`sf/attempt.ts:375`) before the file (`:385`) | a settled attempt without its result |
+| `settleRejected` commits the result and the `ended:` event (`sf/db.ts:915-925`) before `settleRejection` writes the file (`sf/rejection.ts:61-64`) | a settled attempt without its result, for the wrapper and for a reconcile |
 | a check log is truncated and rewritten in place (`sf/checks.ts:227`), then its row updated (`sf/db.ts:814-826`) | the old hash with a partial log |
-| `sf move-state` moves folders inside a transaction (`sf/move.ts:50-75`) | files in neither place |
+| `sf move-state` moves folders inside a transaction (`sf/move.ts:45-69`) | files in neither place |
 
 So the proposed `sf backup` takes no snapshot of a factory at work:
 
@@ -740,7 +746,10 @@ So the proposed `sf backup` takes no snapshot of a factory at work:
    a request in state `running`; an order with `lead_pid` set; any attempt without an end (no `ended:<attempt>` event
    and a result other than `not_started` or `stopped`), or a pending stop; a row in `merges` or `test_line`. Also
    refuse a live foreman run; a held `wake.lock`, `merge.lock`, `curate.lock`, `check.lock` or lead lock (`locked`,
-   `sf/db.ts:1985`); and records of this repository in the shared database. Neither `unfinishedAttempts` nor
+   `sf/db.ts:1985`); and records of this repository in the shared database. Also refuse a **settled attempt whose
+   `attempt-result.json` is owed and absent**: owed by every attempt that the allowance ended, and by every other whose
+   result is not `running`, `lost` or `stopped`. The file is written by a rename (`journal/files.ts:10-15`), so one that
+   is there is complete. Neither `unfinishedAttempts` nor
    `moveRefusal` (`sf/db.ts:3063`) is enough. The first leaves out an attempt that has no terminal and whose claiming
    event is unsettled (`sf/db.ts:1039-1041`), which a wake killed after `hc` made the terminal leaves behind
    (`sf/wake.ts:97-99`), with its `wake.lock` free and its worker perhaps still running. The second ignores a
@@ -753,21 +762,35 @@ So the proposed `sf backup` takes no snapshot of a factory at work:
    (`sf/reconcile.ts:29-31`, `:108-125`); an attempt left to its order's next wake is started by that wake, or stopped
    by `sf hold` or `sf cancel`. A reused process id still looks alive to these commands, so the backup stays refused
    until that process ends.
+
+   The result-file refusal **needs two further changes, or it would refuse some factories for good**. Current `sf`
+   settles `not_started` without ever writing the file when a launch fails (`sf/start.ts:399`, `sf/wake.ts:152`), when
+   a start is refused or put back (`sf/wake.ts:140`, `sf/db.ts:2654`) and when a reconcile finds that no turn began
+   (`sf/reconcile.ts:153`); its own comment says that such an attempt has none (`sf/memory.ts:18`). A writer killed
+   between its commit and its write leaves none either. So the build must make each of these paths write the file, and
+   make `sf reconcile` create a missing one from the row, only if it is still absent, so that a slower writer's fuller
+   file is not replaced. A rebuilt file cannot hold the exit code or the refused calls; it should say that it was
+   rebuilt and carry `denied: []`, which `sf/memory.ts:21` reads.
 3. `backup()` from a second, read-only connection; then copy the files and make the bundles.
 
-Each window above starts with a row write or happens inside a running attempt or merge, so steps 1 and 2 close it. The
+Steps 1 and 2 close each window above. The claimed row, the rewritten log and `move-state` are inside a running
+attempt or merge, or need the write lock. The three commits that come before `attempt-result.json` can leave a row that
+already reads as ended, so only the refusal of an absent result file closes them. The
 drill's quiet-window line shows the mechanism: `backup()` worked under the held lock, while another connection's write
 and `openDb` got `SQLITE_BUSY`. What it does not show, and what a build has to settle:
 
 - Step 2 is not built into any command. `node spikes/project-home/restore-drill.ts preflight` tests only its queries
-  for requests, lead runs and attempts, on the cases that the helpers miss; the other refusals are untested.
+  for requests, lead runs and attempts, on the cases that the helpers miss, and its refusal of an absent result file,
+  after `settleNotStarted` and after `settleRejected` (as the wrapper and as a reconcile end it). The other refusals are
+  untested, and neither the further writes nor the rebuild of a missing file exists.
 - Every `sf` command that opens this database fails after its 5 s timeout while the backup runs. A detached wake that
   starts then fails too, and waits for a later `sf` command. A wait-and-retry, or a `backup` flag that commands honour,
   would be kinder.
 - `wake.log`, `curate.log` and `lead.log` are append-only and may gain lines. Allowance writes are outside the archive.
 - A plain `git` command by the owner or another tool is not stopped; record the refs before and after the bundle and
   fail if they differ.
-- A row left by an earlier kill may name a file that never existed. List it in `missing` and continue.
+- A row left by an earlier kill may name a check log that never existed. List it in `missing` and continue. An owed
+  result file is the exception: it is refused.
 
 ### What the first `sf roster` of a restored copy would do
 
@@ -787,8 +810,11 @@ process ids and terminals of another place:
 The backup's refusals keep the first five rows, stale or live, out of an archive made by `sf backup`. The last row is in every archive, and
 a hand copy can hold all of them.
 
-**Therefore restore into a paused state.** Proposed: a `paused` row, added by a migration, which `reconcile`, `start`,
-wakes, merges, curator and lead runs refuse to act on; only the dashboard, `timing` and a paused-safe roster read. A row
+**Therefore restore into a paused state.** Proposed: a `paused` row for the whole project database, added by a
+migration, which `reconcile`, `start`, wakes, merges, curator and lead runs refuse to act on; only the dashboard,
+`timing` and a paused-safe roster read. It is not the contract's `ItemStatus` member `paused`: that names the state of
+one work item and nothing stores or enforces it, while this row would leave every order's state as the backup found it.
+Both the stored row and its enforcement are unbuilt. A row
 rather than a marker file, so that an older `sf` refuses the newer schema (`sf/db.ts:397`) instead of ignoring the
 pause. `sf hold` is per order and does not stop reconcile from settling.
 
@@ -971,8 +997,8 @@ one step.
 - No part of `sf backup`, `sf restore` or the pause exists. No refusal, redaction, checksum or first-reconcile
   behaviour was run; those claims are from the code. The SQLite quotes are from pages fetched with `curl` on
   2026-12-27.
-- The script, which by now also holds the `schema` and `admission` modes, is 844 lines, above the roughly 400 asked
-  for.
+- The script, which holds the default drill and the `schema`, `admission` and `preflight` modes, is well above the
+  roughly 400 lines asked for.
 
 #### The JSON, before and after
 
@@ -1264,7 +1290,7 @@ database, "run `sf reconcile` with this sf first", cannot work.
 
 | Risk | Basis |
 |---|---|
-| **Any new-code command that opens a database for writing upgrades it at once.** Looking up an order does (`sf/state.ts:58-67`, `:104-111`); `roster` and `reconcile` open all of them. A read-only open never migrates: it requires the exact schema. No step drains work or saves a recovery point | code |
+| **Any new-code command that opens a database for writing upgrades it at once.** Looking up an order does (`sf/state.ts:58-67`, `:77-84`); `roster` and `reconcile` open all of them. A read-only open never migrates: it requires the exact schema. No step drains work or saves a recovery point | code |
 | **An attempt that ends after an upgrade cannot record its result.** The wrapper keeps its old code and opens the database again at the end (`sf/attempt.ts:364`), where old code refuses a newer one. Its report is then not recorded or committed by it; a later reconcile would settle it as lost (`sf/reconcile.ts:108-160`) | refusal observed (simulated); the rest inferred from code |
 | **A merge or wake that was running keeps writing with old SQL.** `merge-run` holds one connection through the whole gate (`sf/merge.ts:311-386`), `wake-run` through the foreman run (`sf/wake.ts:224-308`), `sf check` through the checks (`sf/check.ts:28-72`) | accepted write observed (simulated, additive column). A migration that drops or changes a column was not tried |
 | Mixed versions across one handover: an old process writes `attempt.json` and the shim, a new wrapper reads them; an old `wake-run` loads a new `foreman.ts` that may upgrade the database under it | table above; inferred |
@@ -1368,7 +1394,7 @@ report refuses an older one. **Everything below is proposed**, and `sf upgrade`,
 
 ### Self-hosting: a release, or `main`
 
-| | Run a release; the checkout is only work | Run the `main` checkout (today's documented setup, `README.md`, `docs/ONBOARDING.md:30`) |
+| | Run a release; the checkout is only work | Run the `main` checkout (today's documented setup, `README.md`, `docs/ONBOARDING.md:29-32`) |
 |---|---|---|
 | A landed fix to `sf` | waits for a tag, an install and a drain | in effect at the next invocation |
 | A landed bug | cannot touch the running factory until chosen; go back by the link | can stop the factory that would repair it; the merge gate's tests reduce, not remove, this |
@@ -1601,7 +1627,7 @@ been run.
 | Step | What the owner can then do | Depends on | How to verify |
 |---|---|---|---|
 | 0. Guard each side (configuration, no code) | A repository of the other side, placed outside the side's trees, is refused | a machine or OS user for each side; a parent folder of the repositories as the tree, with `/` allowing nothing | `node spikes/project-home/restore-drill.ts admission` shows the rule. On each installation, `sf order` on a throwaway repository outside the tree must refuse (not run here) |
-| 1. `sf backup`, the pause and `sf restore` | Recover a factory, or move it, without old records starting work by themselves | `sf move-state` for records still in the shared database; a migration for `paused` | Extend the drill to the real commands: busy factory refused; restore elsewhere with equal `sf timing --json`; `sf reconcile` in a paused copy starts and merges nothing; a changed file fails its checksum |
+| 1. `sf backup`, the pause and `sf restore` | Recover a factory, or move it, without old records starting work by themselves | `sf move-state` for records still in the shared database; a migration for `paused`; every settling path writing `attempt-result.json`, and `sf reconcile` rebuilding a missing one | Extend the drill to the real commands: busy factory refused; a never-started and an allowance-ended attempt refused until their result file is there; restore elsewhere with equal `sf timing --json`; `sf reconcile` in a paused copy starts and merges nothing; a changed file fails its checksum |
 | 2. Releases: tag, archive, install, `sf upgrade` | Land changes to `sf` without changing the running factory; choose when to upgrade; go back | step 1's pause and recovery point; a guard that each write checks | Smoke test an installed archive under a scratch `HOME`; upgrade from the previous release; an upgrade with a running attempt refused; an old connection's write refused; restore the recovery point |
 | 3. Project home, then `sf onboard` without a committed factory file | Onboard a repository and leave its history and tree unchanged; change declarations by an owner command that shows the diff and proves changed checks | steps 1 and 2 (see below); a decision on pinning and on what replaces the `checksAt` comparison; the home bundle in backups | On a scratch repository `git log` is unchanged, `git status` is clean and `git ls-files .factory` is empty; an uncommitted home edit changes nothing; a changed command needs a new proof; a moved checkout is refused; backup and restore carry the home |
 | 4. One extra machine: remote gates, only if Answer 4's experiment passes | Run a project's final gate away from the workers | the experiment (no code; it can run at any time); step 2, so that the main machine runs a fixed release while merge code changes | The experiment's thresholds; a cut link neither records a proof nor frees the turn while the remote group may run; a proof names the exact commit sent |
@@ -1683,6 +1709,11 @@ without an end (also one with no terminal that the order's next wake would start
 test-line ticket. It must also refuse while a wake, foreman, merge, check, curator or lead holds its lock or runs, or
 while the shared database holds records of the repository. It must not reconcile or start anything itself.
 
+It must also refuse while a settled attempt lacks an `attempt-result.json` that it owes: one that the allowance ended,
+or any other that is not `lost` or `stopped`. This includes one that never started. Since a row is committed before its
+file, every path that settles such an attempt must write the file, and `sf reconcile` must create a missing one from the
+row without replacing one that is there.
+
 The archive holds an online snapshot of the database, the project's order, request and lead folders, a bundle of the
 code repository with every ref, the working copy of the factory files, a redacted copy of the user configuration, and a
 manifest with the schema version, tool versions and the checksum of every file. It must not include sign-ins or secret
@@ -1695,7 +1726,8 @@ run the curator or lead. Only the owner resumes it, after stating that the old i
 ## Consequences
 
 A finished archive restores a factory's records on another path. A record left by a killed process also blocks a backup
-until the owner clears it, and one whose process id was reused blocks until that process ends. Costs: a backup waits for a quiet factory, and other
+until the owner clears it, and one whose process id was reused blocks until that process ends. A missing result file
+blocks too, until `sf reconcile` rebuilds it with less than the writer knew. Costs: a backup waits for a quiet factory, and other
 commands on the project fail or wait while it runs. Uncommitted and ignored files, sessions' transcripts, Git
 configuration and everything after the backup are lost. Logs and run directories can hold secrets, so an archive is
 sensitive. The pause is a new stored value, which an older `sf` refuses as a newer schema. The CLI cannot prove the old
@@ -1719,19 +1751,25 @@ installation is stopped.
 | All | No launch, merge, wake or onboarding ran end to end; no `hc`, `wt`, `pi`, `claude` or `ai-memory` behaviour was observed; the owner's state was not used. An earlier attempt of this spike accidentally read the owner's global Git configuration and looked up a shell function; no output of either is used here |
 | Answer 1 | Rows without a probe letter are from reading code; `wt` hook sources and worktree paths; what a tree without `.ai-memory.toml` does; what Claude Code loads by itself |
 | Answer 2 | No home, pin or approval exists; no run with two roots; the deny rules against Claude Code; spec conformance of a tree outside its repository; submodules, bare repositories, case-only paths |
-| Answer 3 | No `sf backup`, `sf restore` or pause; no refusal, redaction, checksum or first-reconcile behaviour; no other machine, user or file system; migration on restore; a corrupt archive; retention; the home in a backup |
+| Answer 3 | No `sf backup`, `sf restore` or pause; no write or rebuild of result files; no refusal (the drill runs some as its own queries), redaction, checksum or first-reconcile behaviour; no other machine, user or file system; migration on restore; a corrupt archive; retention; the home in a backup |
 | Answer 4 | Everything across two machines; whether checks pass there; any speed; whether merges wait for turns often enough to matter |
 | Answer 5, releases | No real release, install or upgrade; migrations on real data; a destructive migration under an old connection; the mixed-version consequences |
 | Answer 5, work and personal | No second user or machine; where credentials live besides the named files; the employer's rules for installing and reporting |
 | Answer 6 | The sequence, dependencies and verification steps are judgment from the answers above; nothing sized or built |
 
-After review, all four modes printed `PASS` under Node 24.20.0 and 26.14.0, run the same way, and no temporary
-directory was left. The added `preflight` mode printed under both:
+After the second review, all four modes printed `PASS` under Node 24.20.0 and 26.14.0, each run under `env -i` with a
+scratch `HOME`, `SF_STATE_DIR`, `SF_CONFIG_DIR`, `TMPDIR` and a test `HC_SESSION`, and no temporary directory was
+left. `schema` and `admission` printed the lines quoted in Answer 5. The default mode matched Answer 3's apart from the
+elapsed floor minutes and the activity test's counts (20 to 71 or 88 commits; 11 of 87 or 12 of 105 files missing in its
+control). The `preflight` mode printed under both:
 
 ```
 dead runner, dead lead, claimed attempt with no terminal and an unsettled event:
   unfinishedAttempts: 0 rows
   the proposed queries refuse: request req; lead run holds t/w; attempt w/implementer/1
+never-started (not_started), settled and not yet written: rows alone pass; refused without the file and with a partial one; passes with the whole file
+rejected-by-wrapper (no_report), settled and not yet written: rows alone pass; refused without the file and with a partial one; passes with the whole file
+rejected-by-reconcile (lost), settled and not yet written: rows alone pass; refused without the file and with a partial one; passes with the whole file
 PASS
 ```
 
