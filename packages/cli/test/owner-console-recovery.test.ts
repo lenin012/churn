@@ -191,6 +191,7 @@ test("a reload, a session change and a double shutdown leave no timer and no lat
   const long = { ...asked("r1"), text: "a question ".repeat(20) };
   const pi: Pi = {
     registerProvider: () => {},
+    registerTool: () => {},
     registerCommand: () => {},
     on: (name, handler) => void handlers.set(name, handler),
     async exec(_command, args, { signal }) {

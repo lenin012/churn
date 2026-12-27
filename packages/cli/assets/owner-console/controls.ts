@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Context } from "./attach.ts";
 import type { Binding } from "./binding.ts";
+import { historyLines } from "./briefing.ts";
 import { consoleClient, type Exec, type Floor, type Outcome } from "./client.ts";
 import { monitor, needsOwner } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
@@ -330,6 +331,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
 
   return {
     stop,
+    read,
 
     /** Watches the floor for this terminal until `stop`. */
     async start(ctx: Context): Promise<void> {
@@ -361,6 +363,7 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
         const items = inbox(floor);
         const notices = floor ? (watching?.unacknowledged(floor) ?? 0) : 0;
         if (notices) items.push([`Acknowledge notices (${notices})`, async () => watching?.acknowledge(floor!)]);
+        if (floor) items.push(["History", async () => void (await show(ctx, widths, historyLines(floor!)))]);
         const title = [...head(ctx), ...lines, ...(binding.side ? [] : [READ_ONLY])].join("\n");
         const choice = await ctx.ui.select(title, [
           ...items.map(([label]) => label),

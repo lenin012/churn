@@ -4,6 +4,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { type Binding, extensionFiles, fingerprint } from "./binding.ts";
+import { briefing } from "./briefing.ts";
 import type { Exec } from "./client.ts";
 import { controls, type Widths } from "./controls.ts";
 
@@ -52,7 +53,7 @@ export interface Context {
   model?: Model;
   sessionManager: {
     getSessionId(): string;
-    getBranch(): { type: string; message?: { role?: string; content?: any } }[];
+    getBranch(): { type: string; customType?: string; message?: { role?: string; content?: any } }[];
   };
   ui: {
     notify(message: string, type: "info" | "warning"): void;
@@ -76,6 +77,17 @@ export interface Pi extends Exec {
   registerProvider(provider: Provider): void;
   registerCommand(name: string, options: { description: string; handler(args: string, ctx: Context): Promise<void> }): void;
   on(event: string, handler: (event: any, ctx: Context) => unknown): void;
+  registerTool(tool: {
+    name: string;
+    label: string;
+    description: string;
+    parameters: object; // JSON Schema
+    execute(
+      toolCallId: string,
+      params: any,
+      signal?: AbortSignal,
+    ): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
+  }): void;
 }
 
 const unchanged = (binding: Binding) => fingerprint(binding) === binding.fingerprint;
@@ -271,9 +283,11 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
     ];
   };
   const floor = controls(pi, binding, widths, head);
+  const briefed = briefing(pi, binding, floor.read);
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event: { reason?: string }, ctx) => {
     seal(ctx.model);
+    briefed(event.reason, ctx);
     if (ctx.mode === "tui") await floor.start(ctx);
   });
   pi.on("session_shutdown", () => floor.stop());

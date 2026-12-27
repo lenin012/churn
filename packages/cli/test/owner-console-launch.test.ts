@@ -304,6 +304,7 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
   const commands: string[] = [];
   const pi: Pi = {
     registerProvider: (provider) => void providers.set(provider.id, provider),
+    registerTool: () => {},
     registerCommand: (name) => void commands.push(name),
     on: (event, handler) => void handlers.set(event, handler),
     exec: async () => ({
@@ -457,7 +458,7 @@ test("foreign and unreadable sessions, and a changed snapshot, are not switched 
 
 test("without a console to bind to, the extension registers nothing", () => {
   const touched = () => assert.fail("the extension registered something");
-  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, [], [], { truncateToWidth: touched, wrapTextWithAnsi: touched });
+  attach({ registerProvider: touched, registerCommand: touched, on: touched, registerTool: touched, exec: touched }, [], [], { truncateToWidth: touched, wrapTextWithAnsi: touched });
 });
 
 test("a provider that models.json adds is replaced by one that refuses, before it can be used", () => {

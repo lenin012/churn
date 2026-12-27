@@ -288,6 +288,7 @@ function tui(parts: Partial<Binding> = {}) {
   };
   const pi: Pi = {
     registerProvider: () => {},
+    registerTool: () => {},
     registerCommand: (name, options) => void commands.set(name, options.handler),
     on: (event, handler) => void handlers.set(event, handler),
     async exec(command, args, options) {
