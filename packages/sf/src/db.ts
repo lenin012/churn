@@ -856,7 +856,8 @@ export function rosterRows(db: Db) {
   );
   const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
-    `SELECT attempt_id, terminal, result, outcome, summary, changed_lines, minutes, started_at, ended_at, head_commit
+    `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, changed_lines, minutes, started_at, ended_at,
+       head_commit
      FROM attempts WHERE task_id = ? ORDER BY rowid`,
   );
   const proofs = db.prepare(
@@ -882,9 +883,14 @@ export function rosterRows(db: Db) {
   // One transaction, so that the parts agree with each other.
   return transaction(db, () =>
     orders.all().map((order) => {
-      const step = ownerStep(order);
+      const hold = ownerHold(db, order.order_id as string) ?? null;
+      // Only here: what the stored step says still decides what a reply may do.
+      const step: OwnerStep | undefined = hold
+        ? { action: { kind: "release" }, next: order.reason === null ? undefined : `\`sf release ${order.order_id}\`` }
+        : ownerStep(order);
       return {
         ...order,
+        hold,
         reason: step?.next ? withStep(order.reason as string, step.next) : order.reason,
         ownerAction: step?.action ?? null,
         linePlace: linePlace(order.repo as string, order.order_id as string),
@@ -918,7 +924,7 @@ export function rosterRows(db: Db) {
   );
 }
 
-/** What the owner can do about a blocked order. `release` is reserved: no block gives it yet. */
+/** What the owner can do about a blocked or held order. No block gives `release`: the roster does, for a hold. */
 export type OwnerAction = { kind: "merge"; protectedPaths: string[] } | { kind: "reply" | "release" | "fix" };
 
 /** `next` is the instruction that the roster shows after the reason. */
