@@ -153,6 +153,7 @@ Common causes:
 
 ## Learn more
 
+- [docs/ONBOARDING.md](docs/ONBOARDING.md): give another repository its own factory.
 - [AGENTS.md](AGENTS.md): commands and layout.
 - [docs/adr/README.md](docs/adr/README.md): decisions and words.
 - [docs/plan/BACKLOG.md](docs/plan/BACKLOG.md): what is missing.
