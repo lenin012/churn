@@ -141,3 +141,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0069](0069-project-homes-pin-declarations.md) | A factory may live in a project home, and work pins its commit | proposed |
 | [0070](0070-home-approval-and-landing-proofs.md) | The owner approves a home's commit, and landing proofs name it | proposed |
 | [0071](0071-work-installations-use-the-model-gateway.md) | A work installation starts models only through the account's gateway | proposed |
+| [0072](0072-start-a-claude-code-driver-session.md) | `churn driver` starts the owner's Claude Code session in a project | proposed |

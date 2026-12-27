@@ -155,6 +155,8 @@ export interface Account {
   piSignInDir?: string;
   /** The models of the pi roles, as `anthropic/<id>`, which a work installation's starter names. */
   piModels?: { default: string; curator?: string; foreman?: string; lead?: string };
+  /** Inherited variables that this account's sessions do not get: names, or prefixes that end in `*`. */
+  dropEnv?: string[];
 }
 
 /** Whose work an installation does. */
@@ -175,4 +177,6 @@ export interface UserConfig {
   secrets: Record<string, { env: string } | { command: string[] }>;
   maxWorkers: number; // across all factories; default 3
   allowance: { claude: { slowPercent: number; holdPercent: number } }; // percent of the allowance used; defaults 80 and 95
+  /** What the owner adds to a driver session (ADR 0072). */
+  driver?: { model?: string; settings?: Record<string, unknown>; env?: Record<string, string> };
 }

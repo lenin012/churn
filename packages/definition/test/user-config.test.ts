@@ -281,3 +281,93 @@ test("checkAccount applies the longest matching tree", async (t) => {
   const unknown = checkAccount(config, "other", at("free"));
   assert.deepEqual([unknown?.level, unknown?.file, unknown?.path], ["error", "factory.yaml", "/x-churn/account"]);
 });
+
+test("driver settings and dropped variables load as written", async (t) => {
+  const dir = await temporary(t);
+  const driver = {
+    model: "opus",
+    settings: {
+      statusLine: { type: "command", command: "status", padding: 0 },
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "done" }] }], PostModelSwitch: [] },
+      enabledPlugins: { "model-helper@market": true },
+    },
+    env: { CHURN_DRIVER_POLL_SECONDS: "5" },
+  };
+  const dropEnv = ["EXAMPLE_TOKEN", "GATEWAY_*"];
+  await writeFile(join(dir, "config.yaml"), JSON.stringify({ accounts: { personal: { dropEnv } }, driver }));
+  const config = await loadUserConfig(dir);
+  assert.deepEqual(config.driver, driver);
+  assert.deepEqual(config.accounts.personal, { env: {}, secretEnv: {}, dropEnv });
+});
+
+async function assertRefused(dir: string, text: string, diagnostic: RegExp): Promise<void> {
+  await writeFile(join(dir, "config.yaml"), `${text}\n`);
+  await assert.rejects(loadUserConfig(dir), (error: Error) => {
+    assert.match(error.message, diagnostic, text);
+    assert.doesNotMatch(error.message, /sesame/, text);
+    return true;
+  }, text);
+}
+
+test("malformed driver settings and dropEnv entries are refused without their values", async (t) => {
+  const dir = await temporary(t);
+  const cases: [text: string, diagnostic: RegExp][] = [
+    ['driver: { model: " " }', /\/driver\/model /],
+    ['driver: { model: "-sesame" }', /\/driver\/model /],
+    ["driver: { extra: sesame }", /\/driver\/extra unknown key/],
+    ["driver: { settings: sesame }", /\/driver\/settings must be object/],
+    ["driver: { settings: { statusLine: sesame } }", /\/driver\/settings\/statusLine /],
+    ["driver: { settings: { statusLine: { type: sesame, command: x } } }", /\/statusLine\/type /],
+    ["driver: { settings: { statusLine: { command: sesame } } }", /\/statusLine\/type /],
+    ['driver: { settings: { statusLine: { type: command, command: "" } } }', /\/statusLine\/command /],
+    ["driver: { settings: { hooks: { Stop: sesame } } }", /\/driver\/settings\/hooks\/Stop /],
+    ["driver: { env: { A: [sesame] } }", /\/driver\/env\/A must be string/],
+    ['driver: { env: { "A=sesame": x } }', /\/driver\/env /],
+    ['accounts: { a: { dropEnv: ["*"] } }', /\/accounts\/a\/dropEnv\/0 /],
+    ['accounts: { a: { dropEnv: ["A*B"] } }', /\/accounts\/a\/dropEnv\/0 /],
+    ['accounts: { a: { dropEnv: ["A=sesame"] } }', /\/accounts\/a\/dropEnv\/0 /],
+  ];
+  for (const [text, diagnostic] of cases) await assertRefused(dir, text, diagnostic);
+});
+
+test("dropEnv cannot drop a variable that a session needs", async (t) => {
+  const dir = await temporary(t);
+  for (const entry of ["HOME", "PATH", "HC_SESSION", "CHURN_STATE_DIR", "H*", "C*", "CHURN_X*", "HC_*"]) {
+    await assertRefused(dir, `accounts: { a: { dropEnv: ["${entry}"] } }`, /\/accounts\/a\/dropEnv "/);
+  }
+});
+
+test("driver.env cannot set the login, the route or the factory", async (t) => {
+  const dir = await temporary(t);
+  const names = [
+    "ANTHROPIC_BASE_URL", "HC_SESSION", "PATH", "HOME", "CHURN_STATE_DIR", "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_PROCESS_WRAPPER",
+  ];
+  for (const name of names) {
+    await assertRefused(dir, `driver: { env: { ${name}: sesame } }`, new RegExp(`/driver/env ${name} `));
+  }
+});
+
+test("driver.settings cannot set what Churn owns", async (t) => {
+  const dir = await temporary(t);
+  const top = [
+    "model", "availableModels", "fastMode", "agent", "outputStyle", "systemPrompt", "claudeMd", "env", "apiKeyHelper",
+    "awsAuthRefresh", "forceLoginMethod", "signInUrl", "idpSettings", "provider", "gatewayUrl", "processWrapper",
+    "awsCredentialExport", "disableAllHooks", "disable_all_hooks", "allowManagedHooksOnly",
+  ];
+  for (const key of top) {
+    await assertRefused(dir, `driver: { settings: { ${key}: sesame } }`, new RegExp(`/driver/settings/${key} `));
+  }
+  const nested = ["model", "env", "outputStyle", "systemPrompt", "appendSystemPrompt", "apiKeyHelper", "disable_all_hooks"];
+  for (const key of nested) {
+    await assertRefused(dir, `driver: { settings: { hooks: { Stop: [{ ${key}: sesame }] } } }`, new RegExp(`/hooks/Stop/0/${key} `));
+  }
+  await assertRefused(
+    dir,
+    "driver: { settings: { hooks: { Stop: &stop [{ env: sesame }] }, other: *stop } }",
+    /\/driver\/settings\/hooks\/Stop\/0\/env /,
+  );
+  await assertRefused(dir, "secrets: { s: { command: [&name sesame] } }\ndriver: { settings: { other: { model: *name } } }", /\/other\/model /);
+});

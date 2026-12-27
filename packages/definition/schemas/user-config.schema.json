@@ -61,6 +61,7 @@
           "env": { "$ref": "#/$defs/strings" },
           "secretEnv": { "$ref": "#/$defs/strings" },
           "piSignInDir": { "type": "string", "minLength": 1 },
+          "dropEnv": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\*?$" } },
           "piModels": {
             "type": "object",
             "required": ["default"],
@@ -72,6 +73,31 @@
               "lead": { "$ref": "#/$defs/model" }
             }
           }
+        }
+      }
+    },
+    "driver": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string", "pattern": "^[^\\s-]\\S*$" },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "statusLine": {
+              "type": "object",
+              "required": ["type", "command"],
+              "properties": {
+                "type": { "const": "command" },
+                "command": { "type": "string", "minLength": 1 }
+              }
+            },
+            "hooks": { "type": "object", "additionalProperties": { "type": "array" } }
+          }
+        },
+        "env": {
+          "$ref": "#/$defs/strings",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
         }
       }
     },

@@ -5,9 +5,59 @@ import { isMap, isSeq, parseDocument } from "yaml";
 import type { FactoryId, Problem, Side, UserConfig } from "@churn/contracts";
 import { commitSource, directorySource, type Source } from "./sources.ts";
 import { parseFile, parseYaml } from "./parse.ts";
-import { schemaProblems } from "./schemas.ts";
+import { pointer, schemaProblems } from "./schemas.ts";
 
 const expand = (path: string) => resolve(path.replace(/^~(?=$|\/)/, homedir()));
+
+const protectedNames = ["HC_SESSION", "PATH", "HOME"];
+
+/** Whether `entry`, a name or a prefix that ends in `*`, would drop a variable that a session cannot do without. */
+function dropsProtected(entry: string): boolean {
+  if (!entry.endsWith("*")) return protectedNames.includes(entry) || entry.startsWith("CHURN_");
+  const prefix = entry.slice(0, -1);
+  return protectedNames.some((name) => name.startsWith(prefix)) || "CHURN_".startsWith(prefix) || prefix.startsWith("CHURN_");
+}
+
+/** Variables of the login, the route and the factory, which `driver.env` must not set. `CHURN_DRIVER_*` are settings. */
+const reservedEnv = new RegExp(
+  "^(ANTHROPIC_.*|HC_SESSION|PATH|HOME|CHURN_(?!DRIVER_).*|CLAUDE_CONFIG_DIR" +
+    "|CLAUDE_CODE_(OAUTH_|USE_|SKIP_|API_KEY_|PROVIDER_).*" +
+    "|CLAUDE_CODE_(SIMPLE|SIMPLE_SYSTEM_PROMPT|SAFE_MODE|PROCESS_WRAPPER))$",
+);
+
+// Setting keys are compared in lower case with letters only, so that another spelling is no way around.
+const reservedTopSetting = /model|fastmode|^agent$|outputstyle|systemprompt|^claudemd$|^env$|helper|auth|login|signin|idp|provider|gateway|wrapper|credentialexport|disableallhooks|managedhooksonly/;
+// Deeper down only whole keys: the pattern above would refuse the hook event `PostModelSwitch` and plugin names.
+const reservedSettings = ["model", "env", "outputstyle", "systemprompt", "appendsystemprompt", "apikeyhelper", "disableallhooks"];
+
+/** The path of the first key of `value` that Churn keeps for itself, without any value. */
+function reservedSetting(value: unknown, at: string[] = []): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [key, inner] of Object.entries(value)) {
+    const word = key.toLowerCase().replace(/[^a-z]/g, "");
+    const path = [...at, key];
+    if (!Array.isArray(value) && (reservedSettings.includes(word) || (at.length === 0 && reservedTopSetting.test(word)))) {
+      return pointer(...path);
+    }
+    const found = reservedSetting(inner, path);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** What the schema cannot say. A message names a key or a pattern, never a value. */
+function checkReserved(raw: any, path: string): void {
+  for (const [name, account] of Object.entries<any>(raw.accounts ?? {})) {
+    const entry = account.dropEnv?.find(dropsProtected);
+    if (entry !== undefined) {
+      throw new Error(`${path}: ${pointer("accounts", name, "dropEnv")} "${entry}" would drop a variable that a session needs`);
+    }
+  }
+  const variable = Object.keys(raw.driver?.env ?? {}).find((name) => reservedEnv.test(name));
+  if (variable !== undefined) throw new Error(`${path}: /driver/env ${variable} is not the owner's to set`);
+  const setting = reservedSetting(raw.driver?.settings);
+  if (setting !== undefined) throw new Error(`${path}: /driver/settings${setting} is not the owner's to set`);
+}
 
 async function readText(path: string): Promise<string> {
   return readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -20,6 +70,7 @@ function toUserConfig(text: string, path: string): UserConfig {
   const raw = parseYaml(text);
   const [problem] = schemaProblems("user-config.schema.json", raw, path);
   if (problem !== undefined) throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
+  checkReserved(raw, path);
   const slowPercent = raw.allowance?.claude?.slowPercent ?? 80;
   const holdPercent = raw.allowance?.claude?.holdPercent ?? 95;
   if (slowPercent >= holdPercent) {
@@ -42,10 +93,12 @@ function toUserConfig(text: string, path: string): UserConfig {
           secretEnv: a.secretEnv ?? {},
           ...(a.piSignInDir === undefined ? {} : { piSignInDir: expand(a.piSignInDir) }),
           ...(a.piModels === undefined ? {} : { piModels: a.piModels }),
+          ...(a.dropEnv === undefined ? {} : { dropEnv: a.dropEnv }),
         },
       ]),
     ),
     secrets: raw.secrets ?? {},
+    ...(raw.driver === undefined ? {} : { driver: raw.driver }),
   };
 }
 
