@@ -11,6 +11,8 @@ import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, terminals,
   TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
+import { statePaths } from "@churn/journal";
+import { claimAttempt, openDb, setTerminal } from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -151,7 +153,36 @@ test("an uncertain ending of a lost wrapper is charged and wakes the foreman", o
   }
 });
 
-test("reconcile stops the agent of a lost wrapper and settles its rejection once", options, async () => {
+test("a lost gateway attempt is charged, and its error holds no window", { timeout: TEST_LIMIT_MS }, async () => {
+  openAllowance();
+  const db = openDb(statePaths(process.env, "t").db);
+  const runDir = join(PROJECT_STATE_DIR, "orders/gateway/attempts/implementer-1");
+  const claim = claimAttempt(db, {
+    factory: "t", repo, slug: "gateway", title: "Gateway", goal: "g", definitionHash: "h", role: "implementer",
+    checks: [], minutes: 5, lastRunDir: 0, runDir: () => runDir,
+  });
+  assert.ok("attemptId" in claim);
+  setTerminal(db, claim.attemptId, "gone");
+  db.close();
+  mkdirSync(runDir, { recursive: true });
+  const transcriptPath = join(runDir, "transcript.jsonl");
+  const quota = { quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetSeconds } };
+  writeFileSync(transcriptPath, record(quota));
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({
+    id: claim.attemptId, role: "implementer", harness: "claude-code", gateway: true, account: "personal", repo,
+    worktree: repo, transcriptPath,
+  }));
+
+  reconcile();
+
+  const [attempt] = attemptsOf("gateway");
+  assert.equal(attempt.result, "lost");
+  assert.equal(attempt.allowance, null);
+  assert.deepEqual(holds(), [otherHold]);
+  await until(() => !waking("gateway"), "the wake of the order");
+});
+
+test("reconcile stops the agent of a lost wrapper and settles its rejection once",options, async () => {
   const before = launches();
   const quota = { quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetSeconds } };
   const { agent, runDir } = await lostWrapper("limited", record(quota));

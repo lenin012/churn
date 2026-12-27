@@ -50,8 +50,18 @@ function setup() {
   const prints = (output: string, code = 0) => standIn(`process.stdout.write(${JSON.stringify(output)}); process.exitCode = ${code};`);
   const read = (account = "personal", dir = repo, limitMs?: number) => readClaudeUsage(config, account, dir, env, limitMs);
   const started = () => (existsSync(join(root, "started")) ? JSON.parse(readFileSync(join(root, "started"), "utf8")) : undefined);
-  return { root, repo, denied, standIn, prints, read, started };
+  return { root, repo, denied, config, standIn, prints, read, started };
 }
+
+test("a work installation reads no secret and starts nothing", async () => {
+  const { root, config, prints, read, started } = setup();
+  config.side = "work";
+  config.trees = [{ path: root, accounts: ["personal"] }];
+  prints(lines(report([limit("session")]), success));
+  assert.equal(await read(), undefined);
+  assert.equal(started(), undefined);
+  assert.equal(existsSync(join(root, "secret-read")), false);
+});
 
 test("reads the windows in the repository, on the account's login, keeping only known fields", async () => {
   const { repo, prints, read, started } = setup();

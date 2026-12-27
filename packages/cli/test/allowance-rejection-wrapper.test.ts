@@ -98,6 +98,8 @@ test("only an unreported Claude Code attempt has a confirmed rejection", () => {
   assert.equal(of("claude-code", "reported"), undefined);
   assert.equal(of("stub", "no_report"), undefined);
   assert.equal(of(undefined, "no_report"), undefined);
+  const gateway = { harness: "claude-code", gateway: true } as AttemptRecord;
+  assert.equal(confirmedRejection(gateway, direction, "no_report"), undefined);
 });
 
 test("a direct attempt that the limit rejected keeps its result and holds the window", options, async () => {

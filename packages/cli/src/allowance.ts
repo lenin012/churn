@@ -58,6 +58,7 @@ export async function refreshAllowance(
 ): Promise<AccountAllowance> {
   const problem = checkAccount(config, account, repo);
   if (problem) throw new Error(problem.message);
+  if (config.side === "work") return { holds: [] };
 
   const deadline = performance.now() + WAIT_MS;
   let startedAt: string | undefined;

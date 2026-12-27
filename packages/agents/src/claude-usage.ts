@@ -29,6 +29,8 @@ export async function readClaudeUsage(
 ): Promise<AllowanceWindow[] | undefined> {
   const problem = checkAccount(config, account, repo);
   if (problem) throw new Error(problem.message);
+  // A work account is on a gateway, with no login whose allowance could be read.
+  if (config.side === "work") return undefined;
   try {
     const env = launchEnvironment(config, { account, secrets: [] }, inherited, { dir: repo, secretLimitMs: 10_000 });
     const run = promisify(execFile)("claude", ARGS, { cwd: repo, env, timeout: limitMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 });

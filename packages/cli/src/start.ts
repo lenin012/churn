@@ -34,6 +34,8 @@ export interface AttemptRecord {
   role: string;
   /** The role's harness type. Without it the attempt is charged, whatever ended it. */
   harness?: string;
+  /** Set when the agent reaches its model through the account's gateway. It holds no secret. */
+  gateway?: true;
   repo: string;
   worktree: string;
   branch: string;
@@ -380,6 +382,7 @@ export async function launchAttempt(
       id,
       role: role.name,
       harness: role.harness.type,
+      gateway: (factory.config.side === "work" && role.harness.type === "claude-code") || undefined,
       repo,
       worktree: worktree.path,
       branch,

@@ -8,13 +8,16 @@ import { recordHold } from "./allowance.ts";
 import { type Db, isStopped, settleRejected, type Usage } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 
-/** The rejection that ended an unreported attempt on Claude Code, if its transcript confirms one. */
+/**
+ * The rejection that ended an unreported attempt on Claude Code, if its transcript confirms one. A gateway's limit is
+ * not the subscription's allowance, so its error is an ordinary one.
+ */
 export function confirmedRejection(
-  { harness }: AttemptRecord,
+  { harness, gateway }: AttemptRecord,
   direction: Direction | undefined,
   result: string,
 ): AllowanceRejection | undefined {
-  if (harness !== "claude-code" || !["no_report", "over_minutes", "lost"].includes(result)) return undefined;
+  if (gateway || harness !== "claude-code" ||!["no_report", "over_minutes", "lost"].includes(result)) return undefined;
   return direction?.apiError?.rejection;
 }
 

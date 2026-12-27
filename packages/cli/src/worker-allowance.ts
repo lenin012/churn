@@ -32,6 +32,10 @@ export async function startAllowances(
 ): Promise<Record<string, StartAllowance>> {
   const workers = workerRoles(definition).filter((role) => roles.includes(role.name));
   const { account } = definition;
+  // A work installation reaches its models through a gateway, which has no subscription allowance to read.
+  if (config.side === "work") {
+    return Object.fromEntries(workers.map((role) => [role.name, { key: "none", level: "open", reason: "" }]));
+  }
   let entry: AccountAllowance | undefined;
   if (workers.some((role) => role.harness.type === "claude-code")) {
     try {

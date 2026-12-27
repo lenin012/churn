@@ -9,13 +9,14 @@ import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, lock, markStopped, migrations, openDb, orderById, orderHistory,
-  putBack, recheckClaim, setTerminal, type StartAllowance,
+  putBack, recheckClaim, rosterRows, setTerminal, type StartAllowance,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
-import type { Factory } from "../src/start.ts";
-import { startAllowances } from "../src/worker-allowance.ts";
+import { rosterOf } from "../src/roster.ts";
+import { type Factory, loadFactory } from "../src/start.ts";
+import { eligibleStarts, startAllowances } from "../src/worker-allowance.ts";
 import {
-  finished, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, start, started, terminals,
+  finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, start, started, terminals,
   TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -273,6 +274,7 @@ const argv = process.argv.slice(2);
 const after = (flag) => argv[argv.indexOf(flag) + 1];
 const print = (...events) => events.forEach((event) => console.log(JSON.stringify(event)));
 if (argv[0] === "-p") {
+  fs.appendFileSync(root + "/probes", "probe\\n");
   const used = JSON.parse(fs.readFileSync(root + "/usage.json"));
   const resets_at = new Date(Date.now() + 3600000).toISOString();
   const row = (kind, percent, more) => ({ kind, percent, resets_at, ...more });
@@ -541,4 +543,56 @@ test("a place that a reconcile frees starts a queued order whose wake lock is he
     unlock();
   }
   await settled("locked");
+});
+
+// Last, and without the foreman, whose model a work side refuses.
+test("on a work side a hold keeps no worker back, and nothing is probed", { timeout: TEST_LIMIT_MS }, async () => {
+  const path = join(CHURN_CONFIG_DIR!, "config.yaml");
+  const before = readFileSync(path, "utf8");
+  const hold = {
+    window: "session", model: null, since: new Date().toISOString(), until: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  const cache = join(CHURN_STATE_DIR!, "allowance.json");
+  const seeded = JSON.stringify({ version: 1, claude: { personal: { holds: [hold] } } });
+  writeFileSync(cache, seeded);
+  const probes = () => (existsSync(join(root, "probes")) ? readFileSync(join(root, "probes"), "utf8") : "");
+  const probed = probes();
+  writeFileSync(
+    path,
+    `side: work\nfactories: [{ path: ${repo} }]\ntrees: [{ path: ${root}, accounts: [personal] }]\n` +
+      `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)}, ` +
+      `ANTHROPIC_BASE_URL: "https://gateway.example.invalid" }, secretEnv: { ANTHROPIC_AUTH_TOKEN: G } }\n` +
+      `secrets: { G: { command: [/bin/sh, -c, "echo sesame"] } }\n`,
+  );
+  try {
+    const allowance = await startAllowances(await loadFactory(repo), repo, CHURN_STATE_DIR!, ["implementer"]);
+    assert.deepEqual(allowance, { implementer: { key: "none", level: "open", reason: "" } });
+
+    const worker = started("implementer", "atwork", "unused");
+    assert.equal(json(worker.runDir, "attempt.json").gateway, true);
+    await finished(worker.terminal);
+    assert.equal(attemptsOf("atwork")[0].result, "reported");
+
+    const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+    try {
+      const { orderId, eventId } = createOrder(db, {
+        factory: "t", repo, slug: "work-queued", title: "Queued", goal: "g", direct: true, definitionHash: "h",
+      });
+      addTask(db, orderId, { role: "implementer", brief: "Do it.", checks: [] });
+      db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, 1, ?, ?)")
+        .run(orderId, eventId, new Date().toISOString());
+      const paths = statePaths(process.env, "t");
+      assert.deepEqual((await eligibleStarts(db, paths)).map((start) => start.orderId), [orderId]);
+      const roster = await rosterOf(rosterRows(db), paths.top);
+      const row = (roster.repos[0]!.orders as any[]).find((order) => order.slug === "work-queued");
+      assert.equal(row.allowanceHold, null);
+      db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
+    } finally {
+      db.close();
+    }
+    assert.equal(probes(), probed);
+    assert.equal(readFileSync(cache, "utf8"), seeded);
+  } finally {
+    writeFileSync(path, before);
+  }
 });

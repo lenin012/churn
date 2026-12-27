@@ -26,6 +26,7 @@ export async function addAllowanceHolds(rows: ReturnType<typeof rosterRows>, top
       continue;
     }
     const { definition, config } = factory;
+    if (config.side === "work") continue;
     let entry: AccountAllowance | undefined;
     try {
       entry = readAllowance(top, definition.account);
