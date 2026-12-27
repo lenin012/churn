@@ -26,6 +26,7 @@ function setup() {
     trees: [{ path: work, accounts: ["work"] }],
     secrets: { token: { env: "ANTHROPIC_API_KEY" }, DEPLOY: { command: ["/bin/echo", "from-command"] }, gone: { env: "SF_UNSET" } },
     maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
   const inherited = { ANTHROPIC_API_KEY: "old-key", ANTHROPIC_BASE_URL: "x", CLAUDECODE: "1", CLAUDE_CODE_X: "y", KEPT: "yes" };
   const run = (account: string, { cwd = root, secrets = [] as string[], program = "claude" } = {}) =>
@@ -57,6 +58,7 @@ test("a check gets the environment without the agent's login, secrets, and mark"
     trees: [],
     secrets: {},
     maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
   const inherited = { ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", AGENT_KEY: "k", DEPLOY: "d", SF_WORKER: "1", KEPT: "yes" };
   assert.deepEqual(checkEnvironment(config, { account: "personal", secrets: ["DEPLOY"] }, inherited), { KEPT: "yes" });

@@ -5,6 +5,20 @@
   "additionalProperties": false,
   "properties": {
     "maxWorkers": { "type": "integer", "minimum": 1 },
+    "allowance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "claude": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "slowPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "holdPercent": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        }
+      }
+    },
     "factories": {
       "type": "array",
       "items": {

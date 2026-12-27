@@ -20,7 +20,44 @@ test("a missing config gives the defaults", async (t) => {
     accounts: {},
     trees: [],
     secrets: {},
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   });
+});
+
+test("allowance thresholds are completed with the defaults", async (t) => {
+  const dir = await temporary(t);
+  const cases: [text: string, slowPercent: number, holdPercent: number][] = [
+    ["maxWorkers: 2\n", 80, 95],
+    ["allowance: {}\n", 80, 95],
+    ["allowance: { claude: {} }\n", 80, 95],
+    ["allowance: { claude: { slowPercent: 50 } }\n", 50, 95],
+    ["allowance: { claude: { holdPercent: 90 } }\n", 80, 90],
+    ["allowance: { claude: { slowPercent: 60.5, holdPercent: 70 } }\n", 60.5, 70],
+    ["allowance: { claude: { slowPercent: 0, holdPercent: 100 } }\n", 0, 100],
+  ];
+  for (const [text, slowPercent, holdPercent] of cases) {
+    await writeFile(join(dir, "config.yaml"), text);
+    assert.deepEqual((await loadUserConfig(dir)).allowance, { claude: { slowPercent, holdPercent } }, text);
+  }
+});
+
+test("bad allowance thresholds are refused", async (t) => {
+  const dir = await temporary(t);
+  const cases: [allowance: string, diagnostic: RegExp][] = [
+    ["{ claude: { slowPercent: -1 } }", /\/allowance\/claude\/slowPercent /],
+    ["{ claude: { holdPercent: 101 } }", /\/allowance\/claude\/holdPercent /],
+    ['{ claude: { slowPercent: "80" } }', /\/allowance\/claude\/slowPercent /],
+    ["{ claude: { slowPercent: 90, holdPercent: 90 } }", /\/allowance\/claude slowPercent 90 .* holdPercent 90/],
+    ["{ claude: { slowPercent: 90, holdPercent: 70 } }", /\/allowance\/claude slowPercent 90 .* holdPercent 70/],
+    ["{ claude: { slowPercent: 96 } }", /\/allowance\/claude slowPercent 96 .* holdPercent 95/],
+    ["{ claude: { holdPercent: 80 } }", /\/allowance\/claude slowPercent 80 .* holdPercent 80/],
+    ["{ codex: {} }", /\/allowance\/codex unknown key/],
+    ["{ claude: { stopPercent: 99 } }", /\/allowance\/claude\/stopPercent unknown key/],
+  ];
+  for (const [allowance, diagnostic] of cases) {
+    await writeFile(join(dir, "config.yaml"), `allowance: ${allowance}\n`);
+    await assert.rejects(loadUserConfig(dir), diagnostic, allowance);
+  }
 });
 
 test("paths are expanded and accounts completed", async (t) => {
@@ -93,6 +130,7 @@ test("checkAccount applies the longest matching tree", async (t) => {
       { path: at("alias"), accounts: ["personal"] },
     ],
     secrets: {},
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
   const allowed = (account: string, path: string) => checkAccount(config, account, at(path)) === undefined;
   const expected: [path: string, work: boolean, personal: boolean][] = [

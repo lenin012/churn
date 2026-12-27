@@ -20,8 +20,14 @@ function toUserConfig(text: string, path: string): UserConfig {
   const raw = parseYaml(text);
   const [problem] = schemaProblems("user-config.schema.json", raw, path);
   if (problem !== undefined) throw new Error(`${path}: ${problem.path || "/"} ${problem.message}`);
+  const slowPercent = raw.allowance?.claude?.slowPercent ?? 80;
+  const holdPercent = raw.allowance?.claude?.holdPercent ?? 95;
+  if (slowPercent >= holdPercent) {
+    throw new Error(`${path}: /allowance/claude slowPercent ${slowPercent} must be below holdPercent ${holdPercent}`);
+  }
   return {
     maxWorkers: raw.maxWorkers ?? 3,
+    allowance: { claude: { slowPercent, holdPercent } },
     factories: (raw.factories ?? []).map((f: any) => ({ path: expand(f.path) })),
     trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
     accounts: Object.fromEntries(

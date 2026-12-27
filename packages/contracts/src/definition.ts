@@ -161,4 +161,5 @@ export interface UserConfig {
   trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account
   secrets: Record<string, { env: string } | { command: string[] }>;
   maxWorkers: number; // across all factories; default 3
+  allowance: { claude: { slowPercent: number; holdPercent: number } }; // percent of the allowance used; defaults 80 and 95
 }
