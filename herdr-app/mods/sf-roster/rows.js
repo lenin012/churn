@@ -77,7 +77,7 @@ function allowanceLine({ window, usedPercent, until }) {
   return `Waits for Claude allowance · ${WINDOW_NAME[window]}${used} · ${reset}`;
 }
 
-export function button(id,label, color, t, action) {
+export function button(id, label,color, t, action) {
   return div().id(id).px(8).rounded(6).border(1).border_color(color).text_color(color).cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_click(action).child(label);
 }

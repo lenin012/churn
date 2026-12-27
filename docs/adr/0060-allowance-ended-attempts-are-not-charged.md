@@ -54,6 +54,7 @@ This changes, for a confirmed ending only:
 - The transcript's format is undocumented. If it changes, the attempt is charged as today.
 - The evidence is `five_hour` records from outside the factory. None was compared with a real throttle, so a throttle could be taken for exhaustion.
 - The next attempt starts in a worktree with unfinished changes.
+
 ## Alternatives considered
 
 - **Charge it as today.** It needs no transcript reading. It lost because the task did not fail, and three such endings use up its attempts.

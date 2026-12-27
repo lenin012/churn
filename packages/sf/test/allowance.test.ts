@@ -99,6 +99,7 @@ test("a reading at the hold threshold records a hold and never shortens it", () 
   assert.deepEqual(apply([held("session", at(30))], [session(96)]).holds, [held("session", at(60))]);
   assert.deepEqual(apply([held("session", at(90))], [session(96)]).holds, [held("session", at(90))]);
   assert.deepEqual(apply([held("session", null)], [session(96)]).holds, [held("session", null)]);
+  assert.deepEqual(apply([held("session", at(90))], [session(96, null)]).holds, [held("session", at(90))]);
   assert.deepEqual(apply([], [session(99, at(0))]).holds, []);
 });
 

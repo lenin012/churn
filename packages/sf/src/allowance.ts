@@ -147,7 +147,8 @@ export function applyReading(entry: AccountAllowance, reading: AllowanceReading,
         window: row.window,
         model: row.model,
         since: hold?.since ?? reading.readAt,
-        until: hold ? later(hold.until, row.resetsAt) : row.resetsAt,
+        // A row without a reset must not drop the one that is known, or the hold could end before it.
+        until: hold ? (row.resetsAt === null ? hold.until : later(hold.until, row.resetsAt)) : row.resetsAt,
       });
     } else if (hold && follows(readAt, hold)) {
       holds.delete(key(row));

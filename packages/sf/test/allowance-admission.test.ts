@@ -21,6 +21,9 @@ import {
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+// Before the first test: the tests made before an `await` can all end during it, and then the root is removed.
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
+
 const open: StartAllowance = { key: "k", level: "open", reason: "" };
 const slow: StartAllowance = { key: "k", level: "slow", reason: "the allowance is slow" };
 const hold: StartAllowance = { key: "k", level: "hold", reason: "the allowance is spent" };
@@ -291,7 +294,6 @@ if (argv[0] === "-p") {
 `,
 );
 chmodSync(join(bin, "claude"), 0o755);
-const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
 
 /** Moves every time in the cache two hours back: the reading is stale, a probe is due, and each reset has passed. */

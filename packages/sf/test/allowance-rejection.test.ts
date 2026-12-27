@@ -21,6 +21,8 @@ import { foremanFactory } from "./foreman-factory.ts";
 
 const root = mkdtempSync(join(tmpdir(), "sf-rejection-"));
 after(() => rmSync(root, { recursive: true, force: true }));
+// Before the first test: the tests made before an `await` can all end during it, and then the root is removed.
+const model = await fakeModel(SF_STATE_DIR!, HOME!);
 
 const rejection = { window: "session", resetsAt: "2030-01-01T00:00:00.000Z" } as const;
 const ending = { result: "no_report", summary: "s", changedLines: 3, endedAt: "2026-01-01T00:00:00.000Z", rejection } as const;
@@ -37,9 +39,10 @@ function setup(name: string) {
   });
   settleEvent(db, nextEvent(db, orderId)!.eventId);
   addTask(db, orderId, { role: "implementer", brief: "a brief", checks: ["unit"] });
+  // A retry is claimed from the queue, as a wake does it.
   const started = (eventId: string, note?: string) => {
     const claimed = claimTask(db, {
-      orderId, n: 1, note, eventId, starterPid: process.pid, attempts: 2, workers: 9,
+      orderId, n: 1, note, eventId, starterPid: process.pid, attempts: 2, workers: 9, fromQueue: true,
       minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
     });
     assert.ok("attemptId" in claimed, JSON.stringify(claimed));
@@ -276,7 +279,6 @@ fs.writeFileSync(path.join(dir, session + ".jsonl"), ${JSON.stringify(`${rejecte
 `,
 );
 chmodSync(join(bin, "claude"), 0o755);
-const model = await fakeModel(SF_STATE_DIR!, HOME!);
 const options = { timeout: TEST_LIMIT_MS * 2 };
 
 const allowanceFile = join(SF_STATE_DIR!, "allowance.json");

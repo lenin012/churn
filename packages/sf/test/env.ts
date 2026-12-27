@@ -84,7 +84,8 @@ export function makeRepo(files: Record<string, string>) {
     mkdirSync(dirname(join(repo, name)), { recursive: true });
     writeFileSync(join(repo, name), text);
   }
-  mkdirSync(HOME!);
+  // The fake model may have made it.
+  mkdirSync(HOME!, { recursive: true });
   mkdirSync(SF_CONFIG_DIR!);
   writeFileSync(join(HOME!, ".claude.json"), '{"projects":{}}');
   git(repo, "init", "-q", "-b", "main");
