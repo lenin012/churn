@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { Direction } from "@sf/contracts";
+import type { AllowanceRejection, Direction } from "@sf/contracts";
 
 const summaryKeys = ["command", "file_path", "pattern", "query", "url", "subject", "description"];
 
@@ -7,6 +7,25 @@ function summarize(input: Record<string, unknown>): string {
   const key = summaryKeys.find((k) => typeof input[k] === "string");
   const text = key ? (input[key] as string) : JSON.stringify(input);
   return text.replace(/\s+/g, " ").slice(0, 200);
+}
+
+const windows = new Map<unknown, AllowanceRejection["window"]>([
+  ["five_hour", "session"],
+  ["seven_day", "weekly_all"],
+]);
+
+// The longest window is seven days; a reset further off is not one of these windows.
+const maxResetMs = 8 * 24 * 60 * 60 * 1000;
+
+function readRejection(entry: any): AllowanceRejection | undefined {
+  const quota = entry.quotaLimits ?? entry.apiErrorParams?.rate_limit_info;
+  const window = windows.get(quota?.rateLimitType);
+  if (quota?.status !== "rejected" || !window || !Number.isFinite(quota.resetsAt)) return undefined;
+  const reset = quota.resetsAt * 1000;
+  const ahead = reset - Date.parse(entry.timestamp);
+  // An unreadable timestamp makes `ahead` NaN, which confirms nothing.
+  if (!(ahead > 0 && ahead <= maxResetMs)) return undefined;
+  return { window, resetsAt: new Date(reset).toISOString() };
 }
 
 function parse(text: string): Direction {
@@ -17,11 +36,26 @@ function parse(text: string): Direction {
   let lastMessage: string | undefined;
   let lastMessageId: string | undefined;
 
+  let apiError: Direction["apiError"];
+
   // The piece after the last newline is empty, or a line Claude Code is still writing.
-  for (const line of text.split("\n").slice(0, -1)) {
+  const lines = text.split("\n");
+  const unfinished = lines.pop() !== "";
+  for (const line of lines) {
     const entry = JSON.parse(line);
     const content = entry.message?.content;
-    if (entry.isSidechain || !Array.isArray(content)) continue;
+    if (entry.isSidechain) continue;
+    if (entry.type === "assistant") {
+      if (entry.isApiErrorMessage === true) {
+        const rejection = readRejection(entry);
+        apiError = { ...(rejection && { rejection }) };
+        // Neither the error's text nor what was said before it is how the session ended.
+        lastMessage = lastMessageId = undefined;
+        continue;
+      }
+      apiError = undefined;
+    }
+    if (!Array.isArray(content)) continue;
     for (const block of content) {
       if (entry.type === "assistant" && block.type === "text") {
         // One message is written as one line per block.
@@ -50,6 +84,8 @@ function parse(text: string): Direction {
     ...(lastMessage !== undefined && { lastMessage }),
     recentTools: recentTools.slice(-10),
     denied: denied.slice(-10),
+    // The unfinished line may be model output after the error, so it confirms no rejection.
+    ...(apiError && { apiError: unfinished ? {} : apiError }),
   };
 }
 

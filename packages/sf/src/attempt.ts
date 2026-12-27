@@ -339,7 +339,8 @@ export async function attempt(runDir: string): Promise<void> {
   const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
-  const worked = ended.worked || direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
+  const worked =
+    ended.worked || Boolean(direction?.apiError) || direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
   const notStarted = !worked && ended.preTurn ? unbegun(ended, record.limits.minutes) : undefined;
   let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
@@ -348,6 +349,8 @@ export async function attempt(runDir: string): Promise<void> {
   const summary = {
     result,
     ...said,
+    // The error's own text is not repeated: it is the provider's, not the worker's.
+    ...(direction?.apiError && { summary: "The session ended on an API error." }),
     denied: direction?.denied ?? [],
     changedLines: changed,
     exitCode: ended.exitCode,

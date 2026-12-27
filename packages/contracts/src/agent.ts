@@ -19,7 +19,15 @@ export interface Launch {
   transcriptPath?: string;
 }
 
+/** A subscription limit that Claude Code's transcript shows as having rejected a request. */
+export interface AllowanceRejection {
+  window: "session" | "weekly_all";
+  resetsAt: string; // ISO 8601
+}
+
 export interface Direction {
+  /** Set when the last model record is an API error; `rejection` only if it is a confirmed limit. */
+  apiError?: { rejection?: AllowanceRejection };
   todos: { text: string; status: "pending" | "in_progress" | "completed" }[]; // best effort; often empty
   lastMessage?: string;
   recentTools: { name: string; summary: string; at: string }[]; // newest last, at most 10

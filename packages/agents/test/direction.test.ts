@@ -35,6 +35,85 @@ test("ignores a line that is still being written", async () => {
   assert.deepEqual(await direction(transcript(`${readFileSync(sample, "utf8")}{"type":"assi`)), whole);
 });
 
+const jsonl = (...entries: object[]) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+
+const at = "2026-11-27T10:00:00.000Z";
+const atSeconds = Date.parse(at) / 1000;
+const quota = { status: "rejected", rateLimitType: "five_hour", resetsAt: atSeconds + 3600 };
+
+const said = (text: string, extra: object = {}) => ({
+  type: "assistant",
+  timestamp: at,
+  message: { id: "m1", content: [{ type: "text", text }] },
+  ...extra,
+});
+const limit = (extra: object) =>
+  said("You've hit your session limit", { isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, ...extra });
+const tool = {
+  type: "assistant",
+  timestamp: at,
+  message: { id: "m2", content: [{ type: "tool_use", id: "a", name: "Bash", input: { command: "ls" } }] },
+};
+
+test("confirms a rejection in either shape and window", async () => {
+  const resetsAt = "2026-11-27T11:00:00.000Z";
+  const direct = await direction(transcript(jsonl(limit({ quotaLimits: quota }))));
+  assert.deepEqual(direct?.apiError, { rejection: { window: "session", resetsAt } });
+  const nested = limit({ apiErrorParams: { rate_limit_info: { ...quota, rateLimitType: "seven_day" } } });
+  assert.deepEqual((await direction(transcript(jsonl(nested))))?.apiError, { rejection: { window: "weekly_all", resetsAt } });
+});
+
+test("never takes an API error or what came before it as the last message", async () => {
+  const result = await direction(transcript(jsonl(said("OUTCOME: done"), limit({ quotaLimits: quota }))));
+  assert.equal(result?.lastMessage, undefined);
+  assert.ok(result?.apiError?.rejection);
+});
+
+test("does not confirm other errors", async () => {
+  const others = [
+    {},
+    { quotaLimits: { ...quota, status: "allowed" } },
+    { quotaLimits: { ...quota, status: "allowed_warning" } },
+    { quotaLimits: { ...quota, rateLimitType: "seven_day_opus" } },
+    { quotaLimits: { ...quota, rateLimitType: "unknown" } },
+    { quotaLimits: { ...quota, resetsAt: undefined } },
+    { quotaLimits: { ...quota, resetsAt: String(quota.resetsAt) } },
+    { quotaLimits: { ...quota, resetsAt: atSeconds } },
+    { quotaLimits: { ...quota, resetsAt: atSeconds + 8 * 24 * 3600 + 1 } },
+    { quotaLimits: quota, timestamp: undefined },
+  ];
+  for (const extra of others) {
+    const result = await direction(transcript(jsonl(limit(extra))));
+    assert.deepEqual(result?.apiError, {}, JSON.stringify(extra));
+  }
+});
+
+test("drops an API error that model output follows", async () => {
+  const error = limit({ quotaLimits: quota });
+  const text = await direction(transcript(jsonl(error, said("Going on."))));
+  assert.equal(text?.apiError, undefined);
+  assert.equal(text?.lastMessage, "Going on.");
+  const call = await direction(transcript(jsonl(said("OUTCOME: done"), error, tool)));
+  assert.equal(call?.apiError, undefined);
+  assert.equal(call?.lastMessage, undefined);
+});
+
+test("ignores sidechains when looking for an API error", async () => {
+  const side = { isSidechain: true };
+  const after = await direction(transcript(jsonl(limit({ quotaLimits: quota }), said("Sub.", side))));
+  assert.ok(after?.apiError?.rejection);
+  const inside = await direction(transcript(jsonl(said("Main."), limit({ quotaLimits: quota, ...side }))));
+  assert.equal(inside?.apiError, undefined);
+  assert.equal(inside?.lastMessage, "Main.");
+});
+
+test("confirms nothing from an unfinished or damaged transcript", async () => {
+  const lines = jsonl(limit({ quotaLimits: quota }));
+  assert.deepEqual((await direction(transcript(`${lines}{"type":"assi`)))?.apiError, {});
+  assert.equal(await direction(transcript(`${lines}not json\n`)), undefined);
+  assert.equal((await direction(transcript(lines.slice(0, -1))))?.apiError, undefined);
+});
+
 test("gives undefined for a damaged or missing transcript", async () => {
   assert.equal(await direction(transcript("not json\n")), undefined);
   assert.equal(await direction(transcript("null\n")), undefined);
