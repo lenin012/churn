@@ -38,6 +38,8 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
+| allowance | A provider subscription's usage windows: how much of each is used, and when it resets. |
+| allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `sf`. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
@@ -116,3 +118,5 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
 | [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | proposed |
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
+| [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
+| [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |

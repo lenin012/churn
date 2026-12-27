@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It replaces one sentence of [0027](0027-intake-wakes-and-the-foremans-three-tools.md): `start_attempt` no longer refuses when every worker is busy.
+- Changed in part by: [0059](0059-admit-workers-by-subscription-allowance.md) and [0060](0060-allowance-ended-attempts-are-not-charged.md), both proposed
 
 ## Context
 

@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Supersedes: two parts of [0025](0025-no-daemon-tables-events-herdr-app.md), and nothing else in it: "No long-lived process of ours." and "State is plain SQLite tables in one file, for all repositories." The rest of 0025 stands, so it stays accepted.
-- Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md) and [0047](0047-the-project-driver-runs-in-hc.md)
+- Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md), [0047](0047-the-project-driver-runs-in-hc.md) and [0059](0059-admit-workers-by-subscription-allowance.md) (proposed)
 
 ## Context
 
