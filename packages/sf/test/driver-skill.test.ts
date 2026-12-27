@@ -690,6 +690,11 @@ async function samples(): Promise<Record<string, object[]>> {
   };
   const waited = [
     ...helped({ roster: [roster(order("o", { state: "blocked" }))], curate: [curate(request("r", "asked"))] }),
+    // A failed request, and two allowance limits: one with a reset, and one whose reset is unknown.
+    ...helped({
+      roster: [roster(limited("a", { until: reset }), limited("b"))],
+      curate: [curate(failed("f", "overloaded"))],
+    }),
     ...helped({}, { env: short }),
   ];
   return {

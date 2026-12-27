@@ -240,13 +240,21 @@ To wait, run the helper from the main checkout of the project, as a background c
 node ~/.claude/skills/sf-driver/wait.mjs
 ```
 
-If you have keys that you already reported or handled, pass them, also after a restart.
+Without a cursor, the helper takes what already landed as the starting point and does not report it. Every line of a batch has the same `cursor`. The helper keeps no file. After you have handled the whole batch, save the cursor for this project, and pass it on every later run, also after a heartbeat or a restart.
 
 ```sh
-node ~/.claude/skills/sf-driver/wait.mjs <key>
+node ~/.claude/skills/sf-driver/wait.mjs --after <seq>
 ```
 
-After any return, read the roster again and list the requests again. Look for failed requests, which the helper does not report. After you act on a reason, stop passing its key, so that an action that failed is reported again.
+If you have keys that you already reported or handled, pass them too, also after a restart.
+
+```sh
+node ~/.claude/skills/sf-driver/wait.mjs --after <seq> <key>
+```
+
+If you did not finish a batch, or the helper failed, run it again with the old cursor and the keys that you already handled.
+
+After any return, read the roster again and list the requests again. After you act on a reason, stop passing its key, so that an action that failed is reported again. Only telling the owner is not an action. Keep passing the key of a hold while you wait. Keep passing the key of a failed request until the owner directs a retry and you have sent it.
 
 | Field of `node ~/.claude/skills/sf-driver/wait.mjs` | Meaning |
 |---|---|
@@ -254,6 +262,10 @@ After any return, read the roster again and list the requests again. Look for fa
 | key | What to pass back. May be absent |
 | order | The order. May be absent |
 | request | The request. May be absent |
+| message | Why the request failed, word for word. May be absent |
+| until | When the allowance resets, or, for `held`, the order that ends the hold. `null` if there is none or it is unknown. May be absent |
+| orders[] | The ids of the affected orders. May be absent |
+| cursor | The next `--after` value |
 
 | Value of reason | What to do |
 |---|---|
@@ -264,6 +276,9 @@ After any return, read the roster again and list the requests again. Look for fa
 | `idle` | Tell the owner that nothing seems to happen |
 | `answer` | Bring the questions to the owner |
 | `hand-in` | Bring the draft to the owner |
+| `merged` | Tell the owner, read what landed, and review the work that waited on it. It is no approval |
+| `request-failed` | Show the owner the message, and retry only as they direct |
+| `allowance-hold` | Tell the owner the affected orders and the expected reset, if known. Then keep waiting: reading the roster lets eligible work go on, with no action from you |
 | `heartbeat` | Nothing is new, so run the helper again |
 
 An `idle` report is only a hint, and it can miss a run of the lead. It never allows you to wake or merge. The helper reads this project's events with a cursor. If the helper exits with code 1, run it once more. If it fails again, show the owner the error.
