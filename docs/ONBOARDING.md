@@ -90,24 +90,21 @@ And `~/.pi/churn-work/models.json`:
   "providers": {
     "anthropic": {
       "baseUrl": "https://gateway.example",
-      "api": "anthropic-messages",
-      "apiKey": "$ANTHROPIC_AUTH_TOKEN",
-      "authHeader": true,
       "models": [{ "id": "example-model" }]
     }
   }
 }
 ```
 
-- **The address** is an `http` or `https` URL in `env`, with no user, password, query or fragment. `baseUrl` must be the same address, written the same way; a trailing slash does not matter.
+- **The address** is an `http` or `https` URL in `env`, with no user, password, query or fragment. `baseUrl` must be the same address. The case of the host, a default port and a trailing slash do not matter.
 - **The token** comes from the secret that `secretEnv.ANTHROPIC_AUTH_TOKEN` names, or else `ANTHROPIC_API_KEY`. The other one is never tried. Either way the agent gets it as `ANTHROPIC_AUTH_TOKEN`. A command has one minute, and its output is not shown.
 - **`models.json` must be plain JSON**, without comments or trailing commas, and so must a `settings.json` beside it.
-- **Nothing else in these two files may set the route or a credential.** In the `anthropic` entry and in `settings.json`, a setting whose name holds `url`, `key`, `secret`, `header`, `auth`, `proxy`, `endpoint` or `command` is refused unless it is `true` or `false`. The exceptions are a `baseUrl` with the gateway's address, and the provider's `apiKey` that names `ANTHROPIC_AUTH_TOKEN`. Any `api` in the entry must be `anthropic-messages`.
+- **`anthropic` is the only provider in `models.json`.** Any other is refused, because `pi` could find a model there too.
+- **`pi` needs only `baseUrl`,** and sends the token as a bearer credential by itself. List your models in `models` too, without `anthropic/`: if another provider that is built into `pi` has a model of the same whole name, an unlisted one fails with `No matching provider is authenticated`, and nothing is sent. Churn does not check the list. The entry may also hold `"api": "anthropic-messages"`, and `"apiKey": "$ANTHROPIC_AUTH_TOKEN"` together with `"authHeader": true`. One of these last two without the other is refused, and so is the name without its `$`, which `pi` would send as the token.
+- **Nothing else in these two files may set the route or a credential.** In the `anthropic` entry and in `settings.json`, a setting whose name holds `url`, `key`, `secret`, `header`, `auth`, `proxy`, `endpoint` or `command` is refused unless it is `true` or `false`.
 - **Every `pi` model is an `anthropic/<id>`.** Onboarding writes `piModels` into the starter's curator, foreman and lead. A home that is registered already keeps the models of its own `worker.md` files.
 - **Claude workers keep their model names**, such as `sonnet` and `opus`. The gateway must serve them, which Churn does not check.
 - **No `auth.json` is needed or read.** Each `pi` run gets a new directory with links to `models.json` and `settings.json` only.
-
-Which of `api`, `apiKey` and `authHeader` the real `pi` needs is not proved yet; the example has all three.
 
 `churn reconcile` and the dashboard name each account of a work installation that is not ready.
 
@@ -310,7 +307,9 @@ On a work installation, these refuse too. Onboarding says them before it writes 
 | `account "<name>": <file> has no providers.anthropic object` | Add it, as in section 1. |
 | `account "<name>": <file> must set providers.anthropic.baseUrl to the address in <key>.env.ANTHROPIC_BASE_URL` | Make the two the same. |
 | `account "<name>": <file> overrides the gateway's route or credential: remove <setting>` | Remove that setting. |
-| `role "<role>" runs model "<model>", which does not go through the gateway of account "<name>": …` | Name an `anthropic/<model>` where the message says, in `piModels` or the role's `worker.md`. No other provider in `models.json` may list that whole string. |
+| `account "<name>": <file> may name only the provider anthropic: remove providers.<provider>` | Remove that provider. If you use it yourself, give Churn a `piSignInDir` of its own. |
+| `account "<name>": <file> must set both providers.anthropic.apiKey to $ANTHROPIC_AUTH_TOKEN and providers.anthropic.authHeader to true, or neither` | Remove both, or set both. |
+| `role "<role>" runs model "<model>", which does not go through the gateway of account "<name>": …` | Name an `anthropic/<model>` where the message says, in `piModels` or the role's `worker.md`. |
 
 With a side, other commands on a repository refuse in one line. `churn roster`, `churn reconcile`, `churn timing` and the dashboard name each refused repository that is registered or has unfinished work, and the remedy.
 

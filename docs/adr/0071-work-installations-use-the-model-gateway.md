@@ -17,7 +17,7 @@ A side (0068) says which repositories an installation runs, but not where their 
 
 **The token is `ANTHROPIC_AUTH_TOKEN`, else `ANTHROPIC_API_KEY`,** and the other is never tried when the chosen one fails. Either reaches the agent as `ANTHROPIC_AUTH_TOKEN`, and `ANTHROPIC_API_KEY` stays unset, so that both harnesses send one bearer credential from one variable.
 
-**The `pi` route is verified offline, before intake and before each run.** `providers.anthropic.baseUrl` in `models.json` must be the account's address. Nothing in that entry or in `settings.json` may change the route or the credential, and each `pi` role's model must be an `anthropic/<id>` that no other provider lists. A run gets a new directory that holds links to `models.json` and `settings.json` only, never `auth.json`, and is removed afterwards.
+**The `pi` route is verified offline, before intake and before each run.** `providers.anthropic.baseUrl` in `models.json` must be the account's address, and `anthropic` must be the only provider there: another could offer the same model, listed or built into `pi`. Nothing in that entry or in `settings.json` may change the route or the credential, and each `pi` role's model must be an `anthropic/<id>`. The entry needs no `apiKey`. One that refers to `$ANTHROPIC_AUTH_TOKEN` is accepted only with `authHeader: true`, since `pi` sends no bearer credential without it. A run gets a new directory that holds links to `models.json` and `settings.json` only, never `auth.json`, and is removed afterwards.
 
 **`piModels` is written into the static starter at work onboarding, and nowhere else.** A registered home keeps the models that its `worker.md` files name, and they are checked as they are.
 
@@ -30,7 +30,8 @@ A side (0068) says which repositories an installation runs, but not where their 
 - A gateway's limit is charged as an ordinary failure, and nothing holds back the next start.
 - Claude workers keep the model names of their roles, which the gateway must serve. Churn does not check that.
 - This guards against mistakes. It is not OS-level isolation: a process of the same user can still read the other side's sign-ins.
-- **Not proved when this was written:** which of `api`, `apiKey: "$ANTHROPIC_AUTH_TOKEN"` and `authHeader: true` the real `pi` needs in `models.json`. The test in `packages/cli/test/profile-pi.test.ts` sets all three; it runs at landing, and is skipped without `pi`.
+- A model that `models.json` does not list, and whose whole name a provider built into `pi` also has, passes the check and then fails in `pi`. It has no credential for that provider, so nothing is sent.
+- The accepted shapes rest on how `pi` behaves. `packages/cli/test/profile-pi.test.ts` runs the real `pi` on them against a local server, and checks that the bearer token arrives. It is skipped where `pi` is not installed, so a new `pi` needs that test.
 
 ## Alternatives considered
 

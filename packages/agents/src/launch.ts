@@ -60,7 +60,7 @@ export function gatewayProblem(config: UserConfig, account: string): string | un
   const key = `accounts.${account}`;
   const address = env.ANTHROPIC_BASE_URL?.trim() ?? "";
   const url = URL.canParse(address) ? new URL(address) : undefined;
-  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(address)) {
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#\s]/.test(address)) {
     return problem(`has no model gateway: set ${key}.env.ANTHROPIC_BASE_URL to its http(s) address`);
   }
   if (Object.hasOwn(secretEnv, "ANTHROPIC_BASE_URL")) {
@@ -82,9 +82,11 @@ export function gatewayProblem(config: UserConfig, account: string): string | un
   return undefined;
 }
 
-/** The gateway's address without trailing slashes, for an account without a `gatewayProblem`. */
-export function gatewayAddress(config: UserConfig, account: string): string {
-  return new URL(config.accounts[account]!.env.ANTHROPIC_BASE_URL!.trim()).href.replace(/\/+$/, "");
+/** Whether `address` is the gateway's, however the two are written, for an account without a `gatewayProblem`. */
+export function isGatewayAddress(config: UserConfig, account: string, address: unknown): boolean {
+  const normal = (url: string) => new URL(url).href.replace(/\/+$/, "");
+  return typeof address === "string" && !/\s/.test(address) && URL.canParse(address) &&
+    normal(address) === normal(config.accounts[account]!.env.ANTHROPIC_BASE_URL!);
 }
 
 /** The gateway's token. The other variable is never tried, and the error keeps nothing of the cause. */
@@ -160,7 +162,10 @@ export function launchEnvironment(
     else env.HC_SESSION = inherited.HC_SESSION;
   }
   env.CHURN_WORKER = "1";
-  if (gated) env.ANTHROPIC_AUTH_TOKEN = gatewayToken(config, options.account, secretLimitMs);
+  if (gated) {
+    env.ANTHROPIC_BASE_URL = account.env.ANTHROPIC_BASE_URL!.trim();
+    env.ANTHROPIC_AUTH_TOKEN = gatewayToken(config, options.account, secretLimitMs);
+  }
   return env;
 }
 

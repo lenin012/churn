@@ -182,7 +182,7 @@ test("a lost gateway attempt is charged, and its error holds no window", { timeo
   await until(() => !waking("gateway"), "the wake of the order");
 });
 
-test("reconcile stops the agent of a lost wrapper and settles its rejection once",options, async () => {
+test("reconcile stops the agent of a lost wrapper and settles its rejection once", options, async () => {
   const before = launches();
   const quota = { quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetSeconds } };
   const { agent, runDir } = await lostWrapper("limited", record(quota));

@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "@churn/contracts";
-import { checkEnvironment, gatewayAddress, gatewayProblem, gatewayToken, launchEnvironment } from "../src/index.ts";
+import { checkEnvironment, gatewayProblem, gatewayToken, isGatewayAddress, launchEnvironment } from "../src/index.ts";
 
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
 
@@ -148,6 +148,7 @@ test("a work account without a usable gateway is refused before any secret is re
     [at("https://:sesame@gateway.example.invalid"), /env\.ANTHROPIC_BASE_URL/],
     [at(`${GATEWAY}?key=sesame`), /env\.ANTHROPIC_BASE_URL/],
     [at(`${GATEWAY}#part`), /env\.ANTHROPIC_BASE_URL/],
+    [at("https://gateway.example\n.invalid"), /env\.ANTHROPIC_BASE_URL/],
     [{ secretEnv: { ...token, ANTHROPIC_BASE_URL: "gateway" } }, /secretEnv\.ANTHROPIC_BASE_URL/],
     [also({ ANTHROPIC_AUTH_TOKEN: "sk-plain" }), /env\.ANTHROPIC_AUTH_TOKEN/],
     [also({ ANTHROPIC_API_KEY: "sk-plain" }), /env\.ANTHROPIC_API_KEY/],
@@ -186,8 +187,21 @@ test("a work Claude worker gets the gateway's address and token", () => {
   const keyOnly = gateway({ secretEnv: { ANTHROPIC_API_KEY: "gateway" } });
   assert.deepEqual(ours(keyOnly.launched()), expected);
   assert.equal(gatewayToken(keyOnly.config, "work"), "sesame");
-  const slashed = gateway({ env: { ANTHROPIC_BASE_URL: `${GATEWAY}//` } });
-  assert.equal(gatewayAddress(slashed.config, "work"), GATEWAY);
+  assert.deepEqual(ours(gateway({ env: { ANTHROPIC_BASE_URL: ` ${GATEWAY}\n` } }).launched()), expected);
+});
+
+test("the gateway's address is recognized however it is written", () => {
+  const same = [GATEWAY, `${GATEWAY}//`, "https://Gateway.Example.invalid/anthropic", "https://gateway.example.invalid:443/anthropic"];
+  for (const ours of same) {
+    const { config } = gateway({ env: { ANTHROPIC_BASE_URL: ours } });
+    for (const theirs of same) assert.ok(isGatewayAddress(config, "work", theirs), `${ours} ${theirs}`);
+    for (const other of [
+      "https://gateway.example.invalid", "https://gateway.example.invalid:8443/anthropic", "http://gateway.example.invalid/anthropic",
+      "https://gateway.example.invalid/Anthropic", `${GATEWAY}?a=b`, ` ${GATEWAY}`, "gateway", "", undefined,
+    ]) {
+      assert.ok(!isGatewayAddress(config, "work", other), `${ours} ${other}`);
+    }
+  }
 });
 
 test("a work gateway token that cannot be read has no fallback", () => {

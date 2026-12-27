@@ -110,7 +110,7 @@ test("an account's pi models load, and need a default with a provider", async (t
   }
 });
 
-test("with a side, a directory outside every tree is refused",async (t) => {
+test("with a side, a directory outside every tree is refused", async (t) => {
   const root = await temporary(t);
   const at = (path: string) => join(root, path);
   for (const path of ["work/repo", "work/mine/repo", "free/repo"]) await mkdir(at(path), { recursive: true });

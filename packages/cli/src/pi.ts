@@ -9,7 +9,7 @@ import {
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gatewayAddress, gatewayProblem, gatewayToken } from "@churn/agents";
+import { gatewayProblem, gatewayToken, isGatewayAddress } from "@churn/agents";
 import type { FactoryDefinition, Role, UserConfig } from "@churn/contracts";
 import { factoryAccount, loadUserConfig } from "@churn/definition";
 import { sourceFor } from "./project-home.ts";
@@ -82,9 +82,8 @@ export function piSignIn(config: UserConfig, account: string): string | undefine
 /** Keys of pi's settings that could change where a request goes or what it carries, unless the value is a boolean. */
 const ROUTE_KEY = /url|key|secret|header|auth|proxy|endpoint|command/i;
 
-const TOKEN_REFERENCE = /^(ANTHROPIC_AUTH_TOKEN|\$ANTHROPIC_AUTH_TOKEN|\$\{ANTHROPIC_AUTH_TOKEN\})$/;
-
-const trimmed = (url: string) => url.replace(/\/+$/, "");
+/** pi sends the bare name as it is written, so that is no reference. */
+const TOKEN_REFERENCE = /^\$(ANTHROPIC_AUTH_TOKEN|\{ANTHROPIC_AUTH_TOKEN\})$/;
 
 const isObject = (value: unknown): value is Record<string, any> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -141,8 +140,10 @@ export function assertPiRoute(config: UserConfig, account: string, models: Recor
   const providers = isObject(file) && isObject(file.providers) ? file.providers : {};
   const anthropic = providers.anthropic;
   if (!isObject(anthropic)) refuse("models.json", "has no providers.anthropic object");
-  const address = gatewayAddress(config, account);
-  const isAddress = (value: unknown) => typeof value === "string" && trimmed(value) === address;
+  // Another provider may offer the same model, listed here or built into pi.
+  const other = Object.keys(providers).find((name) => name !== "anthropic");
+  if (other !== undefined) refuse("models.json", `may name only the provider anthropic: remove providers.${other}`);
+  const isAddress = (value: unknown) => isGatewayAddress(config, account, value);
   if (!isAddress(anthropic.baseUrl)) {
     refuse(
       "models.json",
@@ -156,6 +157,13 @@ export function assertPiRoute(config: UserConfig, account: string, models: Recor
     return overrides(key, value);
   });
   if (setting !== undefined) refuse("models.json", `overrides the gateway's route or credential: remove ${setting}`);
+  // With neither, pi sends the token as a bearer credential by itself. With one of them it does not.
+  if ((anthropic.apiKey !== undefined) !== (anthropic.authHeader === true)) {
+    refuse(
+      "models.json",
+      "must set both providers.anthropic.apiKey to $ANTHROPIC_AUTH_TOKEN and providers.anthropic.authHeader to true, or neither",
+    );
+  }
 
   if (existsSync(join(dir, "settings.json"))) {
     const found = findSetting(parsed("settings.json"), "", overrides);
@@ -163,11 +171,7 @@ export function assertPiRoute(config: UserConfig, account: string, models: Recor
   }
 
   for (const [role, model] of Object.entries(models)) {
-    const elsewhere = Object.entries(providers).some(
-      ([name, provider]) =>
-        name !== "anthropic" && Array.isArray(provider?.models) && provider.models.some((m: any) => m?.id === model),
-    );
-    if (!/^anthropic\/./.test(model) || elsewhere) {
+    if (!/^anthropic\/./.test(model)) {
       throw new Error(
         `role "${role}" runs model "${model}", which does not go through the gateway of account "${account}": ` +
           (remedy ?? "set an anthropic/<model> in that role's worker.md"),
@@ -296,7 +300,7 @@ export async function withAgentDir<T>(top: string, { auth, gateway }: PiAccess, 
   }
 }
 
-const oneLine =(text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
+const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
 
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(

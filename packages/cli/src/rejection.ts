@@ -17,7 +17,7 @@ export function confirmedRejection(
   direction: Direction | undefined,
   result: string,
 ): AllowanceRejection | undefined {
-  if (gateway || harness !== "claude-code" ||!["no_report", "over_minutes", "lost"].includes(result)) return undefined;
+  if (gateway || harness !== "claude-code" || !["no_report", "over_minutes", "lost"].includes(result)) return undefined;
   return direction?.apiError?.rejection;
 }
 

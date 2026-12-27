@@ -64,7 +64,7 @@ test("incomplete work settings are named by reconcile and the floor page", { tim
   assert.ok(!existsSync(ran));
 });
 
-test("a refused registered repository is named,with and without orders", { timeout: TEST_LIMIT_MS }, async () => {
+test("a refused registered repository is named, with and without orders", { timeout: TEST_LIMIT_MS }, async () => {
   sided();
   const commands = [["roster", "--json"], ["reconcile"], ["timing", "--json"]];
   const named = async () => {

@@ -283,7 +283,7 @@ test("a configured work account is labelled as a gateway, whatever the cache hol
   assert.ok(!warnings.some((warning) => warning.startsWith('account "work"')), warnings.join("\n"));
 });
 
-test("an old reading gives a slow verdict that names no window",async () => {
+test("an old reading gives a slow verdict that names no window", async () => {
   isolate([factory("personal", "sonnet")]);
   const now = new Date(Date.UTC(2026, 0, 1, 12));
   const readAt = new Date(now.getTime() - 6 * 60_000).toISOString();

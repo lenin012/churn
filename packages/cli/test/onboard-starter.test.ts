@@ -107,8 +107,11 @@ const configDir = process.env.CHURN_CONFIG_DIR!;
 const configText = () => readFileSync(join(configDir, "config.yaml"), "utf8");
 const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
 
-/** A checkout, and a work installation that can onboard it unless the options break it. */
-function workSetup(name: string, { models = true, model = MODELS.foreman, address = GATEWAY, token = "echo sesame" } = {}) {
+/**
+ * A checkout, and a work installation that can onboard it unless the options break it. The config spells the token's
+ * command so that only its output holds the word "sesame".
+ */
+function workSetup(name: string, { models = true, model = MODELS.foreman, address = GATEWAY, token = "echo ses''ame" } = {}) {
   rmSync(configDir, { recursive: true, force: true });
   rmSync(process.env.CHURN_STATE_DIR!, { recursive: true, force: true });
   const repo = join(root, name);
@@ -136,10 +139,10 @@ function workSetup(name: string, { models = true, model = MODELS.foreman, addres
 
 // The preload ends the detached lead or wake that a hand-in starts.
 const IDLE = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;
-const onboard = (repo: string) =>
+const onboard = (repo: string, side = ["--side", "work"]) =>
   spawnSync(
     process.execPath,
-    [fileURLToPath(new URL("../src/main.ts", import.meta.url)), "onboard", repo, "--side", "work", "--yes"],
+    [fileURLToPath(new URL("../src/main.ts", import.meta.url)), "onboard", repo, ...side, "--yes"],
     {
       encoding: "utf8",
       env: {
@@ -190,6 +193,20 @@ test("a work onboarding that cannot run its models writes nothing", () => {
     assert.equal(configText(), before, name);
     assert.ok(!existsSync(join(configDir, "homes")) && !existsSync(process.env.CHURN_STATE_DIR!), name);
   }
+});
+
+test("a registered home whose roles leave the gateway is refused before the side is declared", () => {
+  const repo = workSetup("moved");
+  const unsided = onboard(repo, []);
+  assert.equal(unsided.status, 0, unsided.stderr);
+  const before = configText();
+  assert.match(before, /homes\/moved/);
+
+  const result = onboard(repo);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /role "foreman" runs model "openai-codex\/.*worker\.md[\s\S]*churn onboard/);
+  assert.equal(configText(), before);
+  assert.doesNotMatch(before, /^side:/m);
 });
 
 test("the rendered starter is a valid stackless factory", async () => {

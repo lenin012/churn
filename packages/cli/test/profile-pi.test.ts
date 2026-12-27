@@ -286,10 +286,13 @@ test("an unusable gateway route is refused before pi is started", async () => {
     [good, /got no gateway token/, { token: "exit 1" }],
     [good, /got no gateway token/, { token: "echo '  '" }],
     [good, /role "r" runs model "openai-codex\/x".*worker\.md/, { model: "openai-codex/x" }],
-    [
-      gatewayDir("shadowed", {}, { other: { models: [{ id: "anthropic/example-model" }] } }),
-      /role "r" runs model "anthropic\/example-model"/,
-    ],
+    [gatewayDir("bare-name", { apiKey: "ANTHROPIC_AUTH_TOKEN", authHeader: true }), /remove providers\.anthropic\.apiKey/],
+    [gatewayDir("key-only", { apiKey: "$ANTHROPIC_AUTH_TOKEN" }), /must set both providers\.anthropic\.apiKey .*, or neither/],
+    [gatewayDir("header-only", { authHeader: true }), /must set both providers\.anthropic\.apiKey .*, or neither/],
+    [gatewayDir("shadowed", {}, { other: { models: [{ id: "anthropic/example-model" }] } }), /remove providers\.other/],
+    [gatewayDir("shadowed-case", {}, { other: { models: [{ id: "Anthropic/Example-Model" }] } }), /remove providers\.other/],
+    [gatewayDir("no-listed-models", {}, { openrouter: { baseUrl: other, apiKey: "sesame" } }), /remove providers\.openrouter/],
+    [gatewayDir("provider-case", {}, { Anthropic: { baseUrl: other } }), /remove providers\.Anthropic/],
   ];
   for (const [dir, message, { token, model = gated.harness.model } = {}] of cases) {
     atWork(dir, { token });
@@ -333,15 +336,30 @@ async function anthropicServer() {
 
 test("the real pi sends the gateway's token to the gateway", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
   const { url, requests, server } = await anthropicServer();
-  const dir = gatewayDir("real", {
-    baseUrl: url, api: "anthropic-messages", apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true,
-    models: [{ id: "example-model" }],
-  });
-  atWork(dir, { address: url });
-  const context = { state: paths().root, slug: "real", merge: false, roles: {} } as unknown as ForemanContext;
+  const full = { api: "anthropic-messages", authHeader: true, models: [{ id: "example-model" }] };
+  const run = async (slug: string, shape: object, model: string) => {
+    atWork(gatewayDir(slug, { baseUrl: url, ...shape }), { address: url });
+    const as: Role = { ...gated, harness: { type: "pi", model } };
+    const context = { state: paths().root, slug, merge: false, roles: {} } as unknown as ForemanContext;
+    return runPi(as, context, paths(), "prompt", await access(as));
+  };
+  // Other providers have a model of this whole name built into pi.
+  const shared = "anthropic/claude-sonnet-4.5";
   try {
-    assert.equal(await runPi(gated, context, paths(), "prompt", await access()), "ok");
-    assert.deepEqual(requests, ["Bearer sesame"]);
+    // Every shape that the check accepts.
+    for (const [slug, shape, model] of [
+      ["real-bare", {}, "anthropic/example-model"],
+      ["real-models", { models: full.models }, "anthropic/example-model"],
+      ["real-full", { ...full, apiKey: "$ANTHROPIC_AUTH_TOKEN" }, "anthropic/example-model"],
+      ["real-braces", { ...full, apiKey: "${ANTHROPIC_AUTH_TOKEN}" }, "anthropic/example-model"],
+      ["real-shared", { models: [{ id: "claude-sonnet-4.5" }] }, shared],
+    ] as const) {
+      assert.equal(await run(slug, shape, model), "ok", slug);
+      assert.deepEqual(requests.splice(0), ["Bearer sesame"], slug);
+    }
+    // Not listed, it is theirs to pi, which has no credential for them.
+    await assert.rejects(run("real-unlisted", {}, shared), /No matching provider is authen/);
+    assert.deepEqual(requests, []);
   } finally {
     server.close();
   }
@@ -385,13 +403,16 @@ test("a curator's run uses the account's sign-in, and fails the request without 
   assert.deepEqual(seen(), []);
 });
 
-test("a wake and a lead run use the account's sign-in",{ timeout: TEST_LIMIT_MS }, async () => {
-  // Every other order is held, so that nothing else wakes a foreman.
+/** Holds every order so far, so that nothing else wakes a foreman. */
+const holdOrders = () =>
   using((db) => {
     for (const { order_id } of db.prepare("SELECT order_id FROM orders WHERE repo = ?").all(repo)) {
       holdOrder(db, order_id as string, "owner");
     }
   });
+
+test("a wake and a lead run use the account's sign-in",{ timeout: TEST_LIMIT_MS }, async () => {
+  holdOrders();
 
   sided("");
   const refused = seedOrder("no-sign-in");
@@ -416,4 +437,34 @@ test("a wake and a lead run use the account's sign-in",{ timeout: TEST_LIMIT_MS 
   const { state, reason } = using((db) => orderById(db, blocked));
   assert.equal(state, "blocked");
   assert.match(reason!, /account "personal".*piSignInDir/);
+});
+
+test("on a work side a curator's run, a lead run and a wake use the gateway, each with its own model", { timeout: TEST_LIMIT_MS }, async () => {
+  holdOrders();
+  const file = (name: string) => join(repo, `.factory/workers/${name}/worker.md`);
+  const names = ["curator", "lead", "foreman"];
+  const before = names.map((name) => readFileSync(file(name), "utf8"));
+  names.forEach((name, i) => writeFileSync(file(name), before[i]!.replace(/^  model: .*$/m, `  model: anthropic/example-${name}`)));
+  const dir = gatewayDir("wired");
+  atWork(dir);
+  try {
+    const request = using((db) => createRequest(db, { repo, text: "a request" }));
+    const waiting = seedOrder("work-waiting");
+    using((db) => holdOrder(db, waiting, "owner"));
+    const runs: [name: string, run: () => Promise<void>][] = [
+      ["curator", () => curateRun(request)],
+      ["lead", () => leadRun(repo, { again: true })],
+      ["foreman", () => wakeRun(seedOrder("work-woken"))],
+    ];
+    for (const [name, run] of runs) {
+      await withStandIn(run);
+      const [first] = seen();
+      assert.ok(first, name);
+      assert.equal(first.args[first.args.indexOf("--model") + 1], `anthropic/example-${name}`);
+      assert.deepEqual(first.links, { "models.json": join(dir, "models.json"), "settings.json": join(dir, "settings.json") }, name);
+      assert.deepEqual(first.anthropic, { ANTHROPIC_AUTH_TOKEN: "sesame" }, name);
+    }
+  } finally {
+    names.forEach((name, i) => writeFileSync(file(name), before[i]!));
+  }
 });
