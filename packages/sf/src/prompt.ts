@@ -17,7 +17,10 @@ export function eventPrompt(
   };
   const shownTasks = tasks.map((task) =>
     [
-      `Task ${task.n}: ${task.role}, ${task.state}, attempts left: ${Math.max(0, attempts - task.used)}`,
+      task.retired
+        ? `Task ${task.n}: ${task.role}, ${task.state}, retired by ${task.retired.by} at ${task.retired.at}: ` +
+          `${task.retired.reason}\n  It counts as settled: this is no reason to run it again or to block the order.`
+        : `Task ${task.n}: ${task.role}, ${task.state}, attempts left: ${Math.max(0, attempts - task.used)}`,
       "  Brief:",
       indented(task.brief),
       ...task.attempts.flatMap((a) => [
@@ -51,7 +54,7 @@ function reviewLine({ reviews, rejections, tasks, approvalCounts, landing }: Ret
     latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
   const later = tasks.filter((task) => task.n > latest.task);
   if (!later.length) return `the latest one ${verdict}`;
-  const counts = approvalCounts && later.every((task) => task.state === "passed");
+  const counts = approvalCounts && later.every((task) => task.state === "passed" || task.retired);
   return `the latest one ${verdict}; tasks were added after it${counts ? ", and it still counts" : ""}`;
 }
 
@@ -73,7 +76,7 @@ function describe(
         : failure.cause === "review"
           ? "the change needs a new review"
           : `the checks ${failure.checks.map((check) => check.name).join(", ")} failed on the commit rebased onto the target`;
-    return `the merge failed: ${why}. Nothing was merged. Every task has passed, so fixing it needs a new task.`;
+    return `the merge failed: ${why}. Nothing was merged. No task is left to run, so fixing it needs a new task.`;
   }
   const attemptId = eventId.slice("ended:".length);
   const task = history.tasks.find((t) => t.attempts.some((a) => a.attemptId === attemptId))!;
@@ -86,6 +89,6 @@ function describe(
       : []),
     `Result: ${payload.result}. Outcome: ${payload.outcome ?? "none"}. Checks: ${checks(payload.proofs)}.`,
     ...(payload.error ? [`Error: ${payload.error}`] : []),
-    `Task ${task.n} is now ${task.state}.`,
+    `Task ${task.n} is now ${task.state}${task.retired ? " and retired" : ""}.`,
   ].join(" ");
 }

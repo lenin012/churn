@@ -313,6 +313,10 @@ export const migrations = [
    );`,
   // A cancel drops the lead's waits for the cancelled order, so this is what releasedOrders still sees of them.
   `ALTER TABLE orders ADD COLUMN lead_wait_cancelled INTEGER NOT NULL DEFAULT 0;`,
+  // The owner's retirement of a failed task that a later one superseded. The task stays failed.
+  `ALTER TABLE tasks ADD COLUMN retired_by TEXT;
+   ALTER TABLE tasks ADD COLUMN retired_at TEXT;
+   ALTER TABLE tasks ADD COLUMN retired_reason TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1455,10 +1459,73 @@ export function addInput(db: Db, orderId: string, text: string): string {
     if (ownerStep(row)?.action.kind === "merge") {
       throw new Error(`work order ${orderId} waits for your merge, and a reply is no approval: run \`sf merge ${orderId}\``);
     }
-    db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
-      .run(now(), orderId);
-    if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
-    return insertInput(db, orderId, { text });
+    return reopenWithInput(db, orderId, text);
+  });
+}
+
+/** Reopens the order if it is blocked, and gives it the owner's input. Call inside a transaction. */
+function reopenWithInput(db: Db, orderId: string, text: string): string {
+  const { repo, state } = orderById(db, orderId);
+  db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+    .run(now(), orderId);
+  if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
+  return insertInput(db, orderId, { text });
+}
+
+/** Whether the row of `tasks` asks for no more work: it passed, or the owner retired it. */
+const isSettled = `(state = 'passed' OR retired_at IS NOT NULL)`;
+
+/**
+ * Retires a failed task that a later task of its order superseded: it stays failed, counts as settled, and never runs
+ * again. An order that was handed to the foreman gets an input that says so. A refusal changes nothing.
+ */
+export function retireTask(
+  db: Db,
+  orderId: string,
+  n: number,
+  { by, reason, reviewRoles }: { by: string; reason: string; reviewRoles: string[] },
+): { slug: string; retired: { by: string; at: string; reason: string }; event: string | null } {
+  return transaction(db, () => {
+    const why = reason.trim();
+    if (!why) throw new Error("a retirement needs a reason");
+    const { slug, state } = orderById(db, orderId);
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    // A dead merge too, because a reconcile starts it again.
+    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
+      throw new Error(`work order ${orderId} has a merge that has not ended`);
+    }
+    const task = db
+      .prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
+      .get(orderId, n);
+    if (!task) throw new Error(`work order ${orderId} has no task ${n}`);
+    if (task.retired_at !== null) throw new Error(`task ${n} is already retired`);
+    if (task.state !== "failed") throw new Error(`task ${n} is ${task.state}, and only a failed task is retired`);
+    if (reviewRoles.includes(task.role as string)) throw new Error(`task ${n} is a review, which is not retired`);
+    // The first task of a landing order is its tester-fixer's.
+    const first = db.prepare("SELECT role FROM tasks WHERE order_id = ? ORDER BY n LIMIT 1").get(orderId)!;
+    if (isLanding(db, orderId) && task.role === first.role) {
+      throw new Error(`task ${n} is a ${task.role} task of an order that lands a feature, which is not retired`);
+    }
+    if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ? AND n > ? AND state = 'passed'").get(orderId, n)) {
+      throw new Error(`task ${n} has no later task that passed`);
+    }
+
+    const at = now();
+    // updated_at of the task stays the time of its failure.
+    db.prepare("UPDATE tasks SET retired_by = ?, retired_at = ?, retired_reason = ? WHERE task_id = ?")
+      .run(by, at, why, task.task_id!);
+    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
+    const { changes } = db.prepare("DELETE FROM queued_starts WHERE order_id = ? AND n = ?").run(orderId, n);
+    dropResume(db, task.task_id as string);
+
+    const foreman = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
+    const event = foreman
+      ? reopenWithInput(db, orderId,
+          `Task ${n} is retired: ${why}\nIt remains failed, counts as settled, and must not run again.`)
+      : null;
+    // The place of the dropped start may go to a task that a hold stopped.
+    if (changes) queueResume(db, orderId);
+    return { slug, retired: { by, at, reason: why }, event };
   });
 }
 
@@ -1554,8 +1621,8 @@ function queueResume(db: Db, orderId: string) {
   if (!row) return;
   const resume = JSON.parse(row.resume as string) as Resume[];
   for (let next; (next = resume.shift()); ) {
-    const task = db.prepare("SELECT state FROM tasks WHERE order_id = ? AND n = ?").get(orderId, next.n);
-    if (task?.state !== "waiting" && task?.state !== "failed") continue;
+    const task = db.prepare("SELECT state, retired_at FROM tasks WHERE order_id = ? AND n = ?").get(orderId, next.n);
+    if (task?.state !== "waiting" && task?.state !== "failed" || task.retired_at !== null) continue;
     // An event starts one attempt, so the stopped one gives it up.
     db.prepare("UPDATE attempts SET event_id = NULL WHERE attempt_id = ? AND event_id = ?").run(next.attemptId, next.eventId);
     db.prepare("INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)").run(
@@ -1938,7 +2005,7 @@ export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false
     return "the merge failed, and only a later event allows another";
   }
   if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
-  const task = db.prepare("SELECT n, state FROM tasks WHERE order_id = ? AND state != 'passed' ORDER BY n").get(orderId);
+  const task = db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND NOT ${isSettled} ORDER BY n`).get(orderId);
   if (task) return `task ${task.n} is ${task.state}`;
   const unapproved = review ? reviewRefusal(db, orderId) : undefined;
   if (unapproved) return unapproved;
@@ -2191,7 +2258,7 @@ export function blockIfIdle(db: Db, orderId: string, reason: string, review = fa
          AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
          AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = ?1)
          AND (?2 OR NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
-           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state != 'passed')
+           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND NOT ${isSettled})
            OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
       )
       .get(orderId, Number(unapproved));
@@ -2250,7 +2317,7 @@ export function addReviewedTask(
 
     if (task.role === verifyRole) {
       const unfinished = db
-        .prepare("SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' ORDER BY n")
+        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND NOT ${isSettled} ORDER BY n`)
         .get(orderId, task.role);
       if (unfinished) return found(unfinished);
       const kind = db.prepare("SELECT kind FROM events WHERE event_id = ?").get(eventId)?.kind;
@@ -2281,11 +2348,13 @@ export function addReviewedTask(
       return fix ? found(fix) : add();
     }
 
-    const tasks = db.prepare("SELECT n, role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId);
+    const tasks = db
+      .prepare(`SELECT n, role, state, ${isSettled} AS settled FROM tasks WHERE order_id = ? ORDER BY n`)
+      .all(orderId);
     const unfinishedReview = tasks.find((t) => t.role === reviewRole && t.state !== "passed");
     if (unfinishedReview) return found(unfinishedReview);
     if (!tasks.length) return { refused: "the work order has no task to review" };
-    const unpassed = tasks.find((t) => t.state !== "passed");
+    const unpassed = tasks.find((t) => !t.settled);
     if (unpassed) return { refused: `task ${unpassed.n} is ${unpassed.state}, and a review needs every task to have passed` };
 
     const covered = db
@@ -2381,10 +2450,11 @@ export function claimTask(
     const running = db.prepare("SELECT n FROM tasks WHERE order_id = ? AND state = 'running'").get(claim.orderId);
     if (running) return refused(`task ${running.n} is running, and only one task of a work order runs at a time`);
     const task = db
-      .prepare("SELECT task_id, role, state FROM tasks WHERE order_id = ? AND n = ?")
+      .prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
       .get(claim.orderId, claim.n);
     if (!task) return refused(`there is no task ${claim.n}`);
     if (task.state !== "waiting" && task.state !== "failed") return refused(`task ${claim.n} is ${task.state}`);
+    if (task.retired_at !== null) return refused(`task ${claim.n} is retired`);
     const role = task.role as string;
     if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
     const used = db
@@ -2423,7 +2493,7 @@ export function claimTask(
 }
 
 const queuedTasks = `queued_starts JOIN orders USING (order_id) JOIN tasks USING (order_id, n)`;
-const startable = `orders.state = 'open' AND tasks.state IN ('waiting', 'failed')`;
+const startable = `orders.state = 'open' AND tasks.state IN ('waiting', 'failed') AND tasks.retired_at IS NULL`;
 
 /** The order's queued start, with the event that asked. One that can no longer start is dropped. */
 export function queuedStart(db: Db, orderId: string): { n: number; note: string | undefined; event: Event } | undefined {
@@ -2522,12 +2592,18 @@ export function orderHistory(db: Db, orderId: string) {
       firstInput: first?.event_id as string | undefined,
       direct: Boolean(first && JSON.parse(first.payload as string).direct),
       tasks: db
-        .prepare("SELECT task_id, n, role, state, brief FROM tasks WHERE order_id = ? ORDER BY n")
+        .prepare(
+          `SELECT task_id, n, role, state, brief, retired_by, retired_at, retired_reason FROM tasks
+           WHERE order_id = ? ORDER BY n`,
+        )
         .all(orderId)
         .map((task) => ({
           n: task.n as number,
           role: task.role as string,
           state: task.state as string,
+          retired: task.retired_at === null
+            ? null
+            : { by: task.retired_by as string, at: task.retired_at as string, reason: task.retired_reason as string },
           brief: task.brief as string,
           used: attempts.filter((a) => a.task_id === task.task_id && a.result !== "not_started" && a.result !== "stopped")
             .length,
