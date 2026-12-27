@@ -145,6 +145,16 @@ function tryLock(path: string): (() => void) | undefined {
   }
 }
 
+/** Waits for the repository's lock without a place in the line, for work that has no order. */
+export async function waitForRepoLock(paths: StatePaths, repo: string, log: (text: string) => void = console.log) {
+  for (let polls = 0; ; polls++) {
+    const unlock = tryLock(repoLockPath(paths, repo));
+    if (unlock) return unlock;
+    if (!polls) log(`waiting for the merges of ${repo}`);
+    await sleep(POLL_MS);
+  }
+}
+
 /**
  * Waits for this process's turn, then for the repository's lock. A ticket that another process reserved for this one
  * with `joinLine` keeps its place. The caller must not hold an order's `wake.lock`, because the wait can be long.

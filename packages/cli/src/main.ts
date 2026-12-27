@@ -13,6 +13,7 @@ import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./
 import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
+import { approve } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
@@ -37,6 +38,7 @@ const usage = `usage:
   churn merge <order id>
   churn factories --json
   churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--yes]
+  churn home approve [<repo>] [--commit <rev>] [--yes]
   churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   churn curate answer <request id> --text-file <file> [--key <key>]
   churn curate hand-in <request id>
@@ -154,6 +156,7 @@ async function main() {
       account: { type: "string" },
       side: { type: "string" },
       yes: { type: "boolean" },
+      commit: { type: "string" },
       port: { type: "string" },
     },
   });
@@ -165,7 +168,10 @@ async function main() {
   if (values.key === "") throw new Error(usage);
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "yes"];
-  if (command !== "onboard" && Object.keys(values).some((name) => ofOnboard.includes(name))) throw new Error(usage);
+  const ofHome = ["commit", "yes"];
+  const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
+  const limited = [...ofOnboard, ...ofHome];
+  if (Object.keys(values).some((name) => limited.includes(name) && !allowed.includes(name))) throw new Error(usage);
   const { side } = values;
   if (side !== undefined && side !== "work" && side !== "personal") {
     throw new Error(`--side is work or personal, not "${side}"`);
@@ -208,6 +214,11 @@ async function main() {
     await factories();
   } else if (command === "onboard" && first && !second && Object.keys(values).every((name) => ofOnboard.includes(name))) {
     await onboard({ repo: first, id: values.id, account: values.account, side, yes: values.yes });
+  } else if (
+    command === "home" && first === "approve" && positionals.length <= 3 &&
+    Object.keys(values).every((name) => ofHome.includes(name))
+  ) {
+    await approve({ repo: second, commit: values.commit, yes: values.yes });
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, key });

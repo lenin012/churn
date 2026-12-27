@@ -1,6 +1,6 @@
 // A home lands under the approved commit, and only its proofs count. The real hc, wt and pi, and stub workers.
 import {
-  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -183,4 +183,120 @@ test("a runFiles that the order was not made under is also proved on one file", 
   assert.equal(ran, `C\nfile ${first}\n`);
   assert.deepEqual(proofsOf("picked", head), ["fixed", fileProof("fixed", first)].map((name) => ({ name, passed: 1, home_commit: c })));
   assert.deepEqual(pins("picked"), [a, c]);
+});
+
+// `churn home approve`, which needs no agent.
+
+const echo = (word: string) => `echo ${word} >> ${ledger}`;
+
+/** A commit of a factory with these checks, each a command and maybe a `runFiles` command on the .md files. */
+function declaring(checks: Record<string, string | { run: string; files: string }>, note = "") {
+  const lines = Object.entries(checks).map(([name, spec]) => {
+    const yaml = typeof spec === "string"
+      ? `{ run: ${JSON.stringify(spec)} }`
+      : `{ run: ${JSON.stringify(spec.run)}, runFiles: { run: ${JSON.stringify(spec.files)}, files: "*.md" } }`;
+    return `    ${name}: ${yaml}`;
+  });
+  const files = foremanFactory();
+  files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
+    .replace(/^ +fixed: \{ run: .*\}$/m, () => lines.join("\n"))
+    .replace("checks: [fixed]", `checks: [${Object.keys(checks)[0]}]`);
+  files[".factory/workers/implementer/worker.md"] += `${note}\n`;
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(home, name), text);
+  git(home, "add", ".");
+  git(home, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "--allow-empty", "-m", "declaring");
+  return git(home, "rev-parse", "HEAD");
+}
+
+const config = () => readFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), "utf8");
+const commented = (commit: string) => `# The owner's note.\n${configOf(commit)}`;
+
+/** Registers `commit` and empties the ledger. */
+function approved(commit: string) {
+  writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), commented(commit));
+  writeFileSync(ledger, "");
+}
+
+const approve = (args: string[], env: Record<string, string> = {}) => churn(["home", "approve", ...args], env);
+const ran = () => readFileSync(ledger, "utf8");
+const worktrees = () => git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)!.length;
+
+test("without an approval that succeeds, the config stays", { timeout: TEST_LIMIT_MS }, () => {
+  const base = declaring({ keep: echo("keep") });
+  approved(base);
+  const head = declaring({ keep: echo("new") });
+
+  const declined = spawnSync(process.execPath, [cli, "home", "approve"], { cwd: repo, input: "n\n", encoding: "utf8" });
+  assert.equal(declined.status, 0, declined.stderr);
+  // The diff and the changed checks are shown before the question.
+  assert.match(declined.stdout, /echo new/);
+  assert.match(declined.stdout, /changed checks: keep/);
+  assert.match(declined.stdout, /Nothing was changed/);
+
+  for (const args of [["--yes"], ["--yes", "--commit", head.slice(0, 12)], ["--yes", "--commit", "HEAD"]]) {
+    const refused = approve(args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.match(refused.stderr, /full SHA/);
+  }
+  const worker = approve(["--yes", "--commit", head], { CHURN_WORKER: "1" });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stderr, /a worker may run no churn command/);
+
+  assert.equal(config(), commented(base));
+  assert.equal(ran(), "");
+});
+
+test("a failed check, or a commit or target that moves during the checks, changes nothing", { timeout: TEST_LIMIT_MS }, () => {
+  const base = declaring({ keep: echo("keep") });
+  const trees = worktrees();
+  const commit = `git -C ${home} -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false ` +
+    "commit -q --allow-empty -m moved";
+  for (const [run, stderr, prepare] of [
+    [`${echo("bad")}; false`, /failed: keep/, () => {}],
+    [command("moving"), /the branch main moved meanwhile/, () => writeFileSync(move, "")],
+    [`${echo("home")}; ${commit}`, /the revision HEAD of the home moved meanwhile/, () => {}],
+  ] as const) {
+    declaring({ keep: run });
+    approved(base);
+    prepare();
+    const answered = spawnSync(process.execPath, [cli, "home", "approve"], { cwd: repo, input: "y\n", encoding: "utf8" });
+    assert.equal(answered.status, 1, run);
+    assert.match(answered.stderr, stderr);
+    assert.equal(config(), commented(base), run);
+  }
+
+  const target = declaring({ keep: command("approval") });
+  approved(base);
+  writeFileSync(next, commented(a));
+  const refused = approve(["--yes", "--commit", target]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /the approved commit moved meanwhile/);
+  assert.equal(config(), commented(a));
+  assert.equal(worktrees(), trees);
+});
+
+test("added, removed and changed checks all run, and then the commit is approved", { timeout: TEST_LIMIT_MS }, () => {
+  const base = declaring({ keep: echo("keep"), changed: echo("old"), gone: echo("gone") });
+  approved(base);
+  const head = declaring({
+    keep: { run: echo("keep"), files: echo("file") }, changed: echo("new"), added: echo("added"),
+  });
+  const trees = worktrees();
+  const result = approve(["--yes", "--commit", head]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(ran(), "keep\nnew\nadded\ngone\nfile README.md\n");
+  assert.equal(config(), commented(head));
+  assert.equal(git(home, "rev-parse", `refs/churn/approved/${head}`), head);
+  assert.equal(worktrees(), trees);
+});
+
+test("a change of guidance only runs no command", () => {
+  const base = declaring({ keep: echo("keep") });
+  approved(base);
+  const head = declaring({ keep: echo("keep") }, "Be brief.");
+  const result = approve(["--yes", "--commit", head]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(ran(), "");
+  assert.equal(config(), commented(head));
 });

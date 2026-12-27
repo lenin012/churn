@@ -120,6 +120,21 @@ export async function declareSide(dir: string, side: Side): Promise<void> {
   await save(dir, document);
 }
 
+/**
+ * Moves the home of the factory entry at `repo`, a path as `loadUserConfig` gives it, from `expected` to `commit`,
+ * keeping comments. A home that is no longer at `expected` is left alone. The caller keeps other writers out.
+ */
+export async function approveHomeCommit(dir: string, repo: string, expected: string, commit: string): Promise<void> {
+  const path = join(dir, "config.yaml");
+  const text = await readText(path);
+  const index = toUserConfig(text, path).factories.findIndex((f) => f.path === repo && f.home?.commit === expected);
+  if (index < 0) throw new Error(`${path}: the home of ${repo} is no longer approved at ${expected}. Nothing was changed`);
+
+  const document = editable(text);
+  document.setIn(["factories", index, "home", "commit"], commit);
+  await save(dir, document);
+}
+
 /** The document of `text`, with a map to set keys in, so that comments stay. */
 function editable(text: string) {
   const document = parseDocument(text);

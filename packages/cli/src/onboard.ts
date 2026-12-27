@@ -222,7 +222,7 @@ function summary({ inputs, write, commit, declare, register, handIn }: Plan) {
 }
 
 /** One reader for every question: closing one would lose the piped lines that it has already read. */
-function questions() {
+export function questions() {
   let reader: Interface | undefined;
   let lines: AsyncIterator<string> | undefined;
   return {
