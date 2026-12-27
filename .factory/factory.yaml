@@ -39,6 +39,7 @@ x-sf:
     - .ai-memory.toml
     - "**/package.json"
     - package-lock.json
+    - turbo.json
     - "tsconfig*.json"
     - "**/*.pem"
   # Checks run in the hc core's shell, whose default node may be too old.
