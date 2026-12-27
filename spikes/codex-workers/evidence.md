@@ -387,3 +387,58 @@ The launcher refuses if `/etc/codex` exists, or `com.openai.codex.plist` exists 
 - The list of names Codex may generate in its home is a guess until a Codex process runs.
 - The 15 minute limit and the 60 s ceiling are set in code; the tests use shorter per-launch limits and do not wait for either.
 - Linux (`/proc`, ELF) was not run.
+
+## Offline probe, step 2: fake Responses provider and rows 1–2 (no Codex process)
+
+2026-12-27, macOS arm64, from `a190b69`. 0 model prompts, $0 of API credit, no `codex` process (not even `--version`). No owner file, home, setting or login was opened. The ledger is unchanged. Only `offline-probe.mjs` and this file changed; `REPORT.md` and the header comment of `rerun.sh` ("starts no codex program yet") still describe step 1.
+
+### Verdicts
+
+| Row | Verdict |
+|---|---|
+| 1 version, launch, request blocks, tools | **unverified**: no authorized Codex binary |
+| 2 `config.toml` unchanged by a launch | **unverified**: no authorized Codex binary |
+
+The blocker is step 1's: the `codex` on `PATH` resolves inside an owner Codex home. `which -a codex` shows only that one (`~/.local/bin/codex`). `/Applications/Codex.app` and `/Applications/ChatGPT.app` exist; nothing inside them was listed, read or run, their versions are unknown, and no one has authorized them for this probe.
+
+To run rows 1–2, put a native 0.180.0 binary (or the npm launcher) that is outside the owner's Codex homes first on `PATH`, then `sh spikes/codex-workers/rerun.sh --offline`.
+
+### Commands and output
+
+`sh spikes/codex-workers/rerun.sh --offline`, exit 1:
+
+```
+row 1: unverified, no Codex process was started
+row 2: unverified, no Codex process was started
+codex is installed inside an owner Codex home; not opened
+```
+
+`sh spikes/codex-workers/rerun.sh --selftest`, exit 0: the 13 `rerun.sh` checks passed, then `offline-probe selftest: 23 of 23 passed`. The new ones:
+
+```
+  synthetic files are allowed before the first launch, others are not: ok
+  fake provider: unknown paths 404 and are logged; a wrong key is marked: ok
+  stand-in, row 1: both profiles complete; markers, tools and write access are read: ok
+  stand-in, row 2: unchanged config in every case, and new files listed: ok
+  stand-in, row 2: a config write without the projects entry is detected: ok
+  stand-in: another version stops before any turn: ok
+  stand-in: a login demand stops the row: ok
+```
+
+`sh spikes/codex-workers/rerun.sh --live` still exits 3. `churn check` passed (typecheck; no test files to run). No `.off-*` or `.fx-*` fixture and no probe process was left.
+
+**What the stand-in shows.** It is a Node program in `offline-probe.mjs` that imitates `codex exec`, written from the same source reading as the fake. It shows that the probe's own logic works: the server, the records, the file comparisons and the stops. It says nothing about Codex: not that the argv is accepted, that these request and event shapes are right, or what Codex writes.
+
+### What a real run would do
+
+- **Argv:** `REPORT.md`'s candidate argv, with `permissions.factory.extends` set to `:read-only` or `:workspace`, the explicit `projects` entry except in the control, and no `--trust` or `--sandbox`. The hook settings are left out. **Probe-only additions:** the `-c` settings of step 1 and a random fake key in `model_providers.offline.experimental_bearer_token` (`model-provider-info/src/lib.rs:186`).
+- **Fake:** `127.0.0.1` on a free port. It answers `POST /v1/responses` with one shell call, then a final message; every other path is logged and gets 404. By source, a provider with a bearer token may also ask for `/v1/models` (`model-provider/src/models_endpoint.rs:411`); not observed.
+- **Tool shapes:** the bundled entry for `gpt-6.2-sol` has `tool_mode: code_mode_only` and `use_responses_lite: true` (`models-manager/models.json`), so tools are expected in an `additional_tools` input item (`core/src/client.rs:1405-1431`), with shell tools nested under `exec`. The fake reads both that and top-level `tools`. It reads nested names from the `exec` description's headings, so a tool omitted there is not listed. Events follow `core/tests/common/responses.rs:865-1135`.
+- **Recorded per request:** method, path, header names, whether the fake key matched, block types, roles and tag names, marker hits and tool names. No request text is kept. A failed turn also prints the last six lines of its output, with the fixture path, the fake key and the home path replaced.
+- **Row 1:** one `:read-only` and one `:workspace` turn. Markers are in the role instructions, the brief (read by the scripted command), the repository `AGENTS.md` and a synthetic `CODEX_HOME/AGENTS.md`. The command also writes a file in the worktree. A block without a marker is built-in or unmarked content; the probe cannot tell those apart.
+- **Row 2:** `config.toml` absent and synthetic, each as a pair (`:read-only` then `:workspace`, explicitly untrusted) and a control (`:workspace`, no `projects` entry). Existence, size and hash are compared from before the `--version` launch, and new fixture files are listed.
+- **Login:** if a turn's output asks for one, the row stops. No login is attempted.
+
+**Limits.** No OS network confinement, and none is claimed. The fake's log shows only what reached it, so it cannot rule out other traffic. The probe's guard refuses a later launch if Codex creates a home file outside its guessed list of generated names; that would stop the row and need a look at the file name. Whether a 0.180.0 install needs a separate code-mode host program beside the binary was not checked.
+
+The source used was a public clone at tag `rust-v0.180.0` (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`) in a temporary directory.

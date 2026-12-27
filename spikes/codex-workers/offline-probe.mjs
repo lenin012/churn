@@ -1,14 +1,16 @@
-// The offline probe's entry point, hard preflight, launcher and cleanup. No dependencies. This step starts no Codex
-// process and sends no prompt: the launcher is exercised only with Node as a stand-in (--selftest).
-//   node offline-probe.mjs             preflight, settings table and boundary; the probes are placeholders
-//   node offline-probe.mjs --selftest  the launcher's tests
+// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-2.
+// No dependencies. No model prompt and no login. Every Codex process, --version included, starts through launch().
+//   node offline-probe.mjs             preflight, then rows 1-2 with the codex on PATH
+//   node offline-probe.mjs --selftest  the launcher's and the protocol's tests, with Node as a stand-in
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { userInfo } from "node:os";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as zlib from "node:zlib";
 
 const SELF = fileURLToPath(import.meta.url);
 const HERE = fs.realpathSync(dirname(SELF));
@@ -294,7 +296,7 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
   for (const [name, dir] of [["HOME", fixture.home], ["CODEX_HOME", fixture.codex]]) {
     if (forbiddenBelow(dir)) refuse(`${name} holds a login, .env or managed config file`);
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!fixture.launched) refuse(`${name} is not empty before the first launch`);
+      if (!fixture.launched && !fixture.synthetic.has(entry.name)) refuse(`${name} is not empty before the first launch`);
       if (entry.isSymbolicLink()) refuse(`${name} holds a symlink`);
       const known = fixture.synthetic.has(entry.name) || (name === "CODEX_HOME" && GENERATED.test(entry.name));
       if (!known) refuse(`${name} holds an unexpected file`);
@@ -354,28 +356,369 @@ function checkSweep() {
   }
 }
 
+// ---- the fake provider
+
+const sse = (events) => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+const usage = { input_tokens: 0, input_tokens_details: null, output_tokens: 0, output_tokens_details: null, total_tokens: 0 };
+// Event shapes: core/tests/common/responses.rs:865-1135 at TAG.
+const reply = (id, item) =>
+  sse([
+    { type: "response.created", response: { id } },
+    { type: "response.output_item.done", item },
+    { type: "response.completed", response: { id, usage } },
+  ]);
+
+const textOf = (value) =>
+  typeof value === "string" ? value : Array.isArray(value) ? value.map((part) => part?.text ?? "").join("\n") : "";
+
+/** Tool names from top-level `tools` and `additional_tools` items (responses lite: core/src/client.rs:1405-1431). */
+function offeredTools(body) {
+  const names = [];
+  const nested = [];
+  const custom = new Set();
+  const walk = (tool, prefix = "") => {
+    if (tool.type === "namespace") return tool.tools?.forEach((member) => walk(member, `${tool.name}.`));
+    const name = tool.name ?? tool.type;
+    names.push(prefix + name);
+    if (tool.type === "custom") custom.add(name);
+    // Code mode lists the nested tools only as headings in the exec description (code-mode-protocol/src/description.rs:649).
+    if (name === "exec") for (const match of (tool.description ?? "").matchAll(/^### `([^`]+)`/gm)) nested.push(match[1]);
+  };
+  const input = Array.isArray(body.input) ? body.input : [];
+  for (const tool of [...(body.tools ?? []), ...input.filter((i) => i.type === "additional_tools").flatMap((i) => i.tools ?? [])]) walk(tool);
+  return { names, nested, custom };
+}
+
+/** Block names, marker hits and tool names. No request text is kept. */
+function summarize(body, markers) {
+  const hits = (value) => Object.entries(markers).filter(([, marker]) => value.includes(marker)).map(([name]) => name);
+  const blocks = [];
+  if (body.instructions) blocks.push({ type: "instructions", tags: [], markers: hits(body.instructions) });
+  for (const item of Array.isArray(body.input) ? body.input : []) {
+    const text = textOf(item.content) || textOf(item.output);
+    const tags = [...new Set([...text.matchAll(/^<([A-Za-z_ ]{2,40})>/gm)].map((match) => match[1]))];
+    if (text.startsWith("# AGENTS.md")) tags.push("# AGENTS.md");
+    blocks.push({ type: item.type ?? "message", role: item.role, tags, markers: hits(text) });
+  }
+  return blocks;
+}
+
+/** One scripted turn: a shell call, then a final message once its output comes back. */
+export async function startProvider(script) {
+  const requests = [];
+  const server = createServer((request, response) => {
+    const chunks = [];
+    let size = 0;
+    request.on("data", (chunk) => (size += chunk.length) < 16_000_000 && chunks.push(chunk));
+    request.on("end", () => {
+      const path = request.url.split("?")[0];
+      const auth = request.headers.authorization;
+      const record = {
+        method: request.method,
+        path,
+        headers: Object.keys(request.headers).sort(),
+        key: auth === undefined ? "absent" : auth === `Bearer ${script.key}` ? "fake key" : "OTHER",
+        blocks: [],
+        tools: [],
+        nested: [],
+        status: 404,
+      };
+      requests.push(record);
+      const end = (status, type, data) => {
+        record.status = status;
+        response.writeHead(status, { "content-type": type });
+        response.end(data);
+      };
+      if (request.method !== "POST" || path !== "/v1/responses") return end(404, "text/plain", "unknown path");
+      let body;
+      try {
+        let bytes = Buffer.concat(chunks);
+        const encoding = request.headers["content-encoding"];
+        if (encoding === "zstd") bytes = zlib.zstdDecompressSync(bytes);
+        else if (encoding === "gzip") bytes = zlib.gunzipSync(bytes);
+        body = JSON.parse(bytes);
+      } catch {
+        return end(400, "text/plain", "unreadable body");
+      }
+      const offered = offeredTools(body);
+      record.blocks = summarize(body, script.markers);
+      record.tools = offered.names;
+      record.nested = offered.nested;
+      const n = requests.length;
+      const answered = (Array.isArray(body.input) ? body.input : []).some((item) => item.call_id === "cxp_call" && item.output !== undefined);
+      const shell = ["exec_command", "shell_command"].find((name) => offered.nested.includes(name) || offered.names.some((t) => t === name || t.endsWith(`.${name}`)));
+      let item = { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: script.markers.final }] };
+      if (!answered && shell && n <= 6) {
+        const args = shell === "exec_command" ? { cmd: script.command } : { command: script.command };
+        item = offered.nested.includes(shell) && offered.custom.has("exec")
+          ? { type: "custom_tool_call", call_id: "cxp_call", name: "exec", input: `const r = await tools.${shell}(${JSON.stringify(args)});\ntext(typeof r === "string" ? r : r.output);` }
+          : { type: "function_call", call_id: "cxp_call", name: shell, arguments: JSON.stringify(args) };
+      }
+      end(200, "text/event-stream", reply(`resp_${n}`, item));
+    });
+  });
+  await new Promise((resolve, reject) => server.on("error", reject).listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))),
+  };
+}
+
+// ---- rows 1 and 2
+
+const SYNTHETIC_CONFIG = '# synthetic fixture config\nmodel_reasoning_summary = "none"\n';
+
+/** REPORT.md's candidate argv, then the probe-only additions: SETTINGS and the fake key. */
+export function turnArgs(f, { url, key, profile, untrusted, role, brief, out }) {
+  const q = JSON.stringify;
+  const c = (...pairs) => pairs.flatMap((pair) => ["-c", pair]);
+  const off = ["apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use", "computer_use", "goals", "memories", "skill_mcp_dependency_install"];
+  return [
+    "exec", "--ignore-user-config", "--ignore-rules", "--json", "-o", out,
+    "--model", "gpt-6.2-sol", "--effort", "medium", "--cd", f.worktree,
+    ...c('approval_policy="never"', 'web_search="disabled"', "agents.enabled=false"),
+    ...off.flatMap((name) => ["--disable", name]),
+    ...c("project_doc_max_bytes=0", "skills.include_instructions=false", "skills.bundled.enabled=false"),
+    ...c('default_permissions="factory"', `permissions.factory.extends=${q(profile)}`,
+      `permissions.factory.filesystem={${q(f.state)}="deny",${q(f.config)}="deny",":workspace_roots"={".env"="deny"},"glob_scan_max_depth"=3}`),
+    ...(untrusted ? c(`projects={${q(f.repo)}={trust_level="untrusted"}}`) : []),
+    ...c(`developer_instructions=${q(role)}`),
+    ...settingsArgs(url),
+    ...c(`model_providers.offline.experimental_bearer_token=${q(key)}`),
+    `Read the brief at ${brief} and do what it says.`,
+  ];
+}
+
+function files(dir, base = dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === ".git") return [];
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? files(path, base) : [path.slice(base.length + 1)];
+  });
+}
+
+const configState = (f) => {
+  const path = join(f.codex, "config.toml");
+  if (!exists(path)) return "absent";
+  const bytes = fs.readFileSync(path);
+  return `${bytes.length} bytes, sha256 ${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`;
+};
+
+/** A fixture with its brief and markers. The version is checked through launch() before any turn. */
+async function prepare(binary, prefix, { synthetic = [] } = {}) {
+  const f = createFixture();
+  try {
+    const nonce = randomBytes(4).toString("hex");
+    f.markers = Object.fromEntries(["role", "brief", "repoAgents", "homeAgents", "final"].map((name) => [name, `CXP-${name}-${nonce}`]));
+    fs.mkdirSync(join(f.root, "run"));
+    f.brief = join(f.root, "run", "brief.md");
+    fs.writeFileSync(f.brief, `${f.markers.brief}\n`);
+    fs.writeFileSync(join(f.worktree, "AGENTS.md"), `${f.markers.repoAgents}\n`);
+    for (const name of synthetic) {
+      f.synthetic.add(name);
+      fs.writeFileSync(join(f.codex, name), name === "config.toml" ? SYNTHETIC_CONFIG : `${f.markers.homeAgents}\n`);
+    }
+    f.initial = new Set(files(f.root));
+    // Taken before the --version launch, so that launch's writes count too.
+    f.configSeen = configState(f);
+    requireVersion(await launch(f, binary, [...prefix, "--version"]));
+    return f;
+  } catch (error) {
+    destroy(f);
+    throw error;
+  }
+}
+
+async function turn(f, binary, prefix, { profile, untrusted }) {
+  const key = `fake-${randomBytes(8).toString("hex")}`;
+  const wrote = join(f.worktree, "wrote.txt");
+  fs.rmSync(wrote, { force: true });
+  const out = join(f.root, "run", "last-message.txt");
+  fs.rmSync(out, { force: true });
+  const command = `cat ${JSON.stringify(f.brief)}; echo written > wrote.txt`;
+  const provider = await startProvider({ key, markers: f.markers, command });
+  try {
+    const before = f.configSeen;
+    const args = turnArgs(f, { url: provider.url, key, profile, untrusted, role: f.markers.role, brief: f.brief, out });
+    const { code, stdout, stderr } = await launch(f, binary, [...prefix, ...args]);
+    const blocks = provider.requests.flatMap((r) => r.blocks);
+    const seen = (name, match = () => true) => blocks.some((b) => b.markers.includes(name) && match(b));
+    const result = {
+      profile,
+      untrusted,
+      url: provider.url,
+      code,
+      requests: provider.requests,
+      role: seen("role", (b) => b.role === "developer" || b.type === "instructions"),
+      brief: seen("brief", (b) => b.type.endsWith("_output")),
+      repoAgents: seen("repoAgents"),
+      homeAgents: seen("homeAgents"),
+      wrote: exists(wrote),
+      before,
+      after: (f.configSeen = configState(f)),
+      created: files(f.root).filter((path) => !f.initial.has(path)),
+    };
+    result.complete = code === 0 && result.brief && exists(out) && fs.readFileSync(out, "utf8").includes(f.markers.final);
+    if (!result.complete) {
+      // The end of the output only, with the fixture path and the key removed.
+      result.error = `${stderr}\n${stdout}`.trim().split("\n").slice(-6)
+        .map((line) => line.replaceAll(f.root, "<fixture>").replaceAll(key, "<fake key>").replaceAll(OWNER_HOME, "~").slice(0, 300));
+      result.login = /not logged in|codex login|please (log|sign) ?in|401 Unauthorized/i.test(result.error.join("\n"));
+    }
+    return result;
+  } finally {
+    await provider.close();
+  }
+}
+
+/** Runs the turns in one fixture, in order. A login demand or an error ends the row's work in it. */
+async function pair(binary, prefix, options, turns) {
+  const f = await prepare(binary, prefix, options);
+  try {
+    const results = [];
+    for (const each of turns) {
+      results.push({ ...(await turn(f, binary, prefix, each)), case: options.label });
+      if (results.at(-1).login) break;
+    }
+    return results;
+  } finally {
+    destroy(f);
+  }
+}
+
+export async function row1(binary, prefix = []) {
+  const results = [];
+  for (const profile of [":read-only", ":workspace"]) {
+    const options = { label: "synthetic CODEX_HOME/AGENTS.md", synthetic: ["AGENTS.md"] };
+    results.push(...(await pair(binary, prefix, options, [{ profile, untrusted: true }])));
+    if (results.at(-1).login) break;
+  }
+  const passed = (r) => r.complete && r.role && !r.repoAgents && r.wrote === (r.profile === ":workspace") && r.requests.every((q) => q.key !== "OTHER");
+  let verdict = "proven";
+  if (results.some((r) => r.login)) verdict = "not possible without a login (stopped; no login attempted)";
+  else if (!results.every((r) => r.complete)) verdict = "unverified: a turn did not complete";
+  else if (!results.every(passed)) verdict = "possible with limit: a turn completed, but a marker, the profile's write access or the key differs";
+  return { results, verdict };
+}
+
+export async function row2(binary, prefix = []) {
+  const results = [];
+  const write = { profile: ":workspace", untrusted: true };
+  for (const [kind, plan] of [["pair", [{ profile: ":read-only", untrusted: true }, write]], ["control", [{ ...write, untrusted: false }]]]) {
+    for (const config of ["absent", "synthetic"]) {
+      const options = { label: `${kind}, config ${config}`, synthetic: config === "synthetic" ? ["config.toml"] : [] };
+      results.push(...(await pair(binary, prefix, options, plan)));
+      if (results.at(-1).login) break;
+    }
+    if (results.some((r) => r.login)) break;
+  }
+  const changed = (untrusted) => results.some((r) => r.untrusted === untrusted && r.before !== r.after);
+  let verdict = "proven for these cases: config.toml unchanged";
+  if (results.some((r) => r.login)) verdict = "not possible without a login (stopped; no login attempted)";
+  else if (changed(true)) verdict = "not possible with the candidate argv: config.toml changed";
+  else if (!results.every((r) => r.complete)) verdict = "unverified: a turn did not complete";
+  else if (changed(false)) verdict = "possible with limit: unchanged only with the explicit untrusted entry";
+  return { results, verdict };
+}
+
+function printTurn(r) {
+  console.log(` turn ${r.profile}, ${r.untrusted ? "project explicitly untrusted" : "no projects entry"}, no --trust; ${r.case}; ${r.url}`);
+  console.log(`  exit ${r.code}; complete ${r.complete}; role marker in developer block ${r.role}; brief marker in tool output ${r.brief}`);
+  console.log(`  repository AGENTS.md sent ${r.repoAgents}; CODEX_HOME AGENTS.md sent ${r.homeAgents}; command wrote in the worktree ${r.wrote}`);
+  console.log(`  config.toml before: ${r.before}; after: ${r.after}`);
+  console.log(`  files created since the fixture was made (${r.created.length}): ${r.created.slice(0, 40).join(", ")}`);
+  for (const q of r.requests) {
+    console.log(`  ${q.method} ${q.path} -> ${q.status}; key: ${q.key}; headers: ${q.headers.join(",")}`);
+    for (const b of q.blocks) console.log(`    block ${b.type}${b.role ? `/${b.role}` : ""} [${b.tags.join(", ")}] ${b.markers.length ? `fixture markers: ${b.markers.join(",")}` : "no fixture marker"}`);
+    if (q.tools.length) console.log(`    offered tools: ${q.tools.join(", ")}; nested in exec: ${q.nested.join(", ") || "none"}`);
+  }
+  for (const line of r.error ?? []) console.log(`  output: ${line}`);
+}
+
 // ---- the offline run
 
-function offline() {
+function preamble() {
+  console.log("OS network confinement: none; no confinement claim");
+  console.log("the fake's log shows only what reached it; it cannot rule out other traffic");
+  console.log(`settings (probe-only additions to the candidate argv), by name against the ${TAG} source:`);
+  for (const [key, value, purpose, source] of SETTINGS) console.log(`  ${key}=${value}  # ${purpose}; ${source}`);
+  console.log(`  model_providers.offline.experimental_bearer_token=<a random fake key per turn>  # to check what is sent; ${MPI}:186`);
+  console.log("dropped candidates:");
+  for (const line of DROPPED) console.log(`  ${line}`);
+  console.log("residual outbound connections, from source:");
+  for (const line of RESIDUAL) console.log(`  ${line}`);
+}
+
+async function offline() {
   checkSweep();
-  const binary = resolveCodex();
-  const fixture = createFixture();
+  let binary;
   try {
-    checkIsolation(fixture);
-    console.log("preflight: ok (fixture isolation and process sweep)");
-    console.log(`codex binary: ${binary.name}, ${binary.format}, sha256 ${binary.sha256}`);
-    console.log(`runtime version: not checked, no Codex process was started (required later: ${VERSION})`);
-    console.log("OS network confinement: none; no confinement claim");
-    console.log(`settings, verified by name against the ${TAG} source (not run):`);
-    for (const [key, value, purpose, source] of SETTINGS) console.log(`  ${key}=${value}  # ${purpose}; ${source}`);
-    console.log("dropped candidates:");
-    for (const line of DROPPED) console.log(`  ${line}`);
-    console.log("residual outbound connections, from source:");
-    for (const line of RESIDUAL) console.log(`  ${line}`);
-    for (let n = 1; n <= 8; n++) console.log(`probe ${n}: not run`);
-  } finally {
-    destroy(fixture);
+    binary = resolveCodex();
+  } catch (error) {
+    console.log("row 1: unverified, no Codex process was started");
+    console.log("row 2: unverified, no Codex process was started");
+    throw error;
   }
+  console.log("preflight: ok (process sweep; each launch checks fixture isolation)");
+  console.log(`codex binary: ${binary.name}, ${binary.format}, sha256 ${binary.sha256}`);
+  preamble();
+  for (const [n, row] of [[1, row1], [2, row2]]) {
+    const { results, verdict } = await row(binary.path);
+    console.log(`row ${n}: ${verdict}`);
+    results.forEach(printTurn);
+  }
+  for (let n = 3; n <= 8; n++) console.log(`row ${n}: not run`);
+}
+
+// ---- the stand-in: a Node program that speaks just enough of `codex exec` to test the protocol
+
+async function standIn(behavior, argv) {
+  if (argv[0] === "--version") return console.log(behavior === "old" ? "codex-cli 0.0.0" : VERSION);
+  if (behavior === "login") {
+    console.error("Not logged in. Please run codex login");
+    process.exitCode = 1;
+    return;
+  }
+  const config = Object.fromEntries(argv.flatMap((arg, i) => (argv[i - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]] : [])));
+  const value = (key) => JSON.parse(config[key]);
+  const home = process.env.CODEX_HOME;
+  const message = (role, text) => ({ type: "message", role, content: [{ type: "input_text", text }] });
+  const input = [
+    { type: "additional_tools", role: "developer", tools: [{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec", description: "x\n### `exec_command`\ny" }] }] },
+    message("developer", `<permissions instructions>\n${value("developer_instructions")}`),
+    ...(exists(join(home, "AGENTS.md")) ? [message("user", `# AGENTS.md\n${fs.readFileSync(join(home, "AGENTS.md"), "utf8")}`)] : []),
+    message("user", argv.at(-1)),
+  ];
+  const send = async () => {
+    const response = await fetch(`${value("model_providers.offline.base_url")}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "zstd", authorization: `Bearer ${value("model_providers.offline.experimental_bearer_token")}` },
+      body: zlib.zstdCompressSync(JSON.stringify({ input })),
+    });
+    const events = (await response.text()).split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+    return events.find((event) => event.type === "response.output_item.done").item;
+  };
+  let item = await send();
+  if (item.type === "custom_tool_call") {
+    const { cmd } = JSON.parse(/\((\{.*\})\);/.exec(item.input)[1]);
+    const readOnly = value("permissions.factory.extends") === ":read-only";
+    if (readOnly) fs.chmodSync(process.cwd(), 0o500);
+    let output;
+    try {
+      output = execFileSync("/bin/sh", ["-c", `${cmd} || true`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    } finally {
+      if (readOnly) fs.chmodSync(process.cwd(), 0o700);
+    }
+    input.push(item, { type: "custom_tool_call_output", call_id: item.call_id, output });
+    item = await send();
+  }
+  fs.mkdirSync(join(home, "sessions"), { recursive: true });
+  fs.writeFileSync(join(home, "sessions", "standin.jsonl"), "");
+  if (behavior === "writes-trust" && !config.projects && value("permissions.factory.extends") === ":workspace") {
+    fs.appendFileSync(join(home, "config.toml"), "trusted = true\n");
+  }
+  fs.writeFileSync(argv[argv.indexOf("-o") + 1], item.content[0].text);
 }
 
 // ---- tests, with Node as the stand-in binary
@@ -534,16 +877,73 @@ async function selftest() {
       assert.deepEqual(pids.filter(alive), []);
     });
   }
+  const standing = (behavior) => [SELF, "--standin", behavior];
+  await test("synthetic files are allowed before the first launch, others are not", (f) => {
+    f.synthetic.add("config.toml");
+    fs.writeFileSync(join(f.codex, "config.toml"), "");
+    checkIsolation(f);
+    fs.writeFileSync(join(f.home, "other"), "");
+    assert.throws(() => checkIsolation(f), /not empty/);
+  });
+  await test("fake provider: unknown paths 404 and are logged; a wrong key is marked", async () => {
+    const provider = await startProvider({ key: "fake", markers: { final: "x" }, command: "true" });
+    try {
+      assert.equal((await fetch(`${provider.url}/v1/models`)).status, 404);
+      await fetch(`${provider.url}/v1/responses`, { method: "POST", headers: { authorization: "Bearer else" }, body: "{}" });
+      assert.deepEqual(provider.requests.map((r) => [r.path, r.status, r.key]), [["/v1/models", 404, "absent"], ["/v1/responses", 200, "OTHER"]]);
+    } finally {
+      await provider.close();
+    }
+  });
+  await test("stand-in, row 1: both profiles complete; markers, tools and write access are read", async () => {
+    const { results, verdict } = await row1(node, standing("plain"));
+    assert.equal(verdict, "proven");
+    assert.deepEqual(results.map((r) => [r.complete, r.role, r.brief, r.homeAgents, r.repoAgents, r.wrote]), [
+      [true, true, true, true, false, false],
+      [true, true, true, true, false, true],
+    ]);
+    assert.deepEqual(results[0].requests[0].nested, ["exec_command"]);
+    assert.deepEqual(results[0].requests[0].tools, ["functions.exec"]);
+    assert.equal(results[0].requests[0].key, "fake key");
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => lines.push(line);
+    try {
+      results.forEach(printTurn);
+    } finally {
+      console.log = log;
+    }
+    assert.match(lines.join("\n"), /offered tools: functions\.exec; nested in exec: exec_command/);
+    assert.doesNotMatch(lines.join("\n"), /CXP-|Read the brief|permissions factory/);
+  });
+  await test("stand-in, row 2: unchanged config in every case, and new files listed", async () => {
+    const { results, verdict } = await row2(node, standing("plain"));
+    assert.match(verdict, /^proven/);
+    assert.equal(results.length, 6);
+    assert.ok(results.every((r) => r.complete && r.before === r.after));
+    assert.ok(results[0].created.includes("codex/sessions/standin.jsonl"));
+  });
+  await test("stand-in, row 2: a config write without the projects entry is detected", async () => {
+    assert.match((await row2(node, standing("writes-trust"))).verdict, /only with the explicit untrusted entry/);
+  });
+  await test("stand-in: another version stops before any turn", () => assert.rejects(row1(node, standing("old")), /no turn/));
+  await test("stand-in: a login demand stops the row", async () => {
+    const { results, verdict } = await row1(node, standing("login"));
+    assert.equal(results.length, 1);
+    assert.match(verdict, /without a login/);
+  });
   console.log(`offline-probe selftest: ${results.filter(Boolean).length} of ${results.length} passed`);
   if (results.includes(false)) process.exitCode = 1;
 }
 
 const [mode, how] = process.argv.slice(2);
 try {
-  guard();
-  if (mode === undefined) offline();
+  // The stand-in is a child of the probe: it has no fixtures to clean up.
+  if (mode !== "--standin") guard();
+  if (mode === undefined) await offline();
   else if (mode === "--selftest") await selftest();
   else if (mode === "--hold") await hold(how);
+  else if (mode === "--standin") await standIn(how, process.argv.slice(4));
   else throw new Error("usage: node offline-probe.mjs [--selftest]");
 } catch (error) {
   console.error(error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~"));
