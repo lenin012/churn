@@ -1,23 +1,23 @@
 # Codex workers
 
-macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`). Ten evidence rows, then a rollout plan. **No model prompt was sent**, in any step: 0 prompts of 8, 0 sessions of 4, $0 of paid API credit. The spike set no API key and sent no model request. It cannot say what its `codex` processes held: each one against the personal home loads that home's `.env` (see "What the spike read and loaded").
+macOS, 2026-12-27. Codex CLI 0.180.0. Ten evidence rows, an offline probe, then a rollout plan. **No model prompt was sent**, in any step: 0 prompts of 8, 0 sessions of 4, $0 of paid API credit. The spike set no API key and sent no request to a model. Its early passive probes used the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`), and each of those `codex` processes loaded that home's `.env` (see "What the spike read and loaded"). The offline probe used fixture homes and a fake provider on `127.0.0.1`. **Its findings are about how the Codex binary behaves. They say nothing about the real provider, a real model, a login or an allowance.**
 
-**Readiness verdict: none of the five worker roles is ready.** No Codex turn has run, neither hand-driven nor through the factory (no `hc`, `wt` or `churn` launch), so every judgement about a real turn is inference from help text, passive probes and source. A Codex role does not load today (row 1), and the personal home leaks the owner's `AGENTS.md` and loads its `.env` (row 2), which blocks all five (row 10). Beyond that: **planner** and **reviewer** are the nearest, inferred, because they only read, and the sandbox refused worktree writes in the probe (row 3); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: under the sandbox `churn check` cannot write its state (row 3, from a dummy-state probe and source, `churn check` itself not run), and the deny list needs a hook never seen to fire. **Tester-fixer** is further still: its work is running tests, so it depends on checks run outside the sandbox or on a sandbox that lets them run. The probed profiles refused loopback; that was their default, and a setting that opens the network exists, untried (row 3). **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. It also needs a network choice (row 3). Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
+**Readiness verdict: none of the five worker roles is ready.** No model has run a turn, and nothing was launched through the factory (no `hc`, `wt` or `churn` launch). A Codex role does not load today (row 1). The personal home's `AGENTS.md` reaches the model and its `.env` is loaded (row 2), and the live trial is refused (row 10). Beyond that: **planner** and **reviewer** are the nearest, inferred, because they only read, and the sandbox refused writes in offline turns (row 3); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: under the sandbox `churn check` cannot write its state (inference from a dummy-state write refused, row 3; `churn check` itself not run), and the deny list needs a hook, seen to fire only offline. **Tester-fixer** is further still: its work is running tests, and the probed profiles refused loopback; settings that open the network exist, untried. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
 
 | Row | Question | Verdict | Basis |
 |---|---|---|---|
-| 1 | Version and launch | possible; no launch run | command, source |
-| 2 | Isolation | **not possible in full** with the personal home | command, source |
-| 3 | Sandbox and approvals | write boundary shown; network and `/tmp` settings not tried; factory rules need a hook, unverified | command, source |
-| 4 | MCP servers, skills, tools | MCP possible; hooks, skills, lists limited | source |
-| 5 | Completion and transcript | possible with factory changes | source only |
-| 6 | Session ID and resume | possible; ID known only after start | help, source |
-| 7 | Folder trust | possible with limits | source only |
+| 1 | Version and launch | possible; launched offline with `gpt-5.5`; the candidate `gpt-6.2-sol` ran no command without a companion program | command, offline, source |
+| 2 | Isolation | **not possible in full** with the personal home | command, offline, source |
+| 3 | Sandbox and approvals | boundary enforced in offline turns; factory rules need a hook, which blocks only with its exact hash and `onFailure="block"`; network and `/tmp` settings not tried | command, offline, source |
+| 4 | MCP servers, skills, tools | MCP possible, but the sandbox profile did not bound an MCP write; hooks, skills, lists limited | offline, source |
+| 5 | Completion and transcript | possible with factory changes | offline, source |
+| 6 | Session ID and resume | possible with limit: ID known only after start; a resume kept the old role instructions | offline, help, source |
+| 7 | Folder trust | possible with limits; `config.toml` unchanged in offline launches | offline, source |
 | 8 | Login and account | status and environment shown; no turn | command |
-| 9 | Allowance and rejection | nothing observed | source only |
+| 9 | Allowance and rejection | nothing observed on a real login | offline shape, source |
 | 10 | Live trial | **not run, refused** | command |
 
-"Source only" rows are not tests. A "shown" sandbox or preview probe is not a turn.
+"Offline" means the real 0.180.0 binary against the fake provider. A "source" verdict is not a test. Neither an offline turn nor a sandbox probe is a model's turn.
 
 ## How to rerun
 
@@ -25,10 +25,12 @@ macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOM
 npm ci
 sh spikes/codex-workers/rerun.sh             # passive: no model prompt, no hc or wt command
 sh spikes/codex-workers/rerun.sh --live      # refused, exit 3: runs nothing (row 10)
-sh spikes/codex-workers/rerun.sh --selftest  # both of the above against a fixture HOME and a fake codex
+sh spikes/codex-workers/rerun.sh --selftest  # the launcher's and probe's tests, with fake programs; no real codex
+sh spikes/codex-workers/rerun.sh --offline   # offline probe with the codex on PATH; refused on this host
+node spikes/codex-workers/offline-probe.mjs --owner-binary   # offline probe as it was run here; row numbers may follow
 ```
 
-The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
+The last command is the one that works on this host; see "Offline probe". The passive run needs the personal home. **While that home has a `.env`, as it does now, it starts no `codex` program.** It then measures only the launch environment, the shared server's socket and the ledger checks. The version, help, login, model, sandbox, rule, prompt, hook and skill results in this report are **historical**: they were measured in steps 1 and 2, before the script had this check, and cannot be rerun under this order's rules. With no `.env` the script would run them again, with `codex` from `PATH`. It runs the binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. The outputs, and the ledger, are in [`evidence.md`](evidence.md).
 
 ### What the spike read and loaded
 
@@ -46,9 +48,78 @@ git clone --depth 1 --branch rust-v0.180.0 https://github.com/openai/codex.git
 
 That the installed binary was built from that tag was not verified.
 
+## Offline probe
+
+The real binary, run against a fake Responses server on `127.0.0.1:<port>`, with a throwaway `HOME` and `CODEX_HOME`. No login and no model prompt. Output is in [`evidence.md`](evidence.md), "Offline probe: final run". The row numbers here are the probe's own, written **P1 to P8**, not the report's rows.
+
+### How to run it
+
+```sh
+npm ci
+node spikes/codex-workers/offline-probe.mjs --owner-binary      # all of P1-P8
+node spikes/codex-workers/offline-probe.mjs --owner-binary 7 8  # chosen rows
+```
+
+`--owner-binary` uses one file, which the owner authorized: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. It copies that file alone into a fixture and runs the copy, so that Codex finds no programs packed beside it. No other owner file is named by the probe; what the Codex processes themselves open was not traced.
+
+`sh rerun.sh --offline` is a separate path and **was refused here**: the `codex` on `PATH` resolves inside an owner Codex home, so it is not opened and no process starts. By the code, on a host with a native 0.180.0 install outside those homes it would run that binary in place with `gpt-6.2-sol` for every row. That was not run. The header of `rerun.sh`, which says the offline preflight starts no `codex` yet, is out of date. Reconciling the two entry points is left to a later task.
+
+### Preflight
+
+- Before anything starts: processes can be listed, so stray children can be stopped; the binary is a plain native file at the exact authorized path.
+- Before every launch: fixture folders are real folders under a private root; the homes were empty before the first launch and hold only planted or Codex-generated names; no login, `.env` (except P8's synthetic one) or managed configuration file; no `/etc/codex` or managed preferences on the host; the child's environment is exactly an allowlist, with nothing inherited.
+- Before every turn: `--version` must be `codex-cli 0.180.0`.
+- Each launch gets its own process group and at most 60 s, the probe 15 minutes. Children are swept and fixtures removed on success, error and signals. `SIGKILL` of the probe itself runs no cleanup, and a child that leaves its group before the 100 ms poll sees it, and works outside the fixture, would not be found.
+
+The binary's SHA-256 was `80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c`.
+
+### Settings and their sources
+
+The full list of `-c` settings, each with its file and line at tag `rust-v0.180.0` (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`), is printed at the top of the output in `evidence.md`. **A name read in the source is not a verified effect.** What the runs show:
+
+| Setting | Effect seen |
+|---|---|
+| `model_provider`, `model_providers.offline.base_url`, the bearer token or `env_key` | requests reached the fake with the expected key (P1, P8) |
+| `request_max_retries=0`, `stream_max_retries=0` | one failed request and no retry in the HTTP 500 and 429 cases (P6); with the defaults not measured |
+| `default_permissions`, `permissions.factory.extends`, `.filesystem` | the boundary below (P4) |
+| `developer_instructions` | in a developer block (P1) |
+| `project_doc_max_bytes=0` | repository `AGENTS.md` not sent; sent in the control without it (P8) |
+| `hooks.PreToolUse`, `hooks.state` | P3 |
+| `mcp_servers.*` | P7 |
+| `shell_environment_policy.*` | P8 |
+| `projects` untrusted entry | no difference seen: `config.toml` was unchanged with and without it (P2) |
+| the rest: feature switches, web search, analytics, feedback, OTEL, update check, base URLs, credential stores, idle timeout | accepted by the launch; **effect not shown** |
+
+### Network boundary
+
+**The probe enforced no operating-system network boundary**, and found no seatbelt around itself. Codex's profiles denied a loopback connection from the model's shell command (P4); that bounds tool commands, not the Codex process or an MCP server. Connections the source does not let these settings turn off, or that were not traced:
+
+- the interactive TUI fetches an announcement from `raw.githubusercontent.com` unconditionally (`tui/src/lib.rs:1299`, `tui/src/tooltips.rs:188`); only `exec` was run;
+- plugin startup sync to `github.com`, `api.github.com` and `chatgpt.com` is off only because `features.plugins=false` (`core-plugins/src/manager.rs:3315`);
+- other fixed hosts (`auth.openai.com`, `chatgpt.com`, `api.openai.com`) for login, remote control and realtime were not traced to a no-login `exec` run.
+
+The fake's log shows only what reached the fake. It cannot show that nothing else was sent, and no traffic was observed outside it and the fixture's own listener.
+
+### Verdicts
+
+**Model:** the candidate `gpt-6.2-sol` is offered `functions.exec` (code mode). With the one authorized file, its command did not run: `failed to spawn code-mode host <fixture>/bin/codex-code-mode-host: host executable was not found`, while the turn exited 0 and counted as complete. **P1 to P8 therefore ran with `gpt-5.5`, which is offered shell and patch tools directly. Nothing below is shown for `gpt-6.2-sol` or code mode.** The companion program and both installed app bundles are not authorized and were not used.
+
+| Probe | Verdict | Limit |
+|---|---|---|
+| P1 launch, request blocks, tools | **proven** | two profiles, one turn each |
+| P2 `config.toml` unchanged by a launch | **proven for these cases** | six turns, absent or 60-byte file, fixture home |
+| P3 `PreToolUse` hook | **proven for these cases** | shell calls only, matcher `*`; `apply_patch` and others not tried |
+| P4 candidate profiles in a turn | **proven for these cases** | five operations; `/tmp` and `$TMPDIR` writes not measured |
+| P5 session record and resume | **possible with limit**: a resume did not send its new role instructions | no compaction, no resume after a failure or kill |
+| P6 endings | **measured**, eight endings | error bodies and headers are the fake's, shaped from source |
+| P7 MCP server by `-c` | **measured** | stdio only; one dummy file |
+| P8 synthetic `.env` and `AGENTS.md` | **measured** | synthetic files, `env_key` provider |
+
+One recorded run of each case in this final run; rows 1-8 gave the same verdicts as in the earlier steps.
+
 ## 1. Version and launch
 
-**Verdict: possible, with the limit that no launch was run.**
+**Verdict: possible, with limits: the candidate argv launched offline, but not through the factory, and not with a working `gpt-6.2-sol`.**
 
 `codex --version` gave `codex-cli 0.180.0`.
 
@@ -85,17 +156,17 @@ Every dedicated flag above is in the installed help of its command (`evidence.md
 
 **The shared background server.** The personal home has one running: its socket `app-server-control/app-server-control.sock` exists, and `ps` showed `codex app-server --listen unix:// ... --managed-daemon` from that home. The interactive program attaches to it unless `--no-daemon`, `--profile` or a non-feature `-c` override is given (`tui/src/daemon_startup.rs:74-135`). A worker that attached would run in a server that does not have its environment, such as `CHURN_WORKER`. An interactive launch must pass `--no-daemon`.
 
+The `codex exec` form of the candidate argv starts, `developer_instructions` reaches a developer block, and the prompt is acted on by a scripted tool call (P1). The interactive form was not run. Offline, `exec` with an open stdin printed `Reading additional input from stdin. Close stdin to start the turn.`, so a launcher must close stdin. `-c web_search` and `-c agents.enabled` printed deprecation warnings.
+
 **Unverified:**
 
-- That any of these argv starts, that `developer_instructions` reaches the model, and that the message is acted on.
+- That a model receives and follows any of it, and that `gpt-6.2-sol` runs a command with its companion program installed.
 - The `hc` and `wt` versions and flags: the worker is refused `hc` and `wt` commands, so none was run, and the script does not run them through the drivers either. The hc facts above are from the source of this repository.
 - Whether hc reports a Codex session's status or turns.
 
-Step 3 launched nothing (row 10), so these stay unverified.
-
 ## 2. Isolation
 
-**Verdict: not possible in full with the personal home. Everything else tried can be turned off per launch.**
+**Verdict: not possible in full with the personal home: its `AGENTS.md` is sent and its `.env` is loaded. Most other things tried can be turned off per launch.**
 
 `codex debug prompt-input` renders what the model would be sent, with no turn. The script runs it in a fixture worktree with an `AGENTS.md` marker, a role marker in `developer_instructions`, and a brief marker as the message. It prints only block names and yes or no.
 
@@ -124,17 +195,36 @@ prompt-input, candidate isolation flags:
 
 - **A skill that is not advertised is still there.** `skills/list` showed `user=6 system=6` with the features off. A worker can read the files.
 - **The role instructions and the first message work** in the preview: `developer_instructions` is in a developer block and the message is the last user block. The repository guidance must go into `developer_instructions`, as ADR 0019 asks.
-- **Step 3 looked again in the source for a way around the two leaks, and found none that can run a worker.**
+- **Step 3 looked in the source for a way around the two leaks, and found none that can run a worker.**
   - `AGENTS.md`: the session loads the home's instructions whenever it has a provider (`core/src/agents_md_manager.rs:105-109`). The app server's `thread/start.isolatedDynamicTools` starts a session without them, but it is experimental, requires a fresh ephemeral thread (so no resume) with no environment, and offers only the client's own tools, not Codex's shell or patch tools (`app-server-protocol/src/protocol/v2/thread.rs:161-164`, `core/src/thread_manager.rs:636-690`, `app-server/src/request_processors/thread_processor.rs:1782-1787`). `codex exec` was not seen to reach it.
   - `.env`: `load_dotenv()` is called with no option or condition around it (`arg0/src/lib.rs:167-169`, `:318-326`). It runs before the program reads its arguments.
-- **The two leaks have no per-launch switch.** A factory-only `CODEX_HOME` with its own login would have neither. That is the owner's decision, and it was not tried: this step may use only the personal home.
-- **The `.env` file matters for money and secrets.** `dropEnv` cannot remove what Codex loads itself, so a key in that file would reach a worker. Its names and values were not looked at. The passive probes of this spike loaded it too ("What the spike read and loaded").
 
-**Unverified:** what a real `exec` turn receives (the preview has no `--ignore-user-config`, so it loaded the config with the MCP servers turned off), managed or cloud configuration, and whether two sessions disturb each other.
+### Measured with synthetic files (P8)
+
+**`AGENTS.md`.** A marker in a synthetic `CODEX_HOME/AGENTS.md` **was sent** under the candidate argv, and also without `project_doc_max_bytes=0`, with the project trusted, with `--ephemeral`, with `include_environment_context=false` and with `--strict-config`. `--ignore-user-config` and `--ignore-rules` were in every launch. No launch control that keeps it out was found. `AGENTS.override.md` with its own text in the home replaced it (an empty one did not). That is a file in the home, not a launch control; by inference it would change the owner's own sessions too.
+
+**`.env`.** The synthetic file held a marker, a made-up provider key and a `CODEX_` name. A command in the turn printed where each value came from, never the value.
+
+| Sources | `-c shell_environment_policy.…` | Shell marker | Shell key | Key the fake received |
+|---|---|---|---|---|
+| `.env` | none | `.env` | `.env` | `.env` |
+| `.env` and inherited | none | `.env` | `.env` | `.env` |
+| `.env` | `inherit="core"` or `"none"` | absent | absent | `.env` |
+| `.env` | `ignore_default_excludes=false` | `.env` | absent | `.env` |
+| `.env` | `exclude=["CXP_*"]` or `include_only=["PATH"]` | absent | absent | `.env` |
+| `.env` | `set={CXP_MARKER=…}` | the set value | `.env` | `.env` |
+
+- **Filtering is not loading.** These settings change only what tool commands see. In every case Codex loaded the file and sent its key to the provider. No setting that stops the load was found.
+- A `.env` value replaced an inherited one of the same name. `CODEX_` names did not reach the shell. By default a name containing `KEY` reaches the shell.
+- **What needs the owner's decision (G2):** whether the personal `.env`, whose content the spike does not know, may be loaded into a worker's Codex at all. A shell policy can keep a key from the model's commands, but not from Codex. Whether a `.env` key changes the route of a ChatGPT login was not measured.
+
+**Neither leak has a per-launch switch that was found.** `dropEnv` cannot remove what Codex loads itself. The personal home's `.env` was present in step 2; the passive probes of this spike loaded it too ("What the spike read and loaded").
+
+**Unverified:** what a model's real turn receives, managed or cloud configuration, and whether two sessions disturb each other.
 
 ## 3. Sandbox and approvals
 
-**Verdict: the sandbox gives a real write boundary. It does not give the factory's permission rules; those need a `PreToolUse` hook, which was not seen to fire.**
+**Verdict: the sandbox gives a real boundary, also inside an offline turn. It does not give the factory's permission rules; those need a `PreToolUse` hook, which fired and blocked offline.**
 
 `codex sandbox -P <profile>` runs a command under Codex's own Seatbelt policy, with no model. The profiles `factory-read` and `factory-write` extend `:read-only` and `:workspace`, and are given by `-c`: they deny a dummy state folder, config folder and home `.env`, and `.env` at the worktree root.
 
@@ -154,6 +244,18 @@ prompt-input, candidate isolation flags:
 These are results for these four profiles as configured. The loopback, socket and `/tmp` rows are their defaults, not limits of Codex ("Settings that change these defaults").
 
 A refusal here is the operating system's (`EPERM`, or `not permitted` from git). It is an effect on the process, not a denied call: the command starts and runs up to that point.
+
+**In an offline turn (P4)**, with each direct control succeeding first:
+
+| Operation by the model's command | `:read-only` | `:workspace` |
+|---|---|---|
+| write inside the worktree | denied (`EPERM`) | allowed |
+| write outside it | denied | denied |
+| write the dummy state file | denied | denied |
+| read the dummy worktree `.env` | denied | denied |
+| connect to a second loopback listener | denied | denied |
+
+Both profiles extend the built-in one with the candidate denies. "Outside" is a fixture folder, not under `/tmp` or `$TMPDIR`. The probe added no outer sandbox. This boundary covers the model's shell commands, not an MCP server's writes (row 4).
 
 **Command rules.** `codex execpolicy check` on a fixture rules file:
 
@@ -184,6 +286,19 @@ From the source:
 -c hook with its hash given by -c: trusted
 ```
 
+**In offline turns (P3):**
+
+| Case | `hooks/list` trust | Hook ran | Command took effect |
+|---|---|---|---|
+| allow | trusted | yes | yes |
+| deny (exit 2) | trusted | yes | **no** |
+| no hash | untrusted | no | yes |
+| wrong hash | modified | no | yes |
+| crash (exit 1) | trusted | yes | **yes** |
+| crash, `onFailure="block"` | trusted | yes | **no** |
+
+So a worker that relies on a hook needs **both** the exact trusted hash and `onFailure="block"`; without either, the command ran. The blocked call returns `Command blocked by PreToolUse hook: <reason>` to the model.
+
 An untrusted hook does not run. The launcher can give the trust by `-c hooks.state` for that process only (`hooks/src/config_rules.rs`), which changes no file. This is the launcher vouching for its own hook, and the owner should accept it as such. The hash comes from `hooks/list`, so an adapter must ask for it or compute it, and it may differ between Codex versions. Limits from the source:
 
 - A hook that fails lets the call through, unless it says `onFailure="block"` (the probe's hook did).
@@ -210,13 +325,13 @@ Managed requirements can constrain these (`core/src/config/network_proxy_spec.rs
 - **No equivalent seen.** The spiker's `unlisted: auto`: `exec` refuses every approval.
 - **Profile entries.** Only `.env` at the worktree root was denied. The other names of ADR 0019 need their own entries.
 
-**Unverified:** that a hook fires and blocks in a turn; that `exec` accepts `default_permissions` as the sandbox choice (the preview's config loader did); `wt`, `hc` and `churn` themselves (the worker may run none of the first two, and `churn` needs a running attempt, so dummy files and a socket stood in); a launch's `npm ci` with real dependencies; listening on a port; and every setting under "Settings that change these defaults".
+**Unverified:** the hook for `apply_patch`, MCP tools and code mode; the profiles in code mode; `wt`, `hc` and `churn` themselves (the worker may run none of the first two, and `churn` needs a running attempt, so dummy files and a socket stood in); a launch's `npm ci` with real dependencies; listening on a port; and every setting under "Settings that change these defaults".
 
-The allow and deny trial of step 3 was not run (row 10): no action was attempted by a model, so none was refused and none ran. The probes above are the only evidence, and they run no model.
+The allow and deny trial of step 3 was not run (row 10): no action was chosen by a model. The offline turns ran scripted calls.
 
 ## 4. Role MCP servers, skills and tools
 
-**Verdict: possible for MCP servers, with limits for hooks, skills and tool lists.**
+**Verdict: possible for MCP servers, shown offline, with limits: an approved MCP write is not bounded by the sandbox profile. Hooks, skills and tool lists are limited.**
 
 - **MCP servers:** `-c mcp_servers.<name>.…` declares them, and `--ignore-user-config` leaves only those. Each takes `enabled_tools` and `disabled_tools` (`config/src/mcp_types.rs:299-303`), which can carry a role's `mcp__<server>__<tool>` list.
 - **A listed tool can still be refused.** With approval `never`, a call that needs approval is denied (`core/src/mcp_tool_call.rs:2104-2111`), unless the server has `default_tools_approval_mode="approve"` (`codex-mcp/src/mcp/mod.rs:98-117`). The factory must set it for the servers whose tools it lists.
@@ -224,11 +339,24 @@ The allow and deny trial of step 3 was not run (row 10): no action was attempted
 - **Skills:** no `--plugin-dir`. The role's skill files would sit in the run folder and be named in `developer_instructions`. No role of this repository declares a skill today.
 - **Factory memory hooks:** today the definition refuses them for any harness but Claude Code (`packages/definition/src/roles.ts:123-124`). Codex has the events `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`, `Interrupt`, `SessionEnd`, `SubagentStart` and `SubagentStop`, but not `PostToolUseFailure` or `StopFailure`. The commands say `--agent claude-code`; `ai-memory hook --help` shows a free `<AGENT>` value.
 
-**Unverified:** that an MCP server given by `-c` starts, that the lists hold in a turn, that MCP servers run outside the sandbox, and what `ai-memory` records from a Codex hook.
+**Offline (P7).** A dummy stdio server given by `-c`, with one tool annotated read-only and one unannotated write tool:
+
+| `default_tools_approval_mode` | `read_state` | `write_state` |
+|---|---|---|
+| not set, `auto`, `writes` | ran | refused: `MCP tool call requires approval, but approval policy is never` |
+| `prompt` | refused | refused |
+| `approve` | ran | **ran** |
+
+- `enabled_tools=["read_state"]` left the write tool out, also with `approve`.
+- With `approve`, under both `:workspace` and `:read-only`, the server's write **took effect on disk** on a file that a shell command in the same turn was denied. So the profile does not bound what an MCP server writes; the tool list and the server's own code do. This is read from the effects on disk. The server process was not inspected, and only one path was written.
+- The fixture tools were not in the first request. They appeared in a `tool_search` result, so a role's reachable tools cannot be read from the first request alone.
+- The server got `HOME`, `LANG`, `PATH`, `TERM`, `TMPDIR` and `__CF_USER_TEXT_ENCODING`, not `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR`, `HC_SESSION` or `CODEX_HOME`.
+
+**Unverified:** HTTP servers, `disabled_tools`, per-tool approval, a server that fails to start, `env_vars`, code mode, and what `ai-memory` records from a Codex hook.
 
 ## 5. Completion, report, transcript and `Direction`
 
-**Verdict: possible, with changes to the factory. Everything here is from source; no session was made and no session file was opened.**
+**Verdict: possible, with changes to the factory. The endings and records below were measured offline (P5, P6); no session file of a model's turn, and none of the owner's, was opened.**
 
 **End and exit.**
 
@@ -242,6 +370,20 @@ The allow and deny trial of step 3 was not run (row 10): no action was attempted
 Sources: `exec/src/lib.rs:1754-1868`, `event_processor_with_jsonl_output.rs:765-802`, `rollout/src/policy.rs`. The factory takes the outcome from the last message, not from the exit code (`packages/cli/src/attempt.ts:354-359`), so this fits.
 
 **Where and when.** `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<local time>-<id>.jsonl` (row 6). The path is known only after `thread.started`. A new `exec` session records in the "paginated" format (`exec/src/lib.rs:1921`), so a reader must use that form.
+
+**Measured offline (P5, P6).**
+
+| Ending | Exit | Last stdout event | `-o` file | Session record | `codex_error_info` |
+|---|---|---|---|---|---|
+| success | 0 | `turn.completed` | final message | `task_complete` | none |
+| HTTP 500 | 1 | `turn.failed` | empty | `task_complete` | `internal_server_error` |
+| dropped stream, or early end | 1 | `turn.failed` | empty | `task_complete` | `other` |
+| 429, three forms | 1 | `turn.failed` | empty | `task_complete` | `usage_limit_exceeded` |
+| `SIGKILL`, stream held | signal | the command's `item.completed` | empty | no `task_complete` | — |
+
+- The `-o` file exists but is empty in every failed case, so its existence shows nothing.
+- `turn.completed.usage` on stdout is the **sum over the whole session**, resumes included, not the turn. In the session file, `token_count.info.total_token_usage` is the sum and `last_token_usage` and `token_usage_record` are one request.
+- Only success gives `turn.completed`, so a failed turn has no token counts on stdout.
 
 **What must change.** `start.ts:401-403` records the transcript path and offset before the launch. `attempt.ts`, `session.ts` and `rejection.ts` call the Claude reader `readDirection` directly, not the adapter's `direction`. `start.ts:182` lists only the Claude Code and stub adapters. The attempt's terminal gets `--json` output, so something must catch the session ID, or find the file afterwards by its recorded folder.
 
@@ -258,13 +400,11 @@ Sources: `exec/src/lib.rs:1754-1868`, `event_processor_with_jsonl_output.rs:765-
 
 **Resume and offsets.** A resume opens the same file and appends, so a byte offset separates one launch's records. The source has a job that compresses session files older than 7 days to `.zst` (`rollout/src/compression.rs`); whether it runs here was not checked. The role instructions are put into the session's first context (`core/src/session/mod.rs:5875`): **source reading suggests a resumed session keeps the old ones**, until the context is rebuilt. Sandbox and approval settings can be given again by `-c` (row 6). The Claude adapter's `renderPrompt` has no seen equivalent.
 
-**Unverified:** every record and field on a real session file, the order of `thread.started`, the file after a kill, resume and compaction, and changed instructions on resume.
-
-Step 3 made no session (row 10), so nothing here was checked against a real one, and no report was read with `readReport`.
+**Unverified:** records from a model's turn (reasoning, `update_plan`, patches), compaction, the `.zst` form, and reading a report with `readReport`. The `Direction` table above is from source except for the last message, usage and error fields.
 
 ## 6. Session ID and resume
 
-**Verdict: possible, with the limit that the ID is learned after the start.**
+**Verdict: possible, with limits: the ID is learned after the start, and a resume kept the old role instructions.**
 
 - No help of `codex`, `exec`, `exec resume` or `resume` lists `--session-id` or another flag that chooses the ID (passive output).
 - `codex exec --json` reports it in the `thread.started` event, field `thread_id` (`exec/src/event_processor_with_jsonl_output.rs:600-601`).
@@ -272,13 +412,18 @@ Step 3 made no session (row 10), so nothing here was checked against a real one,
 - Resume: `codex exec resume <id or name> <message>`, or `codex resume <id or name> <message>`. Both also take `--last`, which a factory must not use: it picks the newest session, which may be the owner's.
 - **`exec resume` has no `--sandbox`, `--cd` or `--profile`.** It takes `--model`, `--effort` and `-c`. From the source, a resume sends a sandbox or approval policy only when the launch names one, and otherwise the session keeps its own (`exec/src/lib.rs:1957-2062`). A tester-fixer that resumes with other permissions must pass them as `-c`.
 
-**Unverified:** that the event arrives first, that a resume appends to the same file, that `-c sandbox_mode=...` changes a resumed session's sandbox, and how to find the ID of an interactive session.
+**Measured offline (P5).**
 
-Step 3 made no session and learned no ID, so the resume trial was not run (row 10).
+- `thread.started` was the first stdout line, with the ID.
+- `exec <flags> resume <id> <prompt>` kept the ID and appended to the same file; the earlier bytes did not change, and earlier outputs were in the resumed requests.
+- `--cd` and the permission profile given by `-c` took effect on resume. **Without `--cd`, the resume ran in the session's last directory**, not the process's. A factory must pass `--cd` every time.
+- **The new `developer_instructions` were not sent.** Only the first turn's text was in the requests and the session file.
+
+**Unverified:** whether a compaction picks up new instructions, a resume after a failure or a kill, `-c sandbox_mode=...` on resume, and the ID of an interactive session.
 
 ## 7. Folder trust
 
-**Verdict: possible, with limits: `isTrusted` can read the owner's decision without writing, but not every source of trust.**
+**Verdict: possible, with limits: `isTrusted` can read the owner's decision without writing, but not every source of trust. Offline `exec` launches left `config.toml` unchanged.**
 
 **Storage:** `$CODEX_HOME/config.toml`, `[projects."<path>"] trust_level = "trusted" | "untrusted"` (`core/src/config/mod.rs:2686-2770`). A linked worktree also matches the key of its main checkout (`config/src/loader/mod.rs:1235`).
 
@@ -295,7 +440,7 @@ A factory must not pass `--trust`: by the warning at `exec/src/lib.rs:741`, it a
 
 **`isTrusted`:** a `codex exec` launch needs no trust, so the adapter can return `undefined`, which the contract defines as "unknown or not needed". An interactive adapter could parse the user's `config.toml` and return `true` or `false` for the main checkout's real path, and `undefined` with no entry or an unreadable file. Managed configuration can also decide trust, and that answer would miss it. The repository has no TOML parser today.
 
-**Unverified:** that a write-access `exec` run leaves `config.toml` unchanged (no `exec` run was made; an offline one is an option, under "Gates"), and which writes an interactive worker makes when its checkout is already trusted.
+**Measured offline (P2).** In a fixture home, `config.toml` stayed absent, or kept its size and hash, across six turns, including two `:workspace` controls with no `projects` entry. So the explicit untrusted entry was not shown to be needed. **Unverified:** the same with the personal home and its login, an interactive launch, and managed configuration.
 
 ## 8. Login and account
 
@@ -319,6 +464,8 @@ A factory must not pass `--trust`: by the warning at `exec/src/lib.rs:741`, it a
 
 **Unverified:** which of an inherited key and the stored login Codex would use, and whether two sessions that share this home disturb each other.
 
+**Account mapping.** The driver read the owner's words "no codex goes the claude route, personal and work switches" as: Codex follows the account route Claude does. Personal work uses `CODEX_HOME="$HOME/.codex-personal"`. Work goes through the company gateway, never a subscription, and is out of this spike's scope. There is no home made only for the factory. This is the driver's interpretation, not the owner's wording. The probe's fixture homes are test fixtures, not a factory home.
+
 ## 9. Allowance and rejection
 
 **Verdict: possible, with the limit that nothing was observed: no reading of the allowance was made, and no rejection.**
@@ -328,6 +475,8 @@ A factory must not pass `--trust`: by the warning at `exec/src/lib.rs:741`, it a
 **What it would return,** from the source: for each meter `usedPercent`, `windowDurationMins` and `resetsAt`, with the plan word and credit booleans and balance (`app-server-protocol/src/protocol/v2/account.rs`, from line 975).
 
 **Rejection, not observed.** An HTTP 429 with error type `usage_limit_reached` becomes `UsageLimitReached`, with the plan, the reset time, the window in minutes and the meters (`codex-api/src/api_bridge.rs:245-285`). The turn is not retried (`core/src/session/turn.rs:2298-2307`). From the source, `codex exec` then emits `turn.failed` with only a message text and exits 1 (`exec/src/event_processor_with_jsonl_output.rs`, `TurnStatus::Failed`; `exec/src/lib.rs:1867`).
+
+**Offline shape (P6), from the fake's 429, not a real rejection.** Stdout gave only a message with a local clock time, with no date and no error code. With `x-codex-*` headers, the session file kept `rate_limits.primary` and `secondary` with `used_percent`, `window_minutes` and `resets_at`. With the body alone, both were `null` and the reset number was nowhere in the file. After a dropped stream a last `token_count` had `null` windows, so the last one is not always the last reading.
 
 **A reading after a turn.** A session file records `token_count` events, which carry `rate_limits` (`protocol/src/protocol.rs:2761`, `rollout/src/policy.rs:150`). This may be the safer source for a factory: it needs no extra request. A future live trial (gate G5) can check it on the sessions it makes.
 
@@ -348,12 +497,12 @@ live trial refused; nothing was run, reserved or sent.
 
 | Blocker | What shows it | What would lift it (the owner's decision; not tried) |
 |---|---|---|
-| B1. The personal `AGENTS.md` reaches the model | `personal AGENTS.md: true` under the candidate flags (`evidence.md`); no launch option in the source (row 2) | A factory-only `CODEX_HOME` without the file, or accepting that workers get it |
-| B2. Codex loads the home's `.env`, which the spike must not read. A key in it cannot be ruled out, and `dropEnv` cannot remove it | the file is present (step 2); `arg0/src/lib.rs:312-347` | A factory-only `CODEX_HOME` without the file, or the owner stating that it holds no key and nothing a worker must not have |
+| B1. The personal `AGENTS.md` reaches the model | `personal AGENTS.md: true` under the candidate flags (`evidence.md`); a synthetic one is sent too, and no launch control was found (row 2, P8) | Accepting that workers get it |
+| B2. Codex loads the home's `.env`, which the spike must not read. A key in it cannot be ruled out, and `dropEnv` cannot remove it | the file is present (step 2); `arg0/src/lib.rs:312-347` | The owner stating that it holds no key and nothing a worker must not have, or the owner taking it out of the home. A shell policy does not stop the load (P8) |
 | B3. A turn may refresh the stored login and rewrite `auth.json` | row 9; the token's end time is inside the file, and its recent time does not prove it | Accepting that a worker refreshes the login as any use of Codex does |
-| B4. A write-access launch is not shown to leave folder trust unchanged | two guards in the source, no command (candidate argv, "Trust limits") | Accepting the source guards, with a read-only session first and `config.toml`'s size and time compared |
+| B4. A write-access launch is not shown to leave folder trust unchanged | two guards in the source; unchanged in offline launches with a fixture home (P2), not with the personal home | Accepting the source guards, with a read-only session first and `config.toml`'s size and time compared |
 
-B1 and B2 each forbid even a read-only prompt. No other Codex home was used.
+B1 and B2 each forbid even a read-only prompt. The live trial used no home. The offline probe does not lift any of B1 to B4.
 
 | Trial | Result |
 |---|---|
@@ -370,7 +519,7 @@ B1 and B2 each forbid even a read-only prompt. No other Codex home was used.
 
 ## Candidate argv for rows 6, 7 and a future live trial
 
-A write role. A read-only role extends `":read-only"`. None of this has been sent to a model.
+A write role. A read-only role extends `":read-only"`. The real binary accepted this argv offline with `gpt-5.5` in place of the model shown; none of it has been sent to a model.
 
 ```sh
 codex exec --ignore-user-config --ignore-rules --json -o <runDir>/last-message.txt \
@@ -388,7 +537,7 @@ codex exec --ignore-user-config --ignore-rules --json -o <runDir>/last-message.t
 # plus, for the rules: -c hooks.PreToolUse=[…onFailure="block"…] and -c hooks.state={…trusted_hash…}
 ```
 
-**Trust limits.** No `--trust` and no `--sandbox`. By the source, `exec` sends no folder when it starts a session (`exec/src/lib.rs:1901-1924`), and the app server saves trust only for a named folder with no decision and write access (`thread_processor.rs:1665-1686`). The `projects` entry is a second guard: it gives a decision for this process, so the second condition fails too. **No command has shown that a write-access launch leaves `config.toml` unchanged.** It takes a turn, against a model or against a fake provider (under "Gates"); neither was run. So a future live trial (gate G4) should run a read-only session first, compare `config.toml`'s size and time around it, and stop on any change. Until then a write-access launch counts as **not verified safe**. The brief's rule would mark it unsafe to try live if these two source guards are not accepted.
+**Trust limits.** No `--trust` and no `--sandbox`. By the source, `exec` sends no folder when it starts a session (`exec/src/lib.rs:1901-1924`), and the app server saves trust only for a named folder with no decision and write access (`thread_processor.rs:1665-1686`). The `projects` entry is a second guard: it gives a decision for this process, so the second condition fails too. Offline, write-access launches left a fixture home's `config.toml` unchanged, with and without the `projects` entry (P2). It has not been shown with the personal home and a model. So a future live trial (gate G4) should still run a read-only session first, compare `config.toml`'s size and time around it, and stop on any change.
 
 `--dangerously-bypass-hook-trust` is not proposed: it would also run hooks the factory did not write.
 
@@ -400,15 +549,15 @@ Options and recommendations only. Nothing here is decided, and nothing here was 
 
 | Gate | What must be true | Today |
 |---|---|---|
-| G1 | The owner chose how the personal `AGENTS.md` stays out (a factory-only `CODEX_HOME`), or accepted that workers get it | open (row 10, B1) |
-| G2 | No `.env` that Codex loads can hold a key or anything a worker must not have | open (B2) |
+| G1 | A proven launch control keeps the personal `AGENTS.md` out, or the owner accepted that workers get it | open (B1): no control found; no consent is inferred |
+| G2 | No `.env` that Codex loads can hold a key or anything a worker must not have; filtering tool commands is not enough | open (B2): needs the owner's decision (row 2) |
 | G3 | The owner accepted that a turn may refresh the stored login | open (B3) |
-| G4 | A read-only session ran first and left `config.toml` unchanged, then a write one | open (B4) |
+| G4 | A read-only session ran first and left `config.toml` unchanged, then a write one | open (B4): shown only offline with fixture homes |
 | G5 | The live trial is written and passes its four trials | open: `--live` only refuses; it holds no runner |
 
-**Option before any live trial: an offline probe.** The spike's plan (step 2) had an `--offline` mode: `codex exec` against a fake Responses server on `127.0.0.1`, with an empty throwaway `CODEX_HOME`. It sends no model prompt and needs no login, and an empty home has no `.env` or `AGENTS.md`. It was **not built or run**: the owner's rule names the personal home for every Codex command, and the plan allowed for that stricter reading. With the owner's permission to use a throwaway home, it could test trust writes (in that home's `config.toml`), hook firing, resume, the session file's form and exit codes. That would inform G4, G5 and slices 6 and 7 before any turn is spent. It could not show allowance values, a real rejection, a model's behavior, a login refresh or what the personal home adds, so it does not by itself pass a gate.
+**The offline probe has run** ("Offline probe"). It informs G4, G5 and slices 6, 7 and 9, and passes no gate: it cannot show allowance values, a real rejection, a model's behavior, a login refresh or what the personal home adds.
 
-This spike may not use another home, so G1 and G2 cannot be lifted inside it. The caps and the no-key rule of this order stay as they are. A passed live trial is still hand-driven: it proves nothing about the factory's integration, which the slices below must prove.
+G1 and G2 cannot be lifted by this spike. The caps and the no-key rule of this order stay as they are. A passed live trial is still hand-driven: it proves nothing about the factory's integration, which the slices below must prove.
 
 ## Slices
 
@@ -421,10 +570,10 @@ Each is one work order. Checks: the implementer runs the typecheck; the named te
 | 3 | Call the adapter for `Direction` (no behavior change) | `contracts/src/agent.ts`, `agents/src/{index,claude-code,stub}.ts`, `cli/src/{start,attempt,session,rejection}.ts` | none | existing attempt, session and rejection tests |
 | 4 | Record harness, model, account and subscription per attempt | `cli/src/{db,start,attempt}.ts`, `cli/test/attempt-record.test.ts` (new) | none | migration; old rows read as unknown |
 | 5 | Session ID and transcript path learned after the start | `contracts/src/agent.ts`, `cli/src/{start,attempt,session,db,reconcile}.ts`, stub and tests | 3, 4 | a fake agent announces its ID late; a killed wrapper still finds the transcript |
-| 6 | Codex transcript reader | `agents/src/codex-direction.ts`, `agents/test/…` | 3, G5 | parses sanitized records of the trial's own sessions: final message, offset after resume, tokens less the earlier total, failed turn |
-| 7 | `PreToolUse` hook that applies the role's rules | `agents/src/codex-hook.ts`, `agents/test/…` | 1, G5 (hook seen to fire) | denied commands including `git -C`, absolute paths, `env`, `sh -c`; a crash blocks; a program that reads commands is refused |
+| 6 | Codex transcript reader | `agents/src/codex-direction.ts`, `agents/test/…` | 3, G5 | parses sanitized records of the trial's own real sessions: final message, offset after resume, tokens less the earlier total, failed turn. Offline record shapes (P5, P6) can guide it but do not replace them |
+| 7 | `PreToolUse` hook that applies the role's rules | `agents/src/codex-hook.ts`, `agents/test/…` | 1, G5 (hook seen to fire with a real model; offline only so far, P3, and not in code mode) | exact hash and `onFailure="block"`; denied commands including `git -C`, absolute paths, `env`, `sh -c`; a crash blocks; a program that reads commands is refused |
 | 8 | Codex adapter, and `codex` accepted as a worker harness | `agents/src/{codex,index}.ts`, `definition/src/roles.ts`, `cli/src/start.ts`, tests | 2, 5, 6, 7 | the exact argv; refused on `side: work`; refused with a Claude hook source |
-| 9 | Checks, deletion and setup outside the sandbox | `cli/src/{attempt,check,rm}.ts`, `agents/src/codex.ts`, tests | 8, a choice below | a sandboxed fake agent gets a proof without write access to the database |
+| 9 | Checks, deletion and setup outside the sandbox | `cli/src/{attempt,check,rm}.ts`, `agents/src/codex.ts`, tests | 8, a choice below; a real session to confirm the choice | a sandboxed fake agent gets a proof without write access to the database; an MCP route receives the `CHURN_*` values it needs (P7: not inherited) and offers only listed tools |
 | 10 | Codex allowance, rejection and meters | `contracts/src/allowance.ts`, `definition/src/user-config.ts`, `cli/src/{allowance,worker-allowance,rejection,wake}.ts` | 4, 6 | unknown is not open; only a structured limit error is uncharged |
 | 11 | Switching | `definition/src/{roles,user-config}.ts`, `cli/src/{worker-allowance,start,wake,session,db}.ts` | 8, 10 | no resume across families; no flapping; running attempts untouched |
 | 12 | Visibility | `cli/src/{roster,timing,dashboard-data,dashboard-line}.ts`, tests | 4, 10, 11 | both families shown; missing data reads as unavailable |
@@ -434,6 +583,8 @@ Order: 3 and 4 can start now and are useful without Codex. 8 enables planner and
 ### Adapter and harness
 
 - **Run `codex exec --json`** (row 1) with the candidate argv. It gives up the interactive hc screen and steering.
+- Close stdin, pass `--cd` on every resume, and treat `turn.completed.usage` as a session total (rows 1, 5 and 6).
+- Settle code mode first: a completed turn and exit 0 did not mean that a `gpt-6.2-sol` command ran.
 - `isTrusted` returns `undefined` (row 7). Never pass `--trust` or `--dangerously-bypass-hook-trust`.
 - Guidance and role text go in `developer_instructions` (row 2).
 - Permission rules are in one harness's syntax (ADR 0019), so a Codex role needs its own list. No Codex `allow` rule: it would run outside the sandbox (row 3).
@@ -458,14 +609,14 @@ Order: 3 and 4 can start now and are useful without Codex. 8 enables planner and
 
 | Gap | Options |
 |---|---|
-| `churn check` and `churn rm` write state | (a) the wrapper or an MCP server of ours runs them outside the sandbox (recommended; that MCP servers run outside is **unverified**); (b) an `allow` rule, which needs a rules file in a Codex home and runs outside; (c) add the state folder as writable: rejected, a worker could write its own proofs |
+| `churn check` and `churn rm` write state | (a) the wrapper or an MCP server of ours runs them outside the sandbox (recommended; offline, an approved MCP write took effect where the sandbox denied a shell write, P7); (b) an `allow` rule, which needs a rules file in a Codex home and runs outside; (c) add the state folder as writable: rejected, a worker could write its own proofs |
 | `npm ci` needs the network, off by default | (a) the wrapper runs the role's `setupCommands` before the agent (recommended); (b) `network.enabled=true`: open network for the whole session; (c) the same with `network_proxy` and only the registry's domain: narrower, experimental |
 | Loopback in tests, refused by default | (a) `churn check` outside the sandbox, as above (recommended for the tester-fixer); (b) `network.enabled=true`: a worker could send data out; (c) `network_proxy` with `allow_local_binding`: experimental |
 | `/tmp` and `$TMPDIR` writable by default | (a) `":slash_tmp"` and `":tmpdir"` as `"read"` in the profile: tools and tests that write temporary files may then fail (inference); (b) refuse a state or home folder under them |
 | Web search, `write_stdin` | disabled by flag; refused by the hook |
 | `unlisted: auto` | none seen: keep the spiker off Codex |
 
-The settings in these options are in the source at the tag (row 3) and none was tried. A live or offline trial must show each before a slice relies on it. A check runs worker-written code with the owner's rights today, so (a) is no weaker than a Claude worker's `churn check`.
+The network and `/tmp` settings in these options are in the source at the tag (row 3) and none was tried. A trial must show each before a slice relies on it. A check runs worker-written code with the owner's rights today, so (a) is no weaker than a Claude worker's `churn check`.
 
 ## Declaring who runs a role
 
@@ -536,7 +687,7 @@ The factory already sets a harness for each role (`worker.md`), and one account 
 | chosen session ID, known transcript path | learned after the start |
 | permission rules, deny what is not listed | sandbox plus our hook |
 | hook format `claude-code`, so the ai-memory wiring | a role with those hooks is a definition error; a Codex format is needed, or `hooks: []` and no capture. No `PostToolUseFailure` or `StopFailure` |
-| `--append-system-prompt-file`, new instructions on resume | `developer_instructions`; a resume may keep the old ones |
+| `--append-system-prompt-file`, new instructions on resume | `developer_instructions`; a resume kept the old ones (offline) |
 | `--plugin-dir` skills | files named in the instructions |
 | denials in the transcript | only our hook's prefix |
 | account MCP servers ([ADR 0074](../../docs/adr/0074-account-mcp-servers-for-claude-code-workers.md)) | not carried over |
@@ -571,16 +722,15 @@ Before a work installation may run Codex:
 
 ## Not verified
 
-Everything that needs a turn: that the argv starts, the hook fires, the session file looks as the source says, resume works, and any allowance value. All but the last could be tried offline against a fake provider, with the owner's permission (under "Gates"). Also the `hc` and `wt` behavior with a Codex process, the network and `/tmp` settings of row 3, MCP servers outside the sandbox, and whether the installed binary was built from the cited tag. The plan's file lists come from reading this repository; no slice was tried.
+- Anything about the real provider, a model, the personal login or its allowance: no prompt was sent.
+- `gpt-6.2-sol` and code mode, including how hooks and the sandbox apply to calls nested in `exec`. This needs the owner to authorize `codex-code-mode-host` from the same release.
+- A launch with the personal home, the interactive TUI, compaction, `.zst` session files, the default retry counts, HTTP MCP servers, and the network and `/tmp` settings of row 3.
+- `hc` and `wt` with a Codex process, any factory launch, and behavior that depends on the standalone install layout (the binary ran from a copy).
+- Whether the installed binary was built from the cited tag.
+- Traffic other than what reached the fake and the fixture listener.
 
-## Step 4 checks
+The plan's file lists come from reading this repository; no slice was tried.
 
-This records the script as it was at step 4, before the `.env` check.
+## Final run checks
 
-The passive script was rerun in this step: exit 0, its output identical to the "Passive output" in [`evidence.md`](evidence.md), `config.toml` and `auth.json` unchanged by size and time, and the ledger unchanged at 0 prompts and 0 sessions. `--live` was not run.
-
-## Checks after the review
-
-No `codex` program was started and no prompt was sent. `--selftest` passed all ten checks, among them: with a `.env` in the fixture home the fake `codex` is never called, and on app-server output that is not JSON the fixtures are removed and the server is stopped. The passive run exited 0 with the `codex` probes skipped and the ledger unchanged, and `--live` exited 3. Output is in [`evidence.md`](evidence.md).
-
-After the second review, the sandbox settings of row 3 were read in a throwaway clone of the public source at the tag. No `codex` program was run, `rerun.sh` and `evidence.md` did not change, and no prompt was sent.
+`npm ci`, then: `rerun.sh --selftest` exit 0 (13 checks and 34 of 34); `rerun.sh --offline` exit 1, the preflight refusal; `rerun.sh --live` exit 3 with no Codex start; `offline-probe.mjs --owner-binary` exit 0. No fixture or probe process was left, the ledger is unchanged at 0 prompts and 0 sessions, and only files under `spikes/codex-workers/` differ from the baseline in the spike's own work. The passive run was not repeated. Output is in [`evidence.md`](evidence.md). Earlier steps' checks are recorded there too.
