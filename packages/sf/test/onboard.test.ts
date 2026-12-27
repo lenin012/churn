@@ -24,8 +24,7 @@ Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM
 after(() => {
   for (const name of Object.keys(process.env)) if (!(name in inherited)) delete process.env[name];
   Object.assign(process.env, inherited);
-  // What a hand-in starts in the background may still be writing.
-  rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+  rmSync(root, { recursive: true, force: true });
 });
 function write(dir: string, file: string, text: string) {
   mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -43,7 +42,7 @@ const CONFIG = "accounts: { personal: {} }\n";
 const config = (text: string) => write(process.env.SF_CONFIG_DIR!, "config.yaml", text);
 const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
 beforeEach(() => {
-  rmSync(process.env.SF_STATE_DIR!, { recursive: true, force: true, maxRetries: 10 });
+  rmSync(process.env.SF_STATE_DIR!, { recursive: true, force: true });
   config(CONFIG);
 });
 const run = (dir: string, ...args: string[]) =>
@@ -100,11 +99,20 @@ function addOrder(project: string | undefined, factory: string, repo: string) {
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com" };
+// A hand-in starts a detached lead or wake, which would outlive its test and run a pi found beside Node, ahead of the
+// stub. This preload, which they inherit, ends them before they do anything.
+const IDLE = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;
 const cli = (input: string, ...args: string[]) =>
   spawnSync(process.execPath, [MAIN, "onboard", ...args], {
     input,
     encoding: "utf8",
-    env: { ...process.env, ...AUTHOR, GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+    env: {
+      ...process.env,
+      ...AUTHOR,
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.com",
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(IDLE)}`,
+    },
   });
 
 /** The orders and the intake events of a factory's records. */
@@ -260,7 +268,7 @@ test("signing that fails stops the commit", () => {
   script(signer, "echo no-signing-key >&2\nexit 1");
   run(dir, "config", "commit.gpgsign", "true");
   run(dir, "config", "gpg.program", signer);
-  stopped(dir, /could not commit the starter:\n[\s\S]*sign/);
+  stopped(dir, /could not commit the starter:\n[\s\S]*failed to sign the data/);
   assert.equal(commits(dir), "1");
 });
 
@@ -391,6 +399,8 @@ test("preflight refusals pass through: used id, account and trust", async () => 
   config("accounts: { a: {}, b: {} }\n");
   await refused(dir, /More than one account/);
   await refused(dir, /not in the user config/, { account: "c" });
+  config(`accounts: { a: {}, b: {} }\ntrees: [{ path: '${root}', accounts: [a] }]\n`);
+  await refused(dir, /may not run in/, { account: "b" });
   config(CONFIG);
   await refused(makeRepo("untrusted", false), /not trusted/);
 });
