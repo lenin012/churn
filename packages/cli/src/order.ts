@@ -9,7 +9,7 @@ import {
   pendingStops, queuedCandidates, releaseOrder, retireTask,
 } from "./db.ts";
 import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
-import { assertPiSignIn, piSignIn } from "./pi.ts";
+import { assertPi, assertPiSignIn } from "./pi.ts";
 import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
@@ -33,7 +33,7 @@ export async function order(options: {
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
   if (options.homePatch && !homeCommit) throw new Error(`${repo} has no project home, so there is none to adapt`);
   const goal = readFileSync(options.goalFile, "utf8");
-  piSignIn(config, definition.account);
+  assertPi(config, definition);
 
   const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);

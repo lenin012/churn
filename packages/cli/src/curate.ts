@@ -12,7 +12,7 @@ import {
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
-import { assertPiSignIn, piSignIn } from "./pi.ts";
+import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { sourceFor } from "./project-home.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
@@ -76,7 +76,7 @@ export async function curateNew(
   const { definition, config } = await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
   // A saved result starts nothing, so it needs no sign-in.
-  if (!saved) piSignIn(config, definition.account);
+  if (!saved) assertPi(config, definition);
 
   const paths = saved ?? pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
@@ -150,10 +150,10 @@ export async function curateRun(requestId: string): Promise<void> {
     let result;
     try {
       const { definition, config, role } = await curatorOf(repo);
-      const auth = piSignIn(config, definition.account);
+      const access = piAccess(config, definition.account, role);
       const entries = requestEntries(db, requestId);
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
-      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers, auth };
+      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI });
       finishRequest(db, requestId, result);
@@ -289,7 +289,7 @@ function featureOfDraft(
 export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
   const { repo } = requestById(db, requestId);
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
-  piSignIn(config, definition.account);
+  assertPi(config, definition);
   const leadPid = definition.roles.lead ? process.pid : undefined;
   const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
   const stage = Object.values(definition.stages).find((stage) => stage.role === verifier);

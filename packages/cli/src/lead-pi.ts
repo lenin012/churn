@@ -7,7 +7,7 @@ import type { Role } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { queueDigest, type Db } from "./db.ts";
 import type { LeadContext, LeadWait } from "./lead.ts";
-import { agentDir, isolation, spawnPi } from "./pi.ts";
+import { isolation, type PiAccess, spawnPi, withAgentDir } from "./pi.ts";
 
 const LIMIT_MS = 3 * 60_000;
 const NEED_CHARS = 300;
@@ -24,7 +24,7 @@ export function hasWork(digest: ReturnType<typeof queueDigest>): boolean {
 export async function runLead(
   db: Db,
   role: Role,
-  run: { paths: StatePaths; repo: string; auth?: string },
+  run: { paths: StatePaths; repo: string } & PiAccess,
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<LeadWait[] | undefined> {
   if (role.harness.type !== "pi") throw new Error(`the lead's harness must be pi, not ${role.harness.type}`);
@@ -54,26 +54,28 @@ export async function runLead(
     result: join(runs, `${randomUUID()}.result.json`),
   };
   const appended = role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`);
-  const args = [
+  const args = (agentDir: string) => [
     ...isolation(extension, ["set_waits"]),
     "--system-prompt", role.instructions,
     // Given even when empty, so that pi does not look for a file to append.
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.paths.top, run.auth),
+    "--agent-dir", agentDir,
     "--no-session",
     prompt,
   ];
 
-  const last = await spawnPi(args, {
-    // Empty, and never the repository.
-    cwd: join(run.paths.top, "pi-cwd"),
-    runs,
-    env: { CHURN_LEAD: JSON.stringify(context) },
-    limitMs,
-    command,
-  });
+  const last = await withAgentDir(run.paths.top, run, (dir) =>
+    spawnPi(args(dir), {
+      // Empty, and never the repository.
+      cwd: join(run.paths.top, "pi-cwd"),
+      runs,
+      env: { CHURN_LEAD: JSON.stringify(context), ...(run.gateway && { ANTHROPIC_AUTH_TOKEN: run.gateway.token }) },
+      limitMs,
+      command,
+    }),
+  );
   const set = existsSync(context.result);
   // toolUse is the normal end after the tool ends the run.
   if (last.stopReason !== "stop" && !(last.stopReason === "toolUse" && set)) {

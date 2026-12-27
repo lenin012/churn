@@ -3,16 +3,19 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, statSync, symlinkSync,
+  accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync,
+  rmSync, statSync, symlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Role, UserConfig } from "@churn/contracts";
+import { gatewayAddress, gatewayProblem, gatewayToken } from "@churn/agents";
+import type { FactoryDefinition, Role, UserConfig } from "@churn/contracts";
 import { factoryAccount, loadUserConfig } from "@churn/definition";
 import { sourceFor } from "./project-home.ts";
 import type { StatePaths } from "@churn/journal";
 import type { ForemanContext } from "./foreman.ts";
+import { loadFactory } from "./start.ts";
 
 const LIMIT_MS = 3 * 60_000;
 
@@ -76,13 +79,145 @@ export function piSignIn(config: UserConfig, account: string): string | undefine
   throw new Error(`account "${account}" has no usable pi sign-in in its piSignInDir: ${signIn(dir)}`);
 }
 
+/** Keys of pi's settings that could change where a request goes or what it carries, unless the value is a boolean. */
+const ROUTE_KEY = /url|key|secret|header|auth|proxy|endpoint|command/i;
+
+const TOKEN_REFERENCE = /^(ANTHROPIC_AUTH_TOKEN|\$ANTHROPIC_AUTH_TOKEN|\$\{ANTHROPIC_AUTH_TOKEN\})$/;
+
+const trimmed = (url: string) => url.replace(/\/+$/, "");
+
+const isObject = (value: unknown): value is Record<string, any> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The path of the first setting in `value` that `refused` picks, made of its keys alone. */
+function findSetting(
+  value: unknown,
+  path: string,
+  refused: (key: string, value: unknown, path: string) => boolean,
+): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [key, inner] of Object.entries(value)) {
+    const at = path ? `${path}.${key}` : key;
+    const found = !Array.isArray(value) && refused(key, inner, at) ? at : findSetting(inner, at, refused);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+const overrides = (key: string, value: unknown) => ROUTE_KEY.test(key) && typeof value !== "boolean";
+
+/**
+ * Throws unless pi, for this account on a work installation, can reach the models of these roles only through the
+ * account's gateway. Reads local files, never `auth.json`, and quotes no value of theirs. `models` is by role name.
+ */
+export function assertPiRoute(config: UserConfig, account: string, models: Record<string, string>, remedy?: string): void {
+  const problem = gatewayProblem(config, account);
+  if (problem) throw new Error(problem);
+  const dir = config.accounts[account]!.piSignInDir;
+  if (dir === undefined) {
+    throw new Error(
+      `account "${account}" has no pi configuration: set piSignInDir for it in config.yaml to a directory that holds models.json`,
+    );
+  }
+  const refuse = (file: string, what: string): never => {
+    throw new Error(`account "${account}": ${join(dir, file)} ${what}`);
+  };
+  const parsed = (file: string): any => {
+    let text = "";
+    try {
+      text = readFileSync(join(dir, file), "utf8");
+    } catch {
+      refuse(file, "cannot be read");
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      // The parse error quotes the file.
+      return refuse(file, "is not valid JSON");
+    }
+  };
+
+  const file = parsed("models.json");
+  const providers = isObject(file) && isObject(file.providers) ? file.providers : {};
+  const anthropic = providers.anthropic;
+  if (!isObject(anthropic)) refuse("models.json", "has no providers.anthropic object");
+  const address = gatewayAddress(config, account);
+  const isAddress = (value: unknown) => typeof value === "string" && trimmed(value) === address;
+  if (!isAddress(anthropic.baseUrl)) {
+    refuse(
+      "models.json",
+      `must set providers.anthropic.baseUrl to the address in accounts.${account}.env.ANTHROPIC_BASE_URL`,
+    );
+  }
+  const setting = findSetting(anthropic, "providers.anthropic", (key, value, path) => {
+    if (key === "api") return value !== "anthropic-messages";
+    if (key === "baseUrl" && isAddress(value)) return false;
+    if (path === "providers.anthropic.apiKey" && typeof value === "string" && TOKEN_REFERENCE.test(value)) return false;
+    return overrides(key, value);
+  });
+  if (setting !== undefined) refuse("models.json", `overrides the gateway's route or credential: remove ${setting}`);
+
+  if (existsSync(join(dir, "settings.json"))) {
+    const found = findSetting(parsed("settings.json"), "", overrides);
+    if (found !== undefined) refuse("settings.json", `overrides the gateway's route or credential: remove ${found}`);
+  }
+
+  for (const [role, model] of Object.entries(models)) {
+    const elsewhere = Object.entries(providers).some(
+      ([name, provider]) =>
+        name !== "anthropic" && Array.isArray(provider?.models) && provider.models.some((m: any) => m?.id === model),
+    );
+    if (!/^anthropic\/./.test(model) || elsewhere) {
+      throw new Error(
+        `role "${role}" runs model "${model}", which does not go through the gateway of account "${account}": ` +
+          (remedy ?? "set an anthropic/<model> in that role's worker.md"),
+      );
+    }
+  }
+}
+
+/** For intake: pi can run for the factory's account, checked before anything is written. */
+export function assertPi(config: UserConfig, definition: FactoryDefinition): void {
+  if (config.side !== "work") {
+    piSignIn(config, definition.account);
+    return;
+  }
+  const { roles, foreman, account } = definition;
+  const models = [roles[foreman], roles.curator, roles.lead].flatMap((role) => (role ? [[role.name, role.harness.model]] : []));
+  assertPiRoute(config, account, Object.fromEntries(models));
+}
+
 /**
  * For intake on an admitted repository: its account can run pi, checked before anything is written. `pin` is that of
  * `sourceFor`.
  */
 export async function assertPiSignIn(repo: string, pin?: string | null): Promise<void> {
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
-  piSignIn(config, (await factoryAccount(sourceFor(config, repo, pin).source))!);
+  if (config.side !== "work") {
+    piSignIn(config, (await factoryAccount(sourceFor(config, repo, pin).source))!);
+    return;
+  }
+  assertPi(config, (await loadFactory(repo, pin)).definition);
+}
+
+/** What one run of pi reaches its model with: a sign-in file, or on a work installation the gateway's. */
+export interface PiAccess {
+  auth?: string;
+  gateway?: { models: string; settings?: string; token: string };
+}
+
+export function piAccess(config: UserConfig, account: string, role: Role): PiAccess {
+  if (config.side !== "work") return { auth: piSignIn(config, account) };
+  assertPiRoute(config, account, { [role.name]: role.harness.model });
+  const dir = config.accounts[account]!.piSignInDir!;
+  const settings = join(dir, "settings.json");
+  return {
+    gateway: {
+      models: join(dir, "models.json"),
+      ...(existsSync(settings) && { settings }),
+      token: gatewayToken(config, account),
+    },
+  };
 }
 
 /**
@@ -108,7 +243,26 @@ export function agentDir(root: string, auth?: string): string {
   return dir;
 }
 
-const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
+/**
+ * Calls `use` with pi's directory for one run. With a gateway it is new, holds only links to the account's model files
+ * and no sign-in, and is removed afterwards.
+ */
+export async function withAgentDir<T>(top: string, { auth, gateway }: PiAccess, use: (dir: string) => Promise<T>): Promise<T> {
+  if (!gateway) return use(agentDir(top, auth));
+  const parent = join(top, "pi-agents");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  // mkdtemp makes it with mode 0700.
+  const dir = mkdtempSync(join(parent, "gateway-"));
+  try {
+    symlinkSync(gateway.models, join(dir, "models.json"));
+    if (gateway.settings) symlinkSync(gateway.settings, join(dir, "settings.json"));
+    return await use(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const oneLine =(text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
 
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(
@@ -160,18 +314,23 @@ export async function runPi(
   context: ForemanContext,
   paths: StatePaths,
   prompt: string,
-  { auth, command }: { auth?: string; command?: string } = {},
+  { command, ...access }: PiAccess & { command?: string } = {},
 ): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
   const sessionDir = join(paths.order(context.slug), "foreman");
-  const last = await spawnPi(piArgs(role, context, sessionDir, agentDir(paths.top, auth), prompt), {
-    command,
-    // Empty, and never the repository.
-    cwd: join(paths.top, "pi-cwd"),
-    runs: join(sessionDir, "runs"),
-    env: { CHURN_FOREMAN: JSON.stringify(context) },
-    limitMs: LIMIT_MS,
-  });
+  const last = await withAgentDir(paths.top, access, (dir) =>
+    spawnPi(piArgs(role, context, sessionDir, dir, prompt), {
+      command,
+      // Empty, and never the repository.
+      cwd: join(paths.top, "pi-cwd"),
+      runs: join(sessionDir, "runs"),
+      env: {
+        CHURN_FOREMAN: JSON.stringify(context),
+        ...(access.gateway && { ANTHROPIC_AUTH_TOKEN: access.gateway.token }),
+      },
+      limitMs: LIMIT_MS,
+    }),
+  );
   if (last.stopReason !== "stop") throw new Error(`the model stopped with reason ${last.stopReason}`);
   const said = last.content.flatMap((part: { type: string; text?: string }) => (part.type === "text" ? [part.text] : []));
   return said.join("").trim().split("\n").at(-1)!.slice(0, 300);

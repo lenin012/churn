@@ -18,7 +18,7 @@ import {
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { piSignIn, runPi } from "./pi.ts";
+import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { reviewRole, verifyRole } from "./review.ts";
@@ -38,7 +38,7 @@ function log(text: string) {
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
   const factory = await loadFactory(order.repo, order.homeCommit);
   const { definition } = factory;
-  const auth = piSignIn(factory.config, definition.account);
+  const access = piAccess(factory.config, definition.account, definition.roles[definition.foreman]!);
   const roles = Object.fromEntries(
     workerRoles(definition).map((role) => {
       const checks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
@@ -75,7 +75,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   });
   addForemanRun(db, order.orderId);
   try {
-    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, { auth });
+    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, access);
   } finally {
     removeForemanRun(db, order.orderId);
   }

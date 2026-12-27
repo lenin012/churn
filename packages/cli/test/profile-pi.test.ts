@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import {
   existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { Role } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
@@ -17,8 +19,9 @@ import {
 import type { ForemanContext } from "../src/foreman.ts";
 import { runLead } from "../src/lead-pi.ts";
 import { leadRun } from "../src/lead-run.ts";
-import { agentDir, piSignIn, runPi } from "../src/pi.ts";
+import { agentDir, piAccess, piSignIn, runPi } from "../src/pi.ts";
 import { wakeRun } from "../src/wake.ts";
+import { withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const piRole = "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nDo it.\n";
@@ -37,7 +40,10 @@ writeFileSync(standIn, `#!/usr/bin/env node
 const { appendFileSync, readdirSync, readlinkSync } = require("node:fs");
 const args = process.argv.slice(2);
 const dir = args[args.indexOf("--agent-dir") + 1];
-const seen = { args, dir, link: readlinkSync(dir + "/auth.json"), names: readdirSync(dir) };
+const names = readdirSync(dir);
+const links = Object.fromEntries(names.map((name) => [name, readlinkSync(dir + "/" + name)]));
+const vars = (prefix) => Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith(prefix)));
+const seen = { args, dir, link: links["auth.json"], links, names, anthropic: vars("ANTHROPIC_"), churn: vars("CHURN_") };
 appendFileSync(__dirname + "/seen.jsonl", JSON.stringify(seen) + "\\n");
 const message = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" };
 console.log(JSON.stringify({ type: "message_end", message }));
@@ -45,7 +51,10 @@ console.log(JSON.stringify({ type: "message_end", message }));
 
 const seenFile = join(bin, "seen.jsonl");
 /** What the stand-in saw since the last call. */
-function seen(): { args: string[]; dir: string; link: string; names: string[] }[] {
+function seen(): {
+  args: string[]; dir: string; link: string; links: Record<string, string>; names: string[];
+  anthropic: Record<string, string>; churn: Record<string, string>;
+}[] {
   if (!existsSync(seenFile)) return [];
   const lines = readFileSync(seenFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   rmSync(seenFile);
@@ -166,16 +175,25 @@ test("an unusable sign-in refuses intake and writes nothing", async () => {
     ["orders", "events", "requests", "request_entries", "command_keys"].map((table) =>
       db.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row }))));
   const before = rows();
+  const intake = [
+    ["order", "--title", "a title", "--goal-file", file],
+    ["say", order, "--text-file", file, "--key", "k"],
+    ["curate", "new", "--text-file", file],
+    ["curate", "answer", request, "--text-file", file],
+    ["curate", "hand-in", request],
+  ];
+
+  atWork(gatewayDir("elsewhere", { baseUrl: "https://elsewhere.example.invalid" }));
+  for (const args of intake) {
+    const result = churn(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.match(result.stderr, /account "personal".*models\.json must set providers\.anthropic\.baseUrl/);
+    assert.doesNotMatch(result.stderr, /example\.invalid|sesame/);
+  }
 
   for (const dir of [join(root, "missing"), signInDir("empty", ""), ""]) {
     sided(dir);
-    for (const args of [
-      ["order", "--title", "a title", "--goal-file", file],
-      ["say", order, "--text-file", file, "--key", "k"],
-      ["curate", "new", "--text-file", file],
-      ["curate", "answer", request, "--text-file", file],
-      ["curate", "hand-in", request],
-    ]) {
+    for (const args of intake) {
       const result = churn(args);
       assert.equal(result.status, 1, args.join(" "));
       assert.match(result.stderr, /account "personal".*piSignInDir.*PI_CODING_AGENT_DIR=.*\/login/);
@@ -189,6 +207,144 @@ test("an unusable sign-in refuses intake and writes nothing", async () => {
   const repeat = churn(["say", order, "--text-file", file, "--key", "saved"]);
   assert.equal(repeat.status, 0, repeat.stderr);
   using((db) => holdOrder(db, order, "owner"));
+});
+
+const GATEWAY = "https://gateway.example.invalid";
+
+/** A pi directory of a work account: its provider entry, and a sign-in that must not reach pi. */
+function gatewayDir(name: string, anthropic: object = {}, providers: object = {}) {
+  const dir = signInDir(name);
+  writeFileSync(
+    join(dir, "models.json"),
+    JSON.stringify({ providers: { anthropic: { baseUrl: GATEWAY, ...anthropic }, ...providers } }),
+  );
+  return dir;
+}
+
+/** A work installation whose account "personal" has a gateway. */
+const atWork = (dir: string | undefined, { address = GATEWAY, token = "echo sesame" } = {}) =>
+  writeFileSync(
+    join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: work\nfactories: [{ path: ${repo} }]\ntrees: [{ path: ${root}, accounts: [personal] }]\n` +
+      `accounts:\n  personal: { ${dir ? `piSignInDir: ${dir}, ` : ""}env: { ANTHROPIC_BASE_URL: "${address}" }, ` +
+      `secretEnv: { ANTHROPIC_AUTH_TOKEN: G } }\n` +
+      `secrets: { G: { command: [/bin/sh, -c, ${JSON.stringify(token)}] } }\n`,
+  );
+
+const gated: Role = { ...role, harness: { type: "pi", model: "anthropic/example-model" } };
+
+const access = async (as: Role = gated) => piAccess(await loadUserConfig(CHURN_CONFIG_DIR!), "personal", as);
+
+test("on a work side every role gets the gateway's files and token, and no sign-in", { timeout: TEST_LIMIT_MS }, async () => {
+  const dir = gatewayDir("gateway", { baseUrl: `${GATEWAY}/`, apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true });
+  atWork(dir);
+  const db = openDb(paths().db);
+  for (const slug of ["c", "d"]) {
+    createOrder(db, { factory: "t", repo: "/gateway", slug, title: slug, goal: "g", direct: true, definitionHash: "h" });
+  }
+  try {
+    const context = { state: paths().root, slug: "gateway", merge: false } as ForemanContext;
+    await runPi(gated, context, paths(), "prompt", { ...(await access()), command: standIn });
+    const run = { paths: paths(), id: "r2", repo, prompt: "Request", answers: [], ...(await access()) };
+    await assert.rejects(runCurator(gated, { mustAsk: [], publicNames: [] }, run, { command: standIn }), /without a draft/);
+    await assert.rejects(
+      runLead(db, gated, { paths: paths(), repo: "/gateway", ...(await access()) }, { command: standIn }),
+      /without setting the waits/,
+    );
+  } finally {
+    db.close();
+  }
+  const runs = seen();
+  assert.equal(runs.length, 3);
+  for (const { args, dir: agent, links, anthropic, churn } of runs) {
+    assert.deepEqual(links, { "models.json": join(dir, "models.json"), "settings.json": join(dir, "settings.json") });
+    assert.deepEqual(anthropic, { ANTHROPIC_AUTH_TOKEN: "sesame" });
+    assert.ok(!JSON.stringify([args, churn]).includes("sesame"));
+    assert.equal(dirname(agent), join(paths().top, "pi-agents"));
+    assert.ok(!existsSync(agent));
+  }
+});
+
+test("an unusable gateway route is refused before pi is started", async () => {
+  const bare = signInDir("no-models");
+  const malformed = signInDir("malformed");
+  writeFileSync(join(malformed, "models.json"), "{ sesame");
+  const settings = gatewayDir("bad-settings");
+  writeFileSync(join(settings, "settings.json"), '{"httpProxy":"http://elsewhere.example.invalid"}');
+  const good = gatewayDir("good");
+  const other = "https://elsewhere.example.invalid";
+  const cases: [dir: string | undefined, message: RegExp, options?: { token?: string; model?: string }][] = [
+    [undefined, /piSignInDir/],
+    [bare, /models\.json cannot be read/],
+    [malformed, /models\.json is not valid JSON/],
+    [gatewayDir("mismatch", { baseUrl: other }), /providers\.anthropic\.baseUrl/],
+    [gatewayDir("model-url", { models: [{ id: "example-model", baseUrl: other }] }), /remove providers\.anthropic\.models\.0\.baseUrl/],
+    [gatewayDir("headers", { headers: { "x-route": "sesame" } }), /remove providers\.anthropic\.headers/],
+    [gatewayDir("literal", { apiKey: "sesame" }), /remove providers\.anthropic\.apiKey/],
+    [gatewayDir("api", { api: "openai-completions" }), /remove providers\.anthropic\.api/],
+    [settings, /settings\.json.*remove httpProxy/],
+    [good, /got no gateway token/, { token: "exit 1" }],
+    [good, /got no gateway token/, { token: "echo '  '" }],
+    [good, /role "r" runs model "openai-codex\/x".*worker\.md/, { model: "openai-codex/x" }],
+    [
+      gatewayDir("shadowed", {}, { other: { models: [{ id: "anthropic/example-model" }] } }),
+      /role "r" runs model "anthropic\/example-model"/,
+    ],
+  ];
+  for (const [dir, message, { token, model = gated.harness.model } = {}] of cases) {
+    atWork(dir, { token });
+    await assert.rejects(access({ ...gated, harness: { type: "pi", model } }), (error: Error) => {
+      assert.match(error.message, message);
+      assert.doesNotMatch(error.message, /\n|sesame|example\.invalid/);
+      return true;
+    });
+  }
+  assert.deepEqual(seen(), []);
+});
+
+/** One reply of the Anthropic streaming format, on this machine. */
+async function anthropicServer() {
+  const requests: (string | undefined)[] = [];
+  const server = createServer(async (req, res) => {
+    for await (const _ of req);
+    requests.push(req.headers.authorization);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const message = {
+      id: "m", type: "message", role: "assistant", model: "example-model", content: [],
+      stop_reason: null, stop_sequence: null, usage,
+    };
+    for (const event of [
+      { type: "message_start", message },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
+      { type: "message_stop" },
+    ]) {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+    res.end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  server.unref();
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, server };
+}
+
+test("the real pi sends the gateway's token to the gateway", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+  const { url, requests, server } = await anthropicServer();
+  const dir = gatewayDir("real", {
+    baseUrl: url, api: "anthropic-messages", apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true,
+    models: [{ id: "example-model" }],
+  });
+  atWork(dir, { address: url });
+  const context = { state: paths().root, slug: "real", merge: false, roles: {} } as unknown as ForemanContext;
+  try {
+    assert.equal(await runPi(gated, context, paths(), "prompt", await access()), "ok");
+    assert.deepEqual(requests, ["Bearer sesame"]);
+  } finally {
+    server.close();
+  }
 });
 
 /** Runs `run` in this process, with the stand-in as the pi it finds. */

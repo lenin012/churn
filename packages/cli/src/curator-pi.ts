@@ -7,7 +7,7 @@ import type { CuratorRules, Role } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
 import { KINDS } from "./draft.ts";
-import { agentDir, isolation, spawnPi } from "./pi.ts";
+import { isolation, type PiAccess, spawnPi, withAgentDir } from "./pi.ts";
 import { reader } from "./reader.ts";
 
 const LIMIT_MS = 5 * 60_000;
@@ -25,7 +25,7 @@ If the work order depends on one of these, call ask_owner about it, with your re
 export async function runCurator(
   role: Role,
   rules: CuratorRules,
-  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[]; auth?: string },
+  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[] } & PiAccess,
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
@@ -47,28 +47,34 @@ export async function runCurator(
     ...role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`),
     ...(rules.mustAsk.length ? [mustAskText(rules.mustAsk)] : []),
   ];
-  const args = [
+  const args = (agentDir: string) => [
     ...isolation(extension, TOOLS),
     "--system-prompt", role.instructions,
     // Given even when empty, so that pi does not look for a file to append.
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.paths.top, run.auth),
+    "--agent-dir", agentDir,
     "--session-dir", sessionDir,
     "--session-id", run.id,
     run.prompt,
   ];
 
   const { XDG_CONFIG_HOME } = process.env;
-  const last = await spawnPi(args, {
-    cwd: repo,
-    runs,
-    // git's own ignore file may be under XDG_CONFIG_HOME.
-    env: { CHURN_CURATOR: JSON.stringify(context), ...(XDG_CONFIG_HOME && { XDG_CONFIG_HOME }) },
-    limitMs,
-    command,
-  });
+  const last = await withAgentDir(run.paths.top, run, (dir) =>
+    spawnPi(args(dir), {
+      cwd: repo,
+      runs,
+      env: {
+        CHURN_CURATOR: JSON.stringify(context),
+        // git's own ignore file may be under XDG_CONFIG_HOME.
+        ...(XDG_CONFIG_HOME && { XDG_CONFIG_HOME }),
+        ...(run.gateway && { ANTHROPIC_AUTH_TOKEN: run.gateway.token }),
+      },
+      limitMs,
+      command,
+    }),
+  );
   if (existsSync(context.result)) return JSON.parse(readFileSync(context.result, "utf8"));
   if (last.stopReason !== "stop") throw new Error(`the model stopped with reason ${last.stopReason}`);
   throw new Error("the curator ended without a draft or a question");
