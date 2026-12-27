@@ -101,7 +101,7 @@ factories:
    ```
    It shows the diff and asks. Then it runs the new checks on your default branch. You should see `approved` and the commit. A failed check approves nothing: fix the home, commit, and run it again.
 
-herdr-app's **New work order** works after the first worker starts, because that creates the installed `churn` command that herdr-app uses.
+herdr-app's **New work order** works after the first worker or driver session starts, because that creates the installed `churn` command that herdr-app uses.
 
 ## Every day after that
 
@@ -131,25 +131,25 @@ The dashboard only shows. To act, tell the [driver session](#drive-a-factory-fro
 
 A Claude Code session can hand in your work, watch it, and bring you its questions.
 
-You need these:
+It needs a registered project, such as one that you set up with `churn onboard`.
 
-- Node 24, and `pi`, signed in.
-- A project that you set up with `churn onboard`.
-- The `churn` command on your `PATH`. The first worker that starts creates it in `~/.local/state/churn/bin`.
-
-1. In your copy of this repository, copy the skill (instructions for Claude Code).
+1. Set up your terminal as in step 1 of [Give a repository its factory](#give-a-repository-its-factory).
+2. Start the session.
    ```sh
-   mkdir -p ~/.claude/skills/churn-driver
-   cp skills/churn-driver/SKILL.md skills/churn-driver/wait.mjs ~/.claude/skills/churn-driver/
+   churn driver "$REPO"
    ```
-2. In the main folder of your project, add `churn` to your `PATH` and start a new session.
-   ```sh
-   export PATH="$HOME/.local/state/churn/bin:$PATH"
-   claude
-   ```
-3. Tell it what you need.
+   Without a path, it uses the repository of the current folder. It opens Claude Code in the project's main folder.
+3. Tell it what you need. It starts waiting for the factory at your first message.
 
-Your project does not need a copy of this repository inside it. To update the skill, copy it again.
+Claude's own arguments go after `--`:
+
+```sh
+churn driver "$REPO" -- --continue
+```
+
+Those that would change the model, prompt, settings or routing are refused. To add your own settings, see [the driver session's settings](docs/ONBOARDING.md#the-driver-sessions-settings).
+
+Your project does not need a copy of this repository inside it. A skill that you copied to `~/.claude/skills/churn-driver` earlier still works, but it is no longer needed.
 
 ## If something goes wrong
 

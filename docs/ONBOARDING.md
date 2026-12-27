@@ -114,6 +114,32 @@ A worker, and a check that it asks for, does not inherit `GH_TOKEN`, `SSH_AUTH_S
 
 On every installation, with a side or not, the factory's `churn` command keeps the `hc` session that the factory was started with, whatever its caller has set.
 
+### The driver session's settings
+
+`churn driver [<repo>] [-- <claude args...>]` starts your own Claude Code session in the main checkout of a registered project, also on an installation without a side ([ADR 0072](adr/0072-start-a-claude-code-driver-session.md), proposed). It runs on the account that the factory names. Unlike a worker, it keeps `GH_TOKEN`, `SSH_AUTH_SOCK` and `PI_CODING_AGENT_DIR`. You can add to it in `config.yaml`. Every name and value here is made up:
+
+```yaml
+driver:
+  model: example-model
+  settings:
+    statusLine: { type: command, command: ~/bin/example-status }
+  env:
+    EXAMPLE_TOOL_HOME: ~/example-tool   # as written: Churn does not expand ~
+accounts:
+  personal:
+    dropEnv: [EXAMPLE_TOKEN, "EXAMPLE_GATEWAY_*"]
+```
+
+- **The model** is `driver.model`. Without it, it is `opus` on a work installation and `fable` otherwise. On a work installation, the gateway must serve it.
+- **`driver.settings`** are Claude Code settings, which Churn merges with its own. A `statusLine` has `type: command` and a `command`. Each entry of `hooks` is a list, and your hooks run beside Churn's `SessionStart` hook.
+- **`driver.settings` refuses** what Churn or the account owns. Case and punctuation in a key's name are ignored. At the top level it refuses `agent`, `claudeMd` and `env`, and any key whose name holds `model`, `fastMode`, `outputStyle`, `systemPrompt`, `helper`, `auth`, `login`, `signIn`, `idp`, `provider`, `gateway`, `wrapper`, `credentialExport`, `disableAllHooks` or `managedHooksOnly`. At any depth it refuses the keys `model`, `env`, `outputStyle`, `systemPrompt`, `appendSystemPrompt`, `apiKeyHelper` and `disableAllHooks`.
+- **`driver.env`** is plain text for the driver session only, never a worker or a check. Put no credential in it. It replaces a plain value of the account's `env`, and the account's `secretEnv` replaces it.
+- **`driver.env` refuses** `ANTHROPIC_*`, `HC_SESSION`, `PATH`, `HOME`, `CHURN_*` except `CHURN_DRIVER_*`, `CLAUDE_CONFIG_DIR`, names that start with `CLAUDE_CODE_OAUTH_`, `CLAUDE_CODE_USE_`, `CLAUDE_CODE_SKIP_`, `CLAUDE_CODE_API_KEY_` or `CLAUDE_CODE_PROVIDER_`, and `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT`, `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_PROCESS_WRAPPER`.
+- **`dropEnv`** names variables, or prefixes that end in `*`, that are not inherited by the driver session, by the account's workers, or by the checks that they ask for. It does not apply to the checks of a merge. It applies before the account's own values, so `env` and `secretEnv` can set a dropped name again for a session, and a secret can still read a dropped variable.
+- **`dropEnv` cannot list** `HC_SESSION`, `PATH`, `HOME` or a `CHURN_*` name, nor a prefix that could match one, such as `H*` or `C*`.
+
+**One limit on a work installation:** your own Claude settings files still load in the driver session. Churn pins the gateway address above them, but it does not search them for an `apiKeyHelper` or a `CLAUDE_CODE_USE_*`.
+
 ### Without a side
 
 An installation without `side` works as before: a repository needs no registration, any account may run outside all trees, `pi` uses the sign-in in `~/.pi/agent`, and workers inherit the three variables. A successful command of yours prints one warning on stderr, which the dashboard shows too:
@@ -197,6 +223,8 @@ git -C "$REPO" tag before-factory
    churn curate new --repo "$REPO" --text-file <file>
    ```
    Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`.
+
+   Or run `churn driver "$REPO"`, a Claude Code session in the main checkout that does these steps with you: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
 ## 2. How work lands
 
@@ -335,6 +363,25 @@ A home that cannot be used is refused on every installation. The checkout's `.fa
 | `This work started before <repo> had a project home` | Remove `home:`, finish or cancel that work, then add it again. |
 | `This work is pinned to the commit <sha> of a project home, …` | Add the home back to the repository's entry. |
 
+A config with one of these does not load. `churn factories --json` shows the message, which starts with the path of `config.yaml`.
+
+| Refusal | Remedy |
+|---|---|
+| `/accounts/<name>/dropEnv "<entry>" would drop a variable that a session needs` | Remove the entry, or narrow the prefix. |
+| `/driver/env <variable> is not the owner's to set` | Remove the variable. |
+| `/driver/settings/<key> is not the owner's to set` | Remove the key. |
+
+`churn driver` refuses these before it starts Claude Code. It also gives the refusals above of a repository, a home and a work account's gateway.
+
+| Refusal | Remedy |
+|---|---|
+| `<dir> is in no Git repository` | Give a folder of the project. |
+| `<repo> is not registered` (without a side) | Add the `- path:` line that it prints, or run `churn onboard`. |
+| `<repo> names no x-churn.id and x-churn.account that can be read in .factory/factory.yaml` | Set both, and approve them if the factory has a home. |
+| `` `churn driver` does not take <flag> `` | Leave the flag out. It would change the model, prompt, settings, folder or sign-in, or start no interactive session. |
+| `` `churn driver` runs no claude subcommand "<word>": … `` | Write a value as `--flag=value`, and put a prompt after a second `--`. |
+| `` `churn driver <word>` is not a command yet; … `` | `start`, `stop` and `status` are reserved. For a folder of that name, write `./<word>`. |
+
 When onboarding refuses, follow the remedy that it prints. If Claude Code does not trust the repository, run the exact command that it prints, which may set the account's config folder. Accept the trust question, exit, then run the onboarding command that it printed.
 
 A second run does only the steps that are still missing. Use the same flags.
@@ -373,7 +420,7 @@ Other commands:
 
 A review sends findings back at most twice. The third request for changes since your last word blocks the order for you.
 
-A Claude Code session can also hand in your requests, watch the floor and bring you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
+`churn driver "$REPO"` starts a Claude Code session that also hands in your requests, watches the floor and brings you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
 ## 9. The subscription's allowance
 
