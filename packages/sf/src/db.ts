@@ -245,6 +245,62 @@ export const migrations = [
   `ALTER TABLE features ADD COLUMN landing_order_id TEXT REFERENCES orders;`,
   // JSON of an OwnerStep while the order is blocked; NULL otherwise, and in a block of the earlier code.
   `ALTER TABLE orders ADD COLUMN owner_action TEXT;`,
+  // An owner's stop of an attempt. SQLite cannot change a CHECK, so attempts is rebuilt, and proofs with it for its
+  // foreign key. The rowids are copied because attempts are read in their order.
+  `CREATE TABLE attempts_new (
+     attempt_id TEXT PRIMARY KEY,
+     order_id TEXT NOT NULL REFERENCES orders,
+     task_id TEXT NOT NULL REFERENCES tasks,
+     event_id TEXT UNIQUE,
+     starter_pid INTEGER NOT NULL,
+     terminal TEXT,
+     run_dir TEXT NOT NULL,
+     base_commit TEXT,
+     head_commit TEXT,
+     result TEXT NOT NULL
+       CHECK (result IN ('running', 'reported', 'no_report', 'over_minutes', 'over_diff', 'lost', 'not_started', 'stopped')),
+     outcome TEXT,
+     summary TEXT,
+     changed_lines INTEGER,
+     minutes REAL NOT NULL,
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     note TEXT,
+     reviewed_change TEXT,
+     stopped_by TEXT CHECK (stopped_by IN ('hold', 'cancel')),
+     group_pid INTEGER,
+     group_started TEXT,
+     CHECK ((result = 'stopped') = (stopped_by IS NOT NULL))
+   );
+   INSERT INTO attempts_new (rowid, attempt_id, order_id, task_id, event_id, starter_pid, terminal, run_dir, base_commit,
+       head_commit, result, outcome, summary, changed_lines, minutes, started_at, ended_at, note, reviewed_change)
+     SELECT rowid, attempt_id, order_id, task_id, event_id, starter_pid, terminal, run_dir, base_commit,
+       head_commit, result, outcome, summary, changed_lines, minutes, started_at, ended_at, note, reviewed_change
+     FROM attempts;
+   CREATE TABLE proofs_new (
+     order_id TEXT NOT NULL REFERENCES orders,
+     name TEXT NOT NULL,
+     commit_sha TEXT NOT NULL,
+     task_id TEXT NOT NULL REFERENCES tasks,
+     attempt_id TEXT NOT NULL REFERENCES attempts_new,
+     command TEXT NOT NULL,
+     exit_code INTEGER,
+     passed INTEGER NOT NULL,
+     timed_out INTEGER NOT NULL,
+     log_path TEXT NOT NULL,
+     output_sha256 TEXT NOT NULL,
+     ran_at TEXT NOT NULL,
+     UNIQUE (order_id, name, commit_sha)
+   );
+   INSERT INTO proofs_new (rowid, order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out,
+       log_path, output_sha256, ran_at)
+     SELECT rowid, order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out,
+       log_path, output_sha256, ran_at
+     FROM proofs;
+   DROP TABLE proofs;
+   DROP TABLE attempts;
+   ALTER TABLE attempts_new RENAME TO attempts;
+   ALTER TABLE proofs_new RENAME TO proofs;`,
 ];
 
 export type Db = DatabaseSync;
@@ -405,6 +461,8 @@ export function claimAttempt(db: Db, claim: Claim): Claimed | { existing: { term
       `sf/${claim.slug}`, claim.definitionHash, at, at);
     const orderId = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!
       .order_id as string;
+    const stopping = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId);
+    if (stopping) throw new Error(`attempt ${stopping.attempt_id} of ${orderId} is still being stopped`);
 
     let task = db
       .prepare("SELECT task_id, checks FROM tasks WHERE order_id = ? AND role = ? AND state IN ('waiting', 'running')")
@@ -479,18 +537,81 @@ export function setTerminal(db: Db, attemptId: string, terminal: string) {
 }
 
 export function setHeadCommit(db: Db, attemptId: string, commit: string) {
-  db.prepare("UPDATE attempts SET head_commit = ? WHERE attempt_id = ?").run(commit, attemptId);
+  db.prepare("UPDATE attempts SET head_commit = ? WHERE attempt_id = ? AND result != 'stopped'").run(commit, attemptId);
 }
 
-export function setNotStarted(db: Db, attemptId: string, error: string) {
-  transaction(db, () => {
+/** Says whether it did: a stopped attempt stays stopped. */
+export function setNotStarted(db: Db, attemptId: string, error: string): boolean {
+  return transaction(db, () => {
+    if (isStopped(db, attemptId)) return false;
     const at = now();
     db.prepare("UPDATE attempts SET result = 'not_started', summary = ?, ended_at = ? WHERE attempt_id = ?").run(error, at, attemptId);
     addAttemptOutbox(db, attemptId, "attempt.ended");
     const { task_id } = db.prepare("SELECT task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
     const other = db.prepare("SELECT 1 FROM attempts WHERE task_id = ? AND result = 'running'").get(task_id!);
     if (!other) setTaskState(db, task_id as string, "waiting");
+    return true;
   });
+}
+
+export type StopCause = "hold" | "cancel";
+
+/** A stopped attempt whose processes may still run, until `settleStopped`. */
+const isPendingStop = `result = 'stopped' AND ended_at IS NULL`;
+
+/**
+ * Stops an attempt that has not ended, also one that reported and whose proofs still run. Its task stays running until
+ * `settleStopped`. The first cause stays. Says whether it stopped it.
+ */
+export function markStopped(db: Db, attemptId: string, by: StopCause): boolean {
+  const { changes } = db
+    .prepare(`UPDATE attempts SET result = 'stopped', stopped_by = ?, ended_at = NULL WHERE attempt_id = ? AND ${unfinished}`)
+    .run(by, attemptId);
+  return changes > 0;
+}
+
+export function isStopped(db: Db, attemptId: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result = 'stopped'").get(attemptId));
+}
+
+/** The stopped attempts that are not settled, with what is left to end. */
+export function pendingStops(
+  db: Db,
+): ({ attemptId: string; terminal: string | null; starterPid: number } & Pick<Ticket, "group" | "groupStarted">)[] {
+  return db
+    .prepare(
+      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, group_pid AS "group",
+         group_started AS groupStarted
+       FROM attempts WHERE ${isPendingStop} ORDER BY rowid`,
+    )
+    .all()
+    .map((row) => ({ ...row }) as unknown as ReturnType<typeof pendingStops>[number]);
+}
+
+/**
+ * Ends a stopped attempt whose processes are gone. It gives the foreman no event, because the owner stopped it. Says
+ * whether it ended it.
+ */
+export function settleStopped(db: Db, attemptId: string): boolean {
+  return transaction(db, () => {
+    const { changes } = db
+      .prepare(`UPDATE attempts SET ended_at = ? WHERE attempt_id = ? AND ${isPendingStop}`)
+      .run(now(), attemptId);
+    if (!changes) return false;
+    addAttemptOutbox(db, attemptId, "attempt.ended");
+    const { task_id } = db.prepare("SELECT task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
+    const other = db
+      .prepare(`SELECT 1 FROM attempts WHERE task_id = ? AND (result = 'running' OR ${isPendingStop})`)
+      .get(task_id!);
+    if (!other) setTaskState(db, task_id as string, "waiting");
+    return true;
+  });
+}
+
+/** Keeps the process group that runs for the attempt, and when its leader started, so that a stop can end it. */
+export function setAttemptGroup(db: Db, attemptId: string, group: number) {
+  db.prepare("UPDATE attempts SET group_pid = ?, group_started = ? WHERE attempt_id = ?")
+    .run(group, startTime(group) ?? null, attemptId);
 }
 
 /**
@@ -528,9 +649,11 @@ export function settleUnbegun(db: Db, attemptId: string): { newlyBlocked?: strin
   });
 }
 
-/** An attempt that was settled without its wrapper stays so. */
+/** An attempt that was settled without its wrapper, or that the owner stopped, stays so. */
 const isDropped = (db: Db, attemptId: string) =>
-  Boolean(db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result IN ('lost', 'not_started')").get(attemptId));
+  Boolean(
+    db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result IN ('lost', 'not_started', 'stopped')").get(attemptId),
+  );
 
 /** Says whether it recorded the result. */
 export function recordResult(
@@ -574,7 +697,8 @@ export function recordProof(db: Db, attemptId: string, proof: Proof) {
   db.prepare(
     `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
        output_sha256, ran_at)
-     SELECT order_id, ?, ?, task_id, attempt_id, ?, ?, ?, ?, ?, ?, ? FROM attempts WHERE attempt_id = ?
+     SELECT order_id, ?, ?, task_id, attempt_id, ?, ?, ?, ?, ?, ?, ? FROM attempts
+     WHERE attempt_id = ? AND result != 'stopped'
      ON CONFLICT (order_id, name, commit_sha) DO UPDATE SET
        task_id = excluded.task_id, attempt_id = excluded.attempt_id, command = excluded.command,
        exit_code = excluded.exit_code, passed = excluded.passed, timed_out = excluded.timed_out,
@@ -587,7 +711,7 @@ export function recordProof(db: Db, attemptId: string, proof: Proof) {
 export function recordPass(db: Db, attemptId: string, tree: string, pass: Omit<Proof, "commit"> & { ranAt: string }) {
   db.prepare(
     `INSERT INTO check_passes (order_id, name, tree_sha, command, exit_code, log_path, output_sha256, ran_at)
-     SELECT order_id, ?, ?, ?, ?, ?, ?, ? FROM attempts WHERE attempt_id = ?
+     SELECT order_id, ?, ?, ?, ?, ?, ?, ? FROM attempts WHERE attempt_id = ? AND result != 'stopped'
      ON CONFLICT DO NOTHING`,
   ).run(pass.name, tree, pass.command, pass.exitCode, pass.logPath, pass.outputSha256, pass.ranAt, attemptId);
 }
@@ -668,7 +792,7 @@ export function orderOfAttempt(db: Db, attemptId: string): Order {
   return orderById(db, row.order_id as string);
 }
 
-const unfinished = `result != 'not_started'
+const unfinished = `result NOT IN ('not_started', 'stopped')
   AND NOT EXISTS (SELECT 1 FROM events WHERE event_id = 'ended:' || attempts.attempt_id)`;
 
 /**
@@ -1453,7 +1577,7 @@ export const runnerLives = ({ pid, started }: Ticket) => started !== null && sta
  * and `ended` if nothing of it runs. No process gets the id of a group that exists, so a process of that id with
  * another start time proves that the recorded group has ended.
  */
-export function groupState({ group, groupStarted }: Ticket): "led" | "unled" | "ended" {
+export function groupState({ group, groupStarted }: Pick<Ticket, "group" | "groupStarted">):"led" | "unled" | "ended" {
   if (group === null || !alive(-group)) return "ended";
   const started = groupStarted === null ? undefined : startTime(group);
   if (started === undefined) return "unled";
@@ -1957,7 +2081,9 @@ export function claimTask(
     if (task.state !== "waiting" && task.state !== "failed") return refused(`task ${claim.n} is ${task.state}`);
     const role = task.role as string;
     if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
-    const used = db.prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result != 'not_started'").get(task.task_id!)!;
+    const used = db
+      .prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result NOT IN ('not_started', 'stopped')")
+      .get(task.task_id!)!;
     if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
     const queued = db.prepare("SELECT n FROM queued_starts WHERE order_id = ?").get(claim.orderId);
     // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
@@ -2036,7 +2162,7 @@ export function unstartedAttempt(db: Db, eventId: string) {
   if (!row) return undefined;
   const previous = db
     .prepare(
-      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND result != 'not_started'
+      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND result NOT IN ('not_started', 'stopped')
        ORDER BY rowid DESC LIMIT 1`,
     )
     .get(row.task_id!, row.attempt_id!);
@@ -2094,7 +2220,8 @@ export function orderHistory(db: Db, orderId: string) {
           role: task.role as string,
           state: task.state as string,
           brief: task.brief as string,
-          used: attempts.filter((a) => a.task_id === task.task_id && a.result !== "not_started").length,
+          used: attempts.filter((a) => a.task_id === task.task_id && a.result !== "not_started" && a.result !== "stopped")
+            .length,
           attempts: attempts
             .filter((a) => a.task_id === task.task_id)
             .map((a) => ({

@@ -288,7 +288,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   const before = rowsOf(old);
   old.close();
   Object.assign(before[0]![0]!, { owner_action: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);
