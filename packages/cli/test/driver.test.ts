@@ -170,7 +170,8 @@ test("what would override the session is refused, and claude never starts", () =
     "--model=sesame", "--fallback-model", "--advisor", "--agent", "--system-prompt", "--append-system-prompt-file=sesame",
     "--system-prompt-snapshot", "--settings={}", "--setting-sources", "--bare", "--safe-mode", "--restricted", "--print",
     "-p", "-cp", "-h", "-v", "--init-only", "--bg", "--background", "--exec", "--cloud", "--remote", "--environment",
-    "--teleport", "--desktop", "--help", "--version", "--worktree", "-w", "-wsesame", "--tmux", "--allow-account-switch",
+    "--teleport", "--desktop", "--help", "--version", "--worktree", "-w", "-wsesame", "-cw", "-cwsesame", "--tmux",
+    "--allow-account-switch",
   ];
   for (const flag of flags) refused([repo, "--", flag], /does not take -/);
   for (const word of ["mcp", "update", "remote-control", "doctor"]) refused([repo, "--", word], /--flag=value.*second --/);

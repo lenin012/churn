@@ -40,7 +40,7 @@ function checkArguments(args: string[]) {
     }
     if (!arg.startsWith("-")) continue;
     const flag = arg.split("=", 1)[0]!;
-    const short = /^-c*[phv]|^-w/.exec(flag)?.[0];
+    const short = /^-c*[phvw]/.exec(flag)?.[0];
     if (short || REFUSED_FLAGS.has(flag) || flag.includes("system-prompt")) {
       throw new Error(`\`churn driver\` does not take ${short ?? flag}`);
     }

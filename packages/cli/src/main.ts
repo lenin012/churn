@@ -294,9 +294,9 @@ async function main() {
     await warnHomes(await warnRefused());
   } else if (command === "driver" && !second && !Object.keys(values).length) {
     await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
-  } else if (command === "driver-floor" &&!first && values.repo && values.json && Object.keys(values).length === 2) {
+  } else if (command === "driver-floor" && !first && values.repo && values.json && Object.keys(values).length === 2) {
     await driverFloor(values.repo);
-  } else if (command === "dashboard" && !first &&Object.keys(values).every((name) => name === "port")) {
+  } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);

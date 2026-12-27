@@ -48,6 +48,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
+| driver session | The owner's Claude Code session that `churn driver` starts in a project's main checkout (ADR 0072). It is neither the driver nor a worker. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
