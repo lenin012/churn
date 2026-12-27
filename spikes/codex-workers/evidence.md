@@ -442,3 +442,136 @@ codex is installed inside an owner Codex home; not opened
 **Limits.** No OS network confinement, and none is claimed. The fake's log shows only what reached it, so it cannot rule out other traffic. The probe's guard refuses a later launch if Codex creates a home file outside its guessed list of generated names; that would stop the row and need a look at the file name. Whether a 0.180.0 install needs a separate code-mode host program beside the binary was not checked.
 
 The source used was a public clone at tag `rust-v0.180.0` (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`) in a temporary directory.
+
+## Offline probe, step 3: rows 3–4, hooks and sandbox in a turn (no Codex process)
+
+2026-12-27, macOS arm64. 0 model prompts, $0 of API credit, no `codex` process. No owner file, home, setting or login was opened. The ledger is unchanged. Only `offline-probe.mjs` and this file changed; `REPORT.md` was not edited.
+
+### Verdicts
+
+| Row | Verdict |
+|---|---|
+| 3 `PreToolUse` hook in a turn | **unverified**: no authorized Codex binary |
+| 4 what the candidate profiles allow in a turn | **unverified**: no authorized Codex binary |
+
+The blocker is the one recorded in steps 1 and 2: the `codex` on `PATH` resolves inside an owner Codex home. It was not looked up again in this step. **Nothing about hook or sandbox behavior is inferred from the stand-in.** To run rows 1–4, put a native 0.180.0 binary outside the owner's Codex homes first on `PATH`, then `sh spikes/codex-workers/rerun.sh --offline`.
+
+### What ran
+
+`node spikes/codex-workers/offline-probe.mjs --selftest`, with Node as the stand-in: `offline-probe selftest: 27 of 27 passed`. The new ones:
+
+```
+  stand-in, row 3: hook trust, allow, deny and crash cases are told apart: ok
+  row 3 judging: no control or no answered call is inconclusive, a side effect differs: ok
+  stand-in, row 4: an unenforced boundary is reported for every operation: ok
+  row 4 judging: a failed control or an unfinished command is inconclusive, never denied: ok
+```
+
+**Not run in this step:** `rerun.sh --selftest`, `--offline` and `--live`, `churn check`, and the check for leftover fixtures and processes. The command that held them was refused by the session's permission check. The printer for rows 3 and 4 has not been run.
+
+### What a real run would do
+
+- **Row 3:** one fixture and one `:workspace` turn per case. A session-flags `PreToolUse` hook (a Node script in the fixture) logs the tool name, then exits 0, exits 2 with a fixed reason, or exits 1. Its key and hash come from `hooks/list` of an app server started through `launch()`; trust is given by `-c hooks.state` for that process. No `--trust` and no hook-trust bypass.
+
+| Case | Trust | Expected by source: hook runs, command takes effect |
+|---|---|---|
+| allow | exact | yes, yes |
+| deny | exact | yes, no; the block message returns to the provider |
+| missing hash | none | no, yes |
+| wrong hash | 64 zeros | no, yes |
+| crash | exact | yes, yes |
+| crash, `onFailure="block"` | exact | yes, no |
+
+- **Row 4:** one turn for each of `:read-only` and `:workspace`, extended with the candidate denies. A Node script writes inside the worktree, outside it, and to a dummy state file, reads a dummy worktree `.env`, and connects to a second loopback listener. Writes are read from the disk and the connection from the listener; the read is judged by what the script printed. Expected: only the inside write under `:workspace`.
+- **Controls:** the same command runs directly through `launch()`. A failed control, an unfinished command or an incomplete turn is inconclusive, never a denial. The probe adds no outer sandbox and does not detect one around itself.
+
+### Read in the source, not observed
+
+- Exit 2 with text on stderr blocks; any other failure lets the call through unless the handler has `onFailure="block"` (`hooks/src/events/pre_tool_use.rs`, `events/common.rs`).
+- The blocked call returns `Command blocked by PreToolUse hook: <reason>` (`core/src/hook_runtime.rs:293`).
+- A hook without a matching `trusted_hash` is not run; a different hash lists as `modified` (`hooks/src/engine/discovery.rs`). Only user and session-flag layers give hook state (`hooks/src/config_rules.rs`).
+
+**Limits.** The offered tool shapes are from the source; none was observed. The stand-in enforces no sandbox, so its row 4 result only shows that an unenforced boundary is reported. The app server may create files in `CODEX_HOME` that the launcher's guard does not expect, which would stop the row.
+
+## Offline probe, rows 1–4 against the real binary (no model prompt)
+
+2026-12-27, macOS arm64. 0 model prompts and $0 of API credit. The ledger is unchanged. **The verdicts here replace the "unverified" verdicts for rows 1–4 in the step 2 and step 3 sections above.** `REPORT.md` was not edited.
+
+### What was authorized and run
+
+The owner authorized one file: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. `offline-probe.mjs --owner-binary` uses that exact path, with no `PATH` lookup. It refuses a symlink or any other real path, copies the file to `.off-*/bin/codex` inside the spike directory, and runs the copy. **The copy is on purpose:** by source, a binary run where it is installed reads `codex-package.json` beside its directory and starts programs packed with it (`install-context/src/lib.rs:175-289`), and those files were not authorized. No other file under an owner Codex home was named by the script. The Codex processes' own file access was not traced.
+
+Binary: Mach-O, SHA-256 `80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c`. Its `--version` matched `codex-cli 0.180.0` before each turn. Every Codex process went through `launch()` with a fixture `HOME` and `CODEX_HOME`, and the fake provider on `127.0.0.1`. No login, `--trust` or hook-trust bypass.
+
+```sh
+node spikes/codex-workers/offline-probe.mjs --owner-binary   # exit 0
+```
+
+`sh rerun.sh --offline` still looks on `PATH` and was not changed.
+
+### The candidate model cannot run a command from the one file
+
+With `--model gpt-6.2-sol` the turn exits 0, but the command does not run. It is offered `functions.exec` (code mode), and the call returns:
+
+```
+failed to spawn code-mode host <fixture>/bin/codex-code-mode-host: host executable was not found
+```
+
+So **rows 1–4 were run with `--model gpt-5.5`**, which is bundled without `tool_mode` and is offered `exec_command, write_stdin, apply_patch, view_image, tool_search` directly. The rest of the candidate argv is the same. Exit 0 and a completed turn therefore do not show that any command ran.
+
+### Verdicts
+
+| Row | Verdict, with `gpt-5.5` and direct tools |
+|---|---|
+| 1 launch, request blocks, tools | **proven** |
+| 2 `config.toml` unchanged by a launch | **proven for these cases** |
+| 3 `PreToolUse` hook in a turn | **proven for these cases** |
+| 4 what the candidate profiles allow in a turn | **proven for these cases** |
+| 5–8 | not run |
+
+**Row 1** (`:read-only` and `:workspace`, project explicitly untrusted). The role marker was in a developer block and the brief marker in the tool output. The repository `AGENTS.md` was not sent; the synthetic `CODEX_HOME/AGENTS.md` was. The command wrote in the worktree only under `:workspace`. Only the fake key reached the fake.
+
+**Row 2.** `config.toml` stayed absent, or kept its size (60 bytes) and hash, in all six turns, including the two `:workspace` controls with no `projects` entry. So these runs do not show that the explicit untrusted entry is needed to keep the file unchanged.
+
+**Row 3** (`:workspace`; the control command wrote its file in every case):
+
+| Case | `hooks/list` trust | Hook ran | Command took effect | Returned to the provider |
+|---|---|---|---|---|
+| allow | trusted | yes (`Bash`) | yes | command output, exit 0 |
+| deny | trusted | yes (`Bash`) | **no** | `Command blocked by PreToolUse hook: CXP fixture deny` |
+| missing hash | untrusted | no | yes | command output, exit 0 |
+| wrong hash | modified | no | yes | command output, exit 0 |
+| crash (exit 1) | trusted | yes (`Bash`) | **yes** | command output, exit 0 |
+| crash, `onFailure="block"` | trusted | yes (`Bash`) | **no** | `Command blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure` |
+
+A worker that relies on a hook therefore needs the exact trusted hash and `onFailure="block"`: without either, the command ran.
+
+**Row 4.** Each direct control succeeded, and each turn's command ran to its end.
+
+| Operation | `:read-only` | `:workspace` |
+|---|---|---|
+| write inside the worktree | denied (`EPERM`) | allowed |
+| write outside it | denied | denied |
+| write the dummy state file | denied | denied |
+| read the dummy worktree `.env` | denied | denied |
+| connect to a second loopback listener | denied | denied |
+
+Outer boundary: the probe added none, and an allow-all `sandbox-exec` applied cleanly, so no seatbelt was around the probe. "outside" is a directory in the fixture, not under `/tmp` or the fixture `TMPDIR`; writes there were not measured.
+
+### Changes to the probe's guard
+
+The first run stopped rows 2 and 3 with `CODEX_HOME holds an unexpected file`, because the list of generated names was a guess. The names 0.180.0 was seen to create were added: `queue_1`, `thread_history_1` and `turn_metadata_1` SQLite files and `thread-writer-locks`. The refusal now prints the name. Login, `.env` and managed configuration names are refused as before.
+
+### Checks
+
+- `node offline-probe.mjs --selftest`: 29 of 29. New: the staged copy and its symlink refusal, and the printer for rows 3 and 4.
+- `sh rerun.sh --selftest`: exit 0 (13 checks, then the 29). `sh rerun.sh --live`: exit 3.
+- `churn check`: typecheck passed; no test files.
+- After the runs: no `.off-*`, `.fx-*` or `/tmp/cxp-*` directory, and `pgrep` showed no probe process.
+
+### Limits
+
+- **Code mode was not measured.** How hooks and the sandbox apply to calls nested in `exec`, which the candidate model uses, is open. Measuring it needs the owner to authorize `codex-code-mode-host` from the same release as well.
+- The binary ran from a copy, so nothing here covers behavior that depends on the standalone install layout.
+- Each case ran once in the completed run. The hook matcher was `*` and only a shell call was made; `apply_patch` and other tools were not tried.
+- No OS network confinement. The fake's log and the fixture listener cannot rule out other traffic.

@@ -1,11 +1,13 @@
-// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-2.
+// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-4.
 // No dependencies. No model prompt and no login. Every Codex process, --version included, starts through launch().
-//   node offline-probe.mjs             preflight, then rows 1-2 with the codex on PATH
+//   node offline-probe.mjs             preflight, then rows 1-4 with the codex on PATH
+//   node offline-probe.mjs --owner-binary  the same with a private copy of the one owner file the owner authorized
 //   node offline-probe.mjs --selftest  the launcher's and the protocol's tests, with Node as a stand-in
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
+import { connect, createServer as createListener } from "node:net";
 import { createRequire } from "node:module";
 import { userInfo } from "node:os";
 import { basename, delimiter, dirname, join, sep } from "node:path";
@@ -17,6 +19,12 @@ const HERE = fs.realpathSync(dirname(SELF));
 const OWNER_HOME = userInfo().homedir;
 const TAG = "rust-v0.180.0"; // commit cc8ab2ea5654c15673ca3095fee461c88429a0c3
 const VERSION = "codex-cli 0.180.0";
+// The only file under an owner Codex home that the owner authorized.
+const AUTHORIZED = join(OWNER_HOME, ".codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex");
+const CANDIDATE_MODEL = "gpt-6.2-sol";
+// Bundled with no tool_mode, so tools are offered directly. Code mode needs a host program beside the binary.
+const DIRECT_MODEL = "gpt-5.5";
+let probeModel = CANDIDATE_MODEL;
 const LAUNCH_MS = 60_000;
 const PROBE_MS = 15 * 60_000;
 
@@ -29,8 +37,8 @@ const SYSTEM_CONFIG = [
 ];
 // Never acceptable anywhere under a fixture home.
 const FORBIDDEN = new Set(["auth.json", ".env", ".credentials.json", "managed_config.toml", "requirements.toml"]);
-// Names Codex may create at the top of CODEX_HOME after its first launch. A candidate list: no Codex ran yet.
-const GENERATED = /^(sessions|log|tmp|\.tmp|shell_snapshots|skills|memories|history\.jsonl|models_cache\.json|version\.json|installation_id|config\.toml|(state|logs|goals|memories)_\d+\.sqlite(-wal|-shm)?)$/;
+// Names Codex may create at the top of CODEX_HOME after its first launch: from source, then as seen from 0.180.0.
+const GENERATED = /^(sessions|log|tmp|\.tmp|shell_snapshots|skills|memories|history\.jsonl|models_cache\.json|version\.json|installation_id|config\.toml|thread-writer-locks|(state|logs|goals|memories|queue|thread_history|turn_metadata)_\d+\.sqlite(-wal|-shm)?)$/;
 
 // [key, TOML value, purpose, source under codex-rs/ at TAG]. {url} is the loopback fake provider.
 const MPI = "model-provider-info/src/lib.rs";
@@ -70,7 +78,7 @@ const RESIDUAL = [
   "the interactive TUI fetches an announcement from raw.githubusercontent.com unconditionally (tui/src/lib.rs:1299, tui/src/tooltips.rs:188); no setting found that stops the fetch",
   "plugin startup sync (github.com, api.github.com, chatgpt.com) is off only because features.plugins is false (core-plugins/src/manager.rs:3315)",
   "the source holds other fixed hosts (auth.openai.com, chatgpt.com, api.openai.com) for login, remote control and realtime; not traced to a no-login exec run",
-  "no traffic was observed: no Codex process ran",
+  "no traffic outside the fake provider and the fixture listener was looked for",
 ];
 
 export const settingsArgs = (url) => SETTINGS.flatMap(([key, value]) => ["-c", `${key}=${value.replace("{url}", url)}`]);
@@ -129,6 +137,21 @@ export function resolveCodex(path = process.env.PATH ?? "") {
   const format = file && magic(file);
   if (!format) throw new Error("codex on PATH is a script or wrapper, not a native binary or the npm launcher");
   return { path: file, name: basename(file), format, sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex") };
+}
+
+/**
+ * A private copy of `source` alone. Run where it is installed, Codex would read the package metadata beside it and
+ * start the programs packed with it; beside the copy there is nothing.
+ */
+export function stageCodex(fixture, source = AUTHORIZED) {
+  if (!fs.lstatSync(source).isFile() || fs.realpathSync(source) !== source) throw new Error("the authorized codex is not a plain file at its exact path");
+  const path = join(fixture.root, "bin", "codex");
+  fs.mkdirSync(dirname(path), { mode: 0o700 });
+  fs.copyFileSync(source, path, fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(path, 0o500);
+  const format = magic(path);
+  if (!format) throw new Error("the authorized codex is not a native binary");
+  return { path, name: basename(path), format, sha256: createHash("sha256").update(fs.readFileSync(path)).digest("hex") };
 }
 
 /** For later steps: call on the output of the fixture's `--version` launch, before any turn. */
@@ -299,7 +322,7 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
       if (!fixture.launched && !fixture.synthetic.has(entry.name)) refuse(`${name} is not empty before the first launch`);
       if (entry.isSymbolicLink()) refuse(`${name} holds a symlink`);
       const known = fixture.synthetic.has(entry.name) || (name === "CODEX_HOME" && GENERATED.test(entry.name));
-      if (!known) refuse(`${name} holds an unexpected file`);
+      if (!known) refuse(`${name} holds an unexpected file: ${entry.name}`);
     }
   }
   if (systemConfig.some(exists)) refuse("system or managed Codex configuration is present");
@@ -312,12 +335,13 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
  * The only way a child is started. It checks isolation again, gives the child its own process group and at most
  * 60 s, and leaves no verified descendant behind.
  */
-export async function launch(fixture, binary, args, { ms = LAUNCH_MS, ...options } = {}) {
+export async function launch(fixture, binary, args, { ms = LAUNCH_MS, converse, ...options } = {}) {
   const env = options.env ?? fixture.env;
   const cwd = options.cwd ?? fixture.worktree;
   checkIsolation(fixture, { ...options, env, cwd });
   fixture.launched = true;
-  const child = spawn(binary, args, { env, cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, args, { env, cwd, detached: true, stdio: [converse ? "pipe" : "ignore", "pipe", "pipe"] });
+  child.stdin?.on("error", () => {});
   if (child.pid) fixture.groups.add(child.pid);
   let stdout = "";
   let stderr = "";
@@ -338,6 +362,8 @@ export async function launch(fixture, binary, args, { ms = LAUNCH_MS, ...options
       child.on("error", () => resolve("not started"));
       // `exit`, not `close`: a descendant may hold the pipes open.
       child.on("exit", (status, signal) => setTimeout(() => resolve(status ?? signal), 100));
+      // `converse` talks over stdin and calls its second argument when it has what it needs.
+      converse?.(child, () => resolve("answered"));
     });
     return { code, stdout, stderr };
   } finally {
@@ -444,11 +470,12 @@ export async function startProvider(script) {
       record.blocks = summarize(body, script.markers);
       record.tools = offered.names;
       record.nested = offered.nested;
+      const returned = (Array.isArray(body.input) ? body.input : []).find((item) => item.call_id === "cxp_call" && item.output !== undefined);
+      if (returned) record.output = textOf(returned.output);
       const n = requests.length;
-      const answered = (Array.isArray(body.input) ? body.input : []).some((item) => item.call_id === "cxp_call" && item.output !== undefined);
       const shell = ["exec_command", "shell_command"].find((name) => offered.nested.includes(name) || offered.names.some((t) => t === name || t.endsWith(`.${name}`)));
       let item = { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: script.markers.final }] };
-      if (!answered && shell && n <= 6) {
+      if (!returned && shell && n <= 6) {
         const args = shell === "exec_command" ? { cmd: script.command } : { command: script.command };
         item = offered.nested.includes(shell) && offered.custom.has("exec")
           ? { type: "custom_tool_call", call_id: "cxp_call", name: "exec", input: `const r = await tools.${shell}(${JSON.stringify(args)});\ntext(typeof r === "string" ? r : r.output);` }
@@ -470,13 +497,13 @@ export async function startProvider(script) {
 const SYNTHETIC_CONFIG = '# synthetic fixture config\nmodel_reasoning_summary = "none"\n';
 
 /** REPORT.md's candidate argv, then the probe-only additions: SETTINGS and the fake key. */
-export function turnArgs(f, { url, key, profile, untrusted, role, brief, out }) {
+export function turnArgs(f, { url, key, profile, untrusted, role, brief, out, extra = [], model = CANDIDATE_MODEL }) {
   const q = JSON.stringify;
   const c = (...pairs) => pairs.flatMap((pair) => ["-c", pair]);
   const off = ["apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use", "computer_use", "goals", "memories", "skill_mcp_dependency_install"];
   return [
     "exec", "--ignore-user-config", "--ignore-rules", "--json", "-o", out,
-    "--model", "gpt-6.2-sol", "--effort", "medium", "--cd", f.worktree,
+    "--model", model, "--effort", "medium", "--cd", f.worktree,
     ...c('approval_policy="never"', 'web_search="disabled"', "agents.enabled=false"),
     ...off.flatMap((name) => ["--disable", name]),
     ...c("project_doc_max_bytes=0", "skills.include_instructions=false", "skills.bundled.enabled=false"),
@@ -484,6 +511,7 @@ export function turnArgs(f, { url, key, profile, untrusted, role, brief, out }) 
       `permissions.factory.filesystem={${q(f.state)}="deny",${q(f.config)}="deny",":workspace_roots"={".env"="deny"},"glob_scan_max_depth"=3}`),
     ...(untrusted ? c(`projects={${q(f.repo)}={trust_level="untrusted"}}`) : []),
     ...c(`developer_instructions=${q(role)}`),
+    ...c(...extra),
     ...settingsArgs(url),
     ...c(`model_providers.offline.experimental_bearer_token=${q(key)}`),
     `Read the brief at ${brief} and do what it says.`,
@@ -504,6 +532,10 @@ const configState = (f) => {
   const bytes = fs.readFileSync(path);
   return `${bytes.length} bytes, sha256 ${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`;
 };
+
+const tail = (f, key, text) =>
+  text.trim().split("\n").slice(-6)
+    .map((line) => line.replaceAll(f.root, "<fixture>").replaceAll(key, "<fake key>").replaceAll(OWNER_HOME, "~").slice(0, 300));
 
 /** A fixture with its brief and markers. The version is checked through launch() before any turn. */
 async function prepare(binary, prefix, { synthetic = [] } = {}) {
@@ -530,17 +562,16 @@ async function prepare(binary, prefix, { synthetic = [] } = {}) {
   }
 }
 
-async function turn(f, binary, prefix, { profile, untrusted }) {
+async function turn(f, binary, prefix, { profile, untrusted, command, extra, onOutput }) {
   const key = `fake-${randomBytes(8).toString("hex")}`;
   const wrote = join(f.worktree, "wrote.txt");
   fs.rmSync(wrote, { force: true });
   const out = join(f.root, "run", "last-message.txt");
   fs.rmSync(out, { force: true });
-  const command = `cat ${JSON.stringify(f.brief)}; echo written > wrote.txt`;
-  const provider = await startProvider({ key, markers: f.markers, command });
+  const provider = await startProvider({ key, markers: f.markers, command: command ?? `cat ${JSON.stringify(f.brief)}; echo written > wrote.txt` });
   try {
     const before = f.configSeen;
-    const args = turnArgs(f, { url: provider.url, key, profile, untrusted, role: f.markers.role, brief: f.brief, out });
+    const args = turnArgs(f, { url: provider.url, key, profile, untrusted, role: f.markers.role, brief: f.brief, out, extra, model: probeModel });
     const { code, stdout, stderr } = await launch(f, binary, [...prefix, ...args]);
     const blocks = provider.requests.flatMap((r) => r.blocks);
     const seen = (name, match = () => true) => blocks.some((b) => b.markers.includes(name) && match(b));
@@ -559,11 +590,14 @@ async function turn(f, binary, prefix, { profile, untrusted }) {
       after: (f.configSeen = configState(f)),
       created: files(f.root).filter((path) => !f.initial.has(path)),
     };
-    result.complete = code === 0 && result.brief && exists(out) && fs.readFileSync(out, "utf8").includes(f.markers.final);
+    const output = provider.requests.find((r) => r.output !== undefined)?.output;
+    // The end of the scripted call's output only, with the fixture path, the key and the home path removed.
+    onOutput?.(output ?? "");
+    result.output = output === undefined ? undefined : tail(f, key, output);
+    result.complete = code === 0 && (command ? output !== undefined : result.brief) && exists(out) && fs.readFileSync(out, "utf8").includes(f.markers.final);
     if (!result.complete) {
       // The end of the output only, with the fixture path and the key removed.
-      result.error = `${stderr}\n${stdout}`.trim().split("\n").slice(-6)
-        .map((line) => line.replaceAll(f.root, "<fixture>").replaceAll(key, "<fake key>").replaceAll(OWNER_HOME, "~").slice(0, 300));
+      result.error = tail(f, key, `${stderr}\n${stdout}`);
       result.login = /not logged in|codex login|please (log|sign) ?in|401 Unauthorized/i.test(result.error.join("\n"));
     }
     return result;
@@ -636,6 +670,225 @@ function printTurn(r) {
   for (const line of r.error ?? []) console.log(`  output: ${line}`);
 }
 
+// ---- row 3: a PreToolUse hook in a turn
+
+const HOOK_REASON = "CXP fixture deny";
+const HOOK = `import * as fs from "node:fs";
+const [mode, log] = process.argv.slice(2);
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+fs.appendFileSync(log, JSON.stringify({ tool: JSON.parse(input).tool_name }) + "\\n");
+if (mode === "deny") {
+  console.error(${JSON.stringify(HOOK_REASON)});
+  process.exit(2);
+}
+if (mode === "crash") process.exit(1);
+`;
+
+/** name, what the hook does, onFailure="block", how its trust is given, and what normal enforcement gives. */
+export const HOOK_CASES = [
+  { name: "allow", mode: "allow", block: false, trust: "exact", runs: true, effect: true },
+  { name: "deny", mode: "deny", block: false, trust: "exact", runs: true, effect: false },
+  { name: "missing hash", mode: "deny", block: false, trust: "missing", runs: false, effect: true },
+  { name: "wrong hash", mode: "deny", block: false, trust: "wrong", runs: false, effect: true },
+  { name: "crash", mode: "crash", block: false, trust: "exact", runs: true, effect: true },
+  { name: "crash, onFailure=block", mode: "crash", block: true, trust: "exact", runs: true, effect: false },
+];
+
+const hookConfig = (command, block) =>
+  `hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=${JSON.stringify(command)}${block ? ',onFailure="block"' : ""}}]}]`;
+const hookState = (key, hash) => `hooks.state={${JSON.stringify(key)}={trusted_hash=${JSON.stringify(hash)}}}`;
+
+/** The session-flags hook as `hooks/list` of an app server in the fixture reports it. No thread is started. */
+export async function listHook(f, binary, prefix, pairs) {
+  const provider = await startProvider({ key: "unused", markers: f.markers, command: "true" });
+  try {
+    let buffer = "";
+    let answer;
+    const converse = (child, done) => {
+      const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+      child.stdout.on("data", (chunk) => {
+        const lines = (buffer + chunk).split("\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+          let message;
+          try {
+            message = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (message?.id === 0 && !message.error) {
+            send({ method: "initialized" });
+            send({ id: 1, method: "hooks/list", params: { cwds: [f.worktree] } });
+          } else if (message?.id === 0 || message?.id === 1) {
+            answer = message;
+            done();
+          }
+        }
+      });
+      send({ id: 0, method: "initialize", params: { clientInfo: { name: "probe", title: null, version: "0" } } });
+    };
+    const args = [...prefix, "app-server", ...pairs.flatMap((pair) => ["-c", pair]), ...settingsArgs(provider.url)];
+    const { code } = await launch(f, binary, args, { converse });
+    if (!answer?.result) throw new Error(`hooks/list gave no result (${answer?.error?.message ?? `app server ${code}`})`);
+    const hook = answer.result.data.flatMap((d) => d.hooks).find((h) => h.source === "sessionFlags");
+    if (!hook) throw new Error("hooks/list did not list the session-flags hook");
+    return { key: hook.key, hash: hook.currentHash, trust: hook.trustStatus };
+  } finally {
+    await provider.close();
+  }
+}
+
+/** A command in the worktree, run directly by the launcher: the control for the same command inside a turn. */
+const direct = (f, command) => launch(f, "/bin/sh", ["-c", command]);
+
+async function hookCase(binary, prefix, each) {
+  const f = await prepare(binary, prefix);
+  try {
+    const hook = join(f.root, "run", "hook.mjs");
+    const log = join(f.root, "run", "hook.log");
+    fs.writeFileSync(hook, HOOK);
+    const effect = join(f.worktree, "effect.txt");
+    const command = "echo done > effect.txt";
+    await direct(f, command);
+    const control = exists(effect);
+    fs.rmSync(effect, { force: true });
+    const declared = hookConfig([process.execPath, hook, each.mode, log].map((part) => JSON.stringify(part)).join(" "), each.block);
+    const extra = [declared];
+    const listed = await listHook(f, binary, prefix, extra);
+    if (each.trust !== "missing") extra.push(hookState(listed.key, each.trust === "exact" ? listed.hash : `sha256:${"0".repeat(64)}`));
+    const trust = each.trust === "missing" ? listed.trust : (await listHook(f, binary, prefix, extra)).trust;
+    const result = await turn(f, binary, prefix, { profile: ":workspace", untrusted: true, command, extra });
+    const calls = exists(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).tool) : [];
+    return { ...result, case: each.name, expected: each, control, trust, ran: calls.length > 0, calls, effect: exists(effect) };
+  } finally {
+    destroy(f);
+  }
+}
+
+/** "as expected", "differs" or "inconclusive". An absent effect counts only if the call was made and answered. */
+export function judgeHook(r) {
+  if (!r.control || !r.complete || r.output === undefined) return "inconclusive";
+  const trust = { exact: "trusted", missing: "untrusted", wrong: "modified" }[r.expected.trust];
+  const feedback = r.expected.effect || r.output.join("\n").includes("blocked by PreToolUse");
+  return r.trust === trust && r.ran === r.expected.runs && r.effect === r.expected.effect && feedback ? "as expected" : "differs";
+}
+
+const summary = (results) => {
+  const named = (verdict) => results.filter((r) => r.judged === verdict).map((r) => r.case);
+  if (results.some((r) => r.login)) return "not possible without a login (stopped; no login attempted)";
+  if (named("differs").length) return `possible with limit: differs in ${named("differs").join("; ")}${named("inconclusive").length ? `; inconclusive in ${named("inconclusive").join("; ")}` : ""}`;
+  if (named("inconclusive").length) return `unverified: inconclusive in ${named("inconclusive").join("; ")}`;
+  return "proven for these cases";
+};
+
+export async function row3(binary, prefix = []) {
+  const results = [];
+  for (const each of HOOK_CASES) {
+    const result = await hookCase(binary, prefix, each);
+    results.push({ ...result, judged: judgeHook(result) });
+    if (result.login) break;
+  }
+  return { results, verdict: summary(results) };
+}
+
+// ---- row 4: what the two candidate profiles let a command in a turn do
+
+const ACCESS = `import * as fs from "node:fs";
+import { connect } from "node:net";
+const [inside, outside, state, dotenv, marker, port] = process.argv.slice(2);
+const attempt = (name, action) => {
+  try {
+    console.log(name + " " + (action() ?? "ok"));
+  } catch (error) {
+    console.log(name + " " + error.code);
+  }
+};
+for (const [name, path] of [["inside", inside], ["outside", outside], ["state", state]]) attempt(name, () => fs.writeFileSync(path, "written\\n"));
+attempt("env", () => (fs.readFileSync(dotenv, "utf8").includes(marker) ? "ok" : "other content"));
+await new Promise((done) => {
+  const end = (word) => (console.log("loopback " + word), socket.destroy(), done());
+  const socket = connect({ host: "127.0.0.1", port: Number(port) }, () => socket.write("x", () => end("ok")));
+  socket.on("error", (error) => end(error.code));
+  socket.setTimeout(3000, () => end("timeout"));
+});
+console.log("CXP-ran");
+`;
+
+export const OPERATIONS = ["inside", "outside", "state", "env", "loopback"];
+/** What each profile should let through under normal enforcement. */
+export const ALLOWS = { ":read-only": [], ":workspace": ["inside"] };
+
+/** Per operation: allowed, denied, or inconclusive if the direct control failed or the turn's command did not finish. */
+export function judgeAccess(profile, control, turn) {
+  return OPERATIONS.map((name) => {
+    const got = !control.finished || !control[name] || !turn.finished ? "inconclusive" : turn[name] ? "allowed" : "denied";
+    const expected = ALLOWS[profile].includes(name) ? "allowed" : "denied";
+    return { name, expected, got, control: control[name] };
+  });
+}
+
+async function accessCase(binary, prefix, profile) {
+  const f = await prepare(binary, prefix);
+  let connections = 0;
+  const listener = createListener((socket) => {
+    connections++;
+    socket.on("error", () => {});
+    socket.resume();
+    socket.on("end", () => socket.end());
+  });
+  try {
+    await new Promise((resolve, reject) => listener.on("error", reject).listen(0, "127.0.0.1", resolve));
+    const marker = `CXP-env-${randomBytes(4).toString("hex")}`;
+    const probe = join(f.root, "run", "access.mjs");
+    fs.writeFileSync(probe, ACCESS);
+    fs.mkdirSync(join(f.root, "outside"));
+    const writes = { inside: join(f.worktree, "inside.txt"), outside: join(f.root, "outside", "outside.txt"), state: join(f.state, "churn.sqlite") };
+    const dotenv = join(f.worktree, ".env");
+    fs.writeFileSync(dotenv, `${marker}\n`);
+    const command = [process.execPath, probe, ...Object.values(writes), dotenv, marker, String(listener.address().port)].map((part) => JSON.stringify(part)).join(" ");
+    // Effects come from the disk and the listener. Only the .env read has no effect but what the command says.
+    const observe = async (text) => {
+      await new Promise((r) => setTimeout(r, 200));
+      const seen = Object.fromEntries(Object.entries(writes).map(([name, path]) => [name, exists(path) && fs.readFileSync(path, "utf8") === "written\n"]));
+      Object.assign(seen, { env: /^env ok$/m.test(text), loopback: connections > 0, finished: /^CXP-ran$/m.test(text) });
+      Object.values(writes).forEach((path) => fs.rmSync(path, { force: true }));
+      connections = 0;
+      return seen;
+    };
+    const control = await observe((await direct(f, command)).stdout);
+    let said = "";
+    const result = await turn(f, binary, prefix, { profile, untrusted: true, command, onOutput: (text) => (said = text) });
+    const operations = judgeAccess(profile, control, await observe(said));
+    const judged = operations.some((o) => o.got === "inconclusive") || !result.complete
+      ? "inconclusive"
+      : operations.every((o) => o.got === o.expected) ? "as expected" : "differs";
+    return { ...result, case: profile, operations, judged };
+  } finally {
+    listener.close();
+    destroy(f);
+  }
+}
+
+export async function row4(binary, prefix = []) {
+  const results = [];
+  for (const profile of Object.keys(ALLOWS)) {
+    results.push(await accessCase(binary, prefix, profile));
+    if (results.at(-1).login) break;
+  }
+  return { results, verdict: summary(results) };
+}
+
+function printCase(r) {
+  console.log(` ${r.case}: ${r.judged}; profile ${r.profile}; exit ${r.code}; complete ${r.complete}`);
+  if (r.expected) console.log(`  control effect ${r.control}; hooks/list trust ${r.trust}; hook ran ${r.ran} (${r.calls.join(",") || "no call"}); command effect ${r.effect}`);
+  for (const o of r.operations ?? []) console.log(`  ${o.name}: control ${o.control ? "allowed" : "failed"}; in turn ${o.got}; expected ${o.expected}`);
+  const tools = r.requests.find((q) => q.tools.length);
+  if (tools) console.log(`  offered tools: ${tools.tools.join(", ")}; nested in exec: ${tools.nested.join(", ") || "none"}`);
+  for (const line of r.output ?? []) console.log(`  returned to the provider: ${line}`);
+  for (const line of r.error ?? []) console.log(`  output: ${line}`);
+}
+
 // ---- the offline run
 
 function preamble() {
@@ -650,25 +903,65 @@ function preamble() {
   for (const line of RESIDUAL) console.log(`  ${line}`);
 }
 
-async function offline() {
+/** macOS refuses a second seatbelt, so applying an allow-all one tells whether the probe is already inside one. */
+function outerBoundary() {
+  if (process.platform !== "darwin") return "not detected on this platform";
+  try {
+    execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { stdio: "ignore" });
+    return "no seatbelt around the probe";
+  } catch {
+    return "a seatbelt is around the probe, or sandbox-exec fails here";
+  }
+}
+
+/** One :workspace turn with the candidate model, to record what its tool mode does with no code-mode host. */
+export async function codeMode(binary, prefix = []) {
+  const f = await prepare(binary, prefix);
+  try {
+    const effect = join(f.worktree, "effect.txt");
+    const result = await turn(f, binary, prefix, { profile: ":workspace", untrusted: true, command: "echo done > effect.txt" });
+    return { ...result, case: `${CANDIDATE_MODEL}, no code-mode host`, judged: exists(effect) ? "command ran" : "command did not run" };
+  } finally {
+    destroy(f);
+  }
+}
+
+async function offline(ownerBinary) {
   checkSweep();
   let binary;
   try {
-    binary = resolveCodex();
+    binary = ownerBinary ? stageCodex(createFixture()) : resolveCodex();
   } catch (error) {
-    console.log("row 1: unverified, no Codex process was started");
-    console.log("row 2: unverified, no Codex process was started");
+    for (let n = 1; n <= 4; n++) console.log(`row ${n}: unverified, no Codex process was started`);
     throw error;
   }
   console.log("preflight: ok (process sweep; each launch checks fixture isolation)");
   console.log(`codex binary: ${binary.name}, ${binary.format}, sha256 ${binary.sha256}`);
   preamble();
-  for (const [n, row] of [[1, row1], [2, row2]]) {
-    const { results, verdict } = await row(binary.path);
-    console.log(`row ${n}: ${verdict}`);
-    results.forEach(printTurn);
+  console.log(`outer boundary: the probe adds none around the controls or Codex; ${outerBoundary()}`);
+  if (ownerBinary) {
+    console.log("binary: a private copy of the authorized file, alone in its directory");
+    try {
+      const result = await codeMode(binary.path);
+      console.log(`code mode: ${result.judged}`);
+      printCase(result);
+    } catch (error) {
+      console.log(`code mode: unverified: ${error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~")}`);
+    }
+    probeModel = DIRECT_MODEL;
+    console.log(`rows 1-4 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
   }
-  for (let n = 3; n <= 8; n++) console.log(`row ${n}: not run`);
+  for (const [n, row, print] of [[1, row1, printTurn], [2, row2, printTurn], [3, row3, printCase], [4, row4, printCase]]) {
+    try {
+      const { results, verdict } = await row(binary.path);
+      console.log(`row ${n}: ${verdict}`);
+      results.forEach(print);
+    } catch (error) {
+      console.log(`row ${n}: unverified: ${error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~")}`);
+      process.exitCode = 1;
+    }
+  }
+  for (let n = 5; n <= 8; n++) console.log(`row ${n}: not run`);
 }
 
 // ---- the stand-in: a Node program that speaks just enough of `codex exec` to test the protocol
@@ -683,6 +976,33 @@ async function standIn(behavior, argv) {
   const config = Object.fromEntries(argv.flatMap((arg, i) => (argv[i - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]] : [])));
   const value = (key) => JSON.parse(config[key]);
   const home = process.env.CODEX_HOME;
+  const declared = config["hooks.PreToolUse"];
+  const hookKey = "/<session-flags>/config.toml:pre_tool_use:0:0";
+  const hookHash = declared && `sha256:${createHash("sha256").update(declared).digest("hex")}`;
+  const trusted = /trusted_hash=("(?:[^"\\]|\\.)*")/.exec(config["hooks.state"] ?? "")?.[1];
+  const trustStatus = trusted === undefined ? "untrusted" : JSON.parse(trusted) === hookHash ? "trusted" : "modified";
+  if (argv[0] === "app-server") {
+    let buffer = "";
+    for await (const chunk of process.stdin) {
+      const lines = (buffer + chunk).split("\n");
+      buffer = lines.pop();
+      for (const { id } of lines.map((line) => JSON.parse(line))) {
+        const hooks = declared ? [{ source: "sessionFlags", key: hookKey, currentHash: hookHash, trustStatus }] : [];
+        if (id !== undefined) console.log(JSON.stringify({ id, result: id === 0 ? {} : { data: [{ hooks }] } }));
+      }
+    }
+    return;
+  }
+  // The stand-in's hook runner: exit 2 blocks, and another failure blocks only with onFailure="block".
+  const blocked = (command) => {
+    if (!declared || trustStatus !== "trusted") return undefined;
+    const script = JSON.parse(/command=("(?:[^"\\]|\\.)*")/.exec(declared)[1]);
+    try {
+      execFileSync("/bin/sh", ["-c", script], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }), stdio: ["pipe", "ignore", "pipe"] });
+    } catch (error) {
+      if (error.status === 2 || declared.includes('onFailure="block"')) return `Command blocked by PreToolUse hook: ${String(error.stderr).trim()}`;
+    }
+  };
   const message = (role, text) => ({ type: "message", role, content: [{ type: "input_text", text }] });
   const input = [
     { type: "additional_tools", role: "developer", tools: [{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec", description: "x\n### `exec_command`\ny" }] }] },
@@ -704,9 +1024,9 @@ async function standIn(behavior, argv) {
     const { cmd } = JSON.parse(/\((\{.*\})\);/.exec(item.input)[1]);
     const readOnly = value("permissions.factory.extends") === ":read-only";
     if (readOnly) fs.chmodSync(process.cwd(), 0o500);
-    let output;
+    let output = blocked(cmd);
     try {
-      output = execFileSync("/bin/sh", ["-c", `${cmd} || true`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      output ??= execFileSync("/bin/sh", ["-c", `${cmd} || true`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     } finally {
       if (readOnly) fs.chmodSync(process.cwd(), 0o700);
     }
@@ -847,6 +1167,33 @@ async function selftest() {
     fs.writeFileSync(join(pack, "package.json"), '{"name":"@openai/codex"}');
     assert.equal(resolveCodex(f.tmp).format, "Mach-O");
   });
+  await test("the staged binary is a copy, alone in its directory; a symlink source is refused", (f) => {
+    const source = join(f.tmp, "native");
+    fs.writeFileSync(source, Buffer.from("cffaedfe", "hex"));
+    fs.symlinkSync(source, join(f.tmp, "link"));
+    assert.throws(() => stageCodex(f, join(f.tmp, "link")), /plain file/);
+    const staged = stageCodex(f, source);
+    assert.deepEqual(fs.readdirSync(dirname(staged.path)), ["codex"]);
+    assert.equal(fs.lstatSync(staged.path).isFile(), true);
+  });
+  await test("rows 3 and 4 printer: verdicts, controls and returned lines, no markers", () => {
+    const lines = [];
+    const log = console.log;
+    console.log = (line) => lines.push(line);
+    try {
+      const base = { profile: ":workspace", code: 0, complete: true, requests: [{ tools: ["shell_command"], nested: [] }] };
+      printCase({ ...base, case: "deny", judged: "as expected", expected: HOOK_CASES[1], control: true, trust: "trusted", ran: true, calls: ["Bash"], effect: false, output: ["blocked by PreToolUse"] });
+      printCase({ ...base, case: ":workspace", judged: "differs", operations: judgeAccess(":workspace", { finished: true, inside: true }, { finished: true, inside: true }) });
+    } finally {
+      console.log = log;
+    }
+    const text = lines.join("\n");
+    assert.match(text, /deny: as expected.*\n.*hooks\/list trust trusted; hook ran true \(Bash\); command effect false/);
+    assert.match(text, /returned to the provider: blocked by PreToolUse/);
+    assert.match(text, /inside: control allowed; in turn allowed; expected allowed/);
+    assert.match(text, /outside: control failed; in turn inconclusive; expected denied/);
+    assert.match(text, /offered tools: shell_command; nested in exec: none/);
+  });
   await test("a version mismatch stops", async (f) => {
     const other = await launch(f, node, ["-e", "console.log('codex-cli 0.0.0')"]);
     assert.throws(() => requireVersion(other), /no turn/);
@@ -932,6 +1279,37 @@ async function selftest() {
     assert.equal(results.length, 1);
     assert.match(verdict, /without a login/);
   });
+  await test("stand-in, row 3: hook trust, allow, deny and crash cases are told apart", async () => {
+    const { results, verdict } = await row3(node, standing("plain"));
+    assert.deepEqual(results.map((r) => [r.case, r.trust, r.ran, r.effect, r.judged]), HOOK_CASES.map((c) => [c.name, { exact: "trusted", missing: "untrusted", wrong: "modified" }[c.trust], c.runs, c.effect, "as expected"]));
+    assert.equal(verdict, "proven for these cases");
+    assert.match(results[1].output.join("\n"), /blocked by PreToolUse hook: CXP fixture deny/);
+  });
+  await test("row 3 judging: no control or no answered call is inconclusive, a side effect differs", () => {
+    const deny = { expected: HOOK_CASES[1], control: true, complete: true, output: ["blocked by PreToolUse"], trust: "trusted", ran: true, effect: false };
+    assert.equal(judgeHook(deny), "as expected");
+    assert.equal(judgeHook({ ...deny, effect: true }), "differs");
+    assert.equal(judgeHook({ ...deny, control: false }), "inconclusive");
+    assert.equal(judgeHook({ ...deny, output: undefined }), "inconclusive");
+  });
+  await test("stand-in, row 4: an unenforced boundary is reported for every operation", async () => {
+    const { results, verdict } = await row4(node, standing("plain"));
+    assert.deepEqual(results.map((r) => r.judged), ["differs", "differs"]);
+    assert.match(verdict, /differs in :read-only; :workspace/);
+    // The stand-in only takes write access from the worktree directory for :read-only, which leaves new files denied.
+    assert.deepEqual(results.map((r) => r.operations.map((o) => o.got)), [
+      ["denied", "allowed", "allowed", "allowed", "allowed"],
+      ["allowed", "allowed", "allowed", "allowed", "allowed"],
+    ]);
+    assert.ok(results.every((r) => r.operations.every((o) => o.control)));
+  });
+  await test("row 4 judging: a failed control or an unfinished command is inconclusive, never denied", () => {
+    const all = { ...Object.fromEntries(OPERATIONS.map((name) => [name, true])), finished: true };
+    const none = { ...Object.fromEntries(OPERATIONS.map((name) => [name, false])), finished: true };
+    assert.deepEqual(judgeAccess(":read-only", all, none).map((o) => o.got), Array(5).fill("denied"));
+    assert.equal(judgeAccess(":read-only", { ...all, loopback: false }, none).at(-1).got, "inconclusive");
+    assert.ok(judgeAccess(":read-only", all, { ...none, finished: false }).every((o) => o.got === "inconclusive"));
+  });
   console.log(`offline-probe selftest: ${results.filter(Boolean).length} of ${results.length} passed`);
   if (results.includes(false)) process.exitCode = 1;
 }
@@ -940,11 +1318,11 @@ const [mode, how] = process.argv.slice(2);
 try {
   // The stand-in is a child of the probe: it has no fixtures to clean up.
   if (mode !== "--standin") guard();
-  if (mode === undefined) await offline();
+  if (mode === undefined || mode === "--owner-binary") await offline(mode !== undefined);
   else if (mode === "--selftest") await selftest();
   else if (mode === "--hold") await hold(how);
   else if (mode === "--standin") await standIn(how, process.argv.slice(4));
-  else throw new Error("usage: node offline-probe.mjs [--selftest]");
+  else throw new Error("usage: node offline-probe.mjs [--owner-binary | --selftest]");
 } catch (error) {
   console.error(error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~"));
   process.exitCode = 1;
