@@ -3,13 +3,15 @@
 - Status: proposed
 - Date: 2026-12-27
 - Supersedes: nothing. It would extend, for the owner's merge into the default branch only, how [0028](0028-a-merge-lands-the-proved-commit.md) and [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) select checks from the target's declarations alone.
-- Related: [0061](0061-bootstrap-a-factory-from-a-static-starter.md) (proposed), whose first order replaces placeholder checks.
+- Related: [0061](0061-bootstrap-a-factory-from-a-static-starter.md) (proposed), whose first order replaces placeholder checks; [0069](0069-project-homes-pin-declarations.md) (proposed, project homes) and [0070](0070-home-approval-and-landing-proofs.md) (proposed, approval).
 
 ## Context
 
 A merge takes its check declarations from the target's checkout. So a change to them lands on a proof of the old ones. A worker's bare `sf check` also runs the declared commands, not the new ones ([0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md)), and a placeholder check passes whatever the repository holds. Nothing proves a new command before it lands.
 
 ## Decision
+
+**With a project home** (0069), a merge reads no `.factory/` of the code and makes no comparison. The checks change only in the home, and `churn home approve` runs them before it approves a commit that changes them (0070). The comparison below stays for a repository without a home, whose factory is in the code.
 
 **At a merge into the default branch,** the merge compares the target's check declarations with those of the exact rebased candidate. They differ when a check is added or removed, when any of its effective fields differs, or when the order of the checks differs.
 

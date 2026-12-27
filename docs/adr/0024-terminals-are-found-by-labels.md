@@ -1,6 +1,6 @@
 # 0024: Desired state is in the repository; terminals are found by labels that name their ledger
 
-- Status: accepted
+- Status: accepted; [0069](0069-project-homes-pin-declarations.md) supersedes only the placement of the declaration in `<repo>/.factory/`
 - Date: 2026-12-25
 - Supersedes: [0005](0005-desired-state-plan-apply.md)
 

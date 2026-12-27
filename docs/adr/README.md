@@ -21,8 +21,11 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 
 | Word | Meaning |
 |---|---|
-| factory | One repository's declared team and workflow: the `.factory/` directory. Identified by `x-churn.id`. |
-| definition | The parsed, validated content of `.factory/`. Its hash identifies one version. |
+| factory | One code repository's declared team and workflow: a `.factory/` directory, in its project home, or in the repository when it has none. Identified by `x-churn.id`. |
+| definition | The parsed, validated content of `.factory/` and the files that it names, read from a checkout or a commit. Its hash identifies one version. |
+| project home | A Git repository outside the code repository that holds one factory, registered in the user config (ADR 0069). |
+| approved commit | The commit of a project home that the user config names, as the owner approved it (ADR 0070). |
+| home pin | The approved commit that a work order was made with, which its workers read (ADR 0069). |
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
 | worker | A live agent session in an hc terminal, started from a role. |
 | foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
@@ -127,7 +130,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
 | [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
-| [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory from a static starter | proposed |
+| [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory in a project home from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
 | [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer | proposed |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
@@ -135,3 +138,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
 | [0067](0067-the-factory-is-named-churn.md) | The factory is named Churn, and `churn` is its command | proposed |
 | [0068](0068-admit-repositories-by-installation-side.md) | An installation with a side admits only registered repositories in its trees | proposed |
+| [0069](0069-project-homes-pin-declarations.md) | A factory may live in a project home, and work pins its commit | proposed |
+| [0070](0070-home-approval-and-landing-proofs.md) | The owner approves a home's commit, and landing proofs name it | proposed |
