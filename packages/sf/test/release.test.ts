@@ -5,8 +5,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  addTask, blockOrder, claimTask, createOrder, endLeadRun, openDb, orderById, replyStep, rosterRows, setLeadWaits,
-  setMerged, settleEvent, waitsFor,
+  addTask, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, holdOrder, openDb, orderById, ownerHold,
+  queuedStart, releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, waitsFor,
 } from "../src/db.ts";
 import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
@@ -140,6 +140,193 @@ test("a released order that is held for the lead stays held until the run ends",
   release(orderId, "rel-pending");
   assert.equal(woken("rel-pending"), false);
   assert.deepEqual(withDb((db) => endLeadRun(db, "/rel-pending", process.pid)), [{ orderId, slug: "rel-pending" }]);
+});
+
+/** A database of its own, with a way to make orders in it and to claim an attempt of an order's first task. */
+function holds(name: string) {
+  const db = openDb(join(root, `holds-${name}.sqlite`));
+  const order = (slug: string, extra: Partial<Parameters<typeof createOrder>[1]> = {}) =>
+    createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", ...extra });
+  const claim = (orderId: string, eventId: string) => {
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    const claimed = claimTask(db, {
+      orderId, n: 1, note: "a note", eventId, starterPid: process.pid, attempts: 1, workers: 100,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    assert.ok("attemptId" in claimed, JSON.stringify(claimed));
+    return claimed.attemptId;
+  };
+  return { db, order, claim };
+}
+
+const all = (db: Db, sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
+const queuedRows = (db: Db) => all(db, "SELECT order_id, n, note, event_id FROM queued_starts");
+
+test("a hold is stored with its owner, and a new one replaces it", () => {
+  const { db, order } = holds("store");
+  const { orderId } = order("a");
+  const { orderId: target } = order("b");
+  assert.equal(ownerHold(db, orderId), undefined);
+
+  assert.deepEqual(holdOrder(db, orderId, "ann"), { held: true, stopped: [] });
+  assert.equal(ownerHold(db, orderId)!.by, "ann");
+  assert.equal(ownerHold(db, orderId)!.until, null);
+  assert.ok(ownerHold(db, orderId)!.at);
+
+  holdOrder(db, orderId, "bob", target);
+  assert.deepEqual([ownerHold(db, orderId)!.by, ownerHold(db, orderId)!.until], ["bob", target]);
+  assert.equal(all(db, "SELECT 1 FROM holds").length, 1);
+  db.close();
+});
+
+test("a refused hold changes nothing", () => {
+  const { db, order, claim } = holds("refused");
+  const { orderId, eventId } = order("a");
+  const { orderId: waiter } = order("waiter", { dependsOn: [orderId] });
+  const { orderId: led } = order("led");
+  const { orderId: held } = order("held");
+  const { orderId: other } = order("other", { repo: "/other" });
+  const { orderId: cancelled } = order("cancelled");
+  const { orderId: merged } = order("merged");
+  db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(cancelled);
+  setMerged(db, merged, "c");
+  setLeadWaits(db, repo, [{ order: led, waitsFor: [orderId], reason: "why" }]);
+  holdOrder(db, held, "ann", led);
+  claim(orderId, eventId);
+  const snapshot = () => [all(db, "SELECT * FROM holds"), all(db, "SELECT * FROM attempts"), all(db, "SELECT * FROM events")];
+  const before = snapshot();
+
+  const refused = (target: string, message: RegExp) => assert.throws(() => holdOrder(db, orderId, "ann", target), message);
+  refused(orderId, /until itself/);
+  refused("t/unknown", /no work order/);
+  refused(cancelled, /is cancelled/);
+  refused(other, /another project/);
+  // A required wait, a lead's wait, and a hold until a merge, each closing a cycle.
+  refused(waiter, /the waits make a cycle/);
+  refused(led, /the waits make a cycle/);
+  refused(held, /the waits make a cycle/);
+  assert.throws(() => holdOrder(db, merged, "ann"), /is merged/);
+  assert.throws(() => holdOrder(db, cancelled, "ann"), /is cancelled/);
+  // The lead may not close a cycle with a hold either.
+  assert.throws(() => setLeadWaits(db, repo, [{ order: led, waitsFor: [held], reason: "why" }]), /make a cycle/);
+  // A merge that lives, and one that died.
+  for (const pid of [process.ppid, 2 ** 30]) {
+    db.prepare("INSERT OR REPLACE INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, 'a', 'waiting', 'owner')")
+      .run(orderId, pid);
+    assert.throws(() => holdOrder(db, orderId, "ann"), /a merge that has not ended/);
+    assert.throws(() => holdOrder(db, orderId, "ann", merged), /a merge that has not ended/);
+  }
+  assert.deepEqual(snapshot(), before);
+  db.close();
+});
+
+test("a hold until a merged order changes nothing", () => {
+  const { db, order, claim } = holds("noop");
+  const { orderId, eventId } = order("a");
+  const { orderId: target } = order("b");
+  const { orderId: merged } = order("c");
+  claim(orderId, eventId);
+  holdOrder(db, orderId, "ann", target);
+  setMerged(db, merged, "c");
+  const before = [all(db, "SELECT * FROM holds"), all(db, "SELECT * FROM attempts")];
+
+  assert.deepEqual(holdOrder(db, orderId, "bob", merged), { held: false });
+  assert.deepEqual([all(db, "SELECT * FROM holds"), all(db, "SELECT * FROM attempts")], before);
+  db.close();
+});
+
+test("a release queues a stopped attempt's task once, after its stop settles, with its note and event", () => {
+  const { db, order, claim } = holds("resume");
+  const { orderId, eventId } = order("a");
+  const id = claim(orderId, eventId);
+  settleEvent(db, eventId);
+
+  assert.deepEqual(holdOrder(db, orderId, "ann"), { held: true, stopped: [id] });
+  assert.deepEqual(all(db, "SELECT result, stopped_by, event_id FROM attempts"), [
+    { result: "stopped", stopped_by: "hold", event_id: eventId },
+  ]);
+  releaseOrder(db, orderId);
+  assert.deepEqual(queuedRows(db), []);
+  assert.equal(settleStopped(db, id), true);
+  const queued = [{ order_id: orderId, n: 1, note: "a note", event_id: eventId }];
+  assert.deepEqual(queuedRows(db), queued);
+  assert.equal(queuedStart(db, orderId)!.event.eventId, eventId);
+  releaseOrder(db, orderId);
+  assert.deepEqual(queuedRows(db), queued);
+
+  // The one attempt that the task has is still unused.
+  const again = claimTask(db, {
+    orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 100,
+    minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id), fromQueue: true,
+  });
+  assert.ok("attemptId" in again, JSON.stringify(again));
+  releaseOrder(db, orderId);
+  assert.deepEqual(queuedRows(db), []);
+  db.close();
+});
+
+test("a manual attempt without a stored event resumes by a settled one, and stays away from the foreman", () => {
+  const { db } = holds("manual");
+  const claimed = claimAttempt(db, {
+    factory: "t", repo, slug: "m", title: "m", goal: "g", definitionHash: "h", role: "implementer", checks: [],
+    eventId: "external", minutes: 1, lastRunDir: 0, runDir: (id) => join(root, id),
+  });
+  assert.ok("attemptId" in claimed);
+  holdOrder(db, "t/m", "ann");
+  settleStopped(db, claimed.attemptId);
+  assert.deepEqual(queuedRows(db), []);
+  releaseOrder(db, "t/m");
+
+  const [event] = all(db, "SELECT event_id, kind, settled_at FROM events");
+  assert.equal(event!.kind, "attempt_ended");
+  assert.ok(event!.settled_at);
+  assert.deepEqual(queuedRows(db), [{ order_id: "t/m", n: 1, note: null, event_id: event!.event_id }]);
+  assert.deepEqual(all(db, "SELECT event_id FROM attempts"), [{ event_id: "external" }]);
+  db.close();
+});
+
+test("a merge of the awaited order ends only the hold, and a release also overrules the lead", () => {
+  const { db, order, claim } = holds("expiry");
+  const { orderId: target } = order("target");
+  const { orderId: required } = order("required");
+  const { orderId: led } = order("led");
+  const { orderId } = order("a", { dependsOn: [required] });
+  const stopped = () => db.prepare("SELECT released_at FROM holds WHERE order_id = ?").get(orderId)!.released_at;
+  const overruled = () => db.prepare("SELECT owner_released FROM orders WHERE order_id = ?").get(orderId)!.owner_released;
+  setLeadWaits(db, repo, [{ order: orderId, waitsFor: [led], reason: "why" }]);
+  holdOrder(db, orderId, "ann", target);
+  db.prepare("UPDATE orders SET updated_at = 'before' WHERE order_id = ?").run(orderId);
+
+  setMerged(db, target, "c");
+  assert.equal(ownerHold(db, orderId), undefined);
+  assert.equal(stopped(), null);
+  assert.equal(overruled(), 0);
+  assert.deepEqual(waitsFor(db, orderId).map((wait) => wait.order), [required, led]);
+  assert.notEqual(db.prepare("SELECT updated_at FROM orders WHERE order_id = ?").get(orderId)!.updated_at, "before");
+
+  holdOrder(db, orderId, "ann");
+  releaseOrder(db, orderId);
+  assert.ok(stopped());
+  assert.equal(overruled(), 1);
+  assert.deepEqual(waitsFor(db, orderId).map((wait) => wait.order), [required]);
+
+  // A merge of the awaited order queues the stopped work, and a block stays and queues none.
+  const { orderId: next } = order("next");
+  const { orderId: running, eventId: runningEvent } = order("running");
+  const { orderId: blocked, eventId: blockedEvent } = order("blocked");
+  for (const [held, event] of [[running, runningEvent], [blocked, blockedEvent]] as const) {
+    const id = claim(held, event);
+    holdOrder(db, held, "ann", next);
+    settleStopped(db, id);
+  }
+  blockOrder(db, blocked, "stuck", replyStep(blocked));
+  assert.deepEqual(queuedRows(db), []);
+  setMerged(db, next, "c");
+  assert.deepEqual(queuedRows(db).map((row) => row.order_id), [running]);
+  releaseOrder(db, blocked);
+  assert.deepEqual([orderById(db, blocked).state, orderById(db, blocked).reason], ["blocked", "stuck"]);
+  assert.equal(queuedRows(db).length, 1);
+  db.close();
 });
 
 test("a merged, a cancelled and an unknown order cannot be released", () => {

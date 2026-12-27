@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
-import { addInput, createOrder, locked, once, openDb, orderById, releaseFromLead } from "./db.ts";
+import { addInput, createOrder, locked, once, openDb, orderById, releaseOrder } from "./db.ts";
 import { leadDetached, wakeDetached } from "./detach.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
@@ -64,7 +64,7 @@ export function say(orderId: string, textFile: string, key?: string): void {
 export function release(orderId: string): void {
   const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
-  const { slug, wake } = releaseFromLead(db, orderId);
+  const { slug, wake } = releaseOrder(db, orderId);
   db.close();
   console.log(JSON.stringify({ order: orderId, slug }));
   if (wake) wakeDetached(paths, { orderId, slug });
