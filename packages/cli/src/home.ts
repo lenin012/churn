@@ -349,26 +349,19 @@ export async function approve({ repo: dir, commit: rev, yes }: { repo?: string; 
   const target = candidate();
   const shared = { config, configDir, repo, home, entry };
 
-  if (target === approved) {
-    // A commit that the owner names is never taken from a patch record.
-    const pending = rev !== undefined
-      ? []
-      : (await patchRecords(repo, home, approved)).filter((record) => !isApplied(home, record));
-    if (!pending.length) return console.log(`${target} is already approved`);
-    const scratch = scratchOf(home.path, tmpdir());
-    try {
-      const offer = await offerOf(shared, approved, pending, scratch);
-      if (!offer) return;
-      console.log(`The patch of ${offer.orderId}: ${offer.title}`);
-      showDiff(scratch, approved, offer.tree);
-      const changed = showChanged(offer.before, offer.after);
-      if (!(await confirmed(`Apply, commit and approve the patch of ${offer.orderId}? [y/N] `))) return;
-      await approveUnderTurn({ ...shared, ...offer, changed, rev, commit: offer });
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
+  // A commit that the owner names is never taken from a patch record.
+  if (rev === undefined) {
+    const pending = (await patchRecords(repo, home, approved)).filter((record) => !isApplied(home, record));
+    if (pending.length) {
+      const scratch = scratchOf(home.path, tmpdir());
+      try {
+        if (await takePatch(shared, approved, target, pending, scratch)) return;
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
     }
-    return;
   }
+  if (target === approved) return console.log(`${target} is already approved`);
 
   showDiff(home.path, approved, target);
   const before = await load(repo, home.path, approved);
@@ -438,48 +431,99 @@ async function patchRecords(repo: string, home: ProjectHome, approved: string): 
 }
 
 /**
- * The first usable patch. Without one, it throws for a patch on the approved commit that is broken, and else names the
- * stale ones and returns nothing.
+ * Offers the oldest usable patch of `pending`, and says why each other one is not taken. Returns false when the
+ * ordinary approval of `target`, the home's HEAD, is to follow.
  */
-async function offerOf(
+async function takePatch(
+  shared: Approval,
+  approved: string,
+  target: string,
+  pending: PatchRecord[],
+  scratch: string,
+): Promise<boolean> {
+  const { repo, home } = shared;
+  const { usable, unusable } = await sortPatches(shared, approved, pending, scratch);
+  const changes = usable.length ? changedPaths(home.path) : [];
+  if (changes.length) {
+    throw new Error(`the project home ${home.path} has uncommitted changes:
+${changes.map((path) => `  ${path}`).join("\n")}
+Waiting patches: ${pending.map((record) => record.orderId).join(", ")}
+Commit or undo the changes, or name a commit with --commit. Nothing was changed`);
+  }
+  for (const { record, reason, remedy } of unusable) {
+    console.log(`the patch of ${record.orderId} is not taken: ${reason}. ${remedy}`);
+  }
+
+  if (target !== approved) {
+    for (const { orderId } of usable) {
+      console.log(`the patch of ${orderId} waits and is not taken: HEAD ${short(target)} is not the approved commit \
+${short(approved)}`);
+    }
+    return false;
+  }
+
+  const [offer, ...others] = usable;
+  if (!offer) {
+    if (unusable.some(({ record }) => record.base === approved)) {
+      throw new Error("no waiting patch can be taken. Nothing was changed");
+    }
+    console.log(`the approved commit ${short(approved)} is current, and no waiting patch fits it`);
+    return true;
+  }
+  if (others.length) {
+    console.log(`Also waiting: ${others.map(({ orderId }) => orderId).join(", ")}. One run takes one patch, and this \
+approval leaves the others on an older base`);
+  }
+  console.log(`The patch of ${offer.orderId}: ${offer.title}`);
+  showDiff(scratch, approved, offer.tree);
+  const changed = showChanged(offer.before, offer.after);
+  if (await confirmed(`Apply, commit and approve the patch of ${offer.orderId}? [y/N] `)) {
+    await approveUnderTurn({ ...shared, ...offer, changed, rev: undefined, commit: offer });
+  }
+  return true;
+}
+
+/** The patches that can be taken on the approved commit, and why each other one cannot, both in the given order. */
+async function sortPatches(
   { config, repo, home }: Approval,
   approved: string,
   records: PatchRecord[],
   scratch: string,
-): Promise<Offer | undefined> {
+) {
   const before = await load(repo, home.path, approved);
-  const stale: string[] = [];
-  const broken: string[] = [];
+  const usable: Offer[] = [];
+  const unusable: { record: PatchRecord; reason: string; remedy: string }[] = [];
+  const handIn = "Hand in a new order";
+  // Git says why on stderr, under a first line of the error that only names the command.
+  const firstLine = (error: unknown) => {
+    const { stderr, message } = error as Error & { stderr?: Buffer };
+    return (stderr?.toString().trim() || message).split("\n")[0]!.replace(/\. Nothing was changed$/, "");
+  };
   for (const [n, record] of records.entries()) {
-    const named = `the patch of ${record.orderId}`;
-    if (record.base !== approved) {
-      stale.push(`${named} is stale: its base ${record.base} is not the approved commit`);
-      continue;
-    }
-    if (!existsSync(record.patch)) {
-      broken.push(`${named} is missing: ${record.patch}`);
-      continue;
-    }
-    const bytes = readFileSync(record.patch);
-    const copy = join(scratch, `${n}.patch`);
-    writeFileSync(copy, bytes);
-    let tree: string;
-    try {
-      tree = patchedTree(scratch, approved, copy);
-    } catch (error) {
-      broken.push(`${named} does not apply: ${(error as Error).message.trim()}`);
-      continue;
-    }
-    try {
-      const after = await successor(config, repo, before, homeSource(repo, scratch, tree), tree);
-      return { ...record, copy, bytes, tree, before, after };
-    } catch (error) {
-      broken.push(`${named} cannot be approved: ${(error as Error).message.replace(/\. Nothing was changed$/, "")}`);
+    const skip = (reason: string, remedy = handIn) => unusable.push({ record, reason, remedy });
+    if (!hasCommit(home.path, record.base)) {
+      skip(`the home has no base commit ${record.base} of ${record.patch}`);
+    } else if (record.base !== approved) {
+      skip(
+        `it is stale, made on ${short(record.base)}, and the approved commit is ${short(approved)}`,
+        "Apply by hand what is still wanted, or hand in a new order",
+      );
+    } else if (!existsSync(record.patch)) {
+      skip(`its file ${record.patch} is missing`);
+    } else {
+      const bytes = readFileSync(record.patch);
+      const copy = join(scratch, `${n}.patch`);
+      writeFileSync(copy, bytes);
+      try {
+        const tree = patchedTree(scratch, approved, copy);
+        const after = await successor(config, repo, before, homeSource(repo, scratch, tree), tree);
+        usable.push({ ...record, copy, bytes, tree, before, after });
+      } catch (error) {
+        skip(firstLine(error));
+      }
     }
   }
-  if (broken.length) throw new Error(`${[...broken, ...stale].join("\n")}\nNothing was changed`);
-  console.log(stale.join("\n"));
-  return undefined;
+  return { usable, unusable };
 }
 
 /** Applies and commits the patch in the home, and returns the commit, whose tree is the reviewed one. */

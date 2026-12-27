@@ -3,8 +3,9 @@ import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
 } from "./env.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -486,4 +487,143 @@ test("a commit that a hook changed stays, unapproved", { timeout: TEST_LIMIT_MS 
   assert.equal(git(home, "rev-parse", "HEAD^"), base);
   assert.equal(config(), commented(base));
   assert.equal(ran(), "");
+});
+
+test("a dirty home is refused, unless the commit is named", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, orderId } = ready();
+  const head = declaring({ keep: echo("next") });
+  git(home, "reset", "-q", "--hard", base);
+  const file = join(home, ".factory/factory.yaml");
+  const tracked = () => writeFileSync(file, `${readFileSync(file, "utf8")}# Edited.\n`);
+  const untracked = () => writeFileSync(join(home, "stray.txt"), "x\n");
+  for (const [change, path] of [[tracked, ".factory/factory.yaml"], [untracked, "stray.txt"]] as const) {
+    change();
+    const before = untouched();
+    const result = answer(state, "y\n");
+    assert.equal(result.status, 1);
+    for (const text of [path, orderId, "--commit", "Nothing was changed"]) {
+      assert.ok(result.stderr.includes(text), result.stderr);
+    }
+    assert.deepEqual(untouched(), before);
+    git(home, "checkout", "-q", "--", ".");
+    rmSync(join(home, "stray.txt"), { force: true });
+  }
+
+  untracked();
+  const named = approve(["--yes", "--commit", head], { CHURN_STATE_DIR: state });
+  assert.equal(named.status, 0, named.stderr);
+  assert.equal(config(), commented(head));
+  rmSync(join(home, "stray.txt"));
+});
+
+test("a newer HEAD is approved, and the patch waits", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, orderId } = ready();
+  const head = declaring({ keep: echo("next") });
+  const result = answer(state, "y\n");
+  assert.equal(result.status, 0, result.stderr);
+  const why = `the patch of ${orderId} waits and is not taken: HEAD ${head.slice(0, 7)} is not the approved commit \
+${base.slice(0, 7)}`;
+  assert.ok(result.stdout.includes(why), result.stdout);
+  assert.equal(headOfHome(), head);
+  assert.equal(config(), commented(head));
+  assert.equal(ran(), "next\n");
+});
+
+test("the oldest usable patch is offered, then the order id decides", { timeout: TEST_LIMIT_MS }, () => {
+  const early = "2026-01-01T00:00:00.000Z";
+  const late = "2026-01-02T00:00:00.000Z";
+  const cases = [[early, late, "t/zebra", "t/apple"], [late, late, "t/apple", "t/zebra"]] as const;
+  for (const [zebra, apple, taken, other] of cases) {
+    const base = declaring({ keep: echo("keep") });
+    approved(base);
+    const state = freshState();
+    finishedOrder(state, "zebra", base, patchOf(base, { keep: echo("zebra") }), zebra);
+    finishedOrder(state, "apple", base, patchOf(base, { keep: echo("apple") }), apple);
+    const result = answer(state, "n\n");
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(`approve the patch of ${taken}?`), result.stdout);
+    const named = result.stdout.indexOf(`Also waiting: ${other}. One run takes one patch`);
+    assert.ok(named >= 0 && named < result.stdout.indexOf("diff --git"), result.stdout);
+  }
+});
+
+test("an older broken patch is named, and the valid one is offered", { timeout: TEST_LIMIT_MS }, () => {
+  const { base, state, orderId } = ready();
+  finishedOrder(state, "broken", base, Buffer.from("junk\n"), "2026-01-01T00:00:00.000Z");
+  const result = answer(state, "n\n");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /the patch of t\/broken is not taken: .+Hand in a new order/);
+  assert.ok(result.stdout.includes(`approve the patch of ${orderId}?`), result.stdout);
+});
+
+test("without a usable patch, only a broken one on the approved base fails", { timeout: TEST_LIMIT_MS }, () => {
+  const stale = ready();
+  const head = declaring({ keep: echo("next") });
+  approved(head);
+  const old = answer(stale.state, "");
+  assert.equal(old.status, 0, old.stderr);
+  const why = `made on ${stale.base.slice(0, 7)}, and the approved commit is ${head.slice(0, 7)}`;
+  assert.ok(old.stdout.includes(why), old.stdout);
+  assert.match(old.stdout, /no waiting patch fits it/);
+  assert.doesNotMatch(old.stdout, /already approved/);
+
+  for (const spoil of [(path: string) => rmSync(path), (path: string) => writeFileSync(path, "junk\n")]) {
+    const { state, path } = ready();
+    spoil(path);
+    const result = answer(state, "");
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /the patch of t\/adapted is not taken: /);
+    assert.match(result.stderr, /no waiting patch can be taken\. Nothing was changed/);
+    assert.doesNotMatch(result.stdout, /already approved/);
+  }
+});
+
+/** `churn home approve`, with `change` made between its prompt and a yes. */
+async function changedAtPrompt(state: string, change: () => void) {
+  const child = spawn(process.execPath, [cli, "home", "approve"], {
+    cwd: repo, env: { ...process.env, CHURN_STATE_DIR: state },
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const closed = once(child, "close");
+  await until(() => stdout.includes("[y/N]"), "the prompt");
+  change();
+  child.stdin.end("y\n");
+  const [status] = await closed;
+  return { status, stderr };
+}
+
+test("a change between the prompt and the yes applies nothing", { timeout: TEST_LIMIT_MS }, async () => {
+  const stray = join(home, "stray.txt");
+  const changes: [(path: string) => void, RegExp][] = [
+    [() => writeFileSync(stray, "x\n"), /uncommitted changes/],
+    [() => commitInHome("meanwhile"), /the home's HEAD moved/],
+    [() => writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), commented(a)), /approved commit moved/],
+    [(path) => writeFileSync(path, `${readFileSync(path, "utf8")}\n`), /the patch file changed/],
+  ];
+  for (const [change, why] of changes) {
+    const { state, path } = ready();
+    let after: string[] = [];
+    const result = await changedAtPrompt(state, () => {
+      change(path);
+      after = untouched();
+    });
+    assert.equal(result.status, 1, String(why));
+    assert.match(result.stderr, why);
+    assert.match(result.stderr, /Nothing was changed/);
+    assert.deepEqual(untouched(), after, String(why));
+    rmSync(stray, { force: true });
+  }
+});
+
+test("without records the commit is already approved, and no state is made", { timeout: TEST_LIMIT_MS }, () => {
+  const base = declaring({ keep: echo("keep") });
+  approved(base);
+  const state = join(root, "absent");
+  const result = answer(state, "");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${base} is already approved\n`);
+  assert.equal(existsSync(state), false);
 });

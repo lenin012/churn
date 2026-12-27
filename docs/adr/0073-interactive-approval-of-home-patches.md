@@ -17,7 +17,9 @@ The patch-only order still writes nothing to the home, and the authority, proof 
 
 **Already applied.** A patch is dropped if a commit reachable from the home's `HEAD` or the approved commit, and not from its base, names the order in a `Churn-Order` trailer, or changes exactly the paths, modes and blobs that the patch changes.
 
-**Without a usable patch.** A missing, non-applying or non-loading patch on the approved base exits 1. Stale patches alone are named, and the command exits 0 without saying `already approved`.
+**Not taken.** Each unusable patch is named with its reason and a remedy. A home with uncommitted changes and a usable patch is refused. With `HEAD` past the approved commit, a usable patch waits, and `HEAD` is approved in the ordinary way.
+
+**Without a usable patch.** With `HEAD` at the approved commit, a missing, non-applying or non-loading patch on the approved base exits 1. Stale patches alone are named, and the command exits 0 without saying `already approved`.
 
 **Under the merge turn.** After the yes, it checks again that `HEAD`, the registered home and approved commit, a clean home and the patch file are as shown. It commits with the owner's hooks and signing, and undoes the apply if the commit fails. The commit must have the approved commit as its only parent and the reviewed tree. If a hook changed it, it stays unapproved. A commit whose checks fail stays too, and `churn home approve` offers that commit on the next run.
 
