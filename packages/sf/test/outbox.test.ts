@@ -363,6 +363,19 @@ test("an attempt ends once, whichever path ends it and however often", () => {
   db.close();
 });
 
+test("a lost wrapper's own result keeps its usage", () => {
+  const db = openDb(join(root, "usage.sqlite"));
+  const usage = (n: number) => ({ tokens: { input: n, cacheRead: n, cacheCreation: n, output: n }, refusedCalls: n });
+  const id = claim(db, "written");
+  assert.equal(recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString(), usage: usage(1) }), true);
+  assert.equal(settleLost(db, id, usage(2)), true);
+  assert.deepEqual(
+    rows(db, "SELECT result, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, refused_calls FROM attempts"),
+    [{ result: "reported", input_tokens: 1, cache_read_tokens: 1, cache_creation_tokens: 1, output_tokens: 1, refused_calls: 1 }],
+  );
+  db.close();
+});
+
 test("a failed start is settled once, and a late wrapper adds nothing", () => {
   const db = openDb(join(root, "unbegun.sqlite"));
   const stored = (id: string) => ({ ...db.prepare("SELECT result, summary FROM attempts WHERE attempt_id = ?").get(id)! });

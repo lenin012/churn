@@ -115,7 +115,7 @@ function measure(orders: Orders, records: Records, now: number) {
       sessions: sessions.includes(null) ? null : new Set(sessions).size,
       running: some.filter(running).length,
       unmeasured: some.length - intervals(some).length,
-      // The database does not say whether a role is resumed, only its name.
+      // The database stores a role's name but not its kind, so the split goes by the name.
       ...(name === "implementer"
         ? { cold: group(some.filter((a) => a.resumed === 0)), resumed: group(some.filter((a) => a.resumed === 1)) }
         : {}),

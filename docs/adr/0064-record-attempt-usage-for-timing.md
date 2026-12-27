@@ -30,5 +30,5 @@ Minutes and runs cannot show whether resumed steps save fresh input, or how ofte
 ## Alternatives considered
 
 - **Read transcripts at report time.** Claude Code removes them.
-- **Backfill earlier attempts.**
-- **Store the refused commands.**
+- **Backfill earlier attempts.** Many of their transcripts may be gone, so the past would stay partial, and a migration would have to read files outside the database.
+- **Store the refused commands.** The report needs only their number, and a command can hold private text.
