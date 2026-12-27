@@ -242,6 +242,205 @@ Two runs gave identical output, and the source directory kept the same database 
 
 ## Known gap in the script
 
-The "other runs" entries look only for `attempts/<attempt>/checks/<hash>/test.log`, so they never list an older `attempts/<attempt>/checks/test.log`. The window's orders have 7 such files in 4 orders; some may be the evidence that was used. So the count of unused attempt logs can be up to 7 short. Hits and seconds are not affected. The script is left as the owner ran it.
+The "other runs" entries look only for `attempts/<attempt>/checks/<hash>/test.log`, so they never list an older `attempts/<attempt>/checks/test.log`. The window's orders have 7 such files in 4 orders; some may be the evidence that was used. So the count of unused attempt logs can be up to 7 short. Hits and seconds are not affected. Step 2 added options to the script and did not change this.
+
+# Step 2: test inputs and inventory sensitivity
+
+## Result
+
+Adding the tracked files that tests read from outside their package to the cache keys lowers `@sf/sf` hits from **15 to 10 of 72** landings, the `sf` seconds skipped from 2798.003 to 2150.115, package hits from 395 to 345 of 504, and all seconds skipped from 5522.844 to 4811.115. This is a sensitivity analysis on stand-in records, not proof that the 10 hits are safe.
+
+```sh
+node spikes/task-cache/replay.mjs ~/.local/state/software-factories --until 2026-12-27T04:00:00Z --stand-in spikes/task-cache/REPORT.md --inventory
+```
+
+Run with Node 24.20.0. `--stand-in` reads the "Landings" and slice tables of this report, so do not reformat them. It reads order logs and Git, not the database.
+
+`--inventory` appends one section to stdout after the baseline output: the two totals side by side, each removed hit with its changed paths, the landings that changed each entry, and what is unresolved. Without it, nothing is added.
+
+| Check | Result |
+|---|---|
+| Step 1's script and the new one without options, on the same throwaway database made from the stand-in records | `cmp` equal, 207 non-empty lines, SHA-256 `38a8439d…` |
+| Miss set, seconds skipped and suite seconds of each stand-in row against the "Landings" table | 72 rows compared, 0 differ |
+| `--inventory` output up to the baseline's length against the baseline | equal |
+| Two `--inventory` runs | equal |
+
+The throwaway database and the two comparison helpers were temporary files and are not in the repository. Neither the new script nor `--inventory` has run on the owner's database.
+
+## Inputs outside the package and its allowed imports
+
+Line numbers are at this commit. "Key" says what a sound key would have to do.
+
+| Read | Test, path and line | How it is reached | Key | Class |
+|---|---|---|---|---|
+| `.factory/**` | `agents` `claude-code.test.ts:35-36`, `definition` `load.test.ts:43,63,75`, `sf` `review.test.ts:456-458` | `loadDefinition` lists and reads it (`definition/src/load.ts:24-28`, `sources.ts:43-58`); roles, stage prompts, skills, the runner and the hooks folder come from it | whole tree, additions and removals | tracked |
+| `AGENTS.md`, `docs/adr/README.md` | same three | guidance named in `.factory/factory.yaml:24` and `workers/curator/worker.md:10`, read by `guidance.ts:11-27` | content and presence | tracked |
+| `CLAUDE.md`, `.config/wt.toml` (both absent) | same three | `guidance.ts:40-47` looks for both. Adding one adds a warning at most, which fails `load.test.ts`, as it asserts no problems; `CLAUDE.md` counts only while no role lists it, `wt.toml` only with a `pre-merge` hook | presence | tracked, relevant absence |
+| `packages/journal/` `package.json`, `tsconfig.json`, `src/**`, `test/brief.test.ts`, `test/state.ts` | `agents` `claude-code.test.ts:41-46,48,116-119` | runs the live factory's test command, in `sh`, on `contracts` and `journal` test files with the repository as cwd. `journal` is not an allowed import of `agents` | those files | tracked |
+| `skills/sf-driver/**` | `sf` `driver-skill.test.ts:33-48` | reads `SKILL.md`, copies the folder and runs `wait.mjs` | whole tree | tracked |
+| Git and `wt` state of this repository | `claude-code.test.ts:14-16,36`, `load.test.ts:43,63,75` | `directorySource` runs `wt -C <dir> config state default-branch get` (`sources.ts:21-28`), also for the example fixture. A default branch other than `main` is a load error (`load.ts:57-62`). `review.test.ts:458` turns this off | cannot be a file key | ambient |
+| root `node_modules` | `claude-code.test.ts:124`, and every import of a dependency | symlinked into a temporary tree; resolution also probes `packages/node_modules` | installed state, not only the lockfile | ambient |
+
+The example factory under `packages/definition/test/fixtures/` is read by `agents` too (`claude-code.test.ts:14-16`), but `definition` is its allowed import, so the package key already has it. The `for package in packages/*` loop of the live test command also lists `packages/`; a package with no named file is skipped.
+
+## Other inputs
+
+| Input | Where | Class |
+|---|---|---|
+| Temporary repositories, factories, user config, fake models, stand-ins for `claude`, `pi`, `sf`, `ai-memory`, `gpg`; fixed clocks in `driver-skill.test.ts:68` and `allowance.test.ts:11` | throughout | controlled |
+| `HC_`, `SF_`, `XDG_` variables | cleared by `sf/test/env.ts:19` only. Not cleared in `agents`, `definition`, `hc`, `wt`, or in the `sf` tests `allowance`, `curator`, `draft`, `feature-sections`, `lead-run`, `memory-page`, `osc7577`, `start`, `tools` | ambient |
+| Other variables (`PATH`, `GIT_*`, `WORKTRUNK_*`, `ANTHROPIC_*`, `CLAUDE*`, `NODE_OPTIONS`, `TMPDIR`, `LANG`, `SHELL`) | `env.ts:20-26` replaces `HOME`, `HC_SESSION`, the two state dirs and prefixes `PATH`; the rest is inherited. `stub.test.ts:21` and `claude-code.test.ts:43` pass on the whole environment. `launch.test.ts:35` and `claude-usage.test.ts` build theirs | ambient |
+| The `hc` server: session, config, shell | `hc.test.ts` and `starter.ts` set no `HC_SESSION` and keep the caller's `HOME`; `lead-run.test.ts:20` uses the fixed name `sf-test-lead` | ambient |
+| Git config and signing | `makeRepo` in `env.ts` sets `gpgsign=false` in the repository; `wt.test.ts:13-17` redirects global config and GnuPG, not system config; `curator.test.ts` runs `git init` and `add` with the caller's `HOME`, so a global excludes file applies; `sources.test.ts:24` isolates only its commit | ambient |
+| Programs: `git`, `wt`, `hc`, `pi`, `sh`, `ps`, `/bin/ps`, `pgrep`, `lsof`, `sleep`, `awk`, `grep`, `echo` | `env.ts`, `merge-env.ts`, `wt.test.ts`, `hc.test.ts`, `db.ts:2046` | ambient |
+| `pi` present or not | `fake.ts:9` sets `withoutPi`, which skips tests. A run without `pi` passes with fewer tests, so a key and the cached proof must record it | ambient |
+| Node version and path | `env.ts:25`, `spawnPi` in `pi.ts`, the live test command's `$HOME/.nvm/versions/node/v24.20.0`. `.nvmrc` says 24.20.0; the attempt's default `node -v` was v26.14.0 | ambient; `.nvmrc` is keyed |
+| Platform and architecture | `unsupported.ts:5,54-56` compares a runner with `process.arch`, and `.factory/runners/mac.yaml` says `aarch64`, so the live loads fail elsewhere. `lsof`, `/bin/ps` and `/tmp` (`env.ts:17`) assume this kind of system | ambient |
+| Home, temporary and checkout paths | `user-config.test.ts:67` uses `homedir()`; `claude-usage.test.ts:32` uses `process.cwd()`; `env.ts:17` uses `/tmp`, others `tmpdir()` | ambient |
+| Load and timing | waits and timeouts, e.g. `env.ts` `until`, `claude-code.test.ts:45` 60 s, process searches by command line | ambient |
+
+`.ai-memory.toml` is looked for only in the order's repository (`memory.ts:31`), which in tests is temporary.
+
+## Coverage
+
+87 files under `packages/*/test`. Each is in one group below. The groups come from a text classification of every file (imports, child processes, temporary directories), not from reading every line.
+
+**reads tracked repository files outside the package** (4 files)
+
+- `agents`: claude-code.test.ts
+- `definition`: load.test.ts
+- `sf`: driver-skill.test.ts, review.test.ts
+
+**data or program fixture inside the package** (16 files)
+
+- `agents`: claude-code.test.ts.snapshot, direction.test.ts.snapshot, fixtures/launch.ts, fixtures/session.jsonl
+- `definition`: fixtures/example/**
+
+**throwaway root from env.ts; real git, and hc/wt/pi through sf** (40 files)
+
+- `sf`: allowance-admission.test.ts, allowance-rejection-reconcile.test.ts, allowance-rejection-wrapper.test.ts, allowance-rejection.test.ts, canary.test.ts, cancel.test.ts, check.test.ts, conflict.test.ts, curate.test.ts, env.ts, fake.ts, feature-branch.test.ts, feature-landing-2.test.ts, feature-landing-3.test.ts, feature-landing-env.ts, feature-landing.test.ts, foreman-factory.ts, hold-roster.test.ts, lead-hand-in.test.ts, lead-rerun.test.ts, lead-store.test.ts, memory.test.ts, merge-2.test.ts, merge-3.test.ts, merge-env.ts, merge.test.ts, move.test.ts, outbox.test.ts, owner-action.test.ts, owner-stop.test.ts, proofs.test.ts, queue.test.ts, release.test.ts, retire-task.test.ts, sf.test.ts, signals.test.ts, state.test.ts, test-line.test.ts, waits.test.ts, wake.test.ts
+
+**starts programs, with its own setup (not env.ts)** (12 files)
+
+- `agents`: launch.test.ts, stub.test.ts
+- `definition`: sources.test.ts
+- `hc`: fake-hc.mjs, fake.test.ts, hc.test.ts, starter.ts
+- `sf`: allowance.test.ts, curator.test.ts, lead-run.test.ts, tools.test.ts
+- `wt`: wt.test.ts
+
+**temporary files or package fixtures only** (11 files)
+
+- `agents`: claude-usage.test.ts, direction.test.ts, helpers.ts
+- `definition`: diff.test.ts, helpers.ts, user-config.test.ts
+- `journal`: brief.test.ts, files.test.ts, state.ts
+- `sf`: draft.test.ts, memory-page.test.ts
+
+**no file, process or environment use found** (4 files)
+
+- `contracts`: unions.test.ts
+- `sf`: feature-sections.test.ts, osc7577.test.ts, start.test.ts
+
+Method:
+
+```sh
+rg -n "import\.meta|new URL\(|process\.cwd|process\.env|\.\./\.\./|homedir|tmpdir|['\"]/(usr|bin|opt|tmp|etc|dev|Users|private|var)\b" packages/*/test -g '!*.snapshot'
+rg -on "(execFileSync|execFile|spawnSync|spawn|exec|execSync)\(\s*[^,)]+" packages/*/test
+rg -n "skip:|platform|GIT_|gpg|pgrep|lsof|/bin/|node_modules|https?://" packages/*/test -g '*.ts' -g '*.mjs'
+rg -n "from \"|import\(\"" packages/*/test
+rg -n "loadDefinition|directorySource|commitSource|loadFactory" packages/*/test
+rg -n "import\.meta|process\.env|homedir|readFile|readdir|existsSync|spawn|execFile" packages/*/src
+```
+
+The shared helpers were read in full, the outside-reading tests and the definition loader where they read, and other files where a search hit. Test package imports name only allowed packages; the one outside package is reached through the subprocess above.
+
+### Runtime trace of two files
+
+A preload recorded paths for `definition` `load.test.ts` (124 pass) and `agents` `claude-code.test.ts` (22 pass), with a stand-in `wt` that exits 1. It found the outside paths of the table above, plus `tsconfig.base.json` (already keyed) and resolution probes under `packages/node_modules`, and two `wt ... default-branch get` calls in each run, on this repository and on the example fixture. It sees JavaScript `fs` and `child_process` calls and imports, not what `git`, `wt` or Node itself reads natively (`package.json` did not show). `driver-skill.test.ts` and `review.test.ts` were not run.
+
+Save as `trace.mjs` outside the repository, make `stub/wt` an executable `#!/bin/sh` with `exit 1`, and in the package's folder run:
+
+```sh
+PATH=<stub>:$PATH TRACE_ROOT=<repository>/ TRACE_OUT=<file> NODE_OPTIONS=--import=<trace.mjs> node --import tsx --test test/load.test.ts
+```
+
+```js
+// Preload: records each path under $TRACE_ROOT that a test process opens, lists, stats, imports or passes to a program.
+import cp from "node:child_process";
+import fs from "node:fs";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
+const root = process.env.TRACE_ROOT;
+const log = fs.appendFileSync;
+const seen = new Set();
+const record = (kind, value) => {
+  const path = value instanceof URL || String(value).startsWith("file:") ? fileURLToPath(value) : String(value);
+  const line = `${kind} ${path.startsWith(root) ? path.slice(root.length) || "." : path}`;
+  if ((kind === "run" || path.startsWith(root)) && !seen.has(line)) seen.add(line), log(process.env.TRACE_OUT, line + "\n");
+};
+const wrap = (object, name, kind) => {
+  const real = object[name];
+  object[name] = function (path, ...rest) {
+    if (kind === "run") record(kind, [path, ...(Array.isArray(rest[0]) ? rest[0] : [])].join(" "));
+    else if (typeof path === "string" || path instanceof URL) record(kind, path);
+    return real.call(this, path, ...rest);
+  };
+};
+for (const n of ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "openSync", "realpathSync", "cpSync", "symlinkSync"]) wrap(fs, n, "fs");
+for (const n of ["readFile", "readdir", "stat", "lstat", "open", "cp"]) wrap(fs.promises, n, "fs");
+for (const n of ["spawn", "spawnSync", "execFile", "execFileSync"]) wrap(cp, n, "run");
+syncBuiltinESMExports();
+registerHooks({ load: (url, context, next) => (url.startsWith("file:") && record("import", url), next(url, context)) });
+```
+
+## What the inventory removes
+
+21 package entries over 11 distinct paths. Removed hits: 50 = 24 `definition` + 21 `agents` + 5 `sf`.
+
+| `sf` commit | no longer skipped (s) | changed |
+|---|---|---|
+| `535ab61` | 91.046 | `.factory/workers/implementer/worker.md`, `AGENTS.md` |
+| `0001d6b` | 111.363 | `.factory/factory.yaml` |
+| `6bc30bb` | 106.246 | `docs/adr/README.md` |
+| `19130c6` | 108.347 | `docs/adr/README.md` |
+| `8b3a563` | 230.886 | `docs/adr/README.md` |
+
+The seconds here come from each log's `sf` summary. 3 of the 5 `sf` removals, 15 of 24 `definition` and 14 of 21 `agents` come from `docs/adr/README.md` alone. `review.test.ts` asserts no warning, so for `sf` an edit to that file's text is unlikely to change a result; a rename or removal would. The inventory counts any change.
+
+| Entry | Landings of 72 that changed it |
+|---|---|
+| `docs/adr/README.md` | 23 |
+| `.factory/` | 11 |
+| `AGENTS.md` | 5 |
+| `packages/journal/src/` | 3 |
+| `packages/journal/test/brief.test.ts` | 2 |
+| `skills/sf-driver/` | 2 |
+| `CLAUDE.md`, `.config/wt.toml`, and `journal`'s `package.json`, `tsconfig.json`, `test/state.ts` | 0 |
+
+The script lists 16 "historically different" notes: at many replayed commits the reading test did not exist yet (`agents` 51 of 73, `review.test.ts` 52, `driver-skill.test.ts` 70). The entries still count there, which can only remove hits. The script does not work out what an older test read, beyond the two detectors below.
+
+## Is a hand-kept inventory viable?
+
+For the tracked files, it is small enough to keep: five shared paths, five `journal` paths and one skill folder. It is not safe on its own:
+
+- A `.factory/` change can name a new guidance file. That landing misses, but later edits to the new file alone would hit until someone adds it. The script flags a one-line `guidance: [...]` name that no entry covers, and any other `guidance:` spelling as unread. It does not check hook paths; today's one is under `.factory/`.
+- A new outside read in a test is invisible. The script flags only `new URL("../../../` in a test file that has no entry. `join(import.meta.dirname, "../..")`, a subprocess, or a read from `src/` passes unnoticed.
+- Both detectors were tried: with the `docs/adr/README.md` and `skills/sf-driver/` entries removed from a copy of the script, it named the missing guidance and `driver-skill.test.ts`.
+
+Safeguards, none built or measured:
+
+1. Move the tests that read the live repository (the four files of the first coverage group, or only their live parts) into a check that is never cached. Then package keys need no outside entries. This is the one I would try first.
+2. Otherwise, declare the inventory next to the tests and fail a run that opens an undeclared tracked path, with a preload like the one above. It would not see reads by `git`, `wt` or other programs.
+3. In either case, record Node, `pi`, `hc`, `wt`, `git` and the architecture with a cached pass, and do not reuse a pass that had skips.
+
+## Not verified in step 2
+
+- Tool versions of `wt`, `hc`, `pi` and `gpg`, system and global Git settings, and installed `node_modules` against `package-lock.json`. A command that probed this machine for them was denied by the attempt's permission check, and they were not measured.
+- What `git`, `wt`, `hc` and `pi` read by themselves.
+- A runtime trace of the other test files, including `driver-skill.test.ts` and `review.test.ts`.
+- Whether any test depends on the current date without an injected clock. The dates found by searching were not all traced into the code.
+- Which changed paths would really have changed a test result. No historical commit's tests were run.
+- What moving the live-repository tests out would save or cost.
+
+`sf check` (spiker attempt 3): `typecheck passed`, `test passed: no files to run`. The typecheck does not cover `spikes/`, and the spike has no test files of its own.
 
 No API credit was spent, and no cache tool was installed.

@@ -2,7 +2,10 @@
 // inputs equal those of the immediately prior landing, where it passed. It writes only to stdout and, for the time of
 // the run, a temporary copy of the database.
 //
-//   node spikes/task-cache/replay.mjs <state dir> --until <ISO time> [--repo <dir>]
+//   node spikes/task-cache/replay.mjs <state dir> --until <ISO time> [--repo <dir>] [--inventory] [--stand-in <report>]
+//
+// --inventory appends a second result, whose keys also hold the tracked files that tests read outside their package.
+// --stand-in takes the records from the two tables of REPORT.md and not from the database, which workers may not read.
 //
 // The window is 2026-12-26T00:00:00Z to --until, both included. --repo is the checkout whose orders are replayed; the
 // default is the main checkout of the repository that holds this script.
@@ -23,7 +26,12 @@ const ROOT_INPUT = /^(package\.json|package-lock\.json|tsconfig[^/]*\.json|\.nvm
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { until: { type: "string" }, repo: { type: "string" } },
+  options: {
+    until: { type: "string" },
+    repo: { type: "string" },
+    inventory: { type: "boolean" },
+    "stand-in": { type: "string" },
+  },
 });
 const [stateArg] = positionals;
 if (!stateArg || !values.until) throw new Error("give the state directory and --until <ISO time>");
@@ -52,6 +60,10 @@ const tryGit = (...args) => {
     return undefined;
   }
 };
+
+function sha256(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
 
 // --- The database ---
 
@@ -107,7 +119,59 @@ const SCHEMA = {
   proofs: ["order_id", "name", "commit_sha", "command", "passed", "log_path", "output_sha256"],
 };
 
-const data = snapshot(join(projectDir, "sf.sqlite"), (db) => {
+/**
+ * The records as the report's "Landings" and slice tables give them. Times are cut to the second, there are no attempt
+ * records, and each passing attempt log of a landed tree stands for its proof.
+ */
+function standIn(report) {
+  const text = readFileSync(report, "utf8");
+  const rows = [...text.matchAll(/^\| (\d\d-\d\dT[\d:]{8}) \| ([0-9a-f]{7}) \| ([^|]+?) \|(?: ([0-9a-f]{7}) \|)?/gm)].map(
+    ([, time, commit, name, prior]) => ({
+      slug: name.replace(" (feature)", ""),
+      feature: name.endsWith(" (feature)"),
+      slice: !prior,
+      commit: git("rev-parse", `${commit}^{commit}`).trim(),
+      prior,
+      time: `2026-${time}.000Z`,
+    }),
+  );
+  if (!rows.length) throw new Error(`no record table in ${report}`);
+  const orders = join(projectDir, "orders");
+  // The landing before the window is only named as a prior. Its order is the one whose merge log says it merged it.
+  const first = git("rev-parse", `${rows.find((r) => !r.slice).prior}^{commit}`).trim();
+  for (const slug of readdirSync(orders)) {
+    const log = join(orders, slug, "merge.log");
+    const line = existsSync(log) && readFileSync(log, "utf8").split("\n").find((l) => l.endsWith(`Z merged ${first}`));
+    if (line) rows.push({ slug, commit: first, time: line.split(" ")[0] });
+  }
+  const proofs = rows.flatMap((r) => {
+    const tree = git("rev-parse", `${r.commit}^{tree}`).trim();
+    const attempts = join(orders, r.slug, "attempts");
+    return (existsSync(attempts) ? readdirSync(attempts).sort() : []).flatMap((attempt) => {
+      const checks = join(attempts, attempt, "checks");
+      if (!existsSync(checks)) return [];
+      return readdirSync(checks)
+        // The oldest logs lie directly in checks/, and only the landing before the window needs one.
+        .filter((name) => (name === "test.log" ? r.commit === first : tree.startsWith(name)))
+        .map((name) => (name === "test.log" ? join(checks, name) : join(checks, name, "test.log")))
+        .filter((path) => existsSync(path) && !/^ℹ (fail|cancelled) [1-9]/m.test(readFileSync(path, "utf8")))
+        .map((path) => ({
+          order_id: r.slug, commit_sha: r.commit, command: "npm test", passed: 1, log_path: path, output_sha256: sha256(path),
+        }));
+    });
+  });
+  return {
+    version: "none (stand-in records)",
+    orders: rows.map((r) => ({ order_id: r.slug, repo, slug: r.slug, state: "merged", merged_commit: r.commit, updated_at: r.time })),
+    outbox: rows.map((r) => ({ data: JSON.stringify({ id: r.slug, repo }), at: r.time })),
+    slices: new Set(rows.filter((r) => r.slice).map((r) => r.slug)),
+    landingOrders: new Set(rows.filter((r) => r.feature).map((r) => r.slug)),
+    attempts: [],
+    proofs,
+  };
+}
+
+const fromDatabase = () => snapshot(join(projectDir, "sf.sqlite"), (db) => {
   for (const [table, columns] of Object.entries(SCHEMA)) {
     const found = new Set(db.prepare("SELECT name FROM pragma_table_info(?)").all(table).map((r) => r.name));
     const missing = columns.filter((c) => !found.has(c));
@@ -124,6 +188,7 @@ const data = snapshot(join(projectDir, "sf.sqlite"), (db) => {
     proofs: all("SELECT order_id, commit_sha, command, passed, log_path, output_sha256 FROM proofs WHERE name = 'test'"),
   };
 });
+const data = values["stand-in"] ? standIn(values["stand-in"]) : fromDatabase();
 
 // --- Landing records against first-parent history ---
 
@@ -296,7 +361,6 @@ function parse(text, commit) {
   return { packages, problems };
 }
 
-const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const orderDir = (r) => join(projectDir, "orders", r.slug);
 
 /**
@@ -487,3 +551,121 @@ if (window.length) {
 console.log(`\n## Discrepancies and other runs (${notes.length})\n`);
 // A commit's layout is read once, so its notes are not repeated.
 for (const n of [...new Set(notes.map((n) => `- ${n.kind}: ${n.text}`))].sort()) console.log(n);
+
+// --- Sensitivity to the inventory of outside test inputs ---
+
+/**
+ * The tracked files that the audit in REPORT.md found tests of a package reading outside the package and its allowed
+ * imports. A path ending in "/" stands for everything under it. `reader` and `marker` are the test file and the text in
+ * it that do the read, so that a commit without them is reported. The entry counts there too.
+ */
+function inventory() {
+  const agents = ["packages/agents/test/claude-code.test.ts", 'new URL("../../../"'];
+  const agentRuns = ["packages/agents/test/claude-code.test.ts", "packages/journal/test/brief.test.ts"];
+  const definition = ["packages/definition/test/load.test.ts", 'new URL("../../.."'];
+  const review = ["packages/sf/test/review.test.ts", 'new URL("../../.."'];
+  const driver = ["packages/sf/test/driver-skill.test.ts", 'new URL("../../../skills/sf-driver"'];
+  // What loadDefinition reads of a repository. CLAUDE.md and .config/wt.toml are absent now, and looked for.
+  const loaded = [".factory/", "AGENTS.md", "docs/adr/README.md", "CLAUDE.md", ".config/wt.toml"];
+  const entries = (dir, paths, [reader, marker]) => paths.map((path) => ({ dir, path, reader, marker }));
+  return [
+    ...entries("agents", loaded, agents),
+    ...entries(
+      "agents",
+      ["package.json", "tsconfig.json", "src/", "test/brief.test.ts", "test/state.ts"].map((p) => `packages/journal/${p}`),
+      agentRuns,
+    ),
+    ...entries("definition", loaded, definition),
+    ...entries("sf", loaded, review),
+    ...entries("sf", ["skills/sf-driver/"], driver),
+  ];
+}
+
+function sensitivity() {
+  const INVENTORY = inventory();
+  const under = (path, entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry);
+  const changedUnder = (prior, commit, entry) => {
+    const [a, b] = [tree(prior), tree(commit)];
+    return [...new Set([...a.keys(), ...b.keys()])].filter((p) => under(p, entry) && a.get(p) !== b.get(p)).sort();
+  };
+  const show = (commit, path) => (tree(commit).has(path) ? git("show", `${commit}:${path}`) : "");
+  const evaluated = rows.filter((row) => row.r.prior);
+  const commits = [...new Set(evaluated.flatMap((row) => [row.r.prior.commit, row.r.commit]))];
+  const unresolved = new Map();
+  const flag = (text, commit) => unresolved.set(text, [...(unresolved.get(text) ?? []), commit.slice(0, 7)]);
+  for (const commit of commits) {
+    for (const e of INVENTORY) {
+      if (!show(commit, e.reader).includes(e.marker)) flag(`${e.dir}: ${e.reader} does not have ${e.marker}; ${e.path} still counts`, commit);
+    }
+    // A factory can name more files that the loader reads. One that the inventory lacks would be a missed input.
+    for (const file of [...tree(commit).keys()].filter((p) => p.startsWith(".factory/") && /\.(md|yaml)$/.test(p))) {
+      for (const line of show(commit, file).split("\n")) {
+        const named = line.match(/^\s*guidance:(.*)$/)?.[1].trim();
+        if (named === undefined) continue;
+        if (!/^\[[^\]]*\]$/.test(named)) flag(`guidance in ${file} is not a one-line list, so it was not read`, commit);
+        else {
+          for (const path of named.slice(1, -1).split(",").map((p) => p.trim()).filter(Boolean)) {
+            if (!INVENTORY.some((e) => under(path, e.path))) flag(`${file} names guidance ${path}, which the inventory lacks`, commit);
+          }
+        }
+      }
+    }
+    // Only this one spelling of an outside read is searched for.
+    for (const path of [...tree(commit).keys()].filter((p) => /^packages\/[^/]+\/test\/.*\.(ts|mjs)$/.test(p))) {
+      if (/new URL\("\.\.\/\.\.\//.test(show(commit, path)) && !INVENTORY.some((e) => e.reader === path))
+        flag(`${path} builds a path above its package, and the inventory has no entry for it`, commit);
+    }
+  }
+
+  const removed = [];
+  const adjusted = rows.map((row) => {
+    if (!row.r.prior) return row;
+    const classes = new Map(row.classes);
+    let skipped = row.skipped;
+    for (const [dir, cls] of row.classes) {
+      const changed = INVENTORY.filter((e) => e.dir === dir).flatMap((e) => changedUnder(row.r.prior.commit, row.r.commit, e.path));
+      if (!changed.length || cls === "miss") continue;
+      classes.set(dir, "miss");
+      if (cls !== "hit") continue;
+      const seconds = row.run.packages.get(dir);
+      skipped -= seconds ?? 0;
+      removed.push([row.r.commit.slice(0, 7), dir, s(seconds), changed.join(", ")]);
+    }
+    return { ...row, classes, skipped };
+  });
+
+  console.log(`\n## Inventory sensitivity\n`);
+  console.log(`${INVENTORY.length} entries. A package also misses when one of its entries differs from the prior landing, absent or present. This is a sensitivity analysis of the listed files, not proof that a hit is safe.\n`);
+  const totals = (sample) => {
+    const hits = sample.filter((row) => row.classes.get("sf") === "hit");
+    const slots = sample.flatMap((row) => [...row.classes.values()]);
+    const sum = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
+    return [
+      `${hits.length} / ${sample.length}`,
+      s(sum(hits, (row) => row.run.packages.get("sf") ?? 0)),
+      `${slots.filter((c) => c === "hit").length} / ${slots.length}`,
+      s(sum(sample.filter((row) => row.suite !== undefined), (row) => row.skipped)),
+    ];
+  };
+  table(["keys", "@sf/sf hits / landings", "@sf/sf s skipped", "package hits / package runs", "all s skipped"], [
+    ["baseline", ...totals(rows)],
+    ["with inventory", ...totals(adjusted)],
+  ]);
+  console.log(`### Removed hits (${removed.length})\n`);
+  table(["commit", "package", "s no longer skipped", "changed paths"], removed);
+  console.log(`### Entries, and the landings with a known prior that changed each (of ${evaluated.length})\n`);
+  table(
+    ["package", "entry", "landings that changed it", "tracked at the last commit"],
+    INVENTORY.map((e) => [
+      e.dir,
+      e.path,
+      evaluated.filter((row) => changedUnder(row.r.prior.commit, row.r.commit, e.path).length).length,
+      [...tree(evaluated.at(-1).r.commit).keys()].some((p) => under(p, e.path)) ? "yes" : "no",
+    ]),
+  );
+  console.log(`### Unresolved or historically different (${unresolved.size})\n`);
+  for (const [text, at] of [...unresolved].sort()) console.log(`- ${text} (${at.length} of ${commits.length} commits, first ${at[0]})`);
+  console.log("- Not in any key: Git and wt state of this repository, environment, installed tools and node_modules, machine, load and clock.");
+}
+
+if (values.inventory) sensitivity();
