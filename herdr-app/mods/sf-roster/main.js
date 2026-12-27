@@ -52,7 +52,8 @@ export default class FactoryRoster extends View {
       const counting = this.waiting() || this.merging() || this.requests.length > 0;
       // The row counts the seconds. A killed foreman run, merge or curator run changes no file, so only a re-read ends its count.
       if (counting) cx.notify();
-      const due = counting || this.stale || !this.watching || (this.running() && age >= 59_000);
+      // An allowance hold can end with no file changed, so it is read again like running work.
+      const due = counting || this.stale || !this.watching || ((this.running() || this.allowanceHeld()) && age >= 59_000);
       if (due && age >= (counting ? 5_000 : 10_000)) this.refresh(cx);
     });
   }
@@ -77,6 +78,10 @@ export default class FactoryRoster extends View {
 
   running() {
     return this.repos?.some((repo) => repo.running > 0);
+  }
+
+  allowanceHeld() {
+    return this.repos?.some((repo) => repo.orders.some((order) => order.allowanceHold));
   }
 
   waiting() {

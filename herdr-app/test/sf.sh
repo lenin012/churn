@@ -4,12 +4,19 @@
 # The mods run it when SF_COMMAND holds its absolute path. Each call is added to the log below.
 # An order, reply, request or answer whose text says "fail" fails, as does a merge or a hand-in of an id
 # that says it.
+# With SF_STAND_IN=held, the roster is one allowance-held order with nothing running, and there is no request.
 dir="$(cd "$(dirname "$0")" && pwd)"
 log="${TMPDIR:-/tmp}/sf-stand-in.log"
 { printf 'sf'; printf " '%s'" "$@"; echo; } >>"$log"
 start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # The start of this minute, so that the count of seconds moves between reads.
 minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
+# An order whose queued worker the allowance holds, with a reading that names its reset.
+allowance_held="$(cat <<EOF
+{"order":"sf/allowance-held","slug":"allowance-held","title":"Waits for the Claude allowance","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"allowanceHold":{"role":"implementer","provider":"claude","window":"weekly_all","usedPercent":96,"readAt":"$start","until":"2027-01-01T14:00:00Z"},"branch":"sf/allowance-held","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]}
+EOF
+)"
 case "$1" in
   factories)
     echo '{"factories":[{"repo":"/tmp/demo/software-factories","name":"software-factories"},{"repo":"/tmp/demo/other","name":"other"}]}'
@@ -46,6 +53,7 @@ case "$1" in
         printf '{"request":"%s","orders":[{"order":"sf/demo","slug":"demo"}]}\n' "$3"
         exit ;;
       list)
+        if [ "$SF_STAND_IN" = held ]; then echo '{"requests":[]}'; exit; fi
         cat <<EOF
 {"requests":[
 {"request":"00000000-0000-0000-0000-000000000008","repo":"/tmp/demo/no-orders","name":"no-orders","text":"Let me see, for each repository, which checks fail most often, how long each one takes, and whether a failure was fixed by the next attempt or needed me.\nA table is enough.","state":"running","reason":null,"createdAt":"$minute","updatedAt":"$minute","entries":[]},
@@ -134,6 +142,10 @@ EOF
         exit 1 ;;
     esac ;;
 esac
+if [ "$SF_STAND_IN" = held ]; then
+  printf '{"repos":[{"repo":"/tmp/demo/other","name":"other","running":0,"orders":[\n%s]}]}\n' "$allowance_held"
+  exit
+fi
 cat <<EOF
 {"repos":[
 {"repo":"/tmp/demo/software-factories","name":"software-factories","running":3,"features":[
@@ -189,6 +201,11 @@ cat <<EOF
      {"name":"test","passed":false,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:17:00Z","logPath":"$dir/failed-check.txt"},
      {"name":"slow","passed":false,"timedOut":true,"commit":"98ad7cc","ranAt":"2026-12-23T11:18:00Z","logPath":"$dir/no-such.log"}]}]}]},
 {"repo":"/tmp/demo/other","name":"other","running":1,"orders":[
+ $allowance_held,
+ {"order":"sf/allowance-unknown","slug":"allowance-unknown","title":"Waits for an allowance with no known reset","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"allowanceHold":{"role":"implementer","provider":"claude","window":"session","usedPercent":null,"readAt":null,"until":null},"branch":"sf/allowance-unknown","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]},
+ {"order":"sf/held-allowance","slug":"held-allowance","title":"Held by hand and by the allowance","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"$start","until":null},"allowanceHold":{"role":"implementer","provider":"claude","window":"weekly_scoped","usedPercent":98,"readAt":"$start","until":"2027-01-01T14:00:00Z"},"branch":"sf/held-allowance","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]},
  {"order":"sf/held-manual","slug":"held-manual","title":"Held by hand","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"$start","until":null},"branch":"sf/held-manual","updatedAt":"$start",
   "tasks":[{"n":1,"role":"implementer","state":"waiting",
     "attempts":[{"attempt":"held-manual/implementer/1","terminal":"t16","result":"stopped","stoppedBy":"hold","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T10:00:00Z","endedAt":"2026-12-22T10:05:00Z","headCommit":null}],

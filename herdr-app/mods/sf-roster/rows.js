@@ -66,7 +66,18 @@ function holdLines({ order, hold }, orders) {
   };
 }
 
-export function button(id, label, color, t, action) {
+const WINDOW_NAME = { session: "session", weekly_all: "weekly", weekly_scoped: "one-model weekly" };
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The reading's percent is null when it says nothing of the window.
+function allowanceLine({ window, usedPercent, until }) {
+  const used = usedPercent === null ? "" : ` ${usedPercent}%`;
+  const d = until && new Date(until);
+  const reset = d ? `resets ${MONTHS[d.getMonth()]} ${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}` : "reset unknown";
+  return `Waits for Claude allowance · ${WINDOW_NAME[window]}${used} · ${reset}`;
+}
+
+export function button(id,label, color, t, action) {
   return div().id(id).px(8).rounded(6).border(1).border_color(color).text_color(color).cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_click(action).child(label);
 }
@@ -222,6 +233,7 @@ export function orderRow(view, order, repo, t) {
           .children(hold.lines.map((line) => div().child(line))),
       ),
     )
+    .when(!!order.allowanceHold, (el) => el.child(div().px(8).text_color(t.muted).child(allowanceLine(order.allowanceHold))))
     .when(held && order.state === "blocked" && !!order.reason, (el) =>
       el.child(div().px(8).text_color(t.muted).child(`Blocked: ${order.reason}`)),
     )
