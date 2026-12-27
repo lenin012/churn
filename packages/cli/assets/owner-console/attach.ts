@@ -1,8 +1,11 @@
-// The owner console inside Pi (ADR 0075): the guard on every model request, the floor and `/churn`. Its providers are
-// the gate; a handler only explains. `extension.ts` calls this with Pi's built-in providers.
+// The owner console inside Pi (ADR 0075): the guard on every model request, and where the floor and `/churn` of
+// `controls.ts` are attached. Its providers are the gate; a handler only explains. `extension.ts` calls this with Pi's
+// built-in providers and width helpers.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { type Binding, extensionFiles, fingerprint } from "./binding.ts";
+import type { Exec } from "./client.ts";
+import { controls, type Widths } from "./controls.ts";
 
 export interface Model {
   provider: string;
@@ -37,25 +40,41 @@ export interface Provider extends Partial<Record<(typeof METHODS)[number], Reque
   classifierApis?: readonly string[];
 }
 
+/** A component of `ctx.ui.custom`. */
+export interface Component {
+  render(width: number): string[];
+  handleInput(data: string): void;
+  invalidate(): void;
+}
+
 export interface Context {
   mode: string;
   model?: Model;
+  sessionManager: {
+    getBranch(): { type: string; message?: { role?: string; content?: any } }[];
+  };
   ui: {
     notify(message: string, type: "info" | "warning"): void;
     setWidget(key: string, lines: string[]): void;
     select(title: string, options: string[]): Promise<string | undefined>;
+    confirm(title: string, message: string): Promise<boolean>;
+    input(title: string, placeholder: string): Promise<string | undefined>;
+    editor(title: string, prefill: string): Promise<string | undefined>;
+    custom<T>(
+      factory: (
+        tui: { requestRender(): void },
+        theme: unknown,
+        keybindings: { matches(data: string, id: string): boolean },
+        done: (value: T) => void,
+      ) => Component,
+    ): Promise<T | undefined>;
   };
 }
 
-export interface Pi {
+export interface Pi extends Exec {
   registerProvider(provider: Provider): void;
   registerCommand(name: string, options: { description: string; handler(args: string, ctx: Context): Promise<void> }): void;
   on(event: string, handler: (event: any, ctx: Context) => unknown): void;
-  exec(
-    command: string,
-    args: string[],
-    options: { cwd: string; timeout: number },
-  ): Promise<{ stdout: string; stderr: string; code: number }>;
 }
 
 const unchanged = (binding: Binding) => fingerprint(binding) === binding.fingerprint;
@@ -169,20 +188,7 @@ function ownSession(binding: Binding, file: string): boolean {
   }
 }
 
-/** The floor's counts, as `churn driver-floor` reports them. A failed read throws. */
-async function counts(pi: Pi, { churn, repo }: Binding): Promise<string> {
-  const { stdout, stderr, code } = await pi.exec(churn, ["driver-floor", "--repo", repo, "--json"], {
-    cwd: repo,
-    timeout: 30_000,
-  });
-  if (code !== 0) throw new Error(stderr.trim().split("\n")[0] || `churn exited with ${code}`);
-  const floor = JSON.parse(stdout);
-  if (floor.repo !== repo) throw new Error(`the answer is of another repository, ${floor.repo}`);
-  const asked = floor.requests.filter((request: { state: string }) => request.state === "asked");
-  return `waiting ${floor.waiting.length} · running ${floor.running.length} · asked ${asked.length}`;
-}
-
-export function attach(pi: Pi, builtins: Provider[], registered: string[]): void {
+export function attach(pi: Pi, builtins: Provider[], registered: string[], widths: Widths): void {
   const json = process.env.CHURN_CONSOLE;
   if (json === undefined) return;
   // A throw here makes Pi exit at startup, before it can send anything.
@@ -256,34 +262,23 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[]): void
     return { cancel: true };
   });
 
-  const summary = async (ctx: Context): Promise<string[]> => {
+  const head = (ctx: Context): string[] => {
     const why = withheld(binding, providers, ctx.model);
-    let floor: string;
-    try {
-      floor = await counts(pi, binding);
-    } catch (error) {
-      floor = `the floor could not be read: ${(error as Error).message}`;
-    }
     return [
       `churn: ${basename(dirname(binding.repo))}/${basename(binding.repo)} · side ${binding.side ?? "none"}`,
       why === undefined ? `model: ${ctx.model!.provider}/${ctx.model!.id}` : `inference is off: ${why}`,
-      floor,
     ];
   };
+  const floor = controls(pi, binding, widths, head);
 
   pi.on("session_start", async (_event, ctx) => {
     seal(ctx.model);
-    if (ctx.mode === "tui") ctx.ui.setWidget("churn", await summary(ctx));
+    if (ctx.mode === "tui") await floor.start(ctx);
   });
+  pi.on("session_shutdown", () => floor.stop());
 
   pi.registerCommand("churn", {
-    description: "The factory's floor",
-    async handler(_args, ctx) {
-      for (;;) {
-        const lines = await summary(ctx);
-        ctx.ui.setWidget("churn", lines);
-        if ((await ctx.ui.select(lines.join("\n"), ["Refresh", "Close"])) !== "Refresh") return;
-      }
-    },
+    description: "The factory's floor and requests",
+    handler: (_args, ctx) => floor.menu(ctx),
   });
 }

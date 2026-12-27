@@ -3,8 +3,11 @@
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 // @ts-ignore As above.
 import { getApiProviders } from "@earendil-works/pi-ai/compat";
+// @ts-ignore As above.
+import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { attach, type Pi } from "./attach.ts";
 
 export default function ownerConsole(pi: Pi) {
-  attach(pi, builtinProviders(), getApiProviders().map(({ api }: { api: string }) => api));
+  const apis = getApiProviders().map(({ api }: { api: string }) => api);
+  attach(pi, builtinProviders(), apis, { truncateToWidth, wrapTextWithAnsi });
 }

@@ -306,11 +306,14 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
     registerProvider: (provider) => void providers.set(provider.id, provider),
     registerCommand: (name) => void commands.push(name),
     on: (event, handler) => void handlers.set(event, handler),
-    exec: async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ repo, waiting: [], running: [], requests: [] }) }),
+    exec: async () => ({
+      code: 0, stderr: "", killed: false,
+      stdout: JSON.stringify({ repo, orders: [], requests: [], homePatches: [] }),
+    }),
   };
   process.env.CHURN_CONSOLE = JSON.stringify(binding);
   try {
-    attach(pi, builtins, APIS);
+    attach(pi, builtins, APIS, { truncateToWidth: (text) => text, wrapTextWithAnsi: (text) => [text] });
   } finally {
     delete process.env.CHURN_CONSOLE;
   }
@@ -323,7 +326,12 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
       notify: (message) => void shown.push(message),
       setWidget: (_key, lines) => void shown.push(...lines),
       select: async () => "Close",
+      confirm: async () => false,
+      input: async () => undefined,
+      editor: async () => undefined,
+      custom: async () => undefined,
     },
+    sessionManager: { getBranch: () => [] },
   });
   const session = join(sessions, "s.jsonl");
   writeFileSync(session, `${JSON.stringify({ type: "session", id: "s", cwd: sessionCwd ?? repo })}\n`);
@@ -449,7 +457,7 @@ test("foreign and unreadable sessions, and a changed snapshot, are not switched 
 
 test("without a console to bind to, the extension registers nothing", () => {
   const touched = () => assert.fail("the extension registered something");
-  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, [], []);
+  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, [], [], { truncateToWidth: touched, wrapTextWithAnsi: touched });
 });
 
 test("a provider that models.json adds is replaced by one that refuses, before it can be used", () => {
