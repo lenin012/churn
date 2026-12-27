@@ -11,21 +11,18 @@ A merge takes its check declarations from the target's checkout. So a change to 
 
 ## Decision
 
-This is the plan. The merge does not do it yet.
+**At a merge into the default branch,** the merge compares the target's check declarations with those of the exact rebased candidate. They differ when a check is added or removed, when any of its effective fields differs, or when the order of the checks differs.
 
-**At the owner's merge into the default branch,** the merge compares the target's check declarations with those of the exact rebased candidate.
+**Only the owner's merge lands such a change.** The foreman's merge is refused and hands the owner the diff to read, whether or not a protected path changed.
 
-- Each new or changed declaration is run as the candidate declares it, on that exact commit.
-- Each pass is recorded as a proof tied to that commit. A rebase gives a new commit, which is proved again.
-- On any failure, nothing lands.
+On any difference, the owner's merge runs on that exact commit:
 
-**A new or changed `runFiles` is exercised too.** The merge runs its command on one tracked file of the candidate that matches the candidate's glob and is eligible for selection. The choice is deterministic. With no such file, the merge is blocked.
+- Every full check of the candidate, as the candidate declares it, in its declared order.
+- Then each check that the candidate removes, as the target declares it. It stays required for that landing.
 
-Proposed details, consistent with the decisions above:
+Each pass is recorded as a proof tied to that commit. No earlier proof counts. A rebase or a moved target means a new comparison and new runs. On any failure, nothing lands.
 
-- A declaration is changed when any of its fields differs.
-- A check that the candidate removes stays required for that landing, as the target declares it.
-- The file for `runFiles` is the lexically first eligible one.
+**A new or changed `runFiles` is exercised too.** The merge runs its command on one tracked file of the candidate that matches the candidate's glob and is eligible for selection: the lexically first one. With no such file, the merge is blocked before any command runs.
 
 **The target keeps its authority** over protected paths, the merge policy, the account, and the review requirement. The rules of review ([0049](0049-a-review-approves-each-change.md), proposed) and of the foreman's merge ([0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md)) do not change.
 
@@ -37,7 +34,7 @@ Proposed details, consistent with the decisions above:
 - Cost: the owner's merge runs the candidate's commands, in the owner's environment. The owner should read the diff first.
 - Cost: a pass shows that a command exits 0, not that it checks anything. A weakened command passes.
 - Cost: one file shows that `runFiles` starts and passes on that file, not that it handles every file.
-- A foreman's merge keeps the target's checks. The protection of `.factory/**` is what sends a change of checks to the owner; a factory that does not protect it gets no such proof from the foreman.
+- A foreman's merge never lands a change of checks, even in a factory that does not protect `.factory/**`.
 - An implementer's rules do not change ([0051](0051-an-implementer-runs-only-the-typecheck.md)).
 
 ## Alternatives considered

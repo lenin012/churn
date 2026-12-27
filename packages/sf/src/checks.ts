@@ -6,8 +6,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec } from "@sf/contracts";
-import { directorySource, loadDefinition } from "@sf/definition";
+import { commitSource, directorySource, loadDefinition } from "@sf/definition";
 import { writeFileAtomic } from "@sf/journal";
 import { type Db, fileProof, findPass, recordPass } from "./db.ts";
 
@@ -95,7 +96,39 @@ export async function pickFiles(
   return files.sort();
 }
 
-const selectionPath = (runDir: string) => join(runDir, "selected-files.json");
+/** The checks that `commit` declares, in their order. */
+export async function checksAt(repo: string, commit: string): Promise<Record<string, CheckSpec>> {
+  const loaded = await loadDefinition(commitSource(repo, commit));
+  if (!loaded.ok) {
+    const errors = loaded.problems
+      .filter((p) => p.level === "error")
+      .map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
+    throw new Error(`invalid factory definition at ${commit.slice(0, 7)}: ${errors.join("\n")}`);
+  }
+  return loaded.definition.checks;
+}
+
+/** The checks that differ between two declarations: added, removed, different in a field, or moved among the others. */
+export function changedChecks(before: Record<string, CheckSpec>, after: Record<string, CheckSpec>): string[] {
+  const keptBefore = Object.keys(before).filter((name) => Object.hasOwn(after, name));
+  const keptAfter = Object.keys(after).filter((name) => Object.hasOwn(before, name));
+  return [...new Set([...Object.keys(after), ...Object.keys(before)])].filter(
+    (name) => !isDeepStrictEqual(before[name], after[name]) || keptBefore.indexOf(name) !== keptAfter.indexOf(name),
+  );
+}
+
+/** The first file, by path, that `commit` has for a `runFiles` check. The worktree holds `commit`. */
+export function firstFile(check: Check, worktree: string, commit: string): string | undefined {
+  return [...eligibleFiles(worktree, commit, check.runFiles!.files)].sort().find((file) => literalFile(worktree, file));
+}
+
+/** The name of the log of a check, or of its run on `files`. */
+export function logName(check: string, files?: string[]): string {
+  const hash = files && createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+  return `${check}${hash ? `.files.${hash}` : ""}.log`;
+}
+
+const selectionPath = (runDir: string) =>join(runDir, "selected-files.json");
 
 /** What the worker has asked of `runFiles` checks by name: each such check, with the files that it named. */
 export function readSelections(runDir: string): Map<string, string[]> {
@@ -146,8 +179,7 @@ export async function passOrRun(
   let held = false;
   if (missing.length) {
     const named = files && missing.map(({ file }) => file!);
-    const suffix = named ? `.files.${createHash("sha256").update(JSON.stringify(named)).digest("hex").slice(0, 12)}` : "";
-    const logPath = join(logDir, `${check.name}${suffix}.log`);
+    const logPath = join(logDir, logName(check.name, named));
     // An earlier check may have changed the files.
     const heldBefore = filesTree(worktree, runDir) === tree;
     const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
