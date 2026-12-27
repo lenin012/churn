@@ -109,6 +109,39 @@ export function homeOf(config: UserConfig, repo: string): ProjectHome | undefine
   return { path: at, commit: home.commit };
 }
 
+/** A line for each registered home whose checkout still has a `.factory/` on its default branch. It is never read. */
+export async function homeWarnings(config: UserConfig): Promise<string[]> {
+  const lines = await Promise.all(
+    config.factories.map(async ({ path, home }) => {
+      if (!home) return undefined;
+      try {
+        const branch = (await directorySource(path).defaultBranch!()) ?? "main";
+        if (!git(path, "ls-tree", "--name-only", `refs/heads/${branch}`, "--", ".factory")) return undefined;
+        return `${path}: the .factory/ on ${branch} is ignored; the factory is read from the project home ${home.path}`;
+      } catch {
+        // A checkout that cannot be read is a problem of the home, or of no factory at all.
+        return undefined;
+      }
+    }),
+  );
+  return lines.filter((line) => line !== undefined);
+}
+
+/** A line for each home that cannot be used, worded as the refusal of its checkout is. */
+export function homeProblems(config: UserConfig): string[] {
+  const lines = config.factories.flatMap(({ path, home }) => {
+    if (!home) return [];
+    try {
+      homeOf(config, path);
+      return [];
+    } catch (error) {
+      if (error instanceof HomeError) return [`${canonical(path)}: ${error.reason}. ${error.remedy}`];
+      return [`${canonical(path)}: the project home ${home.path} cannot be checked`];
+    }
+  });
+  return [...new Set(lines)];
+}
+
 /**
  * What the factory of `repo` is read from. Without `pin`, the approved commit of its home, or the checkout itself when
  * it has none. A commit is read from the home. `null` is work from before the home, which a registered home refuses.

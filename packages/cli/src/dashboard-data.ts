@@ -12,6 +12,7 @@ import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
 import { openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
 import { slugOf } from "./order.ts";
+import { homeProblems, homeWarnings } from "./project-home.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory } from "./start.ts";
 import { firstOfEach, readDbs, type Unread } from "./state.ts";
@@ -60,6 +61,12 @@ async function admissionWarnings(config: UserConfig | undefined, recorded: strin
   if (!config) return [];
   if (config.side === undefined) return [noSideWarning(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"))];
   return (await refusedRepos(config, recorded)).map(refusalLine);
+}
+
+/** The project homes that cannot be used, but for the lines of `named`, and the factories that a home shadows. */
+async function homeLines(config: UserConfig | undefined, named: string[]) {
+  if (!config) return [];
+  return [...homeProblems(config).filter((line) => !named.includes(line)), ...(await homeWarnings(config))];
 }
 
 export async function findProjects(): Promise<{ projects: Project[]; warnings: string[] }> {
@@ -210,6 +217,7 @@ export async function readFloor(now = new Date()) {
   const recorded = found.flatMap(({ records, requests }) => [...records.orders, ...requests].map((row) => row.repo));
   const { projects, registered, warnings, config } = await projectsOf(recorded);
   const admissions = await admissionWarnings(config, found.flatMap((database) => database.open));
+  const homes = await homeLines(config, admissions);
   const records = found.map((database) => database.records);
 
   const repos = (await rosterOf(found.flatMap((database) => database.rows), top)).repos as unknown as LineRepo[];
@@ -220,7 +228,7 @@ export async function readFloor(now = new Date()) {
 
   return {
     at: now.toISOString(),
-    warnings: [...warnings, ...admissions, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
+    warnings: [...warnings, ...admissions, ...homes, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
     needs: needsOf(repos, requests),
     line: lineOf(repos, requests, records.flatMap(({ orders }) => [...timingGroups(orders).values()])),
     landed: landedOf(records, now.getTime()),

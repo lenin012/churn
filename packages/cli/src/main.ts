@@ -17,6 +17,7 @@ import { approve, migrate, relink } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
+import { homeProblems, homeWarnings } from "./project-home.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
@@ -55,18 +56,30 @@ const usage = `usage:
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]`;
 
-/** A line for each repository, registered or with work going on, that this installation refuses. Only reads. */
-async function warnRefused() {
+/**
+ * A line for each repository, registered or with work going on, that this installation refuses. Returns those lines.
+ * Only reads.
+ */
+async function warnRefused(): Promise<string[]> {
   try {
     const config = await sidedConfig();
-    if (!config) return;
-    for (const refusal of await refusedRepos(config, readDbs(openRepos).found.flat())) {
-      console.error(refusalLine(refusal));
-    }
+    if (!config) return [];
+    const lines = (await refusedRepos(config, readDbs(openRepos).found.flat())).map(refusalLine);
+    for (const line of lines) console.error(line);
+    return lines;
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
     console.error(error.message);
+    return [];
   }
+}
+
+/** The project homes that cannot be used, but for the lines of `named`, and the factories that a home shadows. */
+async function warnHomes(named: string[]) {
+  const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!).catch(() => undefined);
+  if (!config) return;
+  const problems = homeProblems(config).filter((line) => !named.includes(line));
+  for (const line of [...problems, ...(await homeWarnings(config))]) console.error(line);
 }
 
 /** After an owner's command, on an installation that declares no side. A config that does not load says nothing here. */
@@ -262,7 +275,7 @@ async function main() {
     await moveState(values.repo);
   } else if (command === "roster" && values.json) {
     await reconciled(true);
-    await warnRefused();
+    await warnHomes(await warnRefused());
   } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);
   } else if (command === "outbox" && values.json) {
