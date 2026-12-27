@@ -148,9 +148,13 @@ const fromNow = (ms: number) => new Date(Date.now() + ms).toISOString();
 const HOUR_MS = 3_600_000;
 
 /** An entry whose reading, taken now, has one window at `usedPercent`. */
-function reading(usedPercent: number, window: "session" | "weekly_all" = "weekly_all") {
+function reading(
+  usedPercent: number,
+  window: "session" | "weekly_all" | "weekly_scoped" = "weekly_all",
+  model: string | null = null,
+) {
   const readAt = fromNow(0);
-  const windows = [{ window, model: null, usedPercent, resetsAt: fromNow(HOUR_MS) }];
+  const windows = [{ window, model, usedPercent, resetsAt: fromNow(HOUR_MS) }];
   return { probe: { startedAt: readAt, endedAt: readAt }, reading: { readAt, windows }, holds: [] };
 }
 
@@ -178,7 +182,9 @@ async function allowed(db: Db, orderId: string) {
   return roster(rows).repos.flatMap((found) => found.orders).find((o: any) => o.order === orderId) as any;
 }
 
-const unread = { role: "implementer", provider: "claude", window: "session", usedPercent: null, readAt: null };
+const unread = {
+  role: "implementer", provider: "claude", window: "session", model: null, usedPercent: null, readAt: null,
+};
 
 test("a held queued Claude worker shows every field, apart from the owner's hold", async () => {
   const db = openDb(join(root, "allowance.sqlite"));
@@ -186,7 +192,7 @@ test("a held queued Claude worker shows every field, apart from the owner's hold
   const entry = reading(96);
   cache(entry);
   const allowanceHold = {
-    role: "implementer", provider: "claude", window: "weekly_all", usedPercent: 96,
+    role: "implementer", provider: "claude", window: "weekly_all", model: null, usedPercent: 96,
     until: entry.reading.windows[0]!.resetsAt, readAt: entry.reading.readAt,
   };
   const both = async () => {
@@ -254,17 +260,19 @@ test("`sf roster --json` shows the allowance hold without asking the provider", 
   // Else the reconcile would wake a foreman for it.
   settleEvent(db, eventId);
   db.close();
-  const entry = reading(96);
-  cache(entry, SF_STATE_DIR);
-  const before = readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8");
+  for (const [window, model] of [["weekly_all", null], ["weekly_scoped", "Sonnet"]] as const) {
+    const entry = reading(96, window, model);
+    cache(entry, SF_STATE_DIR);
+    const before = readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8");
 
-  const result = sf(["roster", "--json"]);
-  assert.equal(result.status, 0, result.stderr);
-  const [order] = JSON.parse(result.stdout).repos.flatMap((found: any) => found.orders);
-  assert.equal(order.order, orderId);
-  assert.deepEqual(order.allowanceHold, {
-    role: "implementer", provider: "claude", window: "weekly_all", usedPercent: 96,
-    until: entry.reading.windows[0]!.resetsAt, readAt: entry.reading.readAt,
-  });
-  assert.equal(readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8"), before);
+    const result = sf(["roster", "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const [order] = JSON.parse(result.stdout).repos.flatMap((found: any) => found.orders);
+    assert.equal(order.order, orderId);
+    assert.deepEqual(order.allowanceHold, {
+      role: "implementer", provider: "claude", window, model, usedPercent: 96,
+      until: entry.reading.windows[0]!.resetsAt, readAt: entry.reading.readAt,
+    });
+    assert.equal(readFileSync(join(SF_STATE_DIR!, "allowance.json"), "utf8"), before);
+  }
 });

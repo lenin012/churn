@@ -37,6 +37,7 @@ export async function addAllowanceHolds(rows: ReturnType<typeof rosterRows>, top
         role: role.name,
         provider: "claude",
         window: verdict.window,
+        model: verdict.model,
         ...readingOf(entry, verdict.window!, verdict.model!),
         until: verdict.until,
       };
