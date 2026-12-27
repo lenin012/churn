@@ -1,11 +1,15 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
 import {
-  alive, type Db, deadMerges, foremanOrder, leadRuns, restartMerge, settleLost, settleUnbegun, unfinishedAttempts,
+  alive, type Db, deadMerges, foremanOrder, leadRuns, pendingStops, restartMerge, settleLost, settleStopped,
+  settleUnbegun, unfinishedAttempts,
 } from "./db.ts";
 import { mergeDetached, wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { sweepLines } from "./test-line.ts";
+import { groupRuns, sweepLines } from "./test-line.ts";
+
+const GROUP_MS = 5_000;
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
@@ -25,8 +29,48 @@ export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths, { unhan
   for (const { orderId, slug, repo } of deadMerges(db)) {
     if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
+  for (const { attemptId } of pendingStops(db)) await finishStop(db, hc, paths, attemptId);
   woken.push(...(await settleGone(db, hc, paths)));
   if (unhandled) wakeUnhandled(db, paths, woken);
+}
+
+/**
+ * Ends what runs for a stopped attempt, and settles it once nothing does. Says whether it settled it. `gaveUp` is for
+ * the starter, which will make no terminal any more. It writes only to stderr, because a caller may print JSON.
+ */
+export async function finishStop(
+  db: Db,
+  hc: HcDriver,
+  paths: StatePaths,
+  attemptId: string,
+  { gaveUp = false } = {},
+): Promise<boolean> {
+  const pending = () => pendingStops(db).find((stop) => stop.attemptId === attemptId);
+  const stop = pending();
+  if (!stop) return false;
+  // Asked before hc, as in settleGone.
+  const mayAppear = !gaveUp && stop.terminal === null && alive(stop.starterPid);
+  try {
+    // By labels, never by name, which another project's terminal may hold.
+    for (const terminal of await hc.list({ "sf.state": paths.root, "sf.attempt": attemptId })) {
+      if (terminal.state !== "finished") await hc.kill(terminal.address);
+    }
+  } catch (error) {
+    console.error(`could not stop ${attemptId}: ${(error as Error).message}`);
+    return false;
+  }
+  if (mayAppear) return false;
+
+  for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {
+    // Read again: the wrapper may have recorded a group before it died.
+    const current = pending();
+    if (!current) return false;
+    if (!groupRuns(current)) break;
+    if (Date.now() >= deadline) return false;
+  }
+  const settled = settleStopped(db, attemptId);
+  if (settled) wakeQueued(db, paths);
+  return settled;
 }
 
 /**

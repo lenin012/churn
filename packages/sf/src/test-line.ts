@@ -17,7 +17,7 @@ export function repoLockPath(paths: StatePaths, repo: string): string {
 const ticketOf = (db: Db, repo: string, seq: number) => lineTickets(db, repo).find((ticket) => ticket.seq === seq);
 
 /** Whether the ticket's group may still run (EPERM too). It is signalled only while its leader is the recorded one. */
-function groupRuns(ticket: Ticket): boolean {
+export function groupRuns(ticket: Pick<Ticket, "group" | "groupStarted">): boolean {
   const state = groupState(ticket);
   if (state === "ended") return false;
   if (state === "led") {

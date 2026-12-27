@@ -14,10 +14,10 @@ import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/jo
 import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
-  attemptByEvent, claimAttempt, type Db, featureOf, landingOf, newestPassedReport, openDb, orderOfAttempt, setBaseCommit,
-  setFeatureBase, setNotStarted, setTerminal,
+  attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport, openDb, orderOfAttempt,
+  setBaseCommit, setFeatureBase, setNotStarted, setTerminal,
 } from "./db.ts";
-import { reconcile } from "./reconcile.ts";
+import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
 import { pathsForNew } from "./state.ts";
 
@@ -213,14 +213,20 @@ async function landingSource(repo: string, { target, base, slices }: NonNullable
 
 /**
  * Makes the worktree, the run directory, and the terminal of a claimed attempt. A failure marks the attempt
- * `not_started` and is thrown.
+ * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
  */
 export async function launchAttempt(
   { db, hc, paths, factory }: { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory },
   attempt: ClaimedAttempt,
-): Promise<string> {
+): Promise<string | null> {
   const { definition, hash, assertAccount } = factory;
   const { id, order, repo, runDir, title, startedAt } = attempt;
+  /** Ends what the stopped attempt has, because nothing more is made for it. */
+  const giveUp = async () => {
+    console.error(`attempt ${id} was stopped by the owner`);
+    await finishStop(db, hc, paths, id, { gaveUp: true });
+    return null;
+  };
   try {
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
     const reviewing = role.name === reviewRole(definition);
@@ -239,6 +245,7 @@ export async function launchAttempt(
     if (role.kind === "verify" && !checks.some((check) => check.name === "typecheck")) {
       throw new Error('a verifier needs the check "typecheck", and this task has none of that name');
     }
+    if (isStopped(db, id)) return await giveUp();
     const branch = `sf/${order}`;
     const { orderId, goal } = orderOfAttempt(db, id);
     const feature = featureOf(db, orderId);
@@ -337,6 +344,7 @@ export async function launchAttempt(
         "sf.result": "running",
       },
     };
+    if (isStopped(db, id)) return await giveUp();
     // Tried before looking, so that no gap is left between a look and the start. name_taken means hc started nothing.
     const terminal = await hc.run(request).catch(async (error) => {
       if (!(error instanceof HcError && error.kind === "name_taken")) throw error;
@@ -345,10 +353,12 @@ export async function launchAttempt(
       return hc.run({ ...request, name: terminalName(order, role.name, paths.root) });
     });
     setTerminal(db, id, terminal.address);
+    if (isStopped(db, id)) return await giveUp();
     return terminal.address;
   } catch (error) {
-    setNotStarted(db, id, (error as Error).message);
-    throw error;
+    if (setNotStarted(db, id, (error as Error).message)) throw error;
+    console.error((error as Error).message);
+    return await giveUp();
   }
 }
 
@@ -369,7 +379,9 @@ export async function start(options: StartOptions): Promise<void> {
     await reconcile(db, hc, paths);
     const earlier = options.event === undefined ? undefined : attemptByEvent(db, options.event);
     if (earlier) return print(earlier.terminal, earlier.runDir);
-    const [running] = await hc.list({ "sf.state": paths.root, "sf.repo": repo, "sf.order": order, "sf.role": role.name });
+    const found = await hc.list({ "sf.state": paths.root, "sf.repo": repo, "sf.order": order, "sf.role": role.name });
+    // The terminal of a stopped attempt may not have ended yet.
+    const running = found.find((terminal) => !isStopped(db, terminal.labels["sf.attempt"]!));
     if (running) return print(running.address, paths.attempt(running.labels["sf.attempt"]!));
 
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";

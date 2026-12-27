@@ -1,15 +1,27 @@
-// How an owner's stop of an attempt is stored.
+// How an owner's stop of an attempt is stored, and how what runs for it is ended.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import type { HcDriver, HcRunRequest } from "@sf/contracts";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, findPass, finishAttempt, isStopped, latestReview,
   markStopped, migrations, openDb, orderById, orderHistory, pendingStops, recordPass, recordProof, recordResult,
   setAttemptGroup, setHeadCommit, setNotStarted, setPreTurn, settleLost, settleNotStarted, settleStopped, settleUnbegun,
   type StopCause, unfinishedAttempts, unstartedAttempt,
 } from "../src/db.ts";
-import { repo, root } from "./env.ts";
+import { finishStop, reconcile } from "../src/reconcile.ts";
+import { type Factory, launchAttempt, loadFactory } from "../src/start.ts";
+import { pathsForNew } from "../src/state.ts";
+import { agentRunning, hc, makeRepo, processes, repo, root, TEST_LIMIT_MS, until } from "./env.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo(foremanFactory());
+const factory = await loadFactory(repo);
+const paths = pathsForNew(repo, "t");
+const options = { timeout: TEST_LIMIT_MS };
 
 const rows = (db: Db, sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
 const attempt = (db: Db, id: string) => ({ ...db.prepare("SELECT * FROM attempts WHERE attempt_id = ?").get(id)! });
@@ -155,6 +167,141 @@ test("a retry gets the failed checks of the attempt before a stopped one", () =>
   settleStopped(db, stopped);
   started("third", 2);
   assert.deepEqual(unstartedAttempt(db, "third")?.failedChecks, [{ name: "unit", logPath: "/log" }]);
+  db.close();
+});
+
+/** A claimed attempt of a new order, and a way to launch its worker, which stays at work. */
+function claimed(slug: string) {
+  const db = openDb(paths.db);
+  mkdirSync(paths.attempts(slug), { recursive: true, mode: 0o700 });
+  const claim = claimAttempt(db, {
+    factory: "t", repo, slug, title: slug, goal: "a goal", definitionHash: factory.hash, role: "implementer",
+    checks: [], minutes: 5, lastRunDir: 0, runDir: paths.attempt,
+  });
+  assert.ok("attemptId" in claim);
+  const { attemptId: id, runDir, startedAt } = claim;
+  const launch = (driver: HcDriver = hc, used: Factory = factory) =>
+    launchAttempt({ db, hc: driver, paths, factory: used }, {
+      id, order: slug, role: "implementer", repo, title: slug, brief: "Do it.\n\nstub:\nsleep 600\n", checks: [],
+      runDir, startedAt,
+    });
+  const state = () => ({
+    ...db
+      .prepare(
+        `SELECT tasks.state AS task, orders.state AS "order" FROM tasks JOIN orders USING (order_id)
+         WHERE order_id = ?`,
+      )
+      .get(`t/${slug}`)!,
+  });
+  const pending = () => pendingStops(db).some((stop) => stop.attemptId === id);
+  return { db, id, runDir, launch, state, pending };
+}
+
+const live = async (id: string) => (await hc.list({ "sf.attempt": id })).filter((t) => t.state !== "finished");
+
+test("a stop ends the worker and its group before the task is free, and no other project's terminal", options, async () => {
+  const { db, id, runDir, launch, state } = claimed("working");
+  assert.ok(await launch());
+  await until(agentRunning(runDir), "the agent");
+  const other = await hc.run({
+    name: "other-project", cwd: repo, command: { argv: ["sleep", "600"] }, env: {},
+    labels: { "sf.state": join(root, "elsewhere"), "sf.attempt": id },
+  });
+  const child = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
+  setAttemptGroup(db, id, child.pid!);
+
+  markStopped(db, id, "hold");
+  assert.equal(await finishStop(db, hc, paths, id), true);
+  assert.ok(child.signalCode === "SIGKILL");
+  assert.deepEqual((await live(id)).map((t) => t.address), [other.address]);
+  await until(() => processes(runDir).length === 0, "the worker to end");
+  assert.deepEqual(state(), { task: "waiting", order: "open" });
+  await hc.kill(other.address);
+  db.close();
+});
+
+test("a stop just before hc.run makes no terminal", options, async () => {
+  const { db, id, launch, state, pending } = claimed("before-run");
+  let runs = 0;
+  const driver = { ...hc, run: (request: HcRunRequest) => (runs++, hc.run(request)) };
+  const stopping = {
+    ...factory,
+    assertAccount: (dir: string) => {
+      markStopped(db, id, "hold");
+      factory.assertAccount(dir);
+    },
+  };
+  assert.equal(await launch(driver, stopping), null);
+  assert.equal(runs, 0);
+  assert.equal(pending(), false);
+  assert.deepEqual(state(), { task: "waiting", order: "open" });
+  db.close();
+});
+
+test("a stop during hc.run leaves no terminal", options, async () => {
+  const { db, id, launch, state, pending } = claimed("during-run");
+  const driver = {
+    ...hc,
+    run: (request: HcRunRequest) => {
+      markStopped(db, id, "cancel");
+      return hc.run(request);
+    },
+  };
+  assert.equal(await launch(driver), null);
+  assert.deepEqual(await live(id), []);
+  assert.equal(pending(), false);
+  assert.deepEqual(state(), { task: "waiting", order: "open" });
+  db.close();
+});
+
+test("a launch that fails after a stop is not thrown", options, async () => {
+  const { db, id, launch, state } = claimed("failed-run");
+  const driver = {
+    ...hc,
+    run: async () => {
+      markStopped(db, id, "hold");
+      throw new Error("no terminal");
+    },
+  };
+  assert.equal(await launch(driver), null);
+  assert.deepEqual(state(), { task: "waiting", order: "open" });
+  db.close();
+});
+
+test("a live starter with no terminal keeps the task running", options, async () => {
+  const { db, id, state, pending } = claimed("starting");
+  markStopped(db, id, "hold");
+  assert.equal(await finishStop(db, hc, paths, id), false);
+  assert.equal(pending(), true);
+  assert.equal(state().task, "running");
+  assert.equal(await finishStop(db, hc, paths, id, { gaveUp: true }), true);
+  assert.equal(state().task, "waiting");
+  db.close();
+});
+
+test("a stop whose kill fails stays pending, and a later reconcile settles it once", options, async () => {
+  const { db, id, launch, state, pending } = claimed("kill-fails");
+  assert.ok(await launch());
+  markStopped(db, id, "hold");
+  const driver = {
+    ...hc,
+    kill: async () => {
+      throw new Error("no kill");
+    },
+  };
+  assert.equal(await finishStop(db, driver, paths, id), false);
+  assert.equal(pending(), true);
+  assert.equal(state().task, "running");
+
+  await reconcile(db, hc, paths);
+  await reconcile(db, hc, paths);
+  assert.equal(pending(), false);
+  assert.deepEqual(await live(id), []);
+  assert.equal(state().task, "waiting");
+  assert.deepEqual(
+    rows(db, `SELECT data ->> 'state' AS state FROM outbox WHERE name = 'attempt.ended' AND data ->> 'id' = '${id}'`),
+    [{ state: "stopped" }],
+  );
   db.close();
 });
 
