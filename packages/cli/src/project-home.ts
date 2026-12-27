@@ -1,5 +1,5 @@
 // Where the factory of a code checkout is read from: its project home at one commit, or else the checkout itself.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ProjectHome, UserConfig } from "@churn/contracts";
@@ -60,6 +60,13 @@ export function assertApart(at: string, target: string, remedy: string): void {
       throw new HomeError(`The project home ${at} and the ${name} ${other} lie inside one another`, remedy);
     }
   }
+}
+
+/** Whether a Git repository holds the path `at` from above. */
+export function insideRepository(at: string): boolean {
+  let existing = dirname(at);
+  while (!existsSync(existing)) existing = dirname(existing);
+  return spawnSync("git", ["-C", existing, "rev-parse", "--git-dir"]).status === 0;
 }
 
 /** The home that the owner registered for the code checkout at `repo`, if any, checked for use. */

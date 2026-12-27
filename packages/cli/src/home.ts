@@ -14,7 +14,7 @@ import { statePaths, type StatePaths } from "@churn/journal";
 import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
 import { lock, openDb, quietRefusal, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
 import { questions } from "./onboard.ts";
-import { assertApart, canonical, hasCommit, homeOf, quoted, sourceFor } from "./project-home.ts";
+import { assertApart, canonical, hasCommit, homeOf, insideRepository, quoted, sourceFor } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, heldLock, pathsForNew } from "./state.ts";
 import { waitForRepoLock } from "./test-line.ts";
@@ -145,9 +145,7 @@ function assertFree(config: UserConfig, at: string, repo: string) {
   if (config.factories.some((entry) => entry.home && canonical(entry.home.path) === at)) {
     throw new Error(`${at} is the home of another checkout. ${remedy}`);
   }
-  let existing = at;
-  while (!existsSync(existing)) existing = dirname(existing);
-  if (spawnSync("git", ["-C", existing, "rev-parse", "--git-dir"]).status === 0) {
+  if (insideRepository(at)) {
     throw new Error(`${at} is inside another Git repository. ${remedy}`);
   }
 }

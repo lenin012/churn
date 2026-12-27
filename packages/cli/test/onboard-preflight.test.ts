@@ -94,6 +94,7 @@ async function refused(options: Parameters<typeof onboardPreflight>[0]) {
 }
 
 const clean = makeRepo("clean");
+const defaultHome = (id: string) => join(process.env.CHURN_CONFIG_DIR!, "homes", id);
 
 test("a clean checkout passes, and each tool is asked for its version", async () => {
   assert.deepEqual(await onboardPreflight({ repo: clean }), {
@@ -105,6 +106,7 @@ test("a clean checkout passes, and each tool is asked for its version", async ()
       target: "main",
       id: "clean",
       account: "personal",
+      home: defaultHome("clean"),
       advisories: [],
       staged: [],
       dirty: [],
@@ -302,6 +304,16 @@ test("a side is returned, and the retry commands keep it", async () => {
   }
 });
 
+/** A home whose commit declares `id`, and the config entry that registers it for `dir`. */
+function homeFor(dir: string, name: string, id: string) {
+  const home = init(name);
+  write(home, ".factory/factory.yaml", `x-churn:\n  id: ${id}\n`);
+  run(home, "add", ".");
+  run(home, "commit", "-q", "-m", "factory");
+  const commit = run(home, "rev-parse", "HEAD").trim();
+  return { home, entry: `factories: [{ path: '${dir}', home: { path: '${home}', commit: '${commit}' } }]\n` };
+}
+
 /** A checkout whose factory.yaml declares `id`. */
 function factory(name: string, id: string) {
   const dir = makeRepo(name);
@@ -332,8 +344,66 @@ test("the id is made from the repository name, or given", async () => {
   assert.match((await refused({ repo: digits })).next, /--id <id>/);
 });
 
-test("the id in the checkout's factory.yaml is kept", async () => {
-  assert.equal((await passed({ repo: factory("declared", "kept") })).id, "kept");
+test("a registered home is kept, with the id of its approved commit", async () => {
+  const dir = makeRepo("declared");
+  const { home, entry } = homeFor(dir, "declared-home", "kept");
+  write(home, ".factory/factory.yaml", "x-churn:\n  id: unapprov\n");
+  await withConfig(`${DEFAULT_CONFIG}${entry}`, async () => {
+    for (const options of [{ repo: dir }, { repo: dir, home }]) {
+      const inputs = await passed(options);
+      assert.deepEqual([inputs.id, inputs.home], ["kept", home]);
+    }
+    const other = await refused({ repo: dir, home: join(root, "another") });
+    assert.match(other.problem, /has the project home .* already/);
+    assert.equal(other.next, `Run \`churn onboard '${dir}'\``);
+  });
+});
+
+test("the home is the default one, or the given one", async () => {
+  assert.equal((await passed({ repo: clean, id: "other1" })).home, defaultHome("other1"));
+  const given = join(root, "chosen", "home");
+  assert.equal((await passed({ repo: clean, home: given })).home, given);
+  assert.ok(!existsSync(join(root, "chosen")));
+});
+
+test("a home that does not lie apart is refused, also through a link", async () => {
+  const other = makeRepo("holds-a-home");
+  const link = join(root, "link-into-code");
+  symlinkSync(clean, link);
+  const cases: [home: string, problem: RegExp][] = [
+    [join(clean, "home"), /code checkout .* lie inside one another/],
+    [join(process.env.CHURN_STATE_DIR!, "home"), /state directory .* lie inside one another/],
+    [join(link, "home"), /code checkout .* lie inside one another/],
+    [join(other, "home"), /inside another Git repository/],
+  ];
+  for (const [home, expected] of cases) {
+    const { problem, next } = await refused({ repo: clean, home });
+    assert.match(problem, expected);
+    assert.ok(next.includes(`churn onboard '${clean}' --home <path>`), next);
+  }
+});
+
+test("a factory in the checkout, committed or on disk, is pointed to the migration", async () => {
+  const onDisk = factory("legacy-disk", "old");
+  const committed = factory("legacy-commit", "old");
+  run(committed, "add", ".factory");
+  run(committed, "commit", "-q", "-m", "factory");
+  rmSync(join(committed, ".factory"), { recursive: true });
+  for (const dir of [onDisk, committed]) {
+    const { problem, next } = await refused({ repo: dir });
+    assert.match(problem, /has a \.factory\/, and no project home/);
+    assert.equal(next, `Run \`churn home migrate '${dir}'\``);
+  }
+  const given = join(root, "moved-home");
+  assert.equal((await refused({ repo: onDisk, home: given })).next, `Run \`churn home migrate '${onDisk}' --home '${given}'\``);
+});
+
+test("retry commands keep the given home", async () => {
+  const dir = join(root, "homeplain");
+  mkdirSync(dir);
+  const home = join(root, "kept-home");
+  const { next } = await refused({ repo: dir, home });
+  assert.ok(next.includes(`churn onboard '${dir}' --home '${home}'`), next);
 });
 
 test("an id of another registered checkout is refused", async () => {
@@ -346,11 +416,13 @@ test("an id of another registered checkout is refused", async () => {
 });
 
 test("a checkout registered under a symlink resumes with its own id", async () => {
-  const dir = factory("resumed", "mine");
+  const dir = makeRepo("resumed");
   const alias = join(root, "alias");
   symlinkSync(dir, alias);
+  const { home, entry } = homeFor(dir, "resumed-home", "mine");
   for (const path of [dir, alias]) {
-    const text = `${DEFAULT_CONFIG}factories: [{ path: '${path}' }]\n`;
+    const text = `${DEFAULT_CONFIG}${entry.replace(`path: '${dir}'`, `path: '${path}'`)}`;
+    assert.ok(text.includes(home));
     await withConfig(text, async () => {
       assert.equal((await passed({ repo: alias })).id, "mine");
       assert.equal(readFileSync(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"), "utf8"), text);
@@ -457,22 +529,50 @@ function hook(dir: string, name: string, mode = 0o755) {
   writeFileSync(join(dir, name), `#!/bin/sh\n: > '${join(root, "hook-ran")}'\n`, { mode });
 }
 
-test("signing and executable hooks are advised, not refused", async () => {
+const SIGNING = "commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit";
+const stall = (folder: string, names: string) => `Slow or interactive hooks may stall commits; ${folder} holds: ${names}`;
+
+async function withGlobal(text: string, body: () => Promise<void>) {
+  write(root, "gitconfig", text);
+  process.env.GIT_CONFIG_GLOBAL = join(root, "gitconfig");
+  try {
+    await body();
+  } finally {
+    process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  }
+}
+
+test("before the home exists, the global config is advised on, and the code's is not", async () => {
   const dir = makeRepo("advised");
   run(dir, "config", "commit.gpgsign", "yes");
-  const hooks = join(dir, ".git/hooks");
+  hook(join(dir, ".git/hooks"), "pre-commit");
+  assert.deepEqual((await passed({ repo: dir })).advisories, []);
+
+  const hooks = join(root, "global-hooks");
+  hook(hooks, "pre-commit");
+  await withGlobal(`[commit]\n\tgpgsign = true\n[core]\n\thooksPath = ${hooks}\n`, async () => {
+    assert.deepEqual((await passed({ repo: dir })).advisories, [SIGNING, stall(hooks, "pre-commit")]);
+  });
+  assert.ok(!existsSync(join(root, "hook-ran")));
+});
+
+test("signing and executable hooks of the home are advised, not refused", async () => {
+  const dir = makeRepo("advised-code");
+  const { home, entry } = homeFor(dir, "advised-home", "advised");
+  run(home, "config", "commit.gpgsign", "yes");
+  const hooks = join(home, ".git/hooks");
   hook(hooks, "pre-commit");
   hook(hooks, "commit-msg");
   hook(hooks, "pre-push.sample");
   hook(hooks, "post-commit", 0o644);
-  const signing = "commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit";
-  const stall = (folder: string, names: string) => `Slow or interactive hooks may stall commits; ${folder} holds: ${names}`;
-  assert.deepEqual((await passed({ repo: dir })).advisories, [signing, stall(hooks, "commit-msg, pre-commit")]);
+  await withConfig(`${DEFAULT_CONFIG}${entry}`, async () => {
+    assert.deepEqual((await passed({ repo: dir })).advisories, [SIGNING, stall(hooks, "commit-msg, pre-commit")]);
 
-  run(dir, "config", "commit.gpgsign", "false");
-  run(dir, "config", "core.hooksPath", "my-hooks");
-  hook(join(dir, "my-hooks"), "prepare-commit-msg");
-  assert.deepEqual((await passed({ repo: dir })).advisories, [stall(join(dir, "my-hooks"), "prepare-commit-msg")]);
+    run(home, "config", "commit.gpgsign", "false");
+    run(home, "config", "core.hooksPath", "my-hooks");
+    hook(join(home, "my-hooks"), "prepare-commit-msg");
+    assert.deepEqual((await passed({ repo: dir })).advisories, [stall(join(home, "my-hooks"), "prepare-commit-msg")]);
+  });
   assert.ok(!existsSync(join(root, "hook-ran")));
 });
 
@@ -514,10 +614,8 @@ test("success and refusal write nothing, read no secret and ask no model", async
         target: "main",
         id: "untouche",
         account: "personal",
-        advisories: [
-          "commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit",
-          `Slow or interactive hooks may stall commits; ${join(dir, ".git/hooks")} holds: pre-commit`,
-        ],
+        home: defaultHome("untouche"),
+        advisories: [],
         staged: [],
         dirty: [],
       },

@@ -31,6 +31,7 @@ const metadata: StarterMetadata = {
 
 const PATHS = [
   "factory.yaml",
+  "rules.md",
   "runners/mac.yaml",
   "stages/implement.md",
   "stages/plan.md",
@@ -44,19 +45,18 @@ test("the adaptation goal asks for evidence and is no part of the starter", asyn
   const goal = await adaptationGoal();
   const text = goal.replace(/\s+/g, " ");
   for (const phrase of [
-    "Change only files under `.factory/**`",
+    "Change files only in `.churn-home/`",
+    "Nothing of this work order lands",
     "the file and line that show it",
     "in the plan and again in the implementer's summary",
     "report `needs_input`",
     "open questions",
     "Never guess",
     "`sh -c` from the repository root, without the owner's shell profile",
-    "must pass on the exact commit that would land",
-    "Read the protected diff before merging",
-    "lands automatically on the local default branch",
-    "still waits for the owner",
+    "a patch of the project home",
+    "Read it before applying it",
+    "`churn home approve`",
     "Nothing is pushed",
-    "Only the owner decides whether to change `merge.policy`",
   ]) {
     assert.ok(text.includes(phrase), phrase);
   }
@@ -122,8 +122,10 @@ test("the rendered starter is a valid stackless factory", async () => {
     },
   );
   for (const role of roles) {
-    assert.deepEqual([role.setupCommands, role.hooks, role.guidance, role.mcpServers], [[], [], [], {}], role.name);
+    assert.deepEqual([role.setupCommands, role.hooks, role.mcpServers], [[], [], {}], role.name);
+    assert.deepEqual(role.guidance.map(({ path }) => path), [".factory/rules.md"], role.name);
   }
+  assert.match(files[".factory/rules.md"]!, /Never add factory files to the code/);
 
   assert.equal(definition.start, "plan");
   assert.deepEqual(

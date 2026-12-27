@@ -14,7 +14,7 @@ const source = directorySource(fileURLToPath(new URL("../assets/", import.meta.u
 
 /** The fixed goal of the order that adapts the starter to the repository, for the owner to hand in. */
 export async function adaptationGoal(): Promise<string> {
-  return (await source.read("adapt-factory.md"))!;
+  return (await source.read("adapt-home.md"))!;
 }
 
 /** The starter's files by their path from the repository root. */

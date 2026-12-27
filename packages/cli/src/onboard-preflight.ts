@@ -1,12 +1,13 @@
 // What `churn onboard` reads before its first write (ADR 0061). Nothing here writes, and no model or network is used.
 import { execFile } from "node:child_process";
-import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createClaudeCodeAdapter } from "@churn/agents";
-import type { FactoryDefinition, FactoryId, Side, UserConfig } from "@churn/contracts";
-import { checkAccount, factoryId, factoryIdProblem, loadUserConfig } from "@churn/definition";
+import type { FactoryDefinition, FactoryId, ProjectHome, Side, UserConfig } from "@churn/contracts";
+import { checkAccount, commitSource, factoryId, factoryIdProblem, loadUserConfig } from "@churn/definition";
+import { assertApart, canonical, HomeError, homeOf, insideRepository } from "./project-home.ts";
 
 export interface OnboardInputs {
   /** The main checkout, whichever folder of the repository was given. */
@@ -20,6 +21,8 @@ export interface OnboardInputs {
   account: string;
   /** The configured side, else the one given. */
   side?: Side;
+  /** Where the project home is, or is to be. */
+  home: string;
   /** What may stall the commit; none of it refuses. */
   advisories: string[];
   staged: string[];
@@ -33,6 +36,7 @@ interface Options {
   id?: string;
   account?: string;
   side?: Side;
+  home?: string;
   /** For each command. */
   limitMs?: number;
 }
@@ -42,13 +46,14 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** The command to run again, with the options given. */
 function retry(options: Options, overrides: Partial<Options> = {}) {
-  const { repo, id, account, side } = { ...options, repo: resolve(options.repo), ...overrides };
+  const { repo, id, account, side, home } = { ...options, repo: resolve(options.repo), ...overrides };
   return [
     "churn onboard",
     quoted(repo),
     ...(id === undefined ? [] : ["--id", quoted(id)]),
     ...(account === undefined ? [] : ["--account", quoted(account)]),
     ...(side === undefined ? [] : ["--side", quoted(side)]),
+    ...(home === undefined ? [] : ["--home", quoted(resolve(home))]),
   ].join(" ");
 }
 
@@ -258,12 +263,39 @@ async function userConfig(options: Options) {
 
 const ID = /^[a-z][a-z0-9]{0,7}$/;
 
-/** The id given, else the one the checkout declares, else one made from the name; no other factory may have it. */
-async function chooseId(options: Options, config: UserConfig, repo: string, name: string): Promise<FactoryId> {
+/** The home the owner has registered for the checkout, if any. */
+function registeredHome(options: Options, config: UserConfig, repo: string) {
+  try {
+    return homeOf(config, repo);
+  } catch (error) {
+    if (!(error instanceof HomeError)) throw error;
+    throw new Refusal(error.reason, `${error.remedy}. Then run \`${retry(options)}\``);
+  }
+}
+
+/** A factory in the checkout, committed or not, is moved into a home, not replaced by a starter. */
+async function refuseCheckoutFactory(options: Options, repo: string, limitMs: number) {
+  const committed = await read(options, repo, ["ls-tree", "--name-only", "HEAD", "--", ".factory"], limitMs);
+  if (!committed && !lstatSync(join(repo, ".factory"), { throwIfNoEntry: false })) return;
+  const home = options.home === undefined ? "" : ` --home ${quoted(resolve(options.home))}`;
+  throw new Refusal(
+    `${repo} has a .factory/, and no project home`,
+    `Run \`churn home migrate ${quoted(repo)}${home}\``,
+  );
+}
+
+/** The id given, else the one the registered home declares, else one made from the name; no other factory may have it. */
+async function chooseId(
+  options: Options,
+  config: UserConfig,
+  repo: string,
+  name: string,
+  home: ProjectHome | undefined,
+): Promise<FactoryId> {
   const id =
     options.id ??
     // A factory.yaml that cannot be read declares no id.
-    (await factoryId(repo).catch(() => undefined)) ??
+    (home && (await factoryId(commitSource(home.path, home.commit)).catch(() => undefined))) ??
     name.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^[0-9]+/, "").slice(0, 8);
   const another = (value: string) => `Run \`${retry(options, { id: undefined })} --id ${value}\``;
   if (!ID.test(id))
@@ -336,11 +368,46 @@ async function checkTrust(options: Options, config: UserConfig, name: string, re
   );
 }
 
-/** What may stall the commit. Neither signing nor a hook is run or turned off, and a failed look says nothing. */
-async function commitAdvisories(repo: string, limitMs: number) {
+/** The registered home, else the one given, else the default one; a new one must lie apart from everything else. */
+function chooseHome(
+  options: Options,
+  { path, config }: { path: string; config: UserConfig },
+  repo: string,
+  id: FactoryId,
+  registered: ProjectHome | undefined,
+): string {
+  const given = options.home === undefined ? undefined : canonical(resolve(options.home));
+  if (registered) {
+    if (given === undefined || given === registered.path) return registered.path;
+    throw new Refusal(
+      `${repo} has the project home ${registered.path} already`,
+      `Run \`${retry(options, { home: undefined })}\``,
+    );
+  }
+  const at = given ?? canonical(join(dirname(path), "homes", id));
+  const another = `Give another folder: \`${retry(options, { home: undefined })} --home <path>\``;
+  try {
+    assertApart(at, repo, another);
+  } catch (error) {
+    if (!(error instanceof HomeError)) throw error;
+    throw new Refusal(error.reason, another);
+  }
+  if (config.factories.some((entry) => entry.home && canonical(entry.home.path) === at))
+    throw new Refusal(`${at} is the home of another checkout`, another);
+  if (insideRepository(at)) throw new Refusal(`${at} is inside another Git repository`, another);
+  return at;
+}
+
+/**
+ * What may stall the commit of the home, which need not exist yet: Git then reads the global config. Neither signing nor
+ * a hook is run or turned off, and a failed look says nothing.
+ */
+async function commitAdvisories(home: string, limitMs: number) {
+  let existing = home;
+  while (!existsSync(existing)) existing = dirname(existing);
   const look = async (args: string[]) => {
     try {
-      return (await git(["-C", repo, ...args], limitMs)).replace(/\n$/, "");
+      return (await git(["-C", existing, ...args], limitMs)).replace(/\n$/, "");
     } catch (error) {
       if (!(error instanceof CommandFailure)) throw error;
       return "";
@@ -350,7 +417,12 @@ async function commitAdvisories(repo: string, limitMs: number) {
   if ((await look(["config", "--type=bool", "--get", "commit.gpgsign"])) === "true")
     advisories.push("commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit");
 
-  const dir = await look(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+  let dir = await look(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+  if (!dir) {
+    // No repository yet, where a relative path would be in the home.
+    const set = await look(["config", "--type=path", "--get", "core.hooksPath"]);
+    if (set) dir = resolve(home, set);
+  }
   const executable = (name: string) => {
     try {
       accessSync(join(dir, name), constants.X_OK);
@@ -403,10 +475,13 @@ export async function onboardPreflight(options: Options): Promise<Preflight> {
       );
     const side = declared ?? options.side;
     const config = side === undefined ? user.config : { ...user.config, side };
-    const id = await chooseId(options, config, repo, repository.name);
+    const registered = registeredHome(options, config, repo);
+    if (!registered) await refuseCheckoutFactory(options, repo, limitMs);
+    const id = await chooseId(options, config, repo, repository.name, registered);
     const account = chooseAccount(options, { path: user.path, config }, repo);
     await checkTrust(options, config, account, repo);
-    const advisories = await commitAdvisories(repo, limitMs);
+    const home = chooseHome(options, { path: user.path, config }, repo, id, registered);
+    const advisories = await commitAdvisories(home, limitMs);
     return {
       ok: true,
       inputs: {
@@ -417,6 +492,7 @@ export async function onboardPreflight(options: Options): Promise<Preflight> {
         id,
         account,
         ...(side === undefined ? {} : { side }),
+        home,
         advisories,
         ...(await changes(options, repo, limitMs)),
       },
