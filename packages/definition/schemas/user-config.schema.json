@@ -4,7 +4,8 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "maxWorkers": { "type": "integer", "minimum": 1 },
+    "side": { "enum": ["work", "personal"] },
+    "maxWorkers":{ "type": "integer", "minimum": 1 },
     "allowance": {
       "type": "object",
       "additionalProperties": false,
@@ -49,7 +50,8 @@
         "additionalProperties": false,
         "properties": {
           "env": { "$ref": "#/$defs/strings" },
-          "secretEnv": { "$ref": "#/$defs/strings" }
+          "secretEnv": { "$ref": "#/$defs/strings" },
+          "piSignInDir": { "type": "string", "minLength": 1 }
         }
       }
     },

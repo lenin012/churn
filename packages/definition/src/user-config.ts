@@ -26,12 +26,20 @@ function toUserConfig(text: string, path: string): UserConfig {
     throw new Error(`${path}: /allowance/claude slowPercent ${slowPercent} must be below holdPercent ${holdPercent}`);
   }
   return {
-    maxWorkers: raw.maxWorkers ?? 3,
+    ...(raw.side === undefined ? {} : { side: raw.side }),
+    maxWorkers:raw.maxWorkers ?? 3,
     allowance: { claude: { slowPercent, holdPercent } },
     factories: (raw.factories ?? []).map((f: any) => ({ path: expand(f.path) })),
     trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
     accounts: Object.fromEntries(
-      Object.entries<any>(raw.accounts ?? {}).map(([name, a]) => [name, { env: a.env ?? {}, secretEnv: a.secretEnv ?? {} }]),
+      Object.entries<any>(raw.accounts ?? {}).map(([name, a]) => [
+        name,
+        {
+          env: a.env ?? {},
+          secretEnv: a.secretEnv ?? {},
+          ...(a.piSignInDir === undefined ? {} : { piSignInDir: expand(a.piSignInDir) }),
+        },
+      ]),
     ),
     secrets: raw.secrets ?? {},
   };
@@ -47,6 +55,13 @@ export async function loadUserConfig(dir: string): Promise<UserConfig> {
 export async function factoryId(repo: string): Promise<FactoryId | undefined> {
   const text = await directorySource(repo).read(".factory/factory.yaml");
   return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-churn"]?.id;
+}
+
+/** The account that the checkout at `repo` names, read without loading its definition. */
+export async function factoryAccount(repo: string): Promise<string | undefined> {
+  const text = await directorySource(repo).read(".factory/factory.yaml");
+  const account = text === undefined ? undefined : parseFile("factory.yaml", text).data["x-churn"]?.account;
+  return typeof account === "string" ? account : undefined;
 }
 
 /** A problem when another registered factory already uses the id of the factory at `repo`. */

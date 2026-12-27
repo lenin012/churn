@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: [0020](0020-a-factory-names-its-account.md)
+- Changed in part by: [0068](0068-admit-repositories-by-installation-side.md) (proposed)
 
 ## Context
 

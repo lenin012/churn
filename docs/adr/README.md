@@ -49,6 +49,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
 | hook source | A folder under `.factory/` that holds hook commands for one harness, named in `hooks`. |
+| side | `work` or `personal`: whose work an installation does, declared only as `side` in its user config (ADR 0068). |
+| admission | The check, before any new effect on an installation with a side, that a repository is registered and that its factory's account may run in it (ADR 0068). |
 | protected path | A path matching a pattern of `x-churn.protectedPaths`. Only the owner's merge lands a change to one. |
 | conflict commit | The one unsigned commit, `churn: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
 | queued start | A task that `start_attempt` could not start because every worker was busy. It starts when an attempt ends. |
@@ -132,3 +134,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
 | [0067](0067-the-factory-is-named-churn.md) | The factory is named Churn, and `churn` is its command | proposed |
+| [0068](0068-admit-repositories-by-installation-side.md) | An installation with a side admits only registered repositories in its trees | proposed |

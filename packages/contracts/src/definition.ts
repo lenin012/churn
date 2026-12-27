@@ -152,13 +152,18 @@ export interface Change {
 export interface Account {
   env: Record<string, string>;
   secretEnv: Record<string, string>;
+  piSignInDir?: string;
 }
+
+/** Whose work an installation does. */
+export type Side = "work" | "personal";
 
 // ~/.config/churn/config.yaml
 export interface UserConfig {
+  side?: Side;
   factories: { path: string }[];
   accounts: Record<string, Account>;
-  trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account
+  trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account, or none with a side
   secrets: Record<string, { env: string } | { command: string[] }>;
   maxWorkers: number; // across all factories; default 3
   allowance: { claude: { slowPercent: number; holdPercent: number } }; // percent of the allowance used; defaults 80 and 95

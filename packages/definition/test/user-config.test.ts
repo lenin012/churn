@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { checkAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
+import { checkAccount, factoryAccount, factoryId,factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
 import { exampleRepo } from "./helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
@@ -67,6 +67,67 @@ test("paths are expanded and accounts completed", async (t) => {
   assert.deepEqual(config.factories, [{ path: join(homedir(), "a") }]);
   assert.deepEqual(config.trees, [{ path: join(homedir(), "b"), accounts: ["personal"] }]);
   assert.deepEqual(config.accounts, { personal: { env: {}, secretEnv: {} } });
+});
+
+test("a side loads, and another word is refused", async (t) => {
+  const dir = await temporary(t);
+  for (const side of ["work", "personal"]) {
+    await writeFile(join(dir, "config.yaml"), `side: ${side}\n`);
+    assert.equal((await loadUserConfig(dir)).side, side);
+  }
+  await writeFile(join(dir, "config.yaml"), "side: home\n");
+  await assert.rejects(loadUserConfig(dir), /\/side /);
+});
+
+test("an account's pi sign-in directory is expanded", async (t) => {
+  const dir = await temporary(t);
+  await writeFile(join(dir, "config.yaml"), "accounts: { personal: { piSignInDir: ~/pi } }\n");
+  assert.deepEqual((await loadUserConfig(dir)).accounts, {
+    personal: { env: {}, secretEnv: {}, piSignInDir: join(homedir(), "pi") },
+  });
+  await writeFile(join(dir, "config.yaml"), 'accounts: { personal: { piSignInDir: "" } }\n');
+  await assert.rejects(loadUserConfig(dir), /\/accounts\/personal\/piSignInDir /);
+});
+
+test("with a side, a directory outside every tree is refused", async (t) => {
+  const root = await temporary(t);
+  const at = (path: string) => join(root, path);
+  for (const path of ["work/repo", "work/mine/repo", "free/repo"]) await mkdir(at(path), { recursive: true });
+  await symlink(at("free/repo"), at("work/link"));
+  const config: UserConfig = {
+    maxWorkers: 3,
+    factories: [],
+    accounts: { work: { env: {}, secretEnv: {} }, personal: { env: {}, secretEnv: {} } },
+    trees: [
+      { path: at("work"), accounts: ["work"] },
+      { path: at("work/mine"), accounts: ["personal"] },
+    ],
+    secrets: {},
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+  };
+  assert.equal(checkAccount(config, "work", at("free/repo")), undefined);
+
+  const sided: UserConfig = { ...config, side: "work" };
+  assert.equal(checkAccount(sided, "work", at("work/repo")), undefined);
+  assert.equal(checkAccount(sided, "personal", at("work/mine/repo")), undefined);
+  assert.equal(checkAccount(sided, "work", at("work/mine/repo"))?.kind, "account_excluded");
+  for (const path of ["free/repo", "work/link"]) {
+    const problem = checkAccount(sided, "work", at(path));
+    assert.equal(problem?.kind, "outside_trees", path);
+    assert.ok(problem.remedy.includes(`for ${at("free")} that`), problem.remedy);
+    assert.equal(problem.message, `${problem.reason}. ${problem.remedy}`);
+    assert.ok(!problem.message.includes("\n"), problem.message);
+  }
+  assert.equal(checkAccount(sided, "other", at("work/repo"))?.kind, "unknown_account");
+});
+
+test("factoryAccount reads a checkout's account, and gives nothing without one", async (t) => {
+  assert.equal(await factoryAccount(exampleRepo), "personal");
+  const repo = await temporary(t);
+  assert.equal(await factoryAccount(repo), undefined);
+  await mkdir(join(repo, ".factory"));
+  await writeFile(join(repo, ".factory/factory.yaml"), "x-churn: { account: 1 }\n");
+  assert.equal(await factoryAccount(repo), undefined);
 });
 
 test("an unknown key is refused", async (t) => {
