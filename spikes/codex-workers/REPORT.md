@@ -2,13 +2,13 @@
 
 macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`). Ten evidence rows, then a rollout plan. **No model prompt was sent**, in any step: 0 prompts of 8, 0 sessions of 4, $0 of paid API credit. The spike set no API key and sent no model request. It cannot say what its `codex` processes held: each one against the personal home loads that home's `.env` (see "What the spike read and loaded").
 
-**Readiness verdict: none of the five worker roles is ready.** No Codex turn has run, neither hand-driven nor through the factory (no `hc`, `wt` or `churn` launch), so every judgement about a real turn is inference from help text, passive probes and source. A Codex role does not load today (row 1), and the personal home leaks the owner's `AGENTS.md` and loads its `.env` (row 2), which blocks all five (row 10). Beyond that: **planner** and **reviewer** are the nearest, inferred, because they only read, and the sandbox refused worktree writes in the probe (row 3); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: under the sandbox `churn check` cannot write its state (row 3, from a dummy-state probe and source, `churn check` itself not run), and the deny list needs a hook never seen to fire. **Tester-fixer** is further still: it also runs tests, which may need loopback connections that were refused. **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`, and the network is off. Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
+**Readiness verdict: none of the five worker roles is ready.** No Codex turn has run, neither hand-driven nor through the factory (no `hc`, `wt` or `churn` launch), so every judgement about a real turn is inference from help text, passive probes and source. A Codex role does not load today (row 1), and the personal home leaks the owner's `AGENTS.md` and loads its `.env` (row 2), which blocks all five (row 10). Beyond that: **planner** and **reviewer** are the nearest, inferred, because they only read, and the sandbox refused worktree writes in the probe (row 3); they still need an adapter, a session ID and a transcript reader (rows 5 and 6), and their Claude memory hooks would be lost (row 4). **Implementer** is further: under the sandbox `churn check` cannot write its state (row 3, from a dummy-state probe and source, `churn check` itself not run), and the deny list needs a hook never seen to fire. **Tester-fixer** is further still: its work is running tests, so it depends on checks run outside the sandbox or on a sandbox that lets them run. The probed profiles refused loopback; that was their default, and a setting that opens the network exists, untried (row 3). **Spiker** is not eligible on this evidence: `unlisted: auto` has no seen equivalent under `codex exec`. It also needs a network choice (row 3). Allowance is unread and unenforced: a non-Claude worker is always admitted as open (row 9).
 
 | Row | Question | Verdict | Basis |
 |---|---|---|---|
 | 1 | Version and launch | possible; no launch run | command, source |
 | 2 | Isolation | **not possible in full** with the personal home | command, source |
-| 3 | Sandbox and approvals | write boundary shown; factory rules need a hook, unverified | command, source |
+| 3 | Sandbox and approvals | write boundary shown; network and `/tmp` settings not tried; factory rules need a hook, unverified | command, source |
 | 4 | MCP servers, skills, tools | MCP possible; hooks, skills, lists limited | source |
 | 5 | Completion and transcript | possible with factory changes | source only |
 | 6 | Session ID and resume | possible; ID known only after start | help, source |
@@ -151,6 +151,8 @@ prompt-input, candidate isolation flags:
 | `npm ci --offline`, a package with no dependencies | ok | ok | ok | ok |
 | Connect to a loopback port, or a Unix socket outside | refused | refused | refused | refused |
 
+These are results for these four profiles as configured. The loopback, socket and `/tmp` rows are their defaults, not limits of Codex ("Settings that change these defaults").
+
 A refusal here is the operating system's (`EPERM`, or `not permitted` from git). It is an effect on the process, not a denied call: the command starts and runs up to that point.
 
 **Command rules.** `codex execpolicy check` on a fixture rules file:
@@ -189,14 +191,26 @@ An untrusted hook does not run. The launcher can give the trust by `-c hooks.sta
 - The hook sees shell calls as `Bash`, patches as `apply_patch`, and MCP tools by name. Provider-side tools such as web search have no hook.
 - Hooks run through a login shell, outside the model's sandbox (`hooks/src/engine/command_runner.rs`).
 
-**What must be enforced outside Codex, or decided** (no way around these was tried):
+**Settings that change these defaults.** Read in the source at the tag. **None was run or probed**, and `rerun.sh` sets none of them, so their effect is unverified.
 
-- `churn check` writes the run folder, the database, a Git index and the test line's lock (`packages/cli/src/check.ts`, `checks.ts`). The sandbox refuses writes to the state folder, so by the source and the dummy-state probe `churn check` cannot work as it is. `churn rm` was not tried.
-- `/tmp` and `$TMPDIR` are writable for write roles. A state folder there is exposed.
-- The network is off, also for a test that connects to its own loopback server, and for an `npm ci` that must fetch. The spiker's `unlisted: auto` has no equivalent under `exec`, which refuses every approval.
-- Only `.env` at the worktree root was denied by the profile. The other names of ADR 0019 need their own entries.
+| Setting | Applies to | By the source | Source |
+|---|---|---|---|
+| `permissions.<name>.network.enabled=true` | a named profile, such as `factory` | the sandbox's network is on; with no managed proxy, all outbound and inbound | `config/src/permissions_toml.rs:117`, `:382-385`; `core/src/config/permissions.rs:559-571`; `sandboxing/src/seatbelt.rs:280-282` |
+| the same, with the experimental feature `network_proxy` and `network.domains`, `network.allow_local_binding` | a named profile | outbound goes through Codex's proxy under domain rules; `allow_local_binding` permits local servers and loopback. No loopback-only setting without `enabled=true` was found | `permissions_toml.rs:399-402`; `core/src/config/permissions.rs:145-158`; `seatbelt.rs:261-279`; `features/src/lib.rs:1953-1956` |
+| `permissions.<name>.filesystem` entries `":slash_tmp"` and `":tmpdir"` as `"read"` or `"deny"` | a named profile | replaces the write access inherited from `:workspace` (a source test does this for `:tmpdir`; not run here) | `core/src/config/permissions.rs:868-869`; `permission_profile_tests.rs`, `default_permissions_profile_can_extend_builtin_workspace` |
+| `sandbox_workspace_write.network_access`, `.exclude_slash_tmp`, `.exclude_tmpdir_env_var` | `--sandbox workspace-write` or `sandbox_mode`, and the implicit built-in profile. **Not** a named profile, so not the candidate argv | the same three choices | `config/src/types.rs:1394-1405`; `config/src/permission_config.rs:82-102`; `core/src/config/mod.rs:4133-4165` |
 
-**Unverified:** that a hook fires and blocks in a turn; that `exec` accepts `default_permissions` as the sandbox choice (the preview's config loader did); `wt`, `hc` and `churn` themselves (the worker may run none of the first two, and `churn` needs a running attempt, so dummy files and a socket stood in); a launch's `npm ci` with real dependencies; and listening on a port.
+Managed requirements can constrain these (`core/src/config/network_proxy_spec.rs`); that was not examined. **The cost of an open network:** a command the model runs could send out whatever the sandbox lets it read, including the worktree and, by the probe, files outside it that no profile entry denies.
+
+**What the probed profiles leave open:**
+
+- **Needs a way outside the sandbox.** `churn check` writes the run folder, the database, a Git index and the test line's lock (`packages/cli/src/check.ts`, `checks.ts`). The probed profiles refuse writes to the state folder, so by the source and the dummy-state probe `churn check` cannot work under them. `churn rm` was not tried.
+- **A choice of setting.** `/tmp` and `$TMPDIR` are writable under `:workspace` and `factory-write`; the settings above can exclude them. The probe's denied folders were not under `/tmp`, so a denied state folder there was not tried.
+- **A choice of setting.** The network is off under all four profiles: a test cannot connect to its own loopback server, and, by the same boundary, an `npm ci` that must fetch would fail (only `--offline` was probed). The settings above may lift this.
+- **No equivalent seen.** The spiker's `unlisted: auto`: `exec` refuses every approval.
+- **Profile entries.** Only `.env` at the worktree root was denied. The other names of ADR 0019 need their own entries.
+
+**Unverified:** that a hook fires and blocks in a turn; that `exec` accepts `default_permissions` as the sandbox choice (the preview's config loader did); `wt`, `hc` and `churn` themselves (the worker may run none of the first two, and `churn` needs a running attempt, so dummy files and a socket stood in); a launch's `npm ci` with real dependencies; listening on a port; and every setting under "Settings that change these defaults".
 
 The allow and deny trial of step 3 was not run (row 10): no action was attempted by a model, so none was refused and none ran. The probes above are the only evidence, and they run no model.
 
@@ -445,13 +459,13 @@ Order: 3 and 4 can start now and are useful without Codex. 8 enables planner and
 | Gap | Options |
 |---|---|
 | `churn check` and `churn rm` write state | (a) the wrapper or an MCP server of ours runs them outside the sandbox (recommended; that MCP servers run outside is **unverified**); (b) an `allow` rule, which needs a rules file in a Codex home and runs outside; (c) add the state folder as writable: rejected, a worker could write its own proofs |
-| `npm ci` needs the network | the wrapper runs the role's `setupCommands` before the agent |
-| Tests that use loopback | only through (a) |
-| `/tmp` writable | refuse a state or home folder under it |
+| `npm ci` needs the network, off by default | (a) the wrapper runs the role's `setupCommands` before the agent (recommended); (b) `network.enabled=true`: open network for the whole session; (c) the same with `network_proxy` and only the registry's domain: narrower, experimental |
+| Loopback in tests, refused by default | (a) `churn check` outside the sandbox, as above (recommended for the tester-fixer); (b) `network.enabled=true`: a worker could send data out; (c) `network_proxy` with `allow_local_binding`: experimental |
+| `/tmp` and `$TMPDIR` writable by default | (a) `":slash_tmp"` and `":tmpdir"` as `"read"` in the profile: tools and tests that write temporary files may then fail (inference); (b) refuse a state or home folder under them |
 | Web search, `write_stdin` | disabled by flag; refused by the hook |
 | `unlisted: auto` | none seen: keep the spiker off Codex |
 
-A check runs worker-written code with the owner's rights today, so (a) is no weaker than a Claude worker's `churn check`.
+The settings in these options are in the source at the tag (row 3) and none was tried. A live or offline trial must show each before a slice relies on it. A check runs worker-written code with the owner's rights today, so (a) is no weaker than a Claude worker's `churn check`.
 
 ## Declaring who runs a role
 
@@ -487,7 +501,7 @@ The factory already sets a harness for each role (`worker.md`), and one account 
 - the branch and its commits: `workSoFar` (`session.ts`) does this for a cold implementer of a standalone order or one-order feature. Slice orders and the tester-fixer do not get it; the tester-fixer's brief holds the diff;
 - uncommitted changes, left in the worktree (ADR 0060; a dirty worktree is not rebased). `unfinishedSection` (`start.ts`) is added only after an allowance ending and says "Claude allowance". Generalize it to name the attempt and the cause for any switch, and still forbid stash, reset, rebase and commit.
 
-**Eligibility.** Planner and reviewer first; implementer after slice 9; tester-fixer after a trial of its test runs; spiker no. Each role is eligible only if the factory declares an alternate.
+**Eligibility.** Planner and reviewer first; implementer after slice 9; tester-fixer after a trial of its test runs, under the way slice 9 chooses to run them; spiker no, because `unlisted: auto` has no seen equivalent, whatever the network setting. Each role is eligible only if the factory declares an alternate.
 
 **Cross-family review.** Option (recommended): prefer a reviewer of the family that did not write the change, read from the attempts' records; if it is held, review with the same family and record it. Option: require it, and wait. A requirement gives one independent read but lets one subscription stop every merge.
 
@@ -535,7 +549,7 @@ The factory already sets a harness for each role (`worker.md`), and one account 
 | New ADR | Replaces in part |
 |---|---|
 | Codex is a worker harness, run by `exec`, with its ID learned after the start | 0019 (the list of adapters), 0063 (a session is a Claude session) |
-| The Codex boundary is a sandbox and our hook | 0019 ("denies what is not listed") |
+| The Codex boundary is a sandbox, its network setting and our hook | 0019 ("denies what is not listed") |
 | The launcher removes `OPENAI_*` and `CODEX_*` | 0022 |
 | Allowance and rejection by provider and meter | 0059 (Codex is not read; non-Claude), 0060 (Claude only) |
 | Roles declare an alternate; the installation decides switching | 0022 only if accounts per role are chosen |
@@ -557,7 +571,7 @@ Before a work installation may run Codex:
 
 ## Not verified
 
-Everything that needs a turn: that the argv starts, the hook fires, the session file looks as the source says, resume works, and any allowance value. All but the last could be tried offline against a fake provider, with the owner's permission (under "Gates"). Also the `hc` and `wt` behavior with a Codex process, MCP servers outside the sandbox, and whether the installed binary was built from the cited tag. The plan's file lists come from reading this repository; no slice was tried.
+Everything that needs a turn: that the argv starts, the hook fires, the session file looks as the source says, resume works, and any allowance value. All but the last could be tried offline against a fake provider, with the owner's permission (under "Gates"). Also the `hc` and `wt` behavior with a Codex process, the network and `/tmp` settings of row 3, MCP servers outside the sandbox, and whether the installed binary was built from the cited tag. The plan's file lists come from reading this repository; no slice was tried.
 
 ## Step 4 checks
 
@@ -568,3 +582,5 @@ The passive script was rerun in this step: exit 0, its output identical to the "
 ## Checks after the review
 
 No `codex` program was started and no prompt was sent. `--selftest` passed all ten checks, among them: with a `.env` in the fixture home the fake `codex` is never called, and on app-server output that is not JSON the fixtures are removed and the server is stopped. The passive run exited 0 with the `codex` probes skipped and the ledger unchanged, and `--live` exited 3. Output is in [`evidence.md`](evidence.md).
+
+After the second review, the sandbox settings of row 3 were read in a throwaway clone of the public source at the tag. No `codex` program was run, `rerun.sh` and `evidence.md` did not change, and no prompt was sent.
