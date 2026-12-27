@@ -336,6 +336,8 @@ export const migrations = [
      started_at TEXT NOT NULL,
      ended_at TEXT NOT NULL
    );`,
+  // The Claude session that the attempt ran in, which the next step of its order may resume (ADR 0063).
+  `ALTER TABLE attempts ADD COLUMN session_id TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -3143,4 +3145,27 @@ export function timingRecords(db: Db) {
       "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
     ),
   }));
+}
+
+export function setSession(db: Db, attemptId: string, sessionId: string) {
+  db.prepare("UPDATE attempts SET session_id = ? WHERE attempt_id = ?").run(sessionId, attemptId);
+}
+
+/** The attempt of the order that ran before this one, leaving out those that did not start and those of `skip`. */
+export function previousAttempt(db: Db, attemptId: string, skip: string[] = []) {
+  const row = db
+    .prepare(
+      `SELECT before.attempt_id AS attemptId, role, tasks.state AS taskState, before.result, before.outcome,
+         before.session_id AS sessionId, before.run_dir AS runDir, before.minutes, before.started_at AS startedAt,
+         before.ended_at AS endedAt
+       FROM attempts this JOIN attempts before ON before.order_id = this.order_id AND before.rowid < this.rowid
+       JOIN tasks ON tasks.task_id = before.task_id
+       WHERE this.attempt_id = ? AND before.result != 'not_started' AND role NOT IN (SELECT value FROM json_each(?))
+       ORDER BY before.rowid DESC LIMIT 1`,
+    )
+    .get(attemptId, JSON.stringify(skip));
+  return row && ({ ...row } as unknown as {
+    attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
+    sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
+  });
 }

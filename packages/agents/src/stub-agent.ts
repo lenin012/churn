@@ -15,9 +15,13 @@ const scripts = new Map(
 );
 const script = scripts.get(`${role}/${n}`) ?? scripts.get(role!) ?? scripts.get("") ?? "";
 
+// What the session holds, once a `usage` line has said so.
+let usage: { input_tokens: number } | undefined;
+
 /** One transcript line, shaped as Claude Code writes it. */
 const record = (type: "assistant" | "user", content: object[], more: object = {}) => {
-  const entry = { type, timestamp: new Date().toISOString(), message: { id: randomUUID(), content }, ...more };
+  const message = { id: randomUUID(), content, ...(usage && { model: "claude-haiku-stub", usage }) };
+  const entry = { type, timestamp: new Date().toISOString(), message, ...more };
   appendFileSync(transcriptPath!, `${JSON.stringify(entry)}\n`);
 };
 
@@ -31,6 +35,8 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
     await setTimeout(Number(first) * 1000);
   } else if (command === "wait") {
     while (!existsSync(words)) await setTimeout(50);
+  } else if (command === "usage") {
+    usage = { input_tokens: Number(first) };
   } else if (command === "say") {
     // A `\n` in the script is a line break in the message.
     record("assistant", [{ type: "text", text: words.replaceAll("\\n", "\n") }]);

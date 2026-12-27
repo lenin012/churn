@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,10 +15,11 @@ import { wtDriver } from "@sf/wt";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
-  openDb, orderOfAttempt, setBaseCommit, setFeatureBase, setNotStarted, setTerminal,
+  openDb, orderOfAttempt, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, featureSections, reviewOutcomes, reviewRole, reviewSections } from "./review.ts";
+import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew } from "./state.ts";
 import { startAllowances } from "./worker-allowance.ts";
 
@@ -42,6 +43,8 @@ export interface AttemptRecord {
   transcriptPath?: string;
   /** The transcript's length in bytes before this launch: what comes after it is this attempt's. */
   transcriptOffset?: number;
+  /** The attempt whose session this launch resumed. */
+  resumes?: string;
   startedAt: string;
   /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
   review?: { outcomes: Record<string, string>; change: string };
@@ -303,6 +306,11 @@ export async function launchAttempt(
       }
     }
     if (reviewing) review = { outcomes: reviewOutcomes, change: changeId(worktree.path, target) };
+    const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
+    if (role.kind === "implement" && !session.resumes && !feature) {
+      section += workSoFar({ worktree: worktree.path, target, plan: reportOf(orderId, "spec") });
+    }
+    if (session.why) console.error(`attempt ${id} ${session.why}`);
     const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
 
     const launch = await adapter.prepare({
@@ -311,8 +319,8 @@ export async function launchAttempt(
       worktree: worktree.path,
       runDir,
       briefPath,
-      sessionId: randomUUID(),
-      message: "start",
+      sessionId: session.sessionId,
+      message: session.resumes ? "next" : "start",
       sfPath: paths.sf,
       account,
     });
@@ -334,11 +342,13 @@ export async function launchAttempt(
       transcriptPath: launch.transcriptPath,
       // Nothing is launched yet, so this is where the session stood.
       transcriptOffset: launch.transcriptPath ? statSync(launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,
+      resumes: session.resumes,
       startedAt,
       review,
       testLine: role.kind === "verify" || undefined,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
+    setSession(db, id, session.sessionId);
     writeShim(paths.sf);
 
     const request: HcRunRequest = {

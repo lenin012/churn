@@ -28,7 +28,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | outbox | The table of the factory's outward events, in order, which other programs read with `sf outbox`. An outward event tells what the factory did and starts no foreman, unlike an `event`. |
 | work order | What the owner asks for: the goal and how to know it is done. |
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
-| attempt | One run of a task: one new session in one hc terminal, counted from 1. |
+| attempt | One run of a task in one hc terminal, counted from 1. It runs in a new session, or resumes that of the step before it (ADR 0063). |
 | check | A declared command judged only by its exit code. |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
 | feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
