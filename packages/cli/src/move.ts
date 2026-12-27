@@ -2,8 +2,9 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@churn/journal";
-import { copyRecords, type Db, dropRecords, locked, moveRefusal, openDb, recordsOf, transaction } from "./db.ts";
+import { copyRecords, type Db, dropRecords, moveRefusal, openDb, recordsOf, transaction } from "./db.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
+import { heldLock } from "./state.ts";
 
 /** Unlike `existsSync`, it finds a dangling link too. */
 const found = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -27,18 +28,10 @@ function moveFolder(from: string, to: string, keep = false) {
 function refusalOf(db: Db, repo: string, factory: string, shared: StatePaths): string | undefined {
   const reason = moveRefusal(db, repo);
   if (reason) return reason;
-  // `locked` creates a missing file.
-  const held = (path: string) => existsSync(path) && locked(path);
-  const { orders, requests } = recordsOf(db, repo);
-  for (const order of orders) {
-    // `pathsOfOrder` looks only in the directory of the factory that the id names.
-    if (order.factory !== factory) return `work order ${order.orderId} is not of the factory ${factory}`;
-    if (["wake.lock", "merge.lock"].some((name) => held(join(shared.order(order.slug), name)))) {
-      return `work order ${order.orderId} has a wake or a merge at work`;
-    }
-  }
-  const curating = requests.find((id) => held(join(shared.request(id), "curate.lock")));
-  return curating && `the curator is running on request ${curating}`;
+  // `pathsOfOrder` looks only in the directory of the factory that the id names.
+  const other = recordsOf(db, repo).orders.find((order) => order.factory !== factory);
+  if (other) return `work order ${other.orderId} is not of the factory ${factory}`;
+  return heldLock(db, repo, shared);
 }
 
 /** Moves the rows and folders, and returns how many work orders and requests it moved. */

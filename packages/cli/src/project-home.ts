@@ -43,6 +43,15 @@ const hasCommit = (home: string, commit: string) => {
   }
 };
 
+/** A home at `at` lies apart from the code checkout at `target` and from the state. Both paths are canonical. */
+export function assertApart(at: string, target: string, remedy: string): void {
+  for (const [name, other] of [["code checkout", target], ["state directory", canonical(statePaths(process.env).top)]] as const) {
+    if (within(at, other) || within(other, at)) {
+      throw new HomeError(`The project home ${at} and the ${name} ${other} lie inside one another`, remedy);
+    }
+  }
+}
+
 /** The home that the owner registered for the code checkout at `repo`, if any, checked for use. */
 export function homeOf(config: UserConfig, repo: string): ProjectHome | undefined {
   const target = canonical(repo);
@@ -66,11 +75,7 @@ export function homeOf(config: UserConfig, repo: string): ProjectHome | undefine
   if (gitDir(at) === gitDir(target)) {
     throw new HomeError(`The project home ${at} shares a Git directory with the code checkout ${target}`, register);
   }
-  for (const [name, other] of [["code checkout", target], ["state directory", canonical(statePaths(process.env).top)]] as const) {
-    if (within(at, other) || within(other, at)) {
-      throw new HomeError(`The project home ${at} and the ${name} ${other} lie inside one another`, register);
-    }
-  }
+  assertApart(at, target, register);
   if (config.factories.filter((entry) => entry.home && canonical(entry.home.path) === at).length > 1) {
     throw new HomeError(`Two entries of factories: name the home ${at}`, oneEntry);
   }

@@ -3133,6 +3133,14 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
   });
 }
 
+/** `moveRefusal`, and also a blocked order: one from before a project home could not continue with one. */
+export function quietRefusal(db: Db, repo: string): string | undefined {
+  return transaction(db, () => {
+    const blocked = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND state = 'blocked'").get(repo);
+    return moveRefusal(db, repo) ?? (blocked && `work order ${blocked.order_id} is blocked`);
+  });
+}
+
 /** Deletes children first. Call inside a transaction. */
 function deleteRecords(db: Db, ids: string) {
   for (const [table, where] of recordTables.toReversed()) db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(ids);

@@ -1,17 +1,21 @@
 // `churn home approve`: the owner's approval of another commit of a project home, after its checks have passed.
+// `churn home migrate`: moves the factory of a code checkout into a project home of its own.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition, UserConfig } from "@churn/contracts";
-import { approveHomeCommit, checkAccount, homeSource, loadDefinition, loadUserConfig } from "@churn/definition";
+import {
+  approveHomeCommit, checkAccount, commitSource, directorySource, factoryIdProblem, homeSource, loadDefinition,
+  loadUserConfig, registerHome, type Source,
+} from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
 import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
-import { lock } from "./db.ts";
+import { lock, openDb, quietRefusal } from "./db.ts";
 import { questions } from "./onboard.ts";
-import { canonical, homeOf } from "./project-home.ts";
+import { assertApart, canonical, homeOf } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
-import { pathsForNew } from "./state.ts";
+import { heldLock, pathsForNew } from "./state.ts";
 import { waitForRepoLock } from "./test-line.ts";
 
 const git = (dir: string, ...args: string[]) =>
@@ -21,14 +25,17 @@ const resolveCommit = (dir: string, rev: string) => git(dir, "rev-parse", "--ver
 
 const short = (commit: string) => commit.slice(0, 7);
 
-async function load(repo: string, home: string, commit: string): Promise<FactoryDefinition> {
-  const loaded = await loadDefinition(homeSource(repo, home, commit));
+async function loadAt(source: Source, commit: string): Promise<{ definition: FactoryDefinition; hash: string }> {
+  const loaded = await loadDefinition(source);
   if (!loaded.ok) {
     const errors = loaded.problems.filter((p) => p.level === "error").map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
     throw new Error(`invalid factory definition at ${short(commit)}: ${errors.join("\n")}`);
   }
-  return loaded.definition;
+  return loaded;
 }
+
+const load = async (repo: string, home: string, commit: string) =>
+  (await loadAt(homeSource(repo, home, commit), commit)).definition;
 
 function assertAccount(config: UserConfig, account: string, dir: string) {
   const problem = checkAccount(config, account, dir);
@@ -96,6 +103,129 @@ ${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct
     process.off("exit", remove);
     remove();
   }
+}
+
+/** Refuses unless the repository has no work going on, in the shared records and in the factory's. */
+function assertQuiet(repo: string, id: string) {
+  for (const paths of [statePaths(process.env), statePaths(process.env, id)]) {
+    // `openDb` would create a missing one.
+    if (!existsSync(paths.db)) continue;
+    const db = openDb(paths.db);
+    try {
+      const reason = quietRefusal(db, repo) ?? heldLock(db, repo, paths);
+      if (reason) throw new Error(`cannot migrate ${repo}: ${reason}. Nothing was changed`);
+    } finally {
+      db.close();
+    }
+  }
+}
+
+/** The config's path of the checkout, after checking that it can take a home and that no other factory has its id. */
+async function entryFor(config: UserConfig, repo: string, id: string): Promise<string> {
+  const entries = config.factories.filter((entry) => canonical(entry.path) === canonical(repo));
+  if (entries.some((entry) => entry.home)) throw new Error(`${repo} has a project home already. Nothing was changed`);
+  if (entries.length > 1) {
+    throw new Error(`Two entries of factories: name the checkout ${repo}. Keep one in config.yaml. Nothing was changed`);
+  }
+  const path = entries[0]?.path ?? repo;
+  const duplicate = await factoryIdProblem(config, path, id);
+  if (duplicate) throw new Error(`${duplicate.message}. Nothing was changed`);
+  return path;
+}
+
+/** Refuses a path for a new home that is taken, lies within the wrong thing, or is inside another Git work tree. */
+function assertFree(config: UserConfig, at: string, repo: string) {
+  const remedy = "Give another with --home <path>";
+  assertApart(at, canonical(repo), remedy);
+  const stats = statSync(at, { throwIfNoEntry: false });
+  if (stats && (!stats.isDirectory() || readdirSync(at).length)) {
+    throw new Error(`${at} exists and is not an empty directory. ${remedy}`);
+  }
+  if (config.factories.some((entry) => entry.home && canonical(entry.home.path) === at)) {
+    throw new Error(`${at} is the home of another checkout. ${remedy}`);
+  }
+  let existing = at;
+  while (!existsSync(existing)) existing = dirname(existing);
+  if (spawnSync("git", ["-C", existing, "rev-parse", "--git-dir"]).status === 0) {
+    throw new Error(`${at} is inside another Git repository. ${remedy}`);
+  }
+}
+
+/** The files of `commit` under these paths, as they are in it. Links are left out, as a factory's source has none. */
+function filesAt(repo: string, commit: string, paths: string[]) {
+  const listed = git(repo, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", ...paths);
+  return listed.split("\0").flatMap((line) => {
+    const [, mode, object, path] = /^(100\d+) blob (\w+)\t([\s\S]+)$/.exec(line) ?? [];
+    return path === undefined ? [] : [{ mode: mode!, object: object!, path }];
+  });
+}
+
+/** Creates the home's repository with one commit of these files, and returns that commit. */
+function createHome(repo: string, at: string, files: ReturnType<typeof filesAt>, from: string): string {
+  mkdirSync(at, { recursive: true });
+  git(at, "init", "-q", "-b", "main");
+  for (const { mode, object, path } of files) {
+    const blob = execFileSync("git", ["-C", repo, "cat-file", "blob", object], { maxBuffer: Infinity });
+    mkdirSync(dirname(join(at, path)), { recursive: true });
+    writeFileSync(join(at, path), blob, { mode: mode === "100755" ? 0o755 : 0o644 });
+  }
+  // Nothing of the owner's Git setup leaves a file out, rewrites one, or runs.
+  git(at, "-c", "core.autocrlf=false", "add", "-f", "-A");
+  git(at, "-c", "user.name=churn", "-c", "user.email=churn@localhost", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", `The factory of ${basename(repo)} at ${short(from)}`);
+  return git(at, "rev-parse", "HEAD");
+}
+
+export async function migrate({ repo: dir, home: given, yes }: { repo: string; home?: string; yes?: boolean }) {
+  const repo = mainCheckout(dir);
+  const configDir = process.env.CHURN_CONFIG_DIR!;
+  const config = await loadUserConfig(configDir);
+
+  // What is committed, so that no edit in the checkout enters the home.
+  const branch = (await directorySource(repo).defaultBranch!()) ?? "main";
+  const head = resolveCommit(repo, `refs/heads/${branch}`);
+  const { definition, hash } = await loadAt(commitSource(repo, head), head);
+  if (definition.merge.target !== branch) {
+    throw new Error(`the merge target ${definition.merge.target} is not the default branch ${branch}. Nothing was changed`);
+  }
+  assertQuiet(repo, definition.id);
+  assertAccount(config, definition.account, repo);
+  await entryFor(config, repo, definition.id);
+  const at = canonical(resolve(given ?? join(configDir, "homes", definition.id)));
+  assertFree(config, at, repo);
+
+  const roles = Object.values(definition.roles);
+  const named = roles.flatMap((role) => [...role.guidance, ...role.hooks].map(({ path }) => path));
+  const files = filesAt(repo, head, [...new Set([".factory", ...named])]);
+  console.log(`A new project home at ${at}, with ${files.length} files of ${branch} at ${head}:
+${files.map(({ path }) => `  ${path}`).join("\n")}`);
+  if (!yes) {
+    const input = questions();
+    const answer = await input.ask("Proceed? [y/N] ").finally(input.close);
+    if (!["y", "yes"].includes(answer?.toLowerCase() ?? "")) return console.log("Nothing was changed");
+    assertFree(config, at, repo);
+  }
+
+  try {
+    const commit = createHome(repo, at, files, head);
+    if ((await loadAt(homeSource(repo, at, commit), commit)).hash !== hash) {
+      throw new Error("the factory in the new home is not the one in the checkout");
+    }
+    const unlock = lock(join(statePaths(process.env).top, "onboard.lock"));
+    try {
+      // Asked again, right before the save.
+      assertQuiet(repo, definition.id);
+      const path = await entryFor(await loadUserConfig(configDir), repo, definition.id);
+      git(at, "update-ref", `refs/churn/approved/${commit}`, commit);
+      await registerHome(configDir, path, { path: at, commit });
+    } finally {
+      unlock();
+    }
+  } catch (error) {
+    throw new Error(`${(error as Error).message}\nThe home was not registered. Remove ${at} before trying again`);
+  }
+  console.log(`The factory of ${repo} is now read from ${at}.
+Its old .factory/ stays in the checkout and is ignored from now on. Removing it is up to you.`);
 }
 
 export async function approve({ repo: dir, commit: rev, yes }: { repo?: string; commit?: string; yes?: boolean }) {

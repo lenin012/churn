@@ -97,14 +97,34 @@ export async function registerFactory(dir: string, repo: string): Promise<void> 
   if (problem !== undefined) throw new Error(problem.message);
 
   const document = editable(text);
-  const entry = document.createNode({ path: absolute });
+  addEntry(document, { path: absolute });
+  await save(dir, document);
+}
+
+/**
+ * Gives the checkout at `repo`, a path as `loadUserConfig` gives it, its first project home, on its entry or on a new
+ * one, keeping comments. The caller keeps other writers out.
+ */
+export async function registerHome(dir: string, repo: string, home: { path: string; commit: string }): Promise<void> {
+  const path = join(dir, "config.yaml");
+  const text = await readText(path);
+  const { factories } = toUserConfig(text, path);
+  const index = factories.findIndex((f) => f.path === repo);
+  if (factories[index]?.home) throw new Error(`${path}: ${repo} has a project home already`);
+
+  const document = editable(text);
+  if (index < 0) addEntry(document, { path: repo, home });
+  else document.setIn(["factories", index, "home"], document.createNode(home));
+  await save(dir, document);
+}
+
+function addEntry(document: ReturnType<typeof editable>, value: object) {
+  const entry = document.createNode(value);
   const factories = document.get("factories");
   if (isSeq(factories)) {
     factories.flow = false;
     factories.add(entry);
   } else document.set("factories", document.createNode([entry]));
-
-  await save(dir, document);
 }
 
 /** Sets the side of an installation that declares none, keeping its comments. Declaring its own again changes nothing. */

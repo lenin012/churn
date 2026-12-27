@@ -13,7 +13,7 @@ import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./
 import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
-import { approve } from "./home.ts";
+import { approve, migrate } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
@@ -39,6 +39,7 @@ const usage = `usage:
   churn factories --json
   churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--yes]
   churn home approve [<repo>] [--commit <rev>] [--yes]
+  churn home migrate <repo> [--home <path>] [--yes]
   churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   churn curate answer <request id> --text-file <file> [--key <key>]
   churn curate hand-in <request id>
@@ -157,6 +158,7 @@ async function main() {
       side: { type: "string" },
       yes: { type: "boolean" },
       commit: { type: "string" },
+      home: { type: "string" },
       port: { type: "string" },
     },
   });
@@ -168,9 +170,9 @@ async function main() {
   if (values.key === "") throw new Error(usage);
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "yes"];
-  const ofHome = ["commit", "yes"];
+  const ofHome = first === "migrate" ? ["home", "yes"] : ["commit", "yes"];
   const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
-  const limited = [...ofOnboard, ...ofHome];
+  const limited = [...ofOnboard, "commit", "home"];
   if (Object.keys(values).some((name) => limited.includes(name) && !allowed.includes(name))) throw new Error(usage);
   const { side } = values;
   if (side !== undefined && side !== "work" && side !== "personal") {
@@ -219,6 +221,11 @@ async function main() {
     Object.keys(values).every((name) => ofHome.includes(name))
   ) {
     await approve({ repo: second, commit: values.commit, yes: values.yes });
+  } else if (
+    command === "home" && first === "migrate" && second && positionals.length === 3 &&
+    Object.keys(values).every((name) => ofHome.includes(name))
+  ) {
+    await migrate({ repo: second, home: values.home, yes: values.yes });
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, key });

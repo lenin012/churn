@@ -3,8 +3,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@churn/journal";
 import {
-  type Db, hasOrder, hasRecords, hasRequest, migrations, openDb, openDbForReading, openDbToResolve, readSnapshot,
-  SchemaMismatch,
+  type Db, hasOrder, hasRecords, hasRequest, locked, migrations, openDb, openDbForReading, openDbToResolve,
+  readSnapshot, recordsOf, SchemaMismatch,
 } from "./db.ts";
 
 /** The top directory first, then each project's. */
@@ -44,6 +44,17 @@ export function readDbs<T>(read: (db: Db) => T): { found: T[]; unread: Unread[] 
     }
   }
   return { found, unread };
+}
+
+/** Which wake, merge, or curator of the repository's records in `db` holds its lock, or nothing. */
+export function heldLock(db: Db, repo: string, paths: StatePaths): string | undefined {
+  // `locked` creates a missing file.
+  const held = (path: string) => existsSync(path) && locked(path);
+  const { orders, requests } = recordsOf(db, repo);
+  const order = orders.find(({ slug }) => ["wake.lock", "merge.lock"].some((name) => held(join(paths.order(slug), name))));
+  if (order) return `work order ${order.orderId} has a wake or a merge at work`;
+  const request = requests.find((id) => held(join(paths.request(id), "curate.lock")));
+  return request && `the curator is running on request ${request}`;
 }
 
 /**
