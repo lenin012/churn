@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { directorySource, loadDefinition } from "@sf/definition";
@@ -207,18 +207,66 @@ test("an agent that exits before its first turn did not start", async () => {
   assertNotStarted("early", /^the agent exited before it began a turn \(exit code 3\)$/);
 });
 
-test("an agent that cannot be started did not start", async () => {
-  const { terminal, runDir } = started("implementer", "missing", "sleep 60");
+/** An attempt whose wrapper is lost stays running, so another wrapper can be run on it, here with another agent. */
+async function lostWrapper(order: string, argv: string[]): Promise<string> {
+  const { terminal, runDir } = started("implementer", order, "sleep 60");
   await until(agentRunning(runDir), "the agent");
-  // A lost wrapper leaves the attempt running, for another wrapper to be run on it.
   for (const pid of processes(runDir)) process.kill(Number(pid), "SIGKILL");
   await finished(terminal);
-  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...json(runDir, "attempt.json"), argv: ["no-such-program"] }));
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...json(runDir, "attempt.json"), argv }));
+  return runDir;
+}
+
+test("an agent that cannot be started did not start", async () => {
+  const runDir = await lostWrapper("missing", ["no-such-program"]);
   const result = sf(["attempt", runDir]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /no-such-program/);
   assert.equal(json(runDir, "attempt-result.json").result, "not_started");
   assertNotStarted("missing", /^the agent could not be started: ENOENT$/);
+});
+
+test("without hc's telemetry, a silent agent is not taken to have done no work", async () => {
+  const runDir = await lostWrapper("untold", [process.execPath, "-e", ""]);
+  sf(["attempt", runDir]);
+  assert.equal(json(runDir, "attempt-result.json").result, "no_report");
+});
+
+test("a turn count that no prompt explains shows work whose working status was missed", async () => {
+  const runDir = await lostWrapper("missed", []);
+  const record = json(runDir, "attempt.json");
+  const said = { type: "assistant", message: { id: "m", content: [{ type: "text", text: "No.\nOUTCOME: failed" }] } };
+  const line = JSON.stringify(`${JSON.stringify(said)}\n`);
+  const agent = `require("node:fs").appendFileSync(${JSON.stringify(record.transcriptPath)}, ${line}); setTimeout(() => {}, 60_000)`;
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, argv: [process.execPath, "-e", agent] }));
+  // An hc that shows only the state after the turn.
+  const bin = join(root, "missed-bin");
+  mkdirSync(bin);
+  const fake = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const terminal = { address: "missed", state: "live", status: { state: "idle" }, turn: 1, labels: {} };
+  const result = method === "events.subscribe" ? { seq: 1, terminals: [terminal] } : terminal;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+});
+`;
+  writeFileSync(join(bin, "hc"), fake, { mode: 0o755 });
+  const result = sf(["attempt", runDir], {
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    HC_TERMINAL_ID: "missed",
+    SF_STOPPED_GRACE_MS: "1000",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const { result: ended, outcome, signal } = json(runDir, "attempt-result.json");
+  assert.deepEqual([ended, outcome, signal], ["reported", "failed", "SIGTERM"]);
+});
+
+test("a terminal closed before a turn, with no prompt, did not start", async () => {
+  const { terminal, runDir } = started("implementer", "shut", "sleep 60");
+  await until(agentRunning(runDir), "the agent");
+  await hc.kill(terminal);
+  await finished(terminal);
+  assertNotStarted("shut", /^the terminal was closed before the agent began a turn$/);
 });
 
 test("an agent that works past its minutes is ended", async () => {

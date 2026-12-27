@@ -40,15 +40,19 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   if (gone.length === 0) return [];
   const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
   let unbegun = 0;
+  const blocked = new Set<string>();
   const lost = gone.filter(({ attemptId }) => {
     if (live.has(attemptId)) return false;
-    // Its order is blocked, so only the queue is woken for it.
-    if (!settleUnbegun(db, attemptId)) return settleLost(db, attemptId);
+    const settled = settleUnbegun(db, attemptId);
+    if (!settled) return settleLost(db, attemptId);
+    // Its order is blocked, so only the queue and the lead are woken for it.
     unbegun++;
+    if (settled.newlyBlocked) blocked.add(settled.newlyBlocked);
     return false;
   });
   if (lost.length + unbegun === 0) return [];
   const woken = wakeQueued(db, paths, lost.length + unbegun);
+  for (const repo of blocked) await askLeadAgain(db, paths, repo);
   const orders = new Map(lost.flatMap(({ attemptId }) => foremanOrder(db, attemptId) ?? []).map((o) => [o.orderId, o]));
   // Locked ones too: an attempt is settled only once, and the wake at work may already have read its last event.
   for (const order of orders.values()) wakeDetached(paths, order);

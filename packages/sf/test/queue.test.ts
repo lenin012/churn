@@ -1,7 +1,7 @@
 // Queued starts: the real pi against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -209,6 +209,45 @@ test("a worker that exits before work gives its place to the queued start", opti
   assert.equal(queued("early"), 0);
   assert.equal(model.prompts.early!.length, 1);
 });
+
+for (const [slug, how] of [["asked", "its wrapper"], ["reasked", "reconcile"]] as const) {
+  test(`the lead is asked again when ${how} blocks an order that did not start`, options, async () => {
+    const release = join(root, `${slug}.release`);
+    const script = how === "reconcile" ? "status blocked:kind=auth\nsleep 60" : `wait ${release}\nexit 3`;
+    const lead = join(repo, ".factory/workers/lead");
+    const log = join(PROJECT_STATE_DIR, "lead/lead.log");
+    const { terminal, runDir } = started("implementer", slug, script);
+    // Another order that has not started, so that the lead has something to order.
+    const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+    createOrder(db, { factory: "t", repo, slug: `idle-${slug}`, title: slug, goal: "g", direct: true, definitionHash: "h" });
+    db.close();
+    rmSync(log, { force: true });
+    mkdirSync(lead);
+    writeFileSync(
+      join(lead, "worker.md"),
+      "---\ndescription: The lead.\nharness:\n  type: pi\n  model: fake/fake\n---\nYou are the lead.\n",
+    );
+    try {
+      if (how === "reconcile") {
+        await until(() => rows("SELECT summary FROM attempts WHERE order_id = ?", `t/${slug}`)[0].summary, "the prompt");
+        const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+        const agents = processes(runDir).filter((pid) => pid !== wrapper);
+        process.kill(Number(wrapper), "SIGKILL");
+        for (const pid of agents) spawnSync("kill", ["-9", pid]);
+        await finished(terminal);
+        assert.equal(sf(["reconcile"]).status, 0);
+      } else {
+        writeFileSync(release, "");
+        await finished(terminal);
+      }
+      await until(() => existsSync(log), "a run of the lead");
+      await until(() => spawnSync("pgrep", ["-f", `main.ts lead-run --again ${repo}$`]).status !== 0, "the lead to end");
+      assert.equal(order(slug).state, "blocked");
+    } finally {
+      rmSync(lead, { recursive: true });
+    }
+  });
+}
 
 test("a queued start that fails does not keep the place from the next one", options, async () => {
   await holdWorker("holder");

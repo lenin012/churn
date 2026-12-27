@@ -502,27 +502,29 @@ export function setPreTurn(db: Db, attemptId: string, reason: string | null) {
 }
 
 /**
- * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Says
- * whether it did.
+ * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Returns
+ * undefined if the attempt was not running, and names the repository whose order this newly blocked.
  */
-export function settleNotStarted(db: Db, attemptId: string, reason: string): boolean {
+export function settleNotStarted(db: Db, attemptId: string, reason: string): { newlyBlocked?: string } | undefined {
   return transaction(db, () => {
-    const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ? AND result = 'running'").get(attemptId);
-    if (!row) return false;
+    const row = db
+      .prepare("SELECT order_id, repo FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ? AND result = 'running'")
+      .get(attemptId);
+    if (!row) return;
     const orderId = row.order_id as string;
     setNotStarted(db, attemptId, reason);
-    block(db, orderId, reason, repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust"));
-    return true;
+    const step = repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust");
+    return { newlyBlocked: block(db, orderId, reason, step) ? (row.repo as string) : undefined };
   });
 }
 
 /** `settleNotStarted` for an attempt whose wrapper left word that no turn had begun. */
-export function settleUnbegun(db: Db, attemptId: string): boolean {
+export function settleUnbegun(db: Db, attemptId: string): { newlyBlocked?: string } | undefined {
   return transaction(db, () => {
     const row = db
       .prepare("SELECT summary FROM attempts WHERE attempt_id = ? AND result = 'running' AND summary IS NOT NULL")
       .get(attemptId);
-    return Boolean(row) && settleNotStarted(db, attemptId, row!.summary as string);
+    return row && settleNotStarted(db, attemptId, row.summary as string);
   });
 }
 

@@ -367,9 +367,9 @@ test("a failed start is settled once, and a late wrapper adds nothing", () => {
   const completions = () => rows(db, "SELECT * FROM events WHERE kind = 'attempt_ended'");
 
   const failed = claim(db, "failed-start");
-  assert.equal(settleNotStarted(db, failed, "no turn"), true);
-  assert.equal(settleNotStarted(db, failed, "again"), false);
-  assert.equal(settleUnbegun(db, failed), false);
+  assert.ok(settleNotStarted(db, failed, "no turn")?.newlyBlocked);
+  assert.equal(settleNotStarted(db, failed, "again"), undefined);
+  assert.equal(settleUnbegun(db, failed), undefined);
   assert.equal(settleLost(db, failed), false);
   assert.equal(report(db, failed), false);
   setPreTurn(db, failed, "later");
@@ -381,14 +381,16 @@ test("a failed start is settled once, and a late wrapper adds nothing", () => {
 
   const noted = claim(db, "noted");
   setPreTurn(db, noted, "at a prompt");
-  assert.equal(settleUnbegun(db, noted), true);
+  blockOrder(db, "t/noted", "held already");
+  // An order that was blocked before is not newly blocked.
+  assert.deepEqual(settleUnbegun(db, noted), { newlyBlocked: undefined });
   assert.deepEqual(stored(noted), { result: "not_started", summary: "at a prompt" });
   assert.equal(orderById(db, "t/noted").state, "blocked");
 
   const unknown = claim(db, "unknown");
   setPreTurn(db, unknown, "at a prompt");
   setPreTurn(db, unknown, null);
-  assert.equal(settleUnbegun(db, unknown), false);
+  assert.equal(settleUnbegun(db, unknown), undefined);
   assert.equal(settleLost(db, unknown), true);
   assert.equal(report(db, unknown), false);
   assert.deepEqual(stored(unknown), { result: "lost", summary: null });

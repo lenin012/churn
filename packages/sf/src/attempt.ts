@@ -15,6 +15,7 @@ import {
   setPreTurn, settleNotStarted,
 } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
+import { askLeadAgain } from "./lead-run.ts";
 import { changedSinceRead, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
@@ -33,6 +34,8 @@ type AgentEnd = {
   timedOut: boolean;
   /** Whether hc saw the agent at work. */
   worked: boolean;
+  /** Whether there is evidence that no turn had begun, which missing telemetry is not. */
+  preTurn: boolean;
   /** Whether the wrapper was told to end, as when its terminal is closed. */
   closed: boolean;
   /** The kind of prompt that the agent waited at before it worked. */
@@ -78,7 +81,7 @@ async function watchStatus(
 
 /**
  * Runs the agent on this terminal until it exits, stops working, or runs out of time. `note` is told why no turn has
- * begun while that is so at a prompt, and `null` when one begins.
+ * begun while that is so at a prompt or a closed terminal, and `null` when one turns out to have begun.
  */
 async function runAgent(
   record: AttemptRecord,
@@ -112,11 +115,47 @@ async function runAgent(
   let worked = false;
   let closed = false;
   let prompt: string | undefined;
+  let spawned = false;
+  let shown = false;
+  let noted = false;
+  const keep = (reason: string | null) => {
+    noted = reason !== null;
+    note(reason);
+  };
   let begin = () => {};
   const began = new Promise<void>((resolve) => (begin = resolve));
   const close = () => {
     closed = true;
+    // Kept now, because the wrapper may not outlive the agent.
+    if (!worked && (shown || !spawned)) keep(closedEarly(prompt));
     end();
+  };
+  // hc's turn counter goes up when a turn is done, and also at each prompt. A count above what the prompts explain
+  // shows work whose "working" status was missed.
+  let prompts = 0;
+  let promptTurns = 0;
+  let blocked = false;
+  const observe = ({ status, turn }: HcTerminal) => {
+    shown = true;
+    if (status?.state === "blocked") {
+      if (!blocked) prompts++;
+      promptTurns = Math.max(promptTurns, prompts, turn);
+    }
+    blocked = status?.state === "blocked";
+    if (!worked && (status?.state === "working" || status?.state === "done" || (!blocked && turn > promptTurns))) {
+      worked = true;
+      begin();
+      if (noted) keep(null);
+    } else if (!worked && status?.state === "blocked") {
+      prompt = /^[a-z_]{1,20}$/.test(status.kind ?? "") ? status.kind! : "unknown";
+      keep(closedEarly(prompt));
+    }
+    if (status?.state === "working" || status?.state === "blocked") {
+      clearTimeout(stopped);
+      stopped = undefined;
+    } else if (status && worked) {
+      stopped ??= setTimeout(end, STOPPED_GRACE_MS);
+    }
   };
   const watching = new AbortController();
   const wait = (ms: number) => sleep(ms, undefined, { signal: watching.signal }).catch(() => {});
@@ -128,29 +167,14 @@ async function runAgent(
       // Watched from before the agent starts, so that the start of its first turn is not missed.
       let ready = () => {};
       const watched = new Promise<void>((resolve) => (ready = resolve));
-      watchStatus(hc, record.id, watching.signal, ({ status }) => {
-        // hc's turn counter also goes up at a prompt, so it does not show that the agent has worked.
-        if (!worked && (status?.state === "working" || status?.state === "done")) {
-          worked = true;
-          begin();
-          if (prompt) note(null);
-        } else if (!worked && status?.state === "blocked") {
-          prompt = /^[a-z_]{1,20}$/.test(status.kind ?? "") ? status.kind! : "unknown";
-          note(closedEarly(prompt));
-        }
-        if (status?.state === "working" || status?.state === "blocked") {
-          clearTimeout(stopped);
-          stopped = undefined;
-        } else if (status && worked) {
-          stopped ??= setTimeout(end, STOPPED_GRACE_MS);
-        }
-      }, ready).catch((error: Error) => console.error(error.message));
+      watchStatus(hc, record.id, watching.signal, observe, ready).catch((error: Error) => console.error(error.message));
       await Promise.race([watched, wait(WATCH_LIMIT_MS)]);
     }
-    if (closed || timedOut) return { exitCode: null, signal: null, timedOut, worked, closed };
+    if (closed || timedOut) return { exitCode: null, signal: null, timedOut, worked, closed, preTurn: true };
 
     // Its own process group, so that the agent and what it starts can be ended together.
     const [program, ...args] = record.argv;
+    spawned = true;
     const agent = spawn(program!, args, { env, stdio: "inherit", detached: true });
     await once(agent, "spawn");
     signalGroup = (signal) => {
@@ -168,9 +192,19 @@ async function runAgent(
     const [exitCode, signal] = await once(agent, "exit");
     signalGroup("SIGKILL");
     const ended = { exitCode, signal, timedOut, closed };
-    // A turn that the agent reported just before it exited may still be on its way.
-    if (process.env.HC_TERMINAL_ID && !worked && !closed && !timedOut) await Promise.race([began, wait(LAST_STATUS_MS)]);
-    return { ...ended, worked, prompt };
+    // A turn that the agent reported just before it ended may still be on its way, or the watch may have missed it.
+    let looked = false;
+    const address = process.env.HC_TERMINAL_ID;
+    if (address && !worked) await Promise.race([began, wait(LAST_STATUS_MS)]);
+    if (address && !worked) {
+      const limit = wait(WATCH_LIMIT_MS).then(() => undefined);
+      const terminal = await Promise.race([hc.get(address).catch(() => undefined), limit]);
+      if (terminal) {
+        looked = true;
+        observe(terminal);
+      }
+    }
+    return { ...ended, worked, prompt, preTurn: looked || noted };
   } finally {
     clearTimeout(deadline);
     clearTimeout(stopped);
@@ -275,14 +309,14 @@ export async function attempt(runDir: string): Promise<void> {
   const ended = await runAgent(record, runDir, hc, note).catch((error: Error): AgentEnd => {
     console.error(error.message);
     const failure = startFailure(error);
-    return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, failure };
+    return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
   });
 
   const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
   const worked = ended.worked || direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
-  const notStarted = worked ? undefined : unbegun(ended, record.limits.minutes);
+  const notStarted = !worked && ended.preTurn ? unbegun(ended, record.limits.minutes) : undefined;
   let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
 
@@ -298,8 +332,8 @@ export async function attempt(runDir: string): Promise<void> {
     endedAt: new Date().toISOString(),
   };
   const db = openDb(paths.db);
-  const recorded = notStarted ? settleNotStarted(db, record.id, notStarted) : recordResult(db, record.id, summary);
-  if (!recorded) {
+  const settled = notStarted ? settleNotStarted(db, record.id, notStarted) : undefined;
+  if (!(notStarted ? settled : recordResult(db, record.id, summary))) {
     // Settled without this wrapper, which therefore adds nothing.
     db.close();
     await hc.close();
@@ -331,6 +365,7 @@ export async function attempt(runDir: string): Promise<void> {
   const order = notStarted ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
   wakeQueued(db, paths);
+  if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";

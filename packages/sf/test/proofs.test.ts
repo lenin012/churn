@@ -437,6 +437,28 @@ test("reconcile ends an attempt lost at a startup prompt as not started, once, a
   assert.deepEqual(state(), settled);
 });
 
+test("a closure before a turn is stored before the agent has ended, for reconcile", async () => {
+  const { runDir, terminal } = started("implementer", "shutting", "sleep 60");
+  try {
+    await until(agentRunning(runDir), "the agent");
+    const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+    // A stopped agent takes no SIGTERM, so the wrapper is still waiting for it when it dies.
+    for (const pid of processes(runDir)) if (pid !== wrapper) process.kill(Number(pid), "SIGSTOP");
+    process.kill(Number(wrapper), "SIGHUP");
+    await until(() => attemptRow("shutting").summary, "the closure to be noted");
+    killAll(runDir);
+    await finished(terminal);
+  } finally {
+    stopAll(runDir);
+  }
+  assert.equal(sf(["reconcile"]).status, 0);
+  assert.deepEqual(
+    [attemptRow("shutting").result, attemptRow("shutting").summary],
+    ["not_started", "the terminal was closed before the agent began a turn"],
+  );
+  assert.deepEqual(taskStates("shutting"), ["waiting"]);
+});
+
 test("an attempt lost after its work began is lost and counted", async () => {
   const release = join(root, "resumed.release");
   const script = `status blocked:kind=auth\nwait ${release}\nstatus working\nsleep 60`;
