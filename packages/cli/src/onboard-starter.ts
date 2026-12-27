@@ -17,8 +17,11 @@ export async function adaptationGoal(): Promise<string> {
   return (await source.read("adapt-home.md"))!;
 }
 
-/** The starter's files by their path from the repository root. */
-export async function renderStarter(metadata: StarterMetadata): Promise<Record<string, string>> {
+/** The models of the starter's pi roles, by role. */
+export type StarterModels = Record<"curator" | "foreman" | "lead", string>;
+
+/** The starter's files by their path from the repository root. `models` takes the place of the pi roles' own. */
+export async function renderStarter(metadata: StarterMetadata, models?: StarterModels): Promise<Record<string, string>> {
   const paths = (await source.list("starter-factory")).sort();
   const files = await Promise.all(
     paths.map(async (path) => {
@@ -30,6 +33,9 @@ export async function renderStarter(metadata: StarterMetadata): Promise<Record<s
           JSON.stringify(metadata[key]),
         );
       }
+      const role = /^workers\/(curator|foreman|lead)\/worker\.md$/.exec(file)?.[1] as keyof StarterModels | undefined;
+      // The first such line is the frontmatter's.
+      if (models && role) text = text.replace(/^  model: .*$/m, () => `  model: ${JSON.stringify(models[role])}`);
       return [`.factory/${file}`, text] as const;
     }),
   );

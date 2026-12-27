@@ -7,7 +7,7 @@ import {
   rmSync, statSync, symlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gatewayAddress, gatewayProblem, gatewayToken } from "@churn/agents";
 import type { FactoryDefinition, Role, UserConfig } from "@churn/contracts";
@@ -174,6 +174,34 @@ export function assertPiRoute(config: UserConfig, account: string, models: Recor
       );
     }
   }
+}
+
+const userConfigPath = () =>
+  join(resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn")), "config.yaml");
+
+/** The model of each pi role, as the account names them. */
+export function workPiModels(config: UserConfig, account: string): Record<"curator" | "foreman" | "lead", string> {
+  const models = config.accounts[account]?.piModels;
+  if (!models) {
+    throw new Error(
+      `account "${account}" names no pi models: set accounts.${account}.piModels.default to an anthropic/<model> in ${userConfigPath()}`,
+    );
+  }
+  const { default: fallback, curator = fallback, foreman = fallback, lead = fallback } = models;
+  return { curator, foreman, lead };
+}
+
+/** Why this account cannot run the pi roles of a work installation. Runs no secret command. */
+export function workProblem(config: UserConfig, account: string): string | undefined {
+  try {
+    const problem = gatewayProblem(config, account);
+    if (problem) return problem;
+    const remedy = `set accounts.${account}.piModels to anthropic/<model> IDs in ${userConfigPath()}`;
+    assertPiRoute(config, account, workPiModels(config, account), remedy);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return undefined;
 }
 
 /** For intake: pi can run for the factory's account, checked before anything is written. */

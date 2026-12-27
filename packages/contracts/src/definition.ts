@@ -153,6 +153,8 @@ export interface Account {
   env: Record<string, string>;
   secretEnv: Record<string, string>;
   piSignInDir?: string;
+  /** The models of the pi roles, as `anthropic/<id>`, which a work installation's starter names. */
+  piModels?: { default: string; curator?: string; foreman?: string; lead?: string };
 }
 
 /** Whose work an installation does. */

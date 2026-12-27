@@ -8,16 +8,17 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gatewayToken } from "@churn/agents";
 import type { Side, UserConfig } from "@churn/contracts";
 import { declareSide, homeSource, loadDefinition, loadUserConfig, registerHome } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { refusalLine, refusedRepos } from "./admission.ts";
 import { lock, migrations } from "./db.ts";
 import { type OnboardInputs, onboardPreflight } from "./onboard-preflight.ts";
-import { renderStarter } from "./onboard-starter.ts";
+import { renderStarter, type StarterModels } from "./onboard-starter.ts";
 import { order } from "./order.ts";
-import { piSignIn } from "./pi.ts";
-import { homeOf } from "./project-home.ts";
+import { assertPi, piSignIn, workPiModels, workProblem } from "./pi.ts";
+import { homeOf, sourceFor } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
 
 const SLUG = "adapt-the-factory";
@@ -389,6 +390,14 @@ export async function onboard(options: Options): Promise<void> {
   const { repo, id, account, side, home } = plan.inputs;
   const resolved = { repo, id, account, side, home: options.home };
 
+  if (side === "work") {
+    // Read once before anything is written, and dropped.
+    try {
+      gatewayToken(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), account);
+    } catch (error) {
+      throw new Error(`${(error as Error).message}\nRepair that, then run \`${again(resolved)}\``);
+    }
+  }
   if (plan.create) createHome(home, plan.files);
   if (plan.commit) await commitStarter(home, plan.files, again(resolved));
 
@@ -416,17 +425,38 @@ export async function inspect(options: Omit<Options, "yes">): Promise<Inspection
   const { inputs } = preflight;
   const { repo, id, account, side, repository, target, home } = inputs;
   try {
-    const files = await renderStarter({ id, account, ...repository, target });
     const config = await loadUserConfig(resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn")));
+    // As the config will be once the side is declared.
+    const prospective = side === undefined ? config : { ...config, side };
+    const work = prospective.side === "work";
     // A registered home is the owner's, and may have moved on from the starter.
     const registered = homeOf(config, repo) !== undefined;
+    let models: StarterModels | undefined;
+    if (work && !registered) {
+      const problem = workProblem(prospective, account);
+      if (problem) throw new Refusal(problem, "Repair that");
+      models = workPiModels(prospective, account);
+    }
+    const files = await renderStarter({ id, account, ...repository, target }, models);
     const state = registered ? { present: true, committed: true } : homeState(home, files);
     const orderId = `${id}/${SLUG}`;
     const handIn = toHandIn(mainCheckout(repo), id, orderId);
-    // As the config will be once the side is declared.
-    const prospective = side === undefined ? config : { ...config, side };
     const declare = side !== config.side;
-    if (handIn) {
+    if (work) {
+      // The home's own models count, whatever the account names. Without a home, `workProblem` has looked.
+      if (registered && (declare || handIn)) {
+        const loaded = await loadDefinition(sourceFor(prospective, repo).source);
+        if (!loaded.ok) {
+          const problems = loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n");
+          throw new Refusal(problems, "Repair the project home");
+        }
+        try {
+          assertPi(prospective, loaded.definition);
+        } catch (error) {
+          throw new Refusal((error as Error).message, "Repair that");
+        }
+      }
+    } else if (handIn) {
       // The hand-in starts pi, so its sign-in is asked for before anything is written.
       try {
         piSignIn(prospective, account);

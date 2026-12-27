@@ -60,7 +60,18 @@
         "properties": {
           "env": { "$ref": "#/$defs/strings" },
           "secretEnv": { "$ref": "#/$defs/strings" },
-          "piSignInDir": { "type": "string", "minLength": 1 }
+          "piSignInDir": { "type": "string", "minLength": 1 },
+          "piModels": {
+            "type": "object",
+            "required": ["default"],
+            "additionalProperties": false,
+            "properties": {
+              "default": { "$ref": "#/$defs/model" },
+              "curator": { "$ref": "#/$defs/model" },
+              "foreman": { "$ref": "#/$defs/model" },
+              "lead": { "$ref": "#/$defs/model" }
+            }
+          }
         }
       }
     },
@@ -79,6 +90,7 @@
     }
   },
   "$defs": {
+    "model": { "type": "string", "pattern": "^[^/\\s]+/\\S+$" },
     "strings": { "type": "object", "additionalProperties": { "type": "string" } }
   }
 }

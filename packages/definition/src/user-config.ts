@@ -41,6 +41,7 @@ function toUserConfig(text: string, path: string): UserConfig {
           env: a.env ?? {},
           secretEnv: a.secretEnv ?? {},
           ...(a.piSignInDir === undefined ? {} : { piSignInDir: expand(a.piSignInDir) }),
+          ...(a.piModels === undefined ? {} : { piModels: a.piModels }),
         },
       ]),
     ),

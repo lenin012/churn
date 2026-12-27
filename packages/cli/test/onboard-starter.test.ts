@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { runCheck } from "../src/checks.ts";
 import { adaptationGoal, renderStarter, type StarterMetadata } from "../src/onboard-starter.ts";
@@ -66,6 +67,128 @@ test("the adaptation goal asks for evidence and is no part of the starter", asyn
   for (const [path, content] of Object.entries(await renderStarter(metadata))) {
     assert.doesNotMatch(path, /adapt-factory/);
     for (const line of lines) assert.ok(!content.includes(line), `${path}: ${line}`);
+  }
+});
+
+const MODELS = {
+  curator: "anthropic/example-model",
+  foreman: "anthropic/example-model",
+  lead: "anthropic/example-small",
+};
+
+test("given models land in the pi roles and nowhere else", async () => {
+  const plain = await renderStarter(metadata);
+  const files = await renderStarter(metadata, MODELS);
+  const changed = Object.keys(files).filter((path) => files[path] !== plain[path]);
+  assert.deepEqual(changed, ["curator", "foreman", "lead"].map((name) => `.factory/workers/${name}/worker.md`));
+
+  const dir = join(root, "modelled");
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  execFileSync("git", ["init", "-q", "-b", metadata.target, dir]);
+  const loaded = await loadDefinition(directorySource(dir));
+  assert.ok(loaded.ok, JSON.stringify(loaded.problems));
+  for (const [name, model] of Object.entries(MODELS)) assert.equal(loaded.definition.roles[name]!.harness.model, model);
+});
+
+// `churn onboard` on a work installation, with fake executables for all tools but git.
+const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+const bin = join(root, "bin");
+mkdirSync(bin);
+const script = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+for (const tool of ["claude", "pi", "hc"]) script(tool, "echo 1.0.0");
+script("git", `exec '${realGit}' "$@"`);
+script("wt", 'if [ "$1" = --version ]; then echo 1.0.0; else echo main; fi');
+
+const GATEWAY = "https://gateway.example.invalid";
+const configDir = process.env.CHURN_CONFIG_DIR!;
+const configText = () => readFileSync(join(configDir, "config.yaml"), "utf8");
+const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
+
+/** A checkout, and a work installation that can onboard it unless the options break it. */
+function workSetup(name: string, { models = true, model = MODELS.foreman, address = GATEWAY, token = "echo sesame" } = {}) {
+  rmSync(configDir, { recursive: true, force: true });
+  rmSync(process.env.CHURN_STATE_DIR!, { recursive: true, force: true });
+  const repo = join(root, name);
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  execFileSync("git", [
+    "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "--allow-empty", "-m", "first",
+  ]);
+  trusted[repo] = { hasTrustDialogAccepted: true };
+  writeFileSync(join(process.env.HOME!, ".claude.json"), JSON.stringify({ projects: trusted }));
+  const pi = join(root, `${name}-pi`);
+  mkdirSync(pi);
+  writeFileSync(join(pi, "models.json"), JSON.stringify({ providers: { anthropic: { baseUrl: address } } }));
+  const piModels = models ? `piModels: { default: ${model}, lead: ${MODELS.lead} }, ` : "";
+  mkdirSync(configDir);
+  writeFileSync(
+    join(configDir, "config.yaml"),
+    `trees: [{ path: '${root}', accounts: [work] }]\n` +
+      `accounts:\n  work: { piSignInDir: '${pi}', ${piModels}env: { ANTHROPIC_BASE_URL: '${GATEWAY}' }, ` +
+      `secretEnv: { ANTHROPIC_AUTH_TOKEN: G } }\n` +
+      `secrets: { G: { command: [/bin/sh, -c, ${JSON.stringify(token)}] } }\n`,
+  );
+  return repo;
+}
+
+// The preload ends the detached lead or wake that a hand-in starts.
+const IDLE = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;
+const onboard = (repo: string) =>
+  spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("../src/main.ts", import.meta.url)), "onboard", repo, "--side", "work", "--yes"],
+    {
+      encoding: "utf8",
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|ANTHROPIC_)/.test(name))),
+        PATH: bin,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(IDLE)}`,
+      },
+    },
+  );
+
+test("a work onboarding renders the account's models, once", () => {
+  const repo = workSetup("atwork");
+  const first = onboard(repo);
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /atwork\/adapt-the-factory\n/);
+  for (const [name, model] of Object.entries(MODELS)) {
+    const worker = readFileSync(join(configDir, "homes/atwork/.factory/workers", name, "worker.md"), "utf8");
+    assert.ok(worker.includes(`\n  model: ${JSON.stringify(model)}\n`), worker);
+  }
+  assert.match(configText(), /^side: work$/m);
+  assert.doesNotMatch(first.stdout + first.stderr + configText(), /sesame/);
+
+  const before = configText();
+  const again = onboard(repo);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^No changes: atwork\/adapt-the-factory\n/);
+  assert.equal(configText(), before);
+});
+
+test("a work onboarding that cannot run its models writes nothing", () => {
+  for (const [name, options, problem] of [
+    ["nomodels", { models: false }, /names no pi models[\s\S]*churn onboard/],
+    ["othermodel", { model: "openai-codex/example-model" }, /role "curator" runs model[\s\S]*piModels[\s\S]*churn onboard/],
+    ["mismatch", { address: "https://elsewhere.example.invalid" }, /providers\.anthropic\.baseUrl[\s\S]*churn onboard/],
+    ["notoken", { token: "true" }, /got no gateway token[\s\S]*churn onboard/],
+  ] as const) {
+    const repo = workSetup(name, options);
+    const before = configText();
+    const result = onboard(repo);
+    assert.equal(result.status, 1, `${name}: ${result.stdout}`);
+    assert.match(result.stderr, problem, name);
+    assert.equal(configText(), before, name);
+    assert.ok(!existsSync(join(configDir, "homes")) && !existsSync(process.env.CHURN_STATE_DIR!), name);
   }
 });
 

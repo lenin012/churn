@@ -91,7 +91,26 @@ test("an account's pi sign-in directory is expanded", async (t) => {
   await assert.rejects(loadUserConfig(dir), /\/accounts\/personal\/piSignInDir /);
 });
 
-test("with a side, a directory outside every tree is refused", async (t) => {
+test("an account's pi models load, and need a default with a provider", async (t) => {
+  const dir = await temporary(t);
+  const load = async (piModels: string) => {
+    await writeFile(join(dir, "config.yaml"), `accounts: { work: { piModels: ${piModels} } }\n`);
+    return loadUserConfig(dir);
+  };
+  const models = { default: "anthropic/example-model", lead: "anthropic/example-small" };
+  assert.deepEqual((await load(JSON.stringify(models))).accounts.work, { env: {}, secretEnv: {}, piModels: models });
+  for (const piModels of [
+    "{ lead: anthropic/example-model }",
+    "{ default: anthropic/example-model, other: anthropic/example-model }",
+    "{ default: example-model }",
+    "{ default: anthropic/example-model, curator: example-model }",
+    '{ default: "anthropic/example model" }',
+  ]) {
+    await assert.rejects(load(piModels), /\/accounts\/work\/piModels/, piModels);
+  }
+});
+
+test("with a side, a directory outside every tree is refused",async (t) => {
   const root = await temporary(t);
   const at = (path: string) => join(root, path);
   for (const path of ["work/repo", "work/mine/repo", "free/repo"]) await mkdir(at(path), { recursive: true });
