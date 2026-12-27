@@ -524,12 +524,13 @@
     },
     {
       "id": "task-cache-spike",
+      "sources": [{ "label": "Spike report", "path": "../../spikes/task-cache/REPORT.md" }],
       "title": "Measure a package task cache at the merge",
-      "stage": "evaluate",
+      "stage": "done",
       "theme": "speed",
       "kind": "evaluation",
       "summary": "A spike would replay the merges of 26 Dec through Turborepo's hashes to count how many test runs a shared cache would have skipped, and what adopting it costs.",
-      "detail": "Turborepo shares its local cache across the worktrees of one repository by default. Of the 48 orders merged on 26 Dec, 10 touched no package and would have passed the merge without a test run; the other 38 rerun `@sf/sf`, which is 218 of the suite's 261 seconds as one task. The spike would also estimate what splitting that package's tests into several tasks would gain, and compare Nx on paper. Its work order, `sf/measure-turborepo-s-savings-at-the-merge`, was cancelled on 26 Dec before any task started, so there is nothing on a branch. It was to follow the move of the full suite to the merge. Handed in again on 27 Dec as `sf/measure-package-test-cache-savings-at-th`, now that the full suite runs only at the merge. Its replay of the 72 landings from 26 Dec to 04:00 UTC on 27 Dec: 15 would have skipped `@sf/sf`, and 5,523 of 18,399 recorded test seconds would have been skipped. The spiker could not read the project database, so the replay was run for it by hand."
+      "detail": "Turborepo shares its local cache across the worktrees of one repository by default. Of the 48 orders merged on 26 Dec, 10 touched no package and would have passed the merge without a test run; the other 38 rerun `@sf/sf`, which is 218 of the suite's 261 seconds as one task. The spike would also estimate what splitting that package's tests into several tasks would gain, and compare Nx on paper. Its work order, `sf/measure-turborepo-s-savings-at-the-merge`, was cancelled on 26 Dec before any task started, so there is nothing on a branch. It was to follow the move of the full suite to the merge. Handed in again on 27 Dec as `sf/measure-package-test-cache-savings-at-th`, now that the full suite runs only at the merge. Its replay of the 72 landings from 26 Dec to 04:00 UTC on 27 Dec: 15 would have skipped `@sf/sf`, and 5,523 of 18,399 recorded test seconds would have been skipped. The spiker could not read the project database, so the replay was run for it by hand. The spike merged on 27 Dec. Its recommendation: build no test cache now. With the tests' outside inputs in the key, `@sf/sf` would still rerun on 62 of 72 landings; the modelled saving is 26 % of summed test seconds, not of landing time; and a cache needs a new ADR that lets a merge reuse a result it did not run. Worth a new look once the tests that read the live repository are apart from what is cached."
     },
     {
       "id": "sf-tests-102",
@@ -580,10 +581,11 @@
     {
       "id": "register-factory",
       "title": "A command registers a factory",
-      "stage": "later",
+      "stage": "running",
       "theme": "setup",
       "kind": "fix",
       "summary": "The second repository was added to the user config by hand, and folder trust is checked only at an order's first start.",
+      "detail": "On 27 Dec a guide for the manual steps was written, `docs/ONBOARDING.md`. You then asked for a command with no copying by hand: a static script, whose first work order adapts the factory to the repository. Sent to the curator on 27 Dec as `sf onboard <repo>`: checks of the machine, repository, account and trust; a starter factory kept in `packages/sf/assets/starter-factory/` with placeholder checks; one question, then the commit of `.factory/`, the registration and the first order. Open in the draft: how the real check commands are run before they become the gate.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
