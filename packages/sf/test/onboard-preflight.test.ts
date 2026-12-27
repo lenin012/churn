@@ -1,7 +1,7 @@
 // The real git in throwaway repositories. The other tools are stubs, and `./env.ts` is left out: it runs the real hc.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -72,7 +72,15 @@ const clean = makeRepo("clean");
 test("a clean checkout passes, and each tool is asked for its version", async () => {
   assert.deepEqual(await onboardPreflight({ repo: clean }), {
     ok: true,
-    inputs: { repo: clean, folder: "clean", staged: [], dirty: [] },
+    inputs: {
+      repo: clean,
+      folder: "clean",
+      repository: { owner: "local", name: "clean" },
+      target: "main",
+      id: "clean",
+      staged: [],
+      dirty: [],
+    },
   });
   for (const tool of ["claude", "pi", "hc", "wt"]) assert.match(readFileSync(join(root, `${tool}.log`), "utf8"), /^--version$/m);
 });
@@ -127,6 +135,184 @@ test("a repository with no commit is refused", async () => {
   const { problem, next } = await refused({ repo: dir });
   assert.match(problem, /no commit/);
   assert.ok(next.includes(`git -C '${dir}' commit --allow-empty -m 'chore: first commit'`), next);
+});
+
+/** A repository on `main`, which is its default branch, with these remotes. */
+function withRemotes(name: string, remotes: Record<string, string>) {
+  const dir = makeRepo(name);
+  run(dir, "config", "worktrunk.default-branch", "main");
+  for (const [remote, url] of Object.entries(remotes)) run(dir, "remote", "add", remote, url);
+  return dir;
+}
+
+async function passed(options: Parameters<typeof onboardPreflight>[0]) {
+  const result = await onboardPreflight(options);
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.inputs;
+}
+
+test("the identity comes from origin, else the only usable remote, else the folder", async () => {
+  const cases: [name: string, remotes: Record<string, string>, owner: string, repository: string][] = [
+    ["https", { origin: "https://user:s3cret@example.com/acme/tool.git" }, "acme", "tool"],
+    ["http", { origin: "http://example.com/acme/tool/" }, "acme", "tool"],
+    ["scp", { origin: "git@example.com:acme/tool.git" }, "acme", "tool"],
+    ["scpbare", { origin: "example.com:acme/tool" }, "acme", "tool"],
+    ["ssh", { origin: "ssh://git@example.com:22/acme/tool.git" }, "acme", "tool"],
+    ["gitproto", { origin: "git://example.com/acme/tool.git" }, "acme", "tool"],
+    ["nested", { origin: "https://example.com/acme/team/tool.git" }, "acme/team", "tool"],
+    ["prefers", { a: "git@example.com:other/one.git", origin: "git@example.com:acme/tool.git" }, "acme", "tool"],
+    ["sole", { upstream: "git@example.com:acme/tool.git", disk: "../elsewhere/repo" }, "acme", "tool"],
+    ["several", { a: "git@example.com:a/one.git", b: "git@example.com:b/two.git" }, "local", "several"],
+    ["path", { origin: "/srv/git/acme/tool.git" }, "local", "path"],
+    ["file", { origin: "file:///srv/git/acme/tool.git" }, "local", "file"],
+    ["noowner", { origin: "https://example.com/tool.git" }, "local", "noowner"],
+  ];
+  for (const [name, remotes, owner, repository] of cases) {
+    const inputs = await passed({ repo: withRemotes(name, remotes) });
+    assert.deepEqual(inputs.repository, { owner, name: repository }, name);
+    assert.ok(!JSON.stringify(inputs).includes("s3cret"), name);
+  }
+});
+
+test("the default branch is worktrunk's, else the remote's HEAD", async () => {
+  const dir = withRemotes("remotehead", { origin: "git@example.com:acme/remotehead.git" });
+  run(dir, "branch", "trunk");
+  run(dir, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+  run(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  assert.equal((await passed({ repo: dir })).target, "main");
+
+  run(dir, "config", "--unset", "worktrunk.default-branch");
+  run(dir, "switch", "-q", "trunk");
+  assert.equal((await passed({ repo: dir })).target, "trunk");
+});
+
+test("the HEAD of the identity remote serves when there is no origin", async () => {
+  const dir = withRemotes("upstreamhead", { upstream: "git@example.com:acme/tool.git" });
+  run(dir, "config", "--unset", "worktrunk.default-branch");
+  run(dir, "update-ref", "refs/remotes/upstream/main", "HEAD");
+  run(dir, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
+  assert.equal((await passed({ repo: dir })).target, "main");
+});
+
+test("with no remote, the default branch is the only one, else the first known name", async () => {
+  const dir = init("branches", "-b", "solo");
+  run(dir, "commit", "-q", "--allow-empty", "-m", "first");
+  assert.equal((await passed({ repo: dir })).target, "solo");
+
+  run(dir, "branch", "master");
+  run(dir, "switch", "-q", "master");
+  assert.equal((await passed({ repo: dir })).target, "master");
+
+  run(dir, "branch", "main");
+  run(dir, "switch", "-q", "main");
+  assert.equal((await passed({ repo: dir })).target, "main");
+
+  run(dir, "config", "init.defaultBranch", "solo");
+  run(dir, "switch", "-q", "solo");
+  assert.equal((await passed({ repo: dir })).target, "solo");
+});
+
+test("an unknown default branch is refused with both remedies, and no URL", async () => {
+  const dir = withRemotes("nohead", { origin: "https://user:s3cret@example.com/acme/tool.git" });
+  run(dir, "config", "--unset", "worktrunk.default-branch");
+  const result = await refused({ repo: dir });
+  assert.match(result.problem, /default branch/);
+  assert.equal(
+    result.next,
+    [
+      `Run \`git -C '${dir}' remote set-head origin --auto\`, or`,
+      `Run \`git -C '${dir}' config worktrunk.default-branch main\``,
+      `Then run \`sf onboard '${dir}'\``,
+    ].join("\n"),
+  );
+  assert.ok(!JSON.stringify(result).includes("s3cret"));
+});
+
+test("with no remote and no known name, there is no set-head remedy", async () => {
+  const dir = init("unnamed", "-b", "one");
+  run(dir, "commit", "-q", "--allow-empty", "-m", "first");
+  run(dir, "branch", "two");
+  run(dir, "switch", "-q", "--detach");
+  const { next } = await refused({ repo: dir });
+  assert.doesNotMatch(next, /set-head/);
+  assert.ok(next.includes(`git -C '${dir}' config worktrunk.default-branch <branch>`), next);
+});
+
+test("another branch and a detached HEAD are refused with the switch and the retry", async () => {
+  const dir = makeRepo("it's off");
+  const quoted = `'${root}/it'\\''s off'`;
+  const next = `Run \`git -C ${quoted} switch 'main' && sf onboard ${quoted} --id 'off' --account 'personal'\``;
+  for (const args of [["-c", "other"], ["--detach"]]) {
+    run(dir, "switch", "-q", ...args);
+    assert.equal((await refused({ repo: dir, id: "off", account: "personal" })).next, next);
+  }
+});
+
+/** A checkout whose factory.yaml declares `id`. */
+function factory(name: string, id: string) {
+  const dir = makeRepo(name);
+  write(dir, ".factory/factory.yaml", `x-sf:\n  id: ${id}\n`);
+  return dir;
+}
+
+async function withConfig(text: string, body: () => Promise<void>) {
+  write(process.env.SF_CONFIG_DIR!, "config.yaml", text);
+  try {
+    await body();
+  } finally {
+    rmSync(process.env.SF_CONFIG_DIR!, { recursive: true });
+  }
+}
+
+test("the id is made from the repository name, or given", async () => {
+  const dir = withRemotes("derived", { origin: "git@example.com:acme/42-My_Great.Tool.git" });
+  assert.equal((await passed({ repo: dir })).id, "mygreatt");
+  assert.equal((await passed({ repo: dir, id: "other1" })).id, "other1");
+
+  for (const id of ["Bad", "1abc", "toolongid", ""]) {
+    const { problem, next } = await refused({ repo: dir, id });
+    assert.match(problem, /lower-case letter/);
+    assert.equal(next, `Run \`sf onboard '${dir}' --id <id>\``);
+  }
+  const digits = withRemotes("digits", { origin: "git@example.com:acme/123.git" });
+  assert.match((await refused({ repo: digits })).next, /--id <id>/);
+});
+
+test("the id in the checkout's factory.yaml is kept", async () => {
+  assert.equal((await passed({ repo: factory("declared", "kept") })).id, "kept");
+});
+
+test("an id of another registered checkout is refused", async () => {
+  const other = factory("registered", "taken");
+  await withConfig(`factories: [{ path: '${other}' }]\n`, async () => {
+    const { problem, next } = await refused({ repo: clean, id: "taken" });
+    assert.ok(problem.includes(other), problem);
+    assert.equal(next, `Run \`sf onboard '${clean}' --id <another id>\``);
+  });
+});
+
+test("a checkout registered under a symlink resumes with its own id", async () => {
+  const dir = factory("resumed", "mine");
+  const alias = join(root, "alias");
+  symlinkSync(dir, alias);
+  for (const path of [dir, alias]) {
+    const text = `factories: [{ path: '${path}' }]\n`;
+    await withConfig(text, async () => {
+      assert.equal((await passed({ repo: alias })).id, "mine");
+      assert.equal(readFileSync(join(process.env.SF_CONFIG_DIR!, "config.yaml"), "utf8"), text);
+    });
+  }
+});
+
+test("an invalid config.yaml is refused with its path", async () => {
+  const path = join(process.env.SF_CONFIG_DIR!, "config.yaml");
+  for (const text of ["factories: [\n", "nonsense: 1\n"]) {
+    await withConfig(text, async () => {
+      const { problem, next } = await refused({ repo: clean });
+      assert.ok(problem.startsWith(`${path}: `), problem);
+      assert.ok(next.includes(`Fix '${path}'`), next);
+    });
+  }
 });
 
 test("every missing tool is reported at once, in order", async () => {

@@ -1,13 +1,20 @@
 // What `sf onboard` reads before its first write (ADR 0061). Nothing here writes, and no model or network is used.
 import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import type { FactoryDefinition, FactoryId, UserConfig } from "@sf/contracts";
+import { factoryId, factoryIdProblem, loadUserConfig } from "@sf/definition";
 
 export interface OnboardInputs {
   /** The main checkout, whichever folder of the repository was given. */
   repo: string;
   folder: string;
+  repository: FactoryDefinition["repository"];
+  /** The default branch, which the main checkout is on. */
+  target: string;
+  id: FactoryId;
   staged: string[];
   dirty: string[];
 }
@@ -46,9 +53,12 @@ class Refusal extends Error {
 
 class CommandFailure extends Error {
   kind: "missing" | "timeout" | "exit";
-  constructor(kind: CommandFailure["kind"], message: string) {
+  /** The exit code, when the command exited with one. */
+  code: number | undefined;
+  constructor(kind: CommandFailure["kind"], message: string, code?: number) {
     super(message);
     this.kind = kind;
+    this.code = code;
   }
 }
 
@@ -69,7 +79,7 @@ async function run(command: string, args: string[], limitMs: number): Promise<st
     // A child past its output limit is killed too, and has a code of its own.
     if (killed && typeof code !== "string") throw new CommandFailure("timeout", `${shown} did not finish in ${limitMs / 1000} s`);
     const how = typeof code === "number" ? `exited with code ${code}` : signal ? `was ended by ${signal}` : "failed";
-    throw new CommandFailure("exit", `${shown} ${how}: ${stderr?.trim() || message}`);
+    throw new CommandFailure("exit", `${shown} ${how}: ${stderr?.trim() || message}`, typeof code === "number" ? code : undefined);
   }
 }
 
@@ -111,15 +121,24 @@ async function checkMachine(options: Options, limitMs: number) {
     );
 }
 
-/** A Git read that has no reason to fail. */
-async function read(options: Options, repo: string, args: string[], limitMs: number) {
+/** A word as it is where the shell allows, else quoted. */
+const word = (text: string) => (/^[\w./=-]+$/.test(text) ? text : quoted(text));
+
+/** A Git read that has no reason to fail, but for the exit code that says there is nothing to find. */
+async function read(options: Options, repo: string, args: string[], limitMs: number, absent?: number) {
   try {
     return await git(["-C", repo, ...args], limitMs);
   } catch (error) {
     if (!(error instanceof CommandFailure)) throw error;
-    throw new Refusal(error.message, `Run \`git -C ${quoted(repo)} ${args.join(" ")}\`, fix what it reports, then run \`${retry(options)}\``);
+    if (absent !== undefined && error.code === absent) return "";
+    throw new Refusal(
+      error.message,
+      `Run \`git -C ${quoted(repo)} ${args.map(word).join(" ")}\`, fix what it reports, then run \`${retry(options)}\``,
+    );
   }
 }
+
+const lines = (text: string) => text.split("\n").filter(Boolean);
 
 /** The main checkout: Git lists it first, from a subfolder and a linked worktree too. */
 async function mainCheckout(options: Options, limitMs: number) {
@@ -150,7 +169,108 @@ async function mainCheckout(options: Options, limitMs: number) {
       `${path} has no commit yet`,
       `Run \`git -C ${quoted(path)} commit --allow-empty -m 'chore: first commit'\`, then run \`${retry(options)}\``,
     );
-  return { repo: realpathSync.native(path), branch: field("branch")?.slice("refs/heads/".length) ?? "detached" };
+  // No branch when detached.
+  return { repo: realpathSync.native(path), branch: field("branch")?.slice("refs/heads/".length) };
+}
+
+/** The owner and name in a remote's URL, if it is one of a server. A URL may hold credentials: never show it. */
+function identity(url: string): OnboardInputs["repository"] | undefined {
+  let path: string | undefined;
+  if (url.includes("://")) {
+    if (/^(https?|ssh|git):\/\//i.test(url) && URL.canParse(url)) path = new URL(url).pathname;
+  } else path = /^(?:[^@/]+@)?[^/:]+:(?!:)(.*)$/.exec(url)?.[1];
+  const bare = path?.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  const [, owner, name] = /^(.*[^/])\/+([^/]+)$/.exec(bare ?? "") ?? [];
+  return owner && name ? { owner, name } : undefined;
+}
+
+/** `origin`, else the only remote with a usable URL, else a local name. */
+async function remotes(options: Options, repo: string, limitMs: number) {
+  const names = lines(await read(options, repo, ["remote"], limitMs));
+  const usable = [];
+  for (const remote of names) {
+    const repository = identity((await read(options, repo, ["remote", "get-url", remote], limitMs)).trim());
+    if (repository) usable.push({ remote, repository });
+  }
+  const chosen = usable.find(({ remote }) => remote === "origin") ?? (usable.length === 1 ? usable[0] : undefined);
+  return {
+    names,
+    /** The remote whose HEAD names the default branch. */
+    head: names.includes("origin") ? "origin" : chosen?.remote,
+    repository: chosen?.repository ?? { owner: "local", name: basename(repo) },
+  };
+}
+
+/** Read with Git alone: `wt config state default-branch get` may write what it finds. */
+async function defaultBranch(
+  options: Options,
+  repo: string,
+  { names, head }: { names: string[]; head: string | undefined },
+  current: string | undefined,
+  limitMs: number,
+) {
+  const config = async (key: string) => (await read(options, repo, ["config", "--get", key], limitMs, 1)).trim();
+  const set = await config("worktrunk.default-branch");
+  if (set) return set;
+  if (head !== undefined) {
+    const ref = await read(options, repo, ["symbolic-ref", "--quiet", `refs/remotes/${head}/HEAD`], limitMs, 1);
+    if (ref) return ref.trim().slice(`refs/remotes/${head}/`.length);
+  }
+  if (!names.length) {
+    const branches = lines(await read(options, repo, ["for-each-ref", "--format=%(refname)", "refs/heads"], limitMs)).map((ref) =>
+      ref.slice("refs/heads/".length),
+    );
+    if (branches.length === 1) return branches[0]!;
+    const found = [await config("init.defaultBranch"), "main", "master"].find((branch) => branches.includes(branch));
+    if (found) return found;
+  }
+  const at = `git -C ${quoted(repo)}`;
+  const ask = head === undefined ? [] : [`Run \`${at} remote set-head ${word(head)} --auto\`, or`];
+  throw new Refusal(
+    `The default branch of ${repo} is not known`,
+    [
+      ...ask,
+      `Run \`${at} config worktrunk.default-branch ${current === undefined ? "<branch>" : word(current)}\``,
+      `Then run \`${retry(options)}\``,
+    ].join("\n"),
+  );
+}
+
+const ID = /^[a-z][a-z0-9]{0,7}$/;
+
+/** The id given, else the one the checkout declares, else one made from the name; no other factory may have it. */
+async function chooseId(options: Options, repo: string, name: string, limitMs: number): Promise<FactoryId> {
+  const dir = resolve(process.env.SF_CONFIG_DIR || join(homedir(), ".config/software-factories"));
+  let config: UserConfig;
+  try {
+    config = await loadUserConfig(dir);
+  } catch (error) {
+    const path = join(dir, "config.yaml");
+    const { message } = error as Error;
+    throw new Refusal(message.startsWith(path) ? message : `${path}: ${message}`, `Fix ${quoted(path)}, then run \`${retry(options)}\``);
+  }
+  const id =
+    options.id ??
+    // A factory.yaml that cannot be read declares no id.
+    (await factoryId(repo).catch(() => undefined)) ??
+    name.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^[0-9]+/, "").slice(0, 8);
+  const another = (value: string) => `Run \`${retry(options, { id: undefined })} --id ${value}\``;
+  if (!ID.test(id))
+    throw new Refusal(
+      `"${id}" is no factory id: it is a lower-case letter, then at most 7 lower-case letters or digits`,
+      another("<id>"),
+    );
+  // This checkout may be registered under another path to it.
+  const others = config.factories.filter(({ path }) => {
+    try {
+      return realpathSync.native(path) !== repo;
+    } catch {
+      return true;
+    }
+  });
+  const problem = await factoryIdProblem({ ...config, factories: others }, repo, id);
+  if (problem) throw new Refusal(problem.message, another("<another id>"));
+  return id;
 }
 
 /** Changes are reported, not refused: a later step compares them with the starter. */
@@ -168,8 +288,20 @@ export async function onboardPreflight(options: Options): Promise<Preflight> {
   const limitMs = options.limitMs ?? 20_000;
   try {
     await checkMachine(options, limitMs);
-    const { repo } = await mainCheckout(options, limitMs);
-    return { ok: true, inputs: { repo, folder: basename(repo), ...(await changes(options, repo, limitMs)) } };
+    const { repo, branch } = await mainCheckout(options, limitMs);
+    const found = await remotes(options, repo, limitMs);
+    const target = await defaultBranch(options, repo, found, branch, limitMs);
+    if (branch !== target)
+      throw new Refusal(
+        branch === undefined ? `${repo} has a detached HEAD, not ${target}` : `${repo} is on ${branch}, not ${target}`,
+        `Run \`git -C ${quoted(repo)} switch ${quoted(target)} && ${retry(options)}\``,
+      );
+    const { repository } = found;
+    const id = await chooseId(options, repo, repository.name, limitMs);
+    return {
+      ok: true,
+      inputs: { repo, folder: basename(repo), repository, target, id, ...(await changes(options, repo, limitMs)) },
+    };
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return { ok: false, problem: error.message, next: error.next };
