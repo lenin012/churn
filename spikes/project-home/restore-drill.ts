@@ -21,7 +21,7 @@ import { loadUserConfig } from "../../packages/definition/src/user-config.ts";
 import { statePaths } from "../../packages/journal/src/paths.ts";
 import { agentDir } from "../../packages/sf/src/pi.ts";
 import {
-  createOrder, type Db, dropRecords, migrations, openDb, openDbForReading, recordGateRun, SchemaMismatch,
+  createOrder, type Db, dropRecords, heldForLead, migrations, openDb, openDbForReading, recordGateRun, SchemaMismatch,
   unfinishedAttempts,
 } from "../../packages/sf/src/db.ts";
 
@@ -239,6 +239,7 @@ function assertIdle(db: Db) {
   assert.equal(count("SELECT COUNT(*) AS n FROM attempts WHERE result = 'running'"), 0, "running attempts");
   assert.equal(count("SELECT COUNT(*) AS n FROM requests WHERE state = 'running'"), 0, "running requests");
   assert.deepEqual(unfinishedAttempts(db), []);
+  assert.deepEqual(blockers(db), []);
 }
 
 function sf(place: Place, ...args: string[]) {
@@ -619,6 +620,47 @@ async function schema() {
     `(${lost.map(({ table }) => table).join(", ")}), all written after it`);
 }
 
+// ---- What a backup must refuse, whether or not a process is alive. ----
+
+/** The proposed refusals on stored rows. Merges, the test line, foreman runs and locks are not here. */
+const blockers = (db: Db): string[] => db.prepare(
+  `SELECT 'request ' || request_id AS what FROM requests WHERE state = 'running'
+   UNION ALL SELECT 'lead run holds ' || order_id FROM orders WHERE lead_pid IS NOT NULL
+   UNION ALL SELECT 'attempt ' || attempt_id FROM attempts WHERE
+     (result NOT IN ('not_started', 'stopped')
+       AND NOT EXISTS (SELECT 1 FROM events WHERE event_id = 'ended:' || attempts.attempt_id))
+     OR (result = 'stopped' AND ended_at IS NULL)`,
+).all().map((row) => row.what as string);
+
+function preflight() {
+  const dir = join(root, "preflight");
+  const db = openDb(join(dir, "sf.sqlite"));
+  const dead = spawnSync(process.execPath, ["-e", ""], { env: {} }).pid;
+  createOrder(db, { factory: "t", repo: dir, slug: "w", title: "w", goal: "g", direct: false, definitionHash: "" });
+  db.prepare(
+    "INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at) VALUES ('req', ?, 't', 'running', ?, 'now', 'now')",
+  ).run(dir, dead);
+  db.prepare("UPDATE orders SET lead_pid = ?").run(dead);
+  // A wake that was killed after hc made the terminal: the row has none, and its event is not settled.
+  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('e', 't/w', 'input', '{}', 'now')").run();
+  db.prepare(
+    `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+     VALUES ('t/w#1', 't/w', 1, 'implementer', 'b', 'running', '[]', 'now', 'now')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, starter_pid, run_dir, result, minutes, started_at)
+     VALUES ('w/implementer/1', 't/w', 't/w#1', 'e', ?, ?, 'running', 30, 'now')`,
+  ).run(dead, dir);
+  assert.deepEqual(unfinishedAttempts(db), []);
+  assert.ok(heldForLead(db, "t/w"));
+  const found = blockers(db);
+  assert.deepEqual(found, ["request req", "lead run holds t/w", "attempt w/implementer/1"]);
+  console.log("dead runner, dead lead, claimed attempt with no terminal and an unsettled event:");
+  console.log(`  unfinishedAttempts: ${unfinishedAttempts(db).length} rows`);
+  console.log(`  the proposed queries refuse: ${found.join("; ")}`);
+  db.close();
+}
+
 // ---- The drill. ----
 
 async function drill() {
@@ -832,7 +874,8 @@ async function admission() {
 }
 
 try {
-  await (process.argv[2] === "schema" ? schema() : process.argv[2] === "admission" ? admission() : drill());
+  await (process.argv[2] === "schema" ? schema() : process.argv[2] === "admission" ? admission()
+    : process.argv[2] === "preflight" ? preflight() : drill());
   console.log("PASS");
 } catch (error) {
   console.error(error);

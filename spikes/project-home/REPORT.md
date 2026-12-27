@@ -30,6 +30,7 @@ node spikes/project-home/restore-drill.ts --json     # also prints the before an
 node spikes/project-home/restore-drill.ts --keep     # leaves the temporary directory and prints its path
 node spikes/project-home/restore-drill.ts schema     # Answer 5: upgrades, refusals and rollback
 node spikes/project-home/restore-drill.ts admission  # Answer 5, work and personal: the account rule and a signature
+node spikes/project-home/restore-drill.ts preflight  # Answer 3: stale records that the backup must refuse
 ```
 
 It exits 1 on a failed assertion. It needs `git` on the `PATH`, for `admission` `/usr/bin/ssh-keygen`, and no dependency beyond this repository (it imports
@@ -334,7 +335,7 @@ repository can write it (not probed).
 
 | Case | Behaviour to build |
 |---|---|
-| Checkout moved | The new path is not registered (O gives the new path), so it has no home. Refuse, and print the command that links it again. Linked worktrees fail until `git worktree repair` (P, Q). Records and trust are also keyed by the path (Answer 1, rows 83 and 85) |
+| Checkout moved | The new path is not registered (O gives the new path), so it has no home. Refuse, and print the command that links it again. Linked worktrees fail until `git worktree repair` (P, Q). Records and trust are also keyed by the path (Answer 1 inventory, "Claude Code trust" and "Records keyed by repository path") |
 | Home moved | The registered `home:` does not exist. Refuse; never fall back to in-repository files |
 | Second clone | It is another main checkout (N). It has no home until linked. One home names one code repository, so linking a clone replaces the link and is the owner's explicit act |
 | Two entries claim one home, or one id | Refuse both. `factoryIdProblem` refuses a second registered id only at registration (`def/user-config.ts:53-61`, `:74-75`), and `loadFactory` does not consult the registry (`sf/start.ts:124-137`). Change: check at every load. Two factories with one id share `projects/<id>` |
@@ -664,8 +665,8 @@ paths are as in Answer 1; `journal/` is `packages/journal/src/`. `<project>` is 
 | ai-memory data | exclude; its owner backs it up | one server for the machine, which `sf` only writes pages to | `sf/memory.ts:28-52`, `docs/adr/0029-workers-get-project-memory-from-ai-memory.md:23` |
 | Unpushed commits, `sf/*`, `sf-feature/*`, tags | include: `git bundle create --all` | local only; the factory never needs a push. Commits reachable from no ref are not in the bundle (only `sf timing`'s line counts were seen to depend on commits) | `sf/start.ts:269-279`, `sf/timing.ts:42-52`; drill control "missing-landed-commits" |
 | Worktrees | recreate; the branch is in the bundle | `wt` makes one at the next start | `sf/start.ts:279`, `wt/index.ts:126` |
-| Uncommitted, untracked and ignored files (main checkout and worktrees, such as `.env`) | **exclude**. The backup lists the dirty worktrees and their files | a worker's unfinished edits can be large and secret | Answer 1 rows 87-88 |
-| Git config, hooks, `info/exclude`, remotes, reflogs, older stashes | exclude; the owner sets them again | not carried by a bundle (Git behaviour, not tried) | Answer 1 rows 91-93 |
+| Uncommitted, untracked and ignored files (main checkout and worktrees, such as `.env`) | **exclude**. The backup lists the dirty worktrees and their files | a worker's unfinished edits can be large and secret | Answer 1 inventory: "Uncommitted and untracked files", "Ignored files" |
+| Git config, hooks, `info/exclude`, remotes, reflogs, older stashes | exclude; the owner sets them again | not carried by a bundle (Git behaviour, not tried) | Answer 1 inventory: "`.git/config` `worktrunk.default-branch`", "Git hooks", "Commit signing" |
 | Node, `hc`, `wt`, `pi`, `claude`, `git`, `ai-memory`, the `sf` checkout | recreate; the manifest records versions | machine-local programs | `.nvmrc` (24.20.0), `sf/onboard-preflight.ts:96-99` |
 
 ### The one command, and the archive
@@ -735,18 +736,31 @@ busy factory is consistent:
 So the proposed `sf backup` takes no snapshot of a factory at work:
 
 1. Take the project database's write lock (`BEGIN IMMEDIATE`) and keep it until the manifest is written.
-2. Under it, **refuse and name the reason** if any of these holds: an unended attempt (`unfinishedAttempts`,
-   `sf/db.ts:1031`) or a pending stop; a row in `merges` or `test_line`; a live foreman run, curator or lead; a held
-   `wake.lock`, `merge.lock`, `curate.lock`, `check.lock` or lead lock (`locked`, `sf/db.ts:1985`); records of this
-   repository in the shared database. `moveRefusal` (`sf/db.ts:3063`) already tests most of this for `move-state`.
-   Queued starts, unsettled events, blocked and held orders are fine: they are durable work, not running work.
+2. Under it, **refuse and name the reason** if any of these holds, whether or not the process behind it is alive:
+   a request in state `running`; an order with `lead_pid` set; any attempt without an end (no `ended:<attempt>` event
+   and a result other than `not_started` or `stopped`), or a pending stop; a row in `merges` or `test_line`. Also
+   refuse a live foreman run; a held `wake.lock`, `merge.lock`, `curate.lock`, `check.lock` or lead lock (`locked`,
+   `sf/db.ts:1985`); and records of this repository in the shared database. Neither `unfinishedAttempts` nor
+   `moveRefusal` (`sf/db.ts:3063`) is enough. The first leaves out an attempt that has no terminal and whose claiming
+   event is unsettled (`sf/db.ts:1039-1041`), which a wake killed after `hc` made the terminal leaves behind
+   (`sf/wake.ts:97-99`), with its `wake.lock` free and its worker perhaps still running. The second ignores a
+   `running` request whose runner is dead. Queued starts, unsettled events with no such attempt, blocked and held
+   orders are fine: they are durable work.
+
+   `sf backup` refuses and does not reconcile, because reconciling can wake and start workers. The owner clears what
+   is stale, then runs it again (from the code, not tried): `sf curate list` fails a request whose runner is dead
+   (`sf/curate.ts:44-48`); `sf reconcile` ends a dead lead run and settles attempts whose wrapper is gone
+   (`sf/reconcile.ts:29-31`, `:108-125`); an attempt left to its order's next wake is started by that wake, or stopped
+   by `sf hold` or `sf cancel`. A reused process id still looks alive to these commands, so the backup stays refused
+   until that process ends.
 3. `backup()` from a second, read-only connection; then copy the files and make the bundles.
 
 Each window above starts with a row write or happens inside a running attempt or merge, so steps 1 and 2 close it. The
 drill's quiet-window line shows the mechanism: `backup()` worked under the held lock, while another connection's write
 and `openDb` got `SQLITE_BUSY`. What it does not show, and what a build has to settle:
 
-- Step 2's refusals were not implemented or tested.
+- Step 2 is not built into any command. `node spikes/project-home/restore-drill.ts preflight` tests only its queries
+  for requests, lead runs and attempts, on the cases that the helpers miss; the other refusals are untested.
 - Every `sf` command that opens this database fails after its 5 s timeout while the backup runs. A detached wake that
   starts then fails too, and waits for a later `sf` command. A wait-and-retry, or a `backup` flag that commands honour,
   would be kinder.
@@ -764,13 +778,13 @@ process ids and terminals of another place:
 | Stored state | What reconcile does in the copy |
 |---|---|
 | attempt with a terminal | `hc.list` filters by `sf.state`, the **new** project path, so it finds nothing: the attempt is settled lost and the foreman woken (`sf/reconcile.ts:108-116`, `:150-160`, `:50`). The old one may still be running |
-| attempt without a terminal, `starter_pid` | `alive()` is `kill(pid, 0)` and counts `EPERM` as alive (`sf/db.ts:2079-2086`). A reused id looks like the old starter and leaves the attempt stuck; a free id puts it back or settles it |
+| attempt without a terminal, `starter_pid` | `alive()` is `kill(pid, 0)` and counts `EPERM` as alive (`sf/db.ts:2079-2086`). A reused id looks like the old starter and leaves the attempt stuck; a free id puts it back or settles it. If its claiming event is unsettled, `unfinishedAttempts` skips it and the order's next wake starts it again |
 | curator request, lead run | the same `alive()` test: a free id fails the request (`sf/curate.ts:41-47`, at curator commands) or drops the lead's waits (`sf/reconcile.ts:29-32`); a reused id looks running |
 | `merges` row | start times differ, so the merge counts as dead and is **started again**: a real merge into the restored default branch (`sf/db.ts:2166`, `:2297-2315`, `sf/reconcile.ts:35-37`) |
 | `test_line` ticket | swept; a process group is killed only if its leader's start time matches (`sf/test-line.ts:28-52`, `sf/db.ts:2118-2124`) |
 | queued starts, released orders, unsettled events | workers are started and the foreman woken, which spends allowance (`sf/reconcile.ts:48-51`) |
 
-The backup's refusals keep the first five out of an archive made by `sf backup`. The last row is in every archive, and
+The backup's refusals keep the first five rows, stale or live, out of an archive made by `sf backup`. The last row is in every archive, and
 a hand copy can hold all of them.
 
 **Therefore restore into a paused state.** Proposed: a `paused` row, added by a migration, which `reconcile`, `start`,
@@ -1663,8 +1677,11 @@ another place, and `sf roster`, `reconcile`, `start` or a wake acts on them
 
 ## Decision
 
-`sf backup <destination>` must hold the project database's write lock while it copies, and must refuse while an
-attempt, merge, wake, foreman, curator or lead runs, or while the shared database holds records of the repository.
+`sf backup <destination>` must hold the project database's write lock while it copies. It must refuse, whether or not
+the process behind it is alive, while the database holds a running request, an order held for a lead run, an attempt
+without an end (also one with no terminal that the order's next wake would start) or a pending stop, a merge or a
+test-line ticket. It must also refuse while a wake, foreman, merge, check, curator or lead holds its lock or runs, or
+while the shared database holds records of the repository. It must not reconcile or start anything itself.
 
 The archive holds an online snapshot of the database, the project's order, request and lead folders, a bundle of the
 code repository with every ref, the working copy of the factory files, a redacted copy of the user configuration, and a
@@ -1677,7 +1694,8 @@ run the curator or lead. Only the owner resumes it, after stating that the old i
 
 ## Consequences
 
-A finished archive restores a factory's records on another path. Costs: a backup waits for a quiet factory, and other
+A finished archive restores a factory's records on another path. A record left by a killed process also blocks a backup
+until the owner clears it, and one whose process id was reused blocks until that process ends. Costs: a backup waits for a quiet factory, and other
 commands on the project fail or wait while it runs. Uncommitted and ignored files, sessions' transcripts, Git
 configuration and everything after the backup are lost. Logs and run directories can hold secrets, so an archive is
 sensitive. The pause is a new stored value, which an older `sf` refuses as a newer schema. The CLI cannot prove the old
@@ -1707,12 +1725,22 @@ installation is stopped.
 | Answer 5, work and personal | No second user or machine; where credentials live besides the named files; the employer's rules for installing and reporting |
 | Answer 6 | The sequence, dependencies and verification steps are judgment from the answers above; nothing sized or built |
 
+After review, all four modes printed `PASS` under Node 24.20.0 and 26.14.0, run the same way, and no temporary
+directory was left. The added `preflight` mode printed under both:
+
+```
+dead runner, dead lead, claimed attempt with no terminal and an unsettled event:
+  unfinishedAttempts: 0 rows
+  the proposed queries refuse: request req; lead run holds t/w; attempt w/implementer/1
+PASS
+```
+
 No `sf backup`, `sf restore`, `sf upgrade` or pause command exists:
 `grep -rnE 'sf (backup|restore|upgrade|pause)|"(backup|restore|upgrade|pause)"' packages/*/src` printed nothing (exit 1).
 
 ### Final rerun
 
-All three modes printed `PASS` under Node 24.20.0 and 26.14.0, each run under `env -i` with a scratch `HOME`,
+Before review, all three modes then present printed `PASS` under Node 24.20.0 and 26.14.0, each run under `env -i` with a scratch `HOME`,
 `SF_STATE_DIR`, `SF_CONFIG_DIR`, `TMPDIR` and a test `HC_SESSION`. `schema` and `admission` printed the lines quoted in
 Answer 5. The default mode matched Answer 3's apart from the elapsed floor minutes and the activity test's counts
 (20 to 76 or 78 commits; 11 of 92 or 93 files missing in its control). No temporary directory was left. API credit
