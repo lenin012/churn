@@ -53,6 +53,9 @@ test("a new feature is one work order with one plan, one implementer session, on
   assert.deepEqual(rows("SELECT order_id, request_id, reviewer, verifier FROM one_order_features"), [
     { order_id: "t/both-parts", request_id: requestId, reviewer: "reviewer", verifier: "tester-fixer" },
   ]);
+  assert.deepEqual(rows("SELECT order_id, request_id FROM request_orders"), [
+    { order_id: "t/both-parts", request_id: requestId },
+  ]);
   await merged("both-parts");
 
   assert.deepEqual(rolesOf("both-parts"), ["planner", "implementer", "implementer", "reviewer", "tester-fixer"]);

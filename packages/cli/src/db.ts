@@ -1,12 +1,13 @@
 // Every statement that reads or writes `<state>/churn.sqlite` is here.
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { FeatureDraft } from "./draft.ts";
+import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
 
 export const migrations = [
@@ -362,6 +363,11 @@ export const migrations = [
   // A work order whose result is a patch of its project home. The row marks it from its creation.
   `CREATE TABLE home_patches (order_id TEXT PRIMARY KEY REFERENCES orders, base_commit TEXT NOT NULL, attempt_id TEXT,
      patch_path TEXT, ready_at TEXT);`,
+  // Which request each work order was handed in from. Earlier orders are not backfilled.
+  `CREATE TABLE request_orders (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     request_id TEXT NOT NULL REFERENCES requests
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -423,7 +429,7 @@ function useWal(db: Db) {
   }
 }
 
-export type KeyedCommand = "say" | "curate new" | "curate answer";
+export type KeyedCommand = "say" | "curate new" | "curate answer" | "curate hand-in";
 
 /** What the first call of a command with this key printed. */
 export function savedResult(db: Db, command: KeyedCommand, key: string): unknown {
@@ -1458,6 +1464,8 @@ export function handIn(
       db.prepare("UPDATE features SET landing_order_id = ? WHERE request_id = ?").run(orderId, requestId);
       orders.push({ orderId, slug, waits: true });
     }
+    const link = db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)");
+    for (const { orderId } of orders) link.run(orderId, requestId);
     db.prepare("UPDATE requests SET state = 'handed_in', updated_at = ? WHERE request_id = ?").run(now(), requestId);
     return orders;
   });
@@ -3117,7 +3125,17 @@ export function requestEntries(db: Db, requestId: string): RequestRow["entries"]
     ));
 }
 
-const isMoved = (column: string) => `${column} IN (SELECT value FROM json_each(?1))`;
+/**
+ * Names what the owner sees of a request that waits for them, for `--if-current`. A request that is running or handed
+ * in has none.
+ */
+export function requestRevision({ repo, requestId, state, reason, updatedAt, entries }: RequestRow): string | undefined {
+  if (state !== "asked" && state !== "drafted" && state !== "failed") return;
+  const seen = JSON.stringify([canonical(repo), requestId, state, reason, updatedAt, entries]);
+  return createHash("sha256").update(seen).digest("hex");
+}
+
+const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
 
 /**
  * Every table with the records of work orders and requests, parents before children, and what picks the rows of a JSON
@@ -3135,6 +3153,7 @@ export const recordTables: [table: string, where: string][] = [
   ["features", isMoved("request_id")],
   ["feature_slices", isMoved("order_id")],
   ["one_order_features", isMoved("order_id")],
+  ["request_orders", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
 ];

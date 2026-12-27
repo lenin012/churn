@@ -89,7 +89,8 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
   insert(db, "home_patches", { order_id: order, base_commit: "b", attempt_id: attempt, patch_path: `/old/${name}/home.patch`, ready_at: at });
   insert(db, "one_order_features", { order_id: order, request_id: `${name}-request`, reviewer: "r", verifier: "v" });
-  insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
+  insert(db, "request_orders", { order_id: order, request_id: `${name}-request` });
+  insert(db, "outbox", { name: "order.merged",data: JSON.stringify({ id: order }), at });
   insert(db, "outbox", { name: "attempt.ended", data: JSON.stringify({ id: attempt, orderId: order }), at });
   insert(db, "outbox", { name: "request.drafted", data: JSON.stringify({ id: `${name}-request` }), at });
   insert(db, "command_keys", { command: "say", key: `${name}-say`, result: JSON.stringify({ order }), at });
@@ -134,6 +135,11 @@ test("a feature's slices keep its base and landing commits, and their merges do 
     () => ({ title: "f", target: "churn/f", brief, landing }),
   );
   assert.deepEqual(last, { orderId: "t/land-f", slug: "land-f", waits: true });
+  // The landing order is of the request too.
+  assert.deepEqual(
+    db.prepare("SELECT order_id, request_id FROM request_orders ORDER BY rowid").all().map((row) => ({ ...row })),
+    [first!, second!, last!].map(({ orderId }) => ({ order_id: orderId, request_id: "q" })),
+  );
   assert.equal(featureOf(db, last!.orderId), undefined);
   assert.equal(landingOf(db, first!.orderId), undefined);
   assert.deepEqual(landingOf(db, last!.orderId), {

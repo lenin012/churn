@@ -7,13 +7,13 @@ import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
-  lock, once, openDb, requestById, requestEntries, type RequestRow, requestRows, setOneOrderFeature, setRunner,
-  transaction,
+  lock, once, openDb, requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult,
+  setOneOrderFeature, setRunner,
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
-import { sourceFor } from "./project-home.ts";
+import { canonical, sourceFor } from "./project-home.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -89,7 +89,32 @@ export async function curateNew(
   db.close();
 }
 
-export async function curateAnswer(requestId: string, textFile: string, key?: string): Promise<void> {
+/** What `--repo` and `--if-current` require of a request. */
+interface Guard {
+  repo?: string;
+  ifCurrent?: string;
+}
+
+/** Call inside the transaction of the write, so that what was compared is what is written to. */
+function assertGuard(db: Db, requestId: string, { repo, ifCurrent }: Guard) {
+  if (repo === undefined && ifCurrent === undefined) return;
+  requestById(db, requestId);
+  const row = requestRows(db).find((row) => row.requestId === requestId)!;
+  if (repo !== undefined && canonical(repo) !== canonical(row.repo)) {
+    throw new Error(`request ${requestId} is not of ${repo}`);
+  }
+  if (ifCurrent !== undefined && requestRevision(row) !== ifCurrent) {
+    throw new Error(`request ${requestId} has changed since it was read`);
+  }
+}
+
+export async function curateAnswer(
+  requestId: string,
+  textFile: string,
+  { key, ...guard }: Guard & { key?: string } = {},
+): Promise<void> {
+  if (guard.repo !== undefined) guard.repo = mainCheckout(guard.repo);
+  const guarded = guard.repo !== undefined || guard.ifCurrent !== undefined;
   const text = readFileSync(textFile, "utf8");
   // The top directory for an unknown request: a repeated key still prints its first result.
   const paths = pathsOfRequest(requestId, statePaths(process.env));
@@ -98,10 +123,11 @@ export async function curateAnswer(requestId: string, textFile: string, key?: st
   if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo);
   const db = openDb(paths.db);
   // So that a request whose run was killed can be answered. With a side, only of the admitted repository, and not for a
-  // repeat, which changes nothing.
-  if (!sided) failKilled(db);
-  else if (admitted && !admitted.saved) failKilled(db, admitted.repo);
+  // repeat, which changes nothing. Nor for a guarded answer, which writes nothing before its guard has passed.
+  if (!guarded && !sided) failKilled(db);
+  else if (!guarded && admitted && !admitted.saved) failKilled(db, admitted.repo);
   const { result, repeated } = once(db, "curate answer", key, () => {
+    assertGuard(db, requestId, guard);
     addAnswer(db, requestId, text);
     return { request: requestId };
   });
@@ -281,12 +307,24 @@ function featureOfDraft(
   return { title, target, brief, landing: { title: name, slug: slugOf(name), goal, brief: task, ...verify, files } };
 }
 
+/** What `churn curate hand-in` prints. */
+interface HandedIn {
+  request: string;
+  orders: { order: string; slug: string }[];
+}
+
 /**
  * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
  * does that. In a factory with a review stage and a verify stage, a feature is one work order, unless it has a spike:
- * then it lands its slices on its own branch.
+ * then it lands its slices on its own branch. `committed` gets the result, the first one for a repeated key, before
+ * anything is started.
  */
-export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
+export async function handInDraft(
+  paths: StatePaths,
+  db: Db,
+  requestId: string,
+  { key, committed, ...guard }: Guard & { key?: string; committed?: (result: HandedIn) => void } = {},
+) {
   const { repo } = requestById(db, requestId);
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
   assertPi(config, definition);
@@ -299,14 +337,22 @@ export async function handInDraft(paths: StatePaths, db: Db, requestId: string) 
   const factory = { id: definition.id, hash, leadPid, homeCommit };
   const reviewer = reviewRole(definition);
   // Its route is fixed here, in the transaction that makes its orders.
-  const orders = transaction(db, () => {
+  const make = () => {
     if (!stage || !reviewer || !isOneOrder(requestEntries(db, requestId))) {
       return handIn(db, requestId, factory, ordersOf, feature);
     }
     const made = handIn(db, requestId, factory, wholeFeatureOf);
     for (const { orderId } of made) setOneOrderFeature(db, orderId, requestId, { reviewer, verifier: stage.role });
     return made;
+  };
+  // Stays empty for a repeated key, so that it starts nothing.
+  let orders: ReturnType<typeof handIn> = [];
+  const { result } = once(db, "curate hand-in", key, (): HandedIn => {
+    assertGuard(db, requestId, guard);
+    orders = make();
+    return { request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) };
   });
+  committed?.(result);
   if (definition.roles.lead) {
     // A second hand-in creates none.
     if (orders.length) leadDetached(db, paths, repo);
@@ -317,13 +363,18 @@ export async function handInDraft(paths: StatePaths, db: Db, requestId: string) 
   return orders;
 }
 
-export async function curateHandIn(requestId: string): Promise<void> {
-  const paths = pathsOfRequest(requestId);
-  await assertRecordAdmitted(paths, { request: requestId });
+export async function curateHandIn(requestId: string, { key, ...guard }: Guard & { key?: string } = {}): Promise<void> {
+  if (guard.repo !== undefined) guard.repo = mainCheckout(guard.repo);
+  // As for an answer: a repeated key still prints its first result for a request that no database holds.
+  const paths = pathsOfRequest(requestId, key === undefined ? undefined : statePaths(process.env));
+  await assertRecordAdmitted(paths, { request: requestId }, { command: "curate hand-in", key });
   const db = openDb(paths.db);
-  const orders = await handInDraft(paths, db, requestId);
+  const print = (result: unknown) => console.log(JSON.stringify(result));
+  // Before the factory loads and the sign-in is checked, which a saved result does not need.
+  const saved = key === undefined ? undefined : savedResult(db, "curate hand-in", key);
+  if (saved !== undefined) print(saved);
+  else await handInDraft(paths, db, requestId, { ...guard, key, committed: print });
   db.close();
-  console.log(JSON.stringify({ request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) }));
 }
 
 /** What `churn curate list` shows of the rows of every database. */

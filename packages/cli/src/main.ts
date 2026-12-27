@@ -46,8 +46,8 @@ const usage = `usage:
   churn home migrate <repo> [--home <path>] [--yes]
   churn home relink <repo> [--from <old checkout>] [--home <new home>] [--yes]
   churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
-  churn curate answer <request id> --text-file <file> [--key <key>]
-  churn curate hand-in <request id>
+  churn curate answer <request id> --text-file <file> [--repo <path>] [--if-current <revision>] [--key <key>]
+  churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>]
   churn curate list --json
   churn attempt <run directory>
   churn check [name [file...]]
@@ -180,6 +180,7 @@ async function main() {
       external: { type: "boolean" },
       after: { type: "string" },
       key: { type: "string" },
+      "if-current": { type: "string" },
       until: { type: "string" },
       reason: { type: "string" },
       id: { type: "string" },
@@ -199,6 +200,10 @@ async function main() {
   }
   if (values.key === "") throw new Error(usage);
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
+  const guardable = command === "curate" && (first === "answer" || first === "hand-in");
+  if (values["if-current"] !== undefined && (!guardable || values["if-current"] === "")) throw new Error(usage);
+  // An empty path would be read as the current folder, and pass for the repository that the caller is in.
+  if (guardable && values.repo === "") throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
   const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
@@ -265,9 +270,11 @@ async function main() {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, key });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
-    await curateAnswer(second,values["text-file"], values.key);
+    const { repo, key } = values;
+    await curateAnswer(second, values["text-file"], { repo, ifCurrent: values["if-current"], key });
   } else if (command === "curate" && first === "hand-in" && second) {
-    await curateHandIn(second);
+    const { repo, key } = values;
+    await curateHandIn(second, { repo, ifCurrent: values["if-current"], key });
   } else if (command === "curate" && first === "list" && values.json) {
     curateList();
   } else if (command === "curate-run" && first) {
