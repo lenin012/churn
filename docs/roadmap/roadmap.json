@@ -243,11 +243,11 @@
     {
       "id": "driver-skill",
       "title": "A skill that teaches a driver session the `sf` command",
-      "stage": "next",
+      "stage": "done",
       "theme": "driver",
       "kind": "feature",
       "summary": "Any session that drives a factory, in any project, can load one skill that says how to work with `sf` there: hand in work, answer questions, read the roster, and release, hold or cancel an order.",
-      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here. Sent to the curator on 27 Dec, now that hold, release, cancel and retire exist: one skill in the Agent Skills format, a way to get it in any project with a `.factory/`, a script that waits until the floor needs its owner, and a test that fails when the skill names a command the code no longer has."
+      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here. Sent to the curator on 27 Dec, now that hold, release, cancel and retire exist: one skill in the Agent Skills format, a way to get it in any project with a `.factory/`, a script that waits until the floor needs its owner, and a test that fails when the skill names a command the code no longer has. Merged on 27 Dec as `skills/sf-driver/`, with the helper `wait.mjs`. Following ADR 0046 it tells a driver not to submit text that a model wrote, since `--external` was never built."
     },
     {
       "id": "lead-question-stage",
@@ -286,12 +286,22 @@
       "id": "usage-allowance",
       "sources": [{ "label": "Spike report", "path": "../../spikes/usage-allowance/REPORT.md" }],
       "title": "The floor slows and pauses as a subscription's allowance runs out",
-      "stage": "next",
+      "stage": "running",
       "theme": "floor",
       "kind": "feature",
       "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
-      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted. Sent to the curator on 27 Dec as a first feature for Claude workers: the reading and policy, one admission for every start, an attempt ended by the allowance that is not charged, and the hold on the roster. Decided: slow at 80 %, hold at 95 %, in the user config; a missing reading means slow. Left for a second feature: Codex readings, deferring the foreman, curator and lead, and a timed resume.",
-      "waitsFor": ["hold-order"]
+      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted. Sent to the curator on 27 Dec as a first feature for Claude workers: the reading and policy, one admission for every start, an attempt ended by the allowance that is not charged, and the hold on the roster. Decided: slow at 80 %, hold at 95 %, in the user config; a missing reading means slow. Left for a second feature: Codex readings, deferring the foreman, curator and lead, and a timed resume. The first feature landed on 27 Dec at 03:33 UTC, 80 minutes after hand-in (ADRs 0059 and 0060): settings `allowance.claude.slowPercent` and `holdPercent` in the user config, the reader, one admission on every start, uncharged allowance endings, and `allowanceHold` on the roster. It has not yet met a real limit; the first worker start after the landing is its first real reading. The Codex side and the timed resume are still to send.",
+      "progress": { "done": 1, "of": 2 }
+    },
+    {
+      "id": "external-route",
+      "title": "Words a model wrote enter as external and wait for your Hand in",
+      "stage": "next",
+      "theme": "driver",
+      "kind": "fix",
+      "summary": "`sf curate new --external` stores that a request's text is not your own, and every draft of it waits for your Hand in, as ADR 0046 decided.",
+      "detail": "ADR 0046 was accepted on 26 Dec, and the order that built the flag was cancelled the same day with the driver work. On 26 and 27 Dec a driver session, delegated as owner, wrote every request itself and sent it through the owner's route; three single-order drafts were handed in by the factory before anyone read them. Sent to the curator on 27 Dec. Open for you: whether a delegated driver may also press Hand in.",
+      "sources": [{"label":"ADR 0046","path":"../adr/0046-external-requests-wait-for-hand-in.md"}]
     },
     {
       "id": "hold-order",
