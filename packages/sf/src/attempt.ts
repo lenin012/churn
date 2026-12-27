@@ -38,7 +38,7 @@ type AgentEnd = {
   preTurn: boolean;
   /** Whether the wrapper was told to end, as when its terminal is closed. */
   closed: boolean;
-  /** The kind of prompt that the agent waited at before it worked. */
+  /** The kind of startup prompt that the agent still waited at when it ended. */
   prompt?: string;
   /** Why no agent ran, in words that name no command and no value. */
   failure?: string;
@@ -81,7 +81,8 @@ async function watchStatus(
 
 /**
  * Runs the agent on this terminal until it exits, stops working, or runs out of time. `note` is told why no turn has
- * begun while that is so at a prompt or a closed terminal, and `null` when one turns out to have begun.
+ * begun while that is so at a prompt or a closed terminal, and `null` when the prompt goes or a turn turns out to have
+ * begun.
  */
 async function runAgent(
   record: AttemptRecord,
@@ -144,11 +145,16 @@ async function runAgent(
     blocked = status?.state === "blocked";
     if (!worked && (status?.state === "working" || status?.state === "done" || (!blocked && turn > promptTurns))) {
       worked = true;
+      prompt = undefined;
       begin();
       if (noted) keep(null);
     } else if (!worked && status?.state === "blocked") {
       prompt = /^[a-z_]{1,20}$/.test(status.kind ?? "") ? status.kind! : "unknown";
-      keep(closedEarly(prompt));
+      keep(closed ? closedEarly(prompt) : `the agent stopped at a startup prompt (${prompt}) before its first turn`);
+    } else if (!worked && status && prompt) {
+      // The prompt was dismissed. A finished terminal shows no status, which says nothing about it.
+      prompt = undefined;
+      keep(closed ? closedEarly(prompt) : null);
     }
     if (status?.state === "working" || status?.state === "blocked") {
       clearTimeout(stopped);

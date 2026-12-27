@@ -398,6 +398,10 @@ test("reconcile ends an attempt lost at a startup prompt as not started, once, a
   const { runDir, terminal } = started("implementer", "signin", "status blocked:kind=auth\nsleep 60");
   try {
     await until(() => attemptRow("signin").summary, "the prompt to be noted");
+    assert.deepEqual(
+      [attemptRow("signin").result, attemptRow("signin").summary],
+      ["running", "the agent stopped at a startup prompt (auth) before its first turn"],
+    );
     killAll(runDir);
     await finished(terminal);
   } finally {
@@ -415,7 +419,7 @@ test("reconcile ends an attempt lost at a startup prompt as not started, once, a
 
   const { result, summary } = attemptRow("signin");
   assert.equal(result, "not_started");
-  assert.equal(summary, "the terminal was closed before the agent began a turn, while it waited at a startup prompt (auth)");
+  assert.equal(summary, "the agent stopped at a startup prompt (auth) before its first turn");
   assert.deepEqual(taskStates("signin"), ["waiting"]);
   assert.deepEqual(rows("SELECT state, reason FROM orders WHERE order_id = 't/signin'"), [{ state: "blocked", reason: summary }]);
   assert.deepEqual(proofs("signin"), []);

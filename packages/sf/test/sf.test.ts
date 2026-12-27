@@ -290,6 +290,19 @@ test("a terminal closed at a startup prompt did not start", async () => {
   assertNotStarted("closed", /^the terminal was closed before the agent began a turn.*startup prompt \(auth\)$/);
 });
 
+test("a dismissed startup prompt is not given as the cause", async () => {
+  const release = join(root, "dismissed.release");
+  const leave = join(root, "dismissed.leave");
+  const script = `status blocked:kind=auth\nwait ${release}\nstatus idle\nwait ${leave}\nexit 3`;
+  const { terminal } = started("implementer", "dismissed", script);
+  await until(() => stored("dismissed").summary, "the prompt to be noted");
+  writeFileSync(release, "");
+  await until(() => stored("dismissed").summary === null, "the note to be taken back");
+  writeFileSync(leave, "");
+  await finished(terminal);
+  assertNotStarted("dismissed", /^the agent exited before it began a turn \(exit code 3\)$/);
+});
+
 test("committed, changed, and untracked lines count toward diffLines", async () => {
   // README.md: two lines replaced by one is 3; the untracked file is 1 more; ignored files are not counted.
   const over = started("small", "big", "write README.md changed\nwrite new.txt a\nwrite ignored a\nsay Big.\\nOUTCOME: done");

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { cli, configure, finished, HOME, hc,json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
+import { cli, configure, finished, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
 import { lock, openDb, rosterRows } from "../src/db.ts";
 import { roster } from "../src/roster.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
