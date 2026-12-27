@@ -1,11 +1,63 @@
 #!/bin/sh
-# Passive (default): installed version, help, login status, bundled models, the launch environment, the sandbox,
-# rule, prompt, hook and skill probes, and the ledger checks. It sends no model prompt and runs no hc or wt command.
+# Passive (default): the launch environment and the ledger checks. With no .env in the personal home, also the
+# installed version, help, login status, bundled models and the sandbox, rule, prompt, hook and skill probes. Codex
+# loads that file before it reads its arguments, so while it exists no codex program is started and those
+# measurements stay historical (evidence.md). It sends no model prompt and runs no hc or wt command.
+# --selftest: the passive run and --live against a fixture HOME and a fake codex. No real Codex is started.
 # --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
 # (REPORT.md row 10). It runs nothing, reserves no ledger row and sends no prompt.
 set -eu
+selftest() (
+  src=$(cd "$(dirname "$0")" && pwd -P)
+  repo=$(cd "$src/../.." && pwd -P)
+  t=$(mktemp -d /tmp/cxp-self-XXXXXX)
+  trap 'rm -rf "$t"' EXIT
+  spike="$t/spikes/codex-workers"
+  mkdir -p "$spike" "$t/home/.codex-personal" "$t/bin"
+  cp "$src/rerun.sh" "$src/evidence.md" "$spike/"
+  : >"$t/home/.codex-personal/config.toml"
+  ln -s "$repo/packages" "$t/packages"
+  ln -s "$repo/node_modules" "$t/node_modules"
+  # The fake records each call. Its app server answers with a line that is not JSON, and stays alive.
+  cat >"$t/bin/codex" <<END
+#!/bin/sh
+echo "\$1" >>"$t/calls"
+case "\$1" in
+  debug) if [ "\$2" = models ]; then echo '{"models":[]}'; else echo '[]'; fi ;;
+  execpolicy) echo '{}' ;;
+  app-server) pwd -P >"$t/cwd"; echo \$\$ >"$t/pid"; echo 'not json'; exec sleep 30 ;;
+esac
+END
+  chmod +x "$t/bin/codex"
+  fake() { HOME="$t/home" PATH="$t/bin:$PATH" sh "$spike/rerun.sh" "$@" >"$t/out" 2>&1; }
+  check() {
+    label=$1
+    shift
+    if "$@"; then echo "  $label: ok"; else echo "  $label: FAILED"; cat "$t/out"; exit 1; fi
+  }
+
+  : >"$t/home/.codex-personal/.env"
+  rc=0; fake || rc=$?
+  check "with a .env, passive run exits 0" test "$rc" = 0
+  check "with a .env, the skip is printed" grep -q '^codex probes: skipped' "$t/out"
+  check "with a .env, codex is never started" test ! -e "$t/calls"
+  rc=0; fake --live || rc=$?
+  check "--live exits 3" test "$rc" = 3
+  check "--live never starts codex" test ! -e "$t/calls"
+
+  rm "$t/home/.codex-personal/.env"
+  rc=0; fake || rc=$?
+  check "bad app-server output, exit 1" test "$rc" = 1
+  check "bad app-server output, reported" grep -q '^app-server sent output that is not JSON' "$t/out"
+  check "fixture root removed" test ! -e "$(dirname "$(cat "$t/cwd")")"
+  check "sandbox fixture removed" test -z "$(find "$spike" -name '.fx-*')"
+  check "app server stopped" sh -c '! kill -0 "$1" 2>/dev/null' sh "$(cat "$t/pid")"
+)
 case "$#:${1-}" in
   0:) ;;
+  1:--selftest)
+    selftest
+    exit ;;
   1:--live)
     cat >&2 <<'END'
 live trial refused; nothing was run, reserved or sent.
@@ -21,7 +73,7 @@ trials:
   4 C read-only allow and deny: not run (B1 B2 B3)
 END
     exit 3 ;;
-  *) echo "usage: sh rerun.sh [--live]" >&2; exit 2 ;;
+  *) echo "usage: sh rerun.sh [--live|--selftest]" >&2; exit 2 ;;
 esac
 dir=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$dir/../.." && pwd -P)
@@ -42,7 +94,8 @@ const RUN_MS = 60_000;
 const OUTPUT_LIMIT = 8_000_000;
 const CODEX_HOME = join(homedir(), ".codex-personal");
 
-// The only inherited names a child may see. No OPENAI_*, CODEX_API_KEY, or token variable is among them.
+// The only inherited names a child is given. No OPENAI_*, CODEX_API_KEY, or token variable is among them. This
+// does not limit what Codex loads by itself from $CODEX_HOME/.env: see the check for that file in main().
 const ALLOWED = ["HOME", "PATH", "USER", "LOGNAME", "TERM", "TMPDIR", "LANG"];
 const environment = (extra = {}) => ({
   ...Object.fromEntries(ALLOWED.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]])),
@@ -139,7 +192,7 @@ function readLedger(path) {
   return { before: parts[0], after: rest[1], rows };
 }
 
-/** For step 3: call before each prompt. It throws, and nothing may be sent, on any doubt. */
+/** For a future live trial: call before each prompt. It throws, and nothing may be sent, on any doubt. */
 function reserve(path, session, prompt) {
   const lock = `${path}.lock`;
   // A held or stale lock refuses; a person removes a stale one.
@@ -224,17 +277,18 @@ async function fixture() {
   return { home, config, main, worktree, env };
 }
 
-/** Size and time only: these files are never opened. */
+/** Size and time only: the stamp does not open the file. */
 const stamp = (name) => {
   const found = fs.statSync(join(CODEX_HOME, name), { throwIfNoEntry: false });
   return found ? `${found.size}:${found.mtimeMs}` : "absent";
 };
 
-// Probes without a model turn. Every one sets the login store to memory, so none can read or refresh the login.
+// Probes without a model turn. Those that pass NO_LOGIN keep the login store in memory, so they cannot read or
+// refresh the stored login. `login status` does not pass it.
 const NO_LOGIN = ["-c", 'cli_auth_credentials_store="ephemeral"'];
 const FEATURES_OFF = ["apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use", "computer_use", "goals", "memories", "skill_mcp_dependency_install"];
 
-/** Only the server names are taken from the owner's config.toml, to turn each one off. No value is read out. */
+/** Reads the owner's whole config.toml, and takes only the MCP server names, to turn each one off. Prints none. */
 const serversOff = () =>
   [...fs.readFileSync(join(CODEX_HOME, "config.toml"), "utf8").matchAll(/^\[mcp_servers\.([A-Za-z0-9_-]+)\]/gm)].flatMap(
     ([, name]) => ["-c", `mcp_servers.${name}.enabled=false`],
@@ -422,13 +476,20 @@ function ask(codex, flags, cwd, requests) {
     const timer = setTimeout(() => end(new Error("app-server did not answer")), RUN_MS);
     const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
     child.on("error", end);
+    child.stdin.on("error", end);
     child.on("exit", () => results.length < requests.length && end(new Error("app-server ended early")));
     child.stdout.on("data", (chunk) => {
       buffer += chunk;
       const lines = buffer.split("\n");
       buffer = lines.pop();
       for (const line of lines) {
-        const { id, result, error } = JSON.parse(line);
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          return end(new Error("app-server sent output that is not JSON"));
+        }
+        const { id, result, error } = message ?? {};
         if (id === undefined) continue;
         if (error) return end(new Error(`app-server: ${error.message}`));
         if (id === 0) {
@@ -471,22 +532,8 @@ const FLAGS = {
   "app-server": { has: ["--listen"], lacks: [] },
 };
 
-async function main() {
-  if (!fs.statSync(CODEX_HOME, { throwIfNoEntry: false })?.isDirectory()) throw new Error("no personal Codex home");
-  const codex = (process.env.PATH ?? "")
-    .split(delimiter)
-    .map((path) => join(path, "codex"))
-    .find((path) => fs.existsSync(path));
-  if (!codex) throw new Error("no codex on PATH");
-  const ledgerHash = () => createHash("sha256").update(fs.readFileSync(LEDGER)).digest("hex");
-  const hashBefore = ledgerHash();
-  const { rows } = readLedger(LEDGER);
-  const stamps = ["config.toml", "auth.json"].map((name) => [name, stamp(name)]);
-
-  const { config, main: fixtureRepo, worktree, env } = await fixture();
-  console.log("fixture: repository, worktree, and its test: ok");
-  const codexRun = (args, extra = {}) => run(codex, args, { env: { ...env, ...extra }, cwd: worktree });
-
+/** Version, help, features, login status and bundled models. Returns the number of failed help expectations. */
+async function commandProbes(codexRun) {
   console.log(`version: ${(await codexRun(["--version"])).stdout.trim()}`);
   let wrong = 0;
   for (const [command, { has, lacks }] of Object.entries(FLAGS)) {
@@ -520,6 +567,34 @@ async function main() {
   for (const { slug, visibility, supported_reasoning_levels: levels } of models) {
     if (visibility === "list") console.log(`  ${slug}: ${levels.map((level) => level.effort).join(",")}`);
   }
+  return wrong;
+}
+
+async function main() {
+  if (!fs.statSync(CODEX_HOME, { throwIfNoEntry: false })?.isDirectory()) throw new Error("no personal Codex home");
+  // Codex loads this file into its own environment before it reads its arguments (arg0/src/lib.rs), so no codex
+  // program may start while it is there. Only its presence is asked for; it is never opened.
+  const dotenv = fs.lstatSync(join(CODEX_HOME, ".env"), { throwIfNoEntry: false }) !== undefined;
+  const codex = dotenv
+    ? undefined
+    : (process.env.PATH ?? "")
+        .split(delimiter)
+        .map((path) => join(path, "codex"))
+        .find((path) => fs.existsSync(path));
+  if (!dotenv && !codex) throw new Error("no codex on PATH");
+  const ledgerHash = () => createHash("sha256").update(fs.readFileSync(LEDGER)).digest("hex");
+  const hashBefore = ledgerHash();
+  const { rows } = readLedger(LEDGER);
+  const stamps = ["config.toml", "auth.json"].map((name) => [name, stamp(name)]);
+
+  const { config, main: fixtureRepo, worktree, env } = await fixture();
+  console.log("fixture: repository, worktree, and its test: ok");
+  const codexRun = (args, extra = {}) => run(codex, args, { env: { ...env, ...extra }, cwd: worktree });
+  if (dotenv) {
+    console.log("codex probes: skipped, the personal home has a .env that any codex program would load");
+    console.log("  not measured in this run; the recorded results in evidence.md are historical");
+  }
+  const wrong = codex ? await commandProbes(codexRun) : 0;
 
   // The worktree's own launch environment, on a fixture user config.
   const load = (path) => import(pathToFileURL(join(worktreeRoot, path)));
@@ -546,10 +621,12 @@ async function main() {
 
   console.log(`shared background server socket in the personal home: ${fs.existsSync(join(CODEX_HOME, "app-server-control/app-server-control.sock")) ? "present" : "absent"}`);
   console.log("account/rateLimits/read: not run (REPORT.md row 9)");
-  await sandboxProbes(codex);
-  await ruleProbes(codexRun);
-  await promptProbes(codex, worktree);
-  await listProbes(codex, worktree);
+  if (codex) {
+    await sandboxProbes(codex);
+    await ruleProbes(codexRun);
+    await promptProbes(codex, worktree);
+    await listProbes(codex, worktree);
+  }
   console.log("ledger checks on fixture copies:");
   ledgerChecks();
   for (const [name, before] of stamps) console.log(`${name}: ${stamp(name) === before ? "size and time unchanged" : "CHANGED during the run"}`);

@@ -11,7 +11,7 @@ The whole order may send at most 8 model prompts in at most 4 sessions, retries 
 Totals: 0 prompts of 8, 0 sessions of 4.
 <!-- ledger:end -->
 
-Paid API credit spent: $0. No API key was set or used.
+Paid API credit spent: $0. The spike set no API key and sent no model request. Its `codex` calls against the personal home load that home's `.env` (by source; REPORT.md, "What the spike read and loaded"), so it cannot say what those processes held.
 
 ## Step 1 runs (no model prompt)
 
@@ -23,9 +23,9 @@ Paid API credit spent: $0. No API key was set or used.
 
 - 2026-12-27: the passive run, extended with the sandbox, rule, prompt, hook and skill probes. Run several times while it was written; no run sent a prompt. The output below is the last one and includes step 1's checks.
 - By hand: `--help` of `codex sandbox`, `execpolicy`, `execpolicy check`, `debug`, `debug prompt-input` and `mcp list`, through the shell function with `CC_MODE=personal` and `CODEX_HOME="$HOME/.codex-personal"`; reads of the public source at the tag; `ai-memory hook --help`.
-- By hand: the file names in the personal home, and the section headers and top-level key names of its `config.toml`. No value, no login file and no `.env` was read.
-- **What the probes read and wrote in the home.** The script reads the server names from `config.toml` to turn each one off, and the first line of the home's `AGENTS.md` to test whether it is sent; it prints neither. `debug prompt-input` and `app-server` start Codex in process with the login store set to memory. `config.toml` and `auth.json` kept their size and time. Other files that Codex keeps there may have been written; they were not listed before and after.
-- Not run: any `hc` or `wt` command, `codex exec`, a fake provider, another home.
+- By hand: the file names in the personal home, and the section headers and top-level key names of its `config.toml`. By hand, no value, login file or `.env` was read. Codex itself loaded `.env` on these runs, by source, and read the stored login for `login status`.
+- **What the probes read and wrote in the home.** The script read the whole of `config.toml`, took only the server names to turn each one off, and the first line of the home's `AGENTS.md` to test whether it is sent; it prints neither. `debug prompt-input` and `app-server` start Codex in process with the login store set to memory. `config.toml` and `auth.json` kept their size and time. Other files that Codex keeps there may have been written; they were not listed before and after.
+- Not run: any `hc` or `wt` command, `codex exec`, a fake provider, another home. The plan's offline probe (a fake provider on `127.0.0.1` with an empty home) was dropped because the owner's rule names the personal home for every Codex command.
 
 ## Step 3 runs (no model prompt)
 
@@ -49,6 +49,8 @@ rc=3
 ```
 
 ## Passive output
+
+**Historical: step 2.** The script now starts no `codex` program while the personal home has a `.env`, so this output cannot be reproduced there. The current output is under "Runs after the review".
 
 ```
 fixture: repository, worktree, and its test: ok
@@ -258,7 +260,7 @@ gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-terra gpt-6.1-sol gpt-6-astra gp
 
 ## Checks on copies of the script
 
-A copy of `rerun.sh` in a scratch directory, with `packages` linked in:
+**Historical: step 1.** A copy of the step 1 `rerun.sh` in a scratch directory, with `packages` linked in. Its `--live` line is not what the script prints now (see "Step 3 runs"):
 
 ```
 no evidence.md beside it:          rc=1  ENOENT: no such file or directory, open .../codex-workers/evidence.md
@@ -266,3 +268,45 @@ ledger with a wrong total (9):     rc=1  unreadable ledger: totals
 rerun.sh --live:                   rc=3  live mode is not written yet (step 3); nothing was sent
 rerun.sh --bogus:                  rc=2  usage: sh rerun.sh [--live]
 ```
+
+## Runs after the review (no model prompt, no `codex` program)
+
+`sh spikes/codex-workers/rerun.sh --selftest`, exit 0, on a fixture `HOME` with a fake `codex`:
+
+```
+  with a .env, passive run exits 0: ok
+  with a .env, the skip is printed: ok
+  with a .env, codex is never started: ok
+  --live exits 3: ok
+  --live never starts codex: ok
+  bad app-server output, exit 1: ok
+  bad app-server output, reported: ok
+  fixture root removed: ok
+  sandbox fixture removed: ok
+  app server stopped: ok
+```
+
+The same test on a scratch copy without the `JSON.parse` catch failed at "bad app-server output, reported" with an uncaught `SyntaxError`, and left its `/tmp/cxp-*` fixture, which was then removed.
+
+`sh spikes/codex-workers/rerun.sh`, exit 0:
+
+```
+fixture: repository, worktree, and its test: ok
+codex probes: skipped, the personal home has a .env that any codex program would load
+  not measured in this run; the recorded results in evidence.md are historical
+launch environment, dropEnv=[]: CODEX_HOME=personal CHURN_WORKER=1 OPENAI_API_KEY=kept CODEX_API_KEY=kept
+launch environment, dropEnv=["OPENAI_*","CODEX_*"]: CODEX_HOME=personal CHURN_WORKER=1 OPENAI_API_KEY=dropped CODEX_API_KEY=dropped
+shared background server socket in the personal home: present
+account/rateLimits/read: not run (REPORT.md row 9)
+ledger checks on fixture copies:
+  ninth prompt: refused (refused: prompt 9 of 8)
+  fifth session: refused (refused: one session too many)
+  missing ledger: refused (ENOENT)
+  garbled ledger: refused (unreadable ledger: totals)
+  held lock: refused (EEXIST)
+config.toml: size and time unchanged
+auth.json: size and time unchanged
+ledger unchanged; Totals: 0 prompts of 8, 0 sessions of 4.
+```
+
+`sh spikes/codex-workers/rerun.sh --live` exited 3 with the refusal shown under "Step 3 runs".
