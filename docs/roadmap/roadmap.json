@@ -422,6 +422,15 @@
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
+      "id": "linux-runner",
+      "title": "A Linux runner on a second machine, used only while hc reaches it",
+      "stage": "later",
+      "theme": "setup",
+      "kind": "feature",
+      "summary": "The factory accepts only a macOS runner on the machine it runs on. A runner may be Linux on another machine that `hc` knows, and the factory checks that `hc` reaches that machine before it plans any work onto it.",
+      "detail": "Asked by the owner on 27 Dec. The machines are joined over Tailscale, so a machine is gone when that link drops. The factory never asks Tailscale: the only test of a machine is what `hc` reports, the `state` of `hc machine ls --json` and whether a call to the machine answers. A machine that `hc` does not reach gets no new work, and the plan is made without it. Still to decide: what happens to an attempt or a check that was running on a machine when it drops. Found the same day in a trial on the owner's second machine (Ubuntu under WSL2, x86_64, 20 cores, 39 GB, reached with `hc run --on`): `packages/definition/src/unsupported.ts` rejects a runner whose `platform.os` is not `macos` and one whose `arch` differs from the local machine, so the factory's own definition does not load there and 186 tests failed. Install took 1 s and the typecheck 2 s. That machine has git, Node 24.12.0, npm, `wt` and Claude Code; it has no `pi` and no `sqlite3`, and no model sign-in. The checks need no sign-in and are where the compute goes, so they are the first work to move. Plain `ssh` from the first machine is refused; the code reached the second as a git bundle through `hc exec`. A runner already declares `x-sf.machine`, which is `local` today. The project home spike covers the design on paper (`project-home`)."
+    },
+    {
       "id": "pull-request-route",
       "title": "A work order leaves as a pull request",
       "stage": "later",
