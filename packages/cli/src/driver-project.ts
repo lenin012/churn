@@ -21,6 +21,23 @@ function mainCheckoutOf(dir: string): string {
   return canonical(listed.split("\n", 1)[0]!.slice("worktree ".length));
 }
 
+/** Throws unless `dir` is in the main checkout `repo` itself, and not in a linked worktree of it. */
+export function assertInCheckout(dir: string, repo: string): void {
+  let top: string | undefined;
+  try {
+    top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).replace(/\n$/, "");
+  } catch {
+    // Such as inside a Git directory.
+    top = undefined;
+  }
+  if (top === undefined || canonical(top) !== repo) {
+    throw new Error(`${dir} is not in the main checkout: run it in ${repo}`);
+  }
+}
+
 export async function driverProject(dir: string) {
   const repo = mainCheckoutOf(dir);
   await assertAdmitted(repo);

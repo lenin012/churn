@@ -19,6 +19,7 @@ import { approve, migrate, relink } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
+import { ownerConsole } from "./owner-console-launch.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
@@ -56,6 +57,7 @@ const usage = `usage:
   churn move-state [--repo <path>]
   churn roster --json
   churn driver [<repo>] [-- <claude args...>]
+  churn console [<repo>] [--continue]
   churn driver-floor --repo <repo> --json
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
@@ -191,6 +193,7 @@ async function main() {
       home: { type: "string" },
       from: { type: "string" },
       port: { type: "string" },
+      continue: { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -214,6 +217,7 @@ async function main() {
     throw new Error(`--side is work or personal, not "${side}"`);
   }
   if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
+  if (command !== "console" && values.continue !== undefined) throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
@@ -301,7 +305,9 @@ async function main() {
     await warnHomes(await warnRefused());
   } else if (command === "driver" && !second && !Object.keys(values).length) {
     await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
-  } else if (command === "driver-floor" && !first && values.repo && values.json && Object.keys(values).length === 2) {
+  } else if (command === "console" && !second && Object.keys(values).every((name) => name === "continue")) {
+    await ownerConsole(first, { continue: values.continue });
+  } else if (command === "driver-floor" &&!first && values.repo && values.json && Object.keys(values).length === 2) {
     await driverFloor(values.repo);
   } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);

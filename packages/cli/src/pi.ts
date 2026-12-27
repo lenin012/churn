@@ -302,6 +302,15 @@ export async function withAgentDir<T>(top: string, { auth, gateway }: PiAccess, 
 
 const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
 
+/** What every run of pi inherits of this process, and nothing else. */
+export function piEnvironment(): Record<string, string> {
+  return {
+    ...Object.fromEntries(["HOME", "USER", "TMPDIR", "LANG"].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
+    // pi needs the Node that runs this.
+    PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
+  };
+}
+
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(
   args: string[],
@@ -318,12 +327,7 @@ export async function spawnPi(
   const file = openSync(output, "w", 0o600);
   const child = spawn(command, args, {
     cwd,
-    env: {
-      ...Object.fromEntries(["HOME", "USER", "TMPDIR", "LANG"].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
-      // pi needs the Node that runs this.
-      PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
-      ...env,
-    },
+    env: { ...piEnvironment(), ...env },
     stdio: ["ignore", file, "pipe"],
     timeout: limitMs,
     killSignal: "SIGKILL",
