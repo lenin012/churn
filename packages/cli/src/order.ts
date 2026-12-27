@@ -9,6 +9,7 @@ import {
   pendingStops, queuedCandidates, releaseOrder, retireTask,
 } from "./db.ts";
 import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
+import { assertPiSignIn, piSignIn } from "./pi.ts";
 import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, pathsForNew, pathsOfOrder } from "./state.ts";
@@ -27,8 +28,9 @@ export async function order(options: {
 }): Promise<void> {
   if (options.slug !== undefined && !isSlug.test(options.slug)) throw new Error("--slug must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
-  const { definition, hash } = await loadFactory(repo);
+  const { definition, hash, config } = await loadFactory(repo);
   const goal = readFileSync(options.goalFile, "utf8");
+  piSignIn(config, definition.account);
 
   const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
@@ -55,7 +57,9 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   const factory = orderId.split("/")[0];
   const own = dbDirs().find((dir) => dir.root !== dir.top && basename(dir.root) === factory);
   const paths = pathsOfOrder(orderId, own ?? statePaths(process.env));
-  await assertRecordAdmitted(paths, { order: orderId }, { command: "say", key });
+  const admitted = await assertRecordAdmitted(paths, { order: orderId }, { command: "say", key });
+  // A saved result starts nothing, so it needs no sign-in.
+  if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo);
   const db = openDb(paths.db);
   const { result, repeated } = once(db, "say", key, () => {
     const event = addInput(db, orderId, text);

@@ -24,7 +24,7 @@ export function hasWork(digest: ReturnType<typeof queueDigest>): boolean {
 export async function runLead(
   db: Db,
   role: Role,
-  run: { paths: StatePaths; repo: string },
+  run: { paths: StatePaths; repo: string; auth?: string },
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<LeadWait[] | undefined> {
   if (role.harness.type !== "pi") throw new Error(`the lead's harness must be pi, not ${role.harness.type}`);
@@ -61,7 +61,7 @@ export async function runLead(
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.paths.top),
+    "--agent-dir", agentDir(run.paths.top, run.auth),
     "--no-session",
     prompt,
   ];

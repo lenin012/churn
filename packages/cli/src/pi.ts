@@ -1,11 +1,15 @@
 // One run of pi in print mode, with nothing that the role does not declare.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, mkdirSync, openSync, readFileSync, symlinkSync } from "node:fs";
+import {
+  accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, statSync, symlinkSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Role } from "@churn/contracts";
+import type { Role, UserConfig } from "@churn/contracts";
+import { factoryAccount, loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import type { ForemanContext } from "./foreman.ts";
 
@@ -45,14 +49,57 @@ export function piArgs(
   ];
 }
 
-/** pi's own directory: the owner's sign-in, by a link that is never read here, and nothing else of theirs. */
-export function agentDir(root: string): string {
-  const dir = join(root, "pi-agent");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+/**
+ * The sign-in file of the account, on an installation with a side (ADR 0068). It is never opened here. Nothing without a
+ * side: pi then has the sign-in of the home directory.
+ */
+export function piSignIn(config: UserConfig, account: string): string | undefined {
+  if (config.side === undefined) return undefined;
+  const signIn = (dir: string) => `run \`PI_CODING_AGENT_DIR=${dir} pi\`, then \`/login\``;
+  const dir = config.accounts[account]?.piSignInDir;
+  if (dir === undefined) {
+    throw new Error(
+      `account "${account}" has no pi sign-in: set piSignInDir for it in config.yaml to a directory, and ${signIn("<dir>")}`,
+    );
+  }
+  const auth = join(dir, "auth.json");
   try {
-    symlinkSync(join(homedir(), ".pi/agent/auth.json"), join(dir, "auth.json"));
+    const stats = statSync(auth);
+    if (stats.isFile() && stats.size > 0) {
+      accessSync(auth, constants.R_OK);
+      return auth;
+    }
+  } catch {
+    // Said below.
+  }
+  throw new Error(`account "${account}" has no usable pi sign-in in its piSignInDir: ${signIn(dir)}`);
+}
+
+/** For intake on an admitted repository: its account can run pi, checked before anything is written. */
+export async function assertPiSignIn(repo: string): Promise<void> {
+  const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
+  piSignIn(config, (await factoryAccount(repo))!);
+}
+
+/**
+ * pi's own directory: one sign-in, by a link that is never read here, and nothing else of anyone's. Each `auth` has its
+ * own, so that two accounts cannot share or race for one link. Without it, the sign-in of the home directory.
+ */
+export function agentDir(root: string, auth?: string): string {
+  const dir = auth === undefined
+    ? join(root, "pi-agent")
+    : join(root, "pi-agents", createHash("sha256").update(auth).digest("hex").slice(0, 16));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const link = join(dir, "auth.json");
+  const target = auth ?? join(homedir(), ".pi/agent/auth.json");
+  try {
+    symlinkSync(target, link);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // Never removed here: it may be a credential.
+    if (auth !== undefined && !(lstatSync(link).isSymbolicLink() && readlinkSync(link) === target)) {
+      throw new Error(`${link} is not the link to the account's sign-in: move it away`);
+    }
   }
   return dir;
 }
@@ -104,10 +151,17 @@ export async function spawnPi(
 }
 
 /** Runs the model once. Returns the last line it said, or throws why the run does not count. */
-export async function runPi(role: Role, context: ForemanContext, paths: StatePaths, prompt: string): Promise<string> {
+export async function runPi(
+  role: Role,
+  context: ForemanContext,
+  paths: StatePaths,
+  prompt: string,
+  { auth, command }: { auth?: string; command?: string } = {},
+): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
   const sessionDir = join(paths.order(context.slug), "foreman");
-  const last = await spawnPi(piArgs(role, context, sessionDir, agentDir(paths.top), prompt), {
+  const last = await spawnPi(piArgs(role, context, sessionDir, agentDir(paths.top, auth), prompt), {
+    command,
     // Empty, and never the repository.
     cwd: join(paths.top, "pi-cwd"),
     runs: join(sessionDir, "runs"),

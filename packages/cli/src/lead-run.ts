@@ -6,6 +6,7 @@ import { assertAdmitted } from "./admission.ts";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";
+import { piSignIn } from "./pi.ts";
 import { loadFactory } from "./start.ts";
 import { pathsOfRepo } from "./state.ts";
 
@@ -39,10 +40,11 @@ export async function leadRun(repo: string, { again = false } = {}): Promise<voi
     }
     let failed = false;
     try {
-      const { definition } = await loadFactory(repo);
+      const { definition, config } = await loadFactory(repo);
       const role = definition.roles.lead;
       if (!role) throw new Error("this factory has no lead any more");
-      const waits = await runLead(db, role, { paths, repo });
+      const auth = piSignIn(config, definition.account);
+      const waits = await runLead(db, role, { paths, repo, auth });
       log(waits ? `the lead set the waits ${JSON.stringify(waits)}` : "the lead had nothing to decide");
     } catch (error) {
       log((error as Error).message.replace(/\s*\n\s*/g, " "));

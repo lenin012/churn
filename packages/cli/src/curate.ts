@@ -12,6 +12,7 @@ import {
 } from "./db.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
+import { assertPiSignIn, piSignIn } from "./pi.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -23,14 +24,14 @@ function log(text: string) {
 
 /** The factory's definition and its curator role. */
 async function curatorOf(repo: string) {
-  const { definition } = await loadFactory(repo);
+  const { definition, config } = await loadFactory(repo);
   const role = definition.roles.curator;
   if (!role) {
     throw new Error(
       "this factory has no curator. Add .factory/workers/curator/worker.md with harness type pi, a model and instructions.",
     );
   }
-  return { definition, role };
+  return { definition, config, role };
 }
 
 /** Starts the curator's run on a request in the background, and makes it the request's runner. */
@@ -69,8 +70,10 @@ export async function curateNew(
       saved = paths;
     }
   }
-  const { definition } = await curatorOf(repo);
+  const { definition, config } = await curatorOf(repo);
   const text = readFileSync(options.textFile, "utf8");
+  // A saved result starts nothing, so it needs no sign-in.
+  if (!saved) piSignIn(config, definition.account);
 
   const paths = saved ?? pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
@@ -89,6 +92,7 @@ export async function curateAnswer(requestId: string, textFile: string, key?: st
   const paths = pathsOfRequest(requestId, statePaths(process.env));
   const admitted = await assertRecordAdmitted(paths, { request: requestId }, { command: "curate answer", key });
   const sided = Boolean(await sidedConfig());
+  if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo);
   const db = openDb(paths.db);
   // So that a request whose run was killed can be answered. With a side, only of the admitted repository, and not for a
   // repeat, which changes nothing.
@@ -142,10 +146,11 @@ export async function curateRun(requestId: string): Promise<void> {
     log(`curate ${requestId}`);
     let result;
     try {
-      const { definition, role } = await curatorOf(repo);
+      const { definition, config, role } = await curatorOf(repo);
+      const auth = piSignIn(config, definition.account);
       const entries = requestEntries(db, requestId);
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
-      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers };
+      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers, auth };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI });
       finishRequest(db, requestId, result);
@@ -280,7 +285,8 @@ function featureOfDraft(
  */
 export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
   const { repo } = requestById(db, requestId);
-  const { definition, hash } = await loadFactory(repo);
+  const { definition, hash, config } = await loadFactory(repo);
+  piSignIn(config, definition.account);
   const leadPid = definition.roles.lead ? process.pid : undefined;
   const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
   const stage = Object.values(definition.stages).find((stage) => stage.role === verifier);

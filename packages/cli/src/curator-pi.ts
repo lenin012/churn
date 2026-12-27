@@ -25,7 +25,7 @@ If the work order depends on one of these, call ask_owner about it, with your re
 export async function runCurator(
   role: Role,
   rules: CuratorRules,
-  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[] },
+  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[]; auth?: string },
   { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
@@ -54,7 +54,7 @@ export async function runCurator(
     ...(appended.length ? appended : [""]).flatMap((text) => ["--append-system-prompt", text]),
     "--model", role.harness.model,
     ...(role.harness.effort ? ["--thinking", role.harness.effort] : []),
-    "--agent-dir", agentDir(run.paths.top),
+    "--agent-dir", agentDir(run.paths.top, run.auth),
     "--session-dir", sessionDir,
     "--session-id", run.id,
     run.prompt,
