@@ -289,33 +289,33 @@
       "theme": "floor",
       "kind": "feature",
       "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
-      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share.",
+      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop.",
       "waitsFor": ["feature-line"]
     },
     {
       "id": "hold-order",
       "title": "A command that holds a work order",
-      "stage": "next",
+      "stage": "running",
       "theme": "floor",
       "kind": "feature",
       "summary": "`sf hold <order id>` makes an order wait, started or not, and stops its running worker. `sf release` lets it go on. With `--until <order id>` it waits for that order to merge.",
-      "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone. Sent to the curator on 26 Dec with `cancel-order` as one feature of five slices: stopped attempts that cost no retry, `sf hold` with `--until` and `sf release`, `sf cancel`, holds on the roster, and `sf retire-task` for a failed task that later tasks superseded. The draft waits for the three orders of `block-says-what-to-do`, which change the same files."
+      "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone. Sent to the curator on 26 Dec with `cancel-order` as one feature of five slices: stopped attempts that cost no retry, `sf hold` with `--until` and `sf release`, `sf cancel`, holds on the roster, and `sf retire-task` for a failed task that later tasks superseded. The draft waits for the three orders of `block-says-what-to-do`, which change the same files. Handed in on 26 Dec once those three had merged; it runs on a feature branch."
     },
     {
       "id": "block-says-what-to-do",
       "title": "A blocked order says what you must do, and offers the merge first",
-      "stage": "running",
+      "stage": "done",
       "theme": "desk",
       "kind": "fix",
       "summary": "A block names your next step. When only you can merge an order, its reason gives `sf merge <order id>`, the desk shows Merge before the reply box, and a reply no longer sends the foreman to try its own merge again.",
-      "detail": "On 26 Dec the review order blocked with \"only the owner merges it\" and no command. Two replies, \"approved\" and \"merge is approved\", each reopened the order, woke the foreman, and ended in the same block. A reply is never taken as approval of a merge. Handed in on 26 Dec as three work orders: the owner-only merge block with `ownerAction` in the roster, the next step on every other block, and Merge first in the desk. The lead did not apply the precedence, so the first order was held by a block until the six orders of the feature line merged. It was resumed on 26 Dec with a new plan, and its merge tests go in a file of their own. The first order merged on 26 Dec with `ownerAction` in the roster (ADR 0055). Its first suite run failed three tests; a tester-fixer with the failing lines in its brief fixed them, the review approved, and the second run landed it, eight minutes after the failure and with no step from the owner.",
-      "progress": { "done": 1, "of": 3 },
+      "detail": "On 26 Dec the review order blocked with \"only the owner merges it\" and no command. Two replies, \"approved\" and \"merge is approved\", each reopened the order, woke the foreman, and ended in the same block. A reply is never taken as approval of a merge. Handed in on 26 Dec as three work orders: the owner-only merge block with `ownerAction` in the roster, the next step on every other block, and Merge first in the desk. The lead did not apply the precedence, so the first order was held by a block until the six orders of the feature line merged. It was resumed on 26 Dec with a new plan, and its merge tests go in a file of their own. The first order merged on 26 Dec with `ownerAction` in the roster (ADR 0055). Its first suite run failed three tests; a tester-fixer with the failing lines in its brief fixed them, the review approved, and the second run landed it, eight minutes after the failure and with no step from the owner. All three orders merged on 26 Dec, 45 minutes after the first was resumed.",
+      "progress": { "done": 3, "of": 3 },
       "waitsFor": ["feature-line"]
     },
     {
       "id": "cancel-order",
       "title": "A command stops a work order",
-      "stage": "later",
+      "stage": "running",
       "theme": "floor",
       "kind": "fix",
       "summary": "Stopping the Bun spike took a reply telling the foreman to block it, ending a terminal by hand, and a change to one database row.",
