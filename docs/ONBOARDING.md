@@ -4,24 +4,65 @@ This guide adds a factory to a repository other than this one. `churn onboard` s
 
 ## 1. Before you start
 
-Finish the machine setup in the README's [Set up (once)](../README.md#set-up-once). Then sign in to `claude` and `pi`. Onboarding does not check either sign-in.
+Finish the machine setup in the README's [Set up (once)](../README.md#set-up-once). Then sign in to `claude` and `pi`. Onboarding does not check the `claude` sign-in. It checks for a `pi` sign-in only on an installation with a side (below).
 
 Pick a repository that meets all of these:
 
-- **It is a personal repository.** The factory's Claude workers use your personal subscription. Nothing yet tells a work setup from a personal one (roadmap item `profiles`), so a work repository gets no factory until that lands.
+- **It belongs to this installation's side.** A work installation takes work repositories, and a personal one personal repositories.
 - **It has at least one commit.**
 - **Its checks pass on a clean checkout today, and its suite is short.** One landing runs at a time, and each runs the full suite.
 - **It is on its default branch, with a clean working tree.** The factory merges only into the default branch.
 
-In `~/.config/churn/config.yaml`, keep an account that may run in the repository. A tree with no account keeps the personal sign-in out of a work folder:
+### The side of the installation
+
+An installation declares whether it is for work or for personal use, in `~/.config/churn/config.yaml`. A repository cannot declare it. A complete file:
 
 ```yaml
+side: personal
 accounts:
-  personal: {}
+  personal:
+    piSignInDir: ~/.pi/churn-personal
 trees:
-  - path: ~/work
-    accounts: []
+  - path: ~/code
+    accounts: [personal]
+factories:
+  - path: ~/code/your-repository
 ```
+
+With a `side`, Churn runs a repository only when both hold:
+
+- **It is registered**, under `factories:`, by the path of its main checkout. Onboarding adds it.
+- **Its account may run in it.** The account is the one that its `.factory/factory.yaml` names. The `trees:` entry with the longest matching path decides, and everything outside all trees is denied. A tree must hold the **parent folder** of its repositories, because worktrees are made beside each checkout.
+
+The same applies to your checkout of Churn if it runs its own factory.
+
+### The `pi` sign-in
+
+The foreman, curator and lead run on `pi`. With a side, they use the sign-in in the account's `piSignInDir`, and no run starts without one. To sign in there:
+
+```sh
+PI_CODING_AGENT_DIR=~/.pi/churn-personal pi
+```
+
+Then type `/login`, and `/exit` when you are done. **Check which login the folder holds.** Churn cannot tell: it sees only that the folder has a non-empty `auth.json`, so a work folder can hold a personal login. The same is true of the Claude sign-in that the account uses.
+
+### What a side changes for workers
+
+A worker, and a check that it asks for, does not inherit `GH_TOKEN`, `SSH_AUTH_SOCK` or `PI_CODING_AGENT_DIR`. An account that sets one of them in `env` or `secretEnv` still gives it to its agents. So a worker cannot use your SSH agent, for a fetch, a push or an SSH commit signature. GPG signing is not affected: `gpg` finds its agent under your home directory, so a worker can still reach it. Signed-in tools and key files under your home directory stay usable too.
+
+On every installation, with a side or not, the factory's `churn` command keeps the `hc` session that the factory was started with, whatever its caller has set.
+
+### Without a side
+
+An installation without `side` works as before: a repository needs no registration, any account may run outside all trees, `pi` uses the sign-in in `~/.pi/agent`, and workers inherit the three variables. A successful command of yours prints one warning on stderr, which the dashboard shows too:
+
+```
+No side is declared in <config.yaml>, so every repository outside the trees is admitted: set `side: work` or `side: personal` (docs/ONBOARDING.md)
+```
+
+A side guards against mistakes. It does not isolate one side from the other: see [the rollout notes](plan/profiles-rollout.md).
+
+### The shell
 
 In the commands, `CHURN_HOME` is your checkout of Churn and `REPO` is the repository you are onboarding. Run this in the terminal you use:
 
@@ -52,7 +93,19 @@ git -C "$REPO" tag before-factory
    ```sh
    churn onboard "$REPO"
    ```
-   You should see a summary and one question, `Proceed? [y/N]`. After `y`, it writes a starter `.factory/`, commits only `.factory/` on your local default branch, registers the factory in your `config.yaml` and hands in a planned work order. At the end it prints the order id, `<id>/adapt-the-factory`. Nothing is pushed.
+   On an installation that declares no side, run this in a terminal and it asks first:
+
+   ```
+   Side of this installation (work or personal, or empty to go on without one):
+   ```
+
+   Answer `work`, `personal`, or press Enter to go on without a side. Any other answer is refused, and the end of the input changes nothing. It does not ask when you give `--side` or `--yes`, when the config already has a side, or when nothing is left to do. A side needs its `trees:` entry and `pi` sign-in first (section 1).
+
+   In a script, pass `--yes`, with `--side` unless the config has a side. With neither, onboarding goes on without a side and prints the warning. Do not pipe answers into the command: that is not supported.
+
+   Then you see a summary and `Proceed? [y/N]`. After `y`, it writes a starter `.factory/`, commits only `.factory/` on your local default branch, declares the side if you chose one, registers the factory in your `config.yaml` and hands in a planned work order. At the end it prints the order id, `<id>/adapt-the-factory`. Nothing is pushed.
+
+   When the side is new, the summary also names each registered repository that it would refuse, as an advisory.
 
    The summary may carry an advisory about commit signing or git hooks. Onboarding disables neither, and the commit stops after two minutes, so a prompt for a passphrase or a slow hook can fail it.
 2. **Watch the order.** In a second terminal, set up as in section 1, run `churn dashboard` and open the address that it prints, `http://127.0.0.1:4173/`. If the port is in use, add `--port <n>`. Press Ctrl-C to stop it. The dashboard only shows: you act through the driver session or the commands that it prints. **Terminals** on the Floor page lists the terminals now running on this machine and on each remote machine that hc knows. herdr-app is for the driver and for handing in work. The starter's checks are placeholders that prove nothing, so wait for this order to land before you submit other work. The order replaces them, citing the file and line in your repository behind each choice, and keeps the roles and the blueprint. If it blocks with a question (`needs_input`), write the answer in a file and run:
@@ -97,7 +150,32 @@ Add `--external` for text that you did not write, such as text that a model wrot
 |---|---|
 | `--id <id>` | Sets the factory's id: a lower-case letter, then at most seven lower-case letters or digits. By default it comes from the repository's name. An id that another registered factory uses is refused. |
 | `--account <name>` | Picks the account when more than one may run in the repository. A sole eligible account is the default. |
-| `--yes` | Prints the summary and skips the question. |
+| `--side <work\|personal>` | Declares the side of an installation that has none. It must match a side that is already declared. |
+| `--yes` | Prints the summary and skips the questions. |
+
+Onboarding refuses these about a side before it writes anything:
+
+| Message | Remedy |
+|---|---|
+| `--side is work or personal, not "<value>"` | Give one of the two. |
+| `"<answer>" is no side: answer work or personal. Nothing was changed` | Run it again and answer with one of the two, or press Enter. |
+| `<config.yaml> declares the side <side>, not <other>` | Run the printed command, which leaves out `--side`. |
+| `account "<name>" may not run in <dir>, which is outside every tree of this <side> installation` | Add the `trees:` lines that it prints, with the repository's parent folder. |
+| `account "<name>" has no pi sign-in: …` | Set `piSignInDir` for the account, and sign in there (section 1). |
+| `account "<name>" has no usable pi sign-in in its piSignInDir: …` | Sign in there with the command that it prints. |
+
+With a side, other commands on a repository refuse in one line. `churn roster`, `churn reconcile`, `churn timing` and the dashboard name each refused repository that is registered or has unfinished work, and the remedy.
+
+| Refusal | Remedy |
+|---|---|
+| `<repo> is not registered on this <side> installation` | Add the `- path:` line under `factories:` that it prints, or run `churn onboard` for a repository with no factory. |
+| `account "<name>" is not in the user config` | Add it under `accounts:`. |
+| `account "<name>" may not run in <dir>, which is outside every tree …` | Add a `trees:` entry for the parent folder. |
+| `account "<name>" may not run in <dir>; <tree> allows: …` | Name an allowed account in `factory.yaml`, or add this one to that `trees:` entry. |
+| `<repo> names no account that can be read` | Set `x-churn.account` in `.factory/factory.yaml`. |
+| `<config.yaml> does not load` | Run `churn factories --json`, which shows why. Nothing is admitted until it loads. |
+
+The `pi` sign-in messages above also refuse the intake of work. If a message ends in `is not the link to the account's sign-in: move it away`, move that file aside; Churn never removes it, because it may be a credential.
 
 When onboarding refuses, follow the remedy that it prints. If Claude Code does not trust the repository, run the exact command that it prints, which may set the account's config folder. Accept the trust question, exit, then run the onboarding command that it printed.
 
@@ -134,6 +212,8 @@ Other commands:
 | `churn wake <order id>` | Asks the foreman to look at an order again. |
 | `hc read <terminal>` | Shows a worker's terminal. The roster names the terminal of each running attempt. |
 
+**A refused order cannot be held or cancelled.** When a side no longer admits a repository, `hold`, `release`, `cancel`, `retire-task`, `wake`, `merge` and `say` all refuse its orders, and nothing new starts for it. Its queued work and waiting merges stay. To act on an order, first make the repository admitted again, as the refusal says, then run the command; `churn reconcile` takes up the waiting work. To stop a worker that is still running without doing that, run `hc kill <terminal>` with the terminal that the roster names.
+
 A review sends findings back at most twice. The third request for changes since your last word blocks the order for you.
 
 A Claude Code session can also hand in your requests, watch the floor and bring you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
@@ -157,7 +237,7 @@ allowance:
     holdPercent: 95
 ```
 
-After a reset, held work starts at the next `churn` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on the `pi` sign-in, whose allowance the factory does not read.
+After a reset, held work starts at the next `churn` command, such as an open roster. No timer restarts it, and neither does the dashboard, which writes nothing. The foreman, curator and lead run on a `pi` sign-in, whose allowance the factory does not read. With a side, it is the sign-in in the account's `piSignInDir`. Without one, it is the sign-in in `~/.pi/agent`.
 
 ## 7. Where things are
 
@@ -174,7 +254,6 @@ After a reset, held work starts at the next `churn` command, such as an open ros
 
 These hold today. Each is on the [roadmap page](http://127.0.0.1:4173/projects/churn/roadmap/), which `churn dashboard` serves from [its data](roadmap/roadmap.json).
 
-- **No work repositories** until the factory tells a work setup from a personal one (`profiles`).
 - **A check runs with your environment**, outside the worker's permission rules (`checks-environment`). Protect the files that decide what a check runs, such as `package.json` and CI scripts.
 - **A worker is not held to the files its order names** (`hold-to-files`). The review is what catches a stray edit.
 - **`setupCommands` and gates in `.factory/` are not acted on** (`loader-warnings`). `churn onboard` shows the loader's warnings.
@@ -187,7 +266,7 @@ These hold today. Each is on the [roadmap page](http://127.0.0.1:4173/projects/c
 ## 9. Take the factory out again
 
 1. Cancel what is open: `churn cancel <order id>` for each open order of the project. The slices of a feature and its landing order cannot be cancelled.
-2. Remove the repository's line from `factories:` in `~/.config/churn/config.yaml`.
+2. Remove the repository's line from `factories:` in `~/.config/churn/config.yaml`. With a side, this refuses every remaining command for the repository's orders, so cancel them first.
 3. Remove leftover worktrees and branches. `git -C "$REPO" worktree list` and `git -C "$REPO" branch --list 'churn/*' 'churn-feature/*'` show them.
 4. To undo the landed changes, move the default branch back to `before-factory`, if you made that tag. That discards every commit made since, so look at `git -C "$REPO" log before-factory..` first.
 5. The project's records stay under `~/.local/state/churn/projects/<id>/`. Before you onboard again with the same id, move that folder away, so that the old first order is not reused.
