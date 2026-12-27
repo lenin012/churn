@@ -1,6 +1,6 @@
 {
   "title": "Software factories roadmap",
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "listOrder": ["running", "next", "later", "evaluate", "done"],
   "intro": "Everything wanted for the factory, from ideas still being weighed to work that has merged. Work enters on the left of the line and leaves on the right.",
   "stages": [
@@ -501,6 +501,16 @@
       "detail": "Measured on 26 Dec: 121 full-suite runs for 51 orders, 95 of them by workers. Implementers ran for 10.7 hours and 6.5 of those were the suite. Up to four suites ran at once on 12 cores, the load average reached 101, and timing tests then failed from load. Both orders merged on 26 Dec, with ADR 0048. A break found at the merge costs a fresh implementer attempt.",
       "progress": { "done": 2, "of": 2 },
       "sources": [{ "label": "ADR 0048", "path": "../adr/0048-named-tests-at-the-station-full-checks-at-merge.md" }]
+    },
+    {
+      "id": "warm-implementer",
+      "title": "A feature is one order: one plan, one warm implementer, one review",
+      "stage": "done",
+      "theme": "speed",
+      "kind": "feature",
+      "summary": "Each slice of a feature paid for its own planner, about three cold implementers and its own review. A feature is now one work order whose implementer keeps its context from step to step.",
+      "detail": "On 27 Dec the same seven-slice feature was built twice from one brief: the floor took 74 minutes and 75 worker-minutes in 35 starts, and one Sonnet worker outside the factory took 18 minutes. A quarter of the floor's worker time went to per-slice planners. Landed the same day, built outside the factory in 47 minutes by one warm implementer and reviewed by the driver session. A newly handed-in feature is one order on one branch: one planner for all of it, implementer steps that resume one Claude session, one cold review of the whole diff, then the tester-fixer in the same warm session, then the unchanged full gate. A standalone order's implementer steps resume the session too. A step starts cold after a failed step or past 80 % of the context or the minutes. A feature with a spike slice and every feature handed in before keeps the slice route. `sf timing [<feature or order>] [--json]` reports floor time, minutes and runs by role, handoffs, the final gate and changed lines. Checked with the real Claude CLI in print mode only: no real worker has yet run on the new route. Next cuts, once this is measured: fixed steps with no foreman turn, and parallel parts for large features.",
+      "sources": [{ "label": "ADR 0063", "path": "../adr/0063-one-plan-and-warm-implementers-for-a-feature.md" }]
     },
     {
       "id": "feature-line",
