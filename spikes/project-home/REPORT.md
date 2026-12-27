@@ -1,12 +1,23 @@
 # A project home outside the code repository
 
 Scope: evidence for deciding whether a factory's files, releases and backups can live in a project home outside the
-code repository. This report recommends and adopts nothing. No model was called and no API credit was spent. No `sf`
-command ran other than `sf check`, and no `wt` or `hc` command was run.
+code repository. This report recommends and adopts nothing. No model was called and no API credit was spent. Besides
+`sf check`, the only `sf` commands run were the `sf roster` and `sf timing` of Answer 3's drill, against its own temporary
+state. No `wt` or `hc` command was run.
 
 ## How to rerun
 
-To be filled in when `restore-drill.ts` exists. Until then, the probes of Answers 1 and 2 are at the end of each answer.
+From the repository root, after `npm ci`:
+
+```
+node spikes/project-home/restore-drill.ts            # the lines quoted in Answer 3, then PASS or FAIL
+node spikes/project-home/restore-drill.ts --json     # also prints the before and after JSON
+node spikes/project-home/restore-drill.ts --keep     # leaves the temporary directory and prints its path
+```
+
+It exits 1 on a failed assertion. It needs `git` on the `PATH` and no dependency beyond this repository (it imports
+`packages/sf/src/db.ts` to seed and to open databases, and runs `packages/sf/src/main.ts`). The probes of Answers 1 and 2
+are at the end of each answer.
 
 ## Answer 1: what the factory keeps in a code repository
 
@@ -599,6 +610,186 @@ console.log("O after move, from new path:", at(moved));
 console.log("P after move, from old linked worktree:", at(tree));
 git(moved, "worktree", "repair", tree);
 console.log("Q after `git worktree repair`:", at(tree));
+```
+
+</details>
+
+## Answer 3: a restore drill
+
+A seeded factory was backed up while a database connection was open, restored at another path with the original renamed
+away, and gave the same `sf roster --json` and `sf timing --json`. This shows that **restore works for this fixture**.
+It shows nothing about speed or size: every timestamp is synthetic, the run directories are small, and both places are
+on one machine, one disk and one user. No backup command exists in the product; the procedure is the script's own.
+
+### Method
+
+| Step | What the script does |
+|---|---|
+| Isolation | Everything is under one temporary directory, removed at the end. Each `git` and `sf` child gets an environment built from nothing: `HOME`, `XDG_CONFIG_HOME`, `SF_STATE_DIR`, `SF_CONFIG_DIR`, `HC_SESSION`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and a `PATH` that holds only real `git` and stubs for `hc`, `wt`, `pi`, `claude` and `ai-memory`. A stub logs its call and exits 97; any logged call fails the drill |
+| Seed (place A) | A repository with the starter `.factory/`, work-order trailer commits, `main`, an unmerged `sf/blocked` and `sf-feature/both`; `config.yaml`; a project database with a merged feature (two slices and a landing order), a merged standalone, a blocked, a cancelled and an idle open order, one request, gate runs, token counts, proofs, check passes and a `merge_failed` event; run directories; transcripts outside the state directory |
+| No wake | Before `sf roster`, which reconciles: no unsettled event on an open order, no queued start, merge, test-line ticket, foreman run, running attempt, running request or unfinished attempt. The busy order of `timing.test.ts` is left out |
+| Backup | With the seeding connection open and a WAL of 630392 bytes (`wal_autocheckpoint = 0`): first the database with `node:sqlite` `backup()`, then state, config and transcripts, without `sf.sqlite*`, `*.lock` and `*.tmp`, then `git bundle create --all`, and a manifest with A's root |
+| Restore (place B) | A is renamed first. Fetch every ref of the bundle into a new repository, copy the files, rename transcript folders, rewrite the paths below |
+
+### What was rewritten, and how it was compared
+
+Rewritten, A's root to B's root:
+
+- columns `orders.repo`, `requests.repo`, `features.repo`, `test_line.repo`, `attempts.run_dir`, `proofs.log_path`,
+  `check_passes.log_path`, `events.payload`, `outbox.data`;
+- every occurrence in `attempt.json` and `config.yaml`;
+- Claude Code's transcript folder name, which encodes the worktree path (`agents/claude-code.ts`, `transcript`).
+
+`brief.md`, `*.log` and transcript contents are history and stay as written (24 files still named A). Any other column or
+file of the backup that names A's root fails the drill.
+
+**Two fields are not in the obvious list** of repository, run directory, log and `attempt.json` paths:
+
+- `events.payload` of a `merge_failed` event holds check log paths, which a wake reads (`sf/wake.ts:123-129`).
+  `sf move-state` already rewrites them (`sf/db.ts` `movedRow`).
+- `outbox.data` holds the repository path (`sf/db.ts:447-456`, `:2395`). `roster` and `timing` do not show a stale one;
+  only the scan of columns found it. From the code, `sf outbox --repo` would no longer return those events; not run.
+
+Normalization of the JSON: each place's root becomes `$ROOT`. In `timing`, for a feature or order that is neither
+merged nor cancelled, `floorMinutes` and `handoffMinutes` may grow by at most the time between the two captures plus
+0.1 (both are rounded to 0.1), and may not shrink. Everything else must be equal. Not normalized: nothing else.
+
+Also checked: every database row with its rowid equal after the same path normalization; the ref list equal; a clean
+`git status`; 41 files equal (history byte for byte); `PRAGMA integrity_check` `ok`; `PRAGMA foreign_key_check` empty.
+
+### Output
+
+`node spikes/project-home/restore-drill.ts`, Node 26.14.0. It passed twice in a row, and once under Node 24.20.0 (the
+`.nvmrc` major) with the same lines apart from the elapsed floor minutes and the commit counts of the activity test. No
+`restore-drill-*` directory was left in `TMPDIR`.
+
+```
+backup with an open connection, WAL 630392 bytes, main file 204800 bytes
+columns naming the old root in the backup: attempts.run_dir check_passes.log_path events.payload features.repo orders.repo outbox.data proofs.log_path requests.repo
+restore: roster and timing equal, 66 rows equal, 3 refs equal, 41 files equal, integrity_check ok, foreign_key_check empty
+history files that still name the old root: 24
+  req merged floor 40 handoff 23 changedLines 11
+  t/solo merged floor 8 handoff 2 changedLines 7
+  t/blocked blocked floor 518262.2 handoff 518260.2 changedLines null
+  t/cancelled cancelled floor 3 handoff 2 changedLines null
+  t/open open floor 518257.2 handoff 518256.2 changedLines null
+rowids with a gap: source 2,3, after VACUUM INTO 2,3
+stub calls (hc, wt, pi, claude, ai-memory): 0
+PASS
+```
+
+`test_line` has no rows in the fixture, so its rewrite ran on nothing.
+
+### Failing controls
+
+Each row but the first restores the same backup again, damages that copy and compares with "before".
+
+| Control | Output |
+|---|---|
+| 10 minutes added to a blocked order's floor time | `detected` |
+| a gate run deleted | `2 differences, first: $.timing.timings.0.handoffMinutes: 23 != 24` |
+| a merged order deleted | `93 differences, first: $.roster.repos.0.orders.3.order: "t/solo" != "t/land"` |
+| one output token count changed | `3 differences, first: $.timing.timings.1.roles.implementer.usage.tokens.output: 23 != 24` |
+| landed commits removed (refs reset, `gc --prune=now`) | `2 differences, first: $.timing.timings.0.changedLines: 11 != null` |
+| database restored from a copy of the main file alone | `36 differences, first: $.roster.repos.0.orders.0.order: "t/open" != "t/one"` |
+
+**A copy of `sf.sqlite` alone is not a backup.** Taken beside the open connection, it restored without any error:
+
+```
+main-file-only copy, rows kept of rows in the source: attempts 0/8, check_passes 0/8, events 1/16, feature_slices 0/2, features 0/1, gate_runs 0/2, orders 1/7, outbox 1/4, proofs 0/8, tasks 0/8
+its integrity_check is ok all the same
+```
+
+The amount lost depends on the last checkpoint; the drill forces one after the first order. So `integrity_check` cannot
+show that a backup is complete.
+
+### Backup during activity
+
+A second process wrote a log file (temporary name, then rename) and then committed one transaction with a row in
+`gate_runs`, one in `check_passes` naming that log with its hash, and one in `outbox`, pausing between the inserts. The
+parent took 20 snapshots, alternately `VACUUM INTO` and `backup()`, and copied the logs after each.
+
+```
+activity: 20 snapshots (20 to 81 commits), 0 half transactions, 0 missing or changed referenced files
+control, files first then database: 10 of 95 referenced files missing
+control, one row of a transaction deleted: detected
+```
+
+So **database first, files second** was consistent here. It relies on all of this:
+
+1. A file is complete before the transaction that names it commits.
+2. A file that a row names is not rewritten, moved or removed while the backup runs.
+3. The copy skips temporary names, which can vanish in mid-copy.
+
+The factory does not hold 1 and 2 everywhere. From the code; none of these windows was reproduced:
+
+| Where | Order today | Effect on a backup taken then |
+|---|---|---|
+| start of an attempt | the row is claimed (`sf/start.ts:448`) before `attempt.json` is written (`:363`) | a row whose run directory is not complete yet |
+| end of an attempt | `recordResult` (`sf/attempt.ts:377`) before `attempt-result.json` (`:385`) | an ended attempt, perhaps without its result file |
+| a check run again on the same commit | the log is truncated and rewritten (`sf/checks.ts:227`), then the row updated (`sf/db.ts:814-826`) | the old hash with a new or partial log |
+| `sf move-state` | folders are moved inside the database transaction (`sf/move.ts`, `moveRecords`) | files in neither or the new place |
+
+**Recommendation (not adopted):** take the database first with `backup()`, then the files; take a backup when no attempt,
+merge or move is at work, or accept these windows and have restore report them. Verify a backup by restoring it and
+comparing, not by `integrity_check` alone. Prefer `backup()` to `VACUUM INTO`: SQLite documents that `VACUUM` may
+renumber implicit rowids, by which the factory orders events and attempts. In the one case tried here they were kept;
+the documentation was not read for this answer. In Node 26.14.0, `backup()` refused `rate: -1`
+(`must be a positive integer`), so the script passes a large rate to copy in one step, so that writes cannot restart it.
+A backup with the default rate under steady writes was not tried.
+
+### Not verified
+
+- No restore onto another machine, user or filesystem. No resumed Claude session, and no launch, merge, wake, lead or
+  dashboard in B; the stubs forbid them. Trust in `.claude.json` is keyed by the path and is not restored.
+- Linked worktrees and their uncommitted work are not backed up or recreated, and `attempt.json` in B names worktrees
+  that do not exist. Uncommitted files of the main checkout, its Git config, hooks and `info/exclude` are not in a
+  bundle.
+- Only one project database. The shared top database, the token, secrets and the allowance cache were not seeded. A real
+  backup of the state directory would contain secrets and needs the same protection.
+- Free text (goals, reasons, summaries, briefs) may name the old path in real records; the scan would fail on a column,
+  and whether to rewrite or allow it is open.
+- Schema migration on restore, a corrupt or partial backup, and retention were not tried. The home repository of
+  Answer 2 does not exist, so it was not part of the drill.
+- The script is 576 lines, above the roughly 400 asked for.
+
+### The JSON, before and after
+
+From one run with `--json`, roots already normalized. The synthetic orders show `unreadReply: true` because the seed
+settles their input events at today's time, after their 2026 `updated_at`.
+
+<details>
+<summary>before roster</summary>
+
+```json
+{"repos":[{"repo":"$ROOT/repo","name":"repo","running":0,"orders":[{"order":"t/open","slug":"open","title":"The open","state":"open","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/open","mergeable":true,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:58:00.000Z","tasks":[{"n":1,"role":"planner","state":"passed","attempts":[{"attempt":"open/planner/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:56:00.000Z","endedAt":"2026-01-01T10:57:00.000Z","headCommit":"957e695"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"957e695","ranAt":"2026-01-01T10:57:00.000Z","logPath":"$ROOT/state/projects/t/orders/open/attempts/planner-1/test.log"}]}]},{"order":"t/cancelled","slug":"cancelled","title":"The cancelled","state":"cancelled","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/cancelled","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:55:00.000Z","tasks":[{"n":1,"role":"planner","state":"passed","attempts":[{"attempt":"cancelled/planner/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:53:00.000Z","endedAt":"2026-01-01T10:54:00.000Z","headCommit":"957e695"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"957e695","ranAt":"2026-01-01T10:54:00.000Z","logPath":"$ROOT/state/projects/t/orders/cancelled/attempts/planner-1/test.log"}]}]},{"order":"t/blocked","slug":"blocked","title":"The blocked","state":"blocked","reason":"the test check failed","ownerAction":{"kind":"reply"},"hold":null,"allowanceHold":null,"branch":"sf/blocked","mergeable":true,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:53:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"blocked/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:51:00.000Z","endedAt":"2026-01-01T10:53:00.000Z","headCommit":"da29f1e"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"da29f1e","ranAt":"2026-01-01T10:53:00.000Z","logPath":"$ROOT/state/projects/t/orders/blocked/attempts/implementer-1/test.log"}]}]},{"order":"t/solo","slug":"solo","title":"The solo","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/solo","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"14b2b2b","updatedAt":"2026-01-01T10:49:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"solo/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:42:00.000Z","endedAt":"2026-01-01T10:47:00.000Z","headCommit":"14b2b2b"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"14b2b2b","ranAt":"2026-01-01T10:47:00.000Z","logPath":"$ROOT/state/projects/t/orders/solo/attempts/implementer-1/test.log"}]}]},{"order":"t/land","slug":"land","title":"The land","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/land","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"01504a9","updatedAt":"2026-01-01T10:40:00.000Z","tasks":[{"n":1,"role":"tester-fixer","state":"passed","attempts":[{"attempt":"land/tester-fixer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:20:00.000Z","endedAt":"2026-01-01T10:28:00.000Z","headCommit":"01504a9"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"01504a9","ranAt":"2026-01-01T10:28:00.000Z","logPath":"$ROOT/state/projects/t/orders/land/attempts/tester-fixer-1/test.log"}]}]},{"order":"t/two","slug":"two","title":"The two","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/two","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"6349700","updatedAt":"2026-01-01T10:14:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"two/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:04:00.000Z","endedAt":"2026-01-01T10:08:00.000Z","headCommit":"6349700"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"6349700","ranAt":"2026-01-01T10:08:00.000Z","logPath":"$ROOT/state/projects/t/orders/two/attempts/implementer-1/test.log"}]}]},{"order":"t/one","slug":"one","title":"The one","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/one","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"b9d1127","updatedAt":"2026-01-01T10:12:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"one/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:02:00.000Z","endedAt":"2026-01-01T10:08:00.000Z","headCommit":"47bb143"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"47bb143","ranAt":"2026-01-01T10:08:00.000Z","logPath":"$ROOT/state/projects/t/orders/one/attempts/implementer-1/test.log"}]},{"n":2,"role":"implementer","state":"passed","attempts":[{"attempt":"one/implementer/2","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:08:00.000Z","endedAt":"2026-01-01T10:10:00.000Z","headCommit":"b9d1127"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"b9d1127","ranAt":"2026-01-01T10:10:00.000Z","logPath":"$ROOT/state/projects/t/orders/one/attempts/implementer-2/test.log"}]}]}],"features":[{"feature":"req","title":"Both things","order":"t/land","linePlace":null,"landed":"01504a9","task":{"n":1,"role":"tester-fixer","state":"passed"},"slices":[{"order":"t/one","landed":"b9d1127"},{"order":"t/two","landed":"6349700"}]}]}]}
+```
+
+</details>
+
+<details>
+<summary>after roster</summary>
+
+```json
+{"repos":[{"repo":"$ROOT/repo","name":"repo","running":0,"orders":[{"order":"t/open","slug":"open","title":"The open","state":"open","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/open","mergeable":true,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:58:00.000Z","tasks":[{"n":1,"role":"planner","state":"passed","attempts":[{"attempt":"open/planner/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:56:00.000Z","endedAt":"2026-01-01T10:57:00.000Z","headCommit":"957e695"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"957e695","ranAt":"2026-01-01T10:57:00.000Z","logPath":"$ROOT/state/projects/t/orders/open/attempts/planner-1/test.log"}]}]},{"order":"t/cancelled","slug":"cancelled","title":"The cancelled","state":"cancelled","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/cancelled","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:55:00.000Z","tasks":[{"n":1,"role":"planner","state":"passed","attempts":[{"attempt":"cancelled/planner/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:53:00.000Z","endedAt":"2026-01-01T10:54:00.000Z","headCommit":"957e695"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"957e695","ranAt":"2026-01-01T10:54:00.000Z","logPath":"$ROOT/state/projects/t/orders/cancelled/attempts/planner-1/test.log"}]}]},{"order":"t/blocked","slug":"blocked","title":"The blocked","state":"blocked","reason":"the test check failed","ownerAction":{"kind":"reply"},"hold":null,"allowanceHold":null,"branch":"sf/blocked","mergeable":true,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":false,"foreman":null,"mergedCommit":null,"updatedAt":"2026-01-01T10:53:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"blocked/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:51:00.000Z","endedAt":"2026-01-01T10:53:00.000Z","headCommit":"da29f1e"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"da29f1e","ranAt":"2026-01-01T10:53:00.000Z","logPath":"$ROOT/state/projects/t/orders/blocked/attempts/implementer-1/test.log"}]}]},{"order":"t/solo","slug":"solo","title":"The solo","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/solo","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"14b2b2b","updatedAt":"2026-01-01T10:49:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"solo/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:42:00.000Z","endedAt":"2026-01-01T10:47:00.000Z","headCommit":"14b2b2b"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"14b2b2b","ranAt":"2026-01-01T10:47:00.000Z","logPath":"$ROOT/state/projects/t/orders/solo/attempts/implementer-1/test.log"}]}]},{"order":"t/land","slug":"land","title":"The land","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/land","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"01504a9","updatedAt":"2026-01-01T10:40:00.000Z","tasks":[{"n":1,"role":"tester-fixer","state":"passed","attempts":[{"attempt":"land/tester-fixer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:20:00.000Z","endedAt":"2026-01-01T10:28:00.000Z","headCommit":"01504a9"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"01504a9","ranAt":"2026-01-01T10:28:00.000Z","logPath":"$ROOT/state/projects/t/orders/land/attempts/tester-fixer-1/test.log"}]}]},{"order":"t/two","slug":"two","title":"The two","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/two","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"6349700","updatedAt":"2026-01-01T10:14:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"two/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:04:00.000Z","endedAt":"2026-01-01T10:08:00.000Z","headCommit":"6349700"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"6349700","ranAt":"2026-01-01T10:08:00.000Z","logPath":"$ROOT/state/projects/t/orders/two/attempts/implementer-1/test.log"}]}]},{"order":"t/one","slug":"one","title":"The one","state":"merged","reason":null,"ownerAction":null,"hold":null,"allowanceHold":null,"branch":"sf/one","mergeable":false,"queued":false,"waitsFor":[],"merge":null,"linePlace":null,"mergeFailure":null,"unreadReply":true,"foreman":null,"mergedCommit":"b9d1127","updatedAt":"2026-01-01T10:12:00.000Z","tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[{"attempt":"one/implementer/1","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:02:00.000Z","endedAt":"2026-01-01T10:08:00.000Z","headCommit":"47bb143"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"47bb143","ranAt":"2026-01-01T10:08:00.000Z","logPath":"$ROOT/state/projects/t/orders/one/attempts/implementer-1/test.log"}]},{"n":2,"role":"implementer","state":"passed","attempts":[{"attempt":"one/implementer/2","terminal":null,"result":"reported","stoppedBy":null,"outcome":"done","summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-01-01T10:08:00.000Z","endedAt":"2026-01-01T10:10:00.000Z","headCommit":"b9d1127"}],"proofs":[{"name":"test","passed":true,"timedOut":false,"commit":"b9d1127","ranAt":"2026-01-01T10:10:00.000Z","logPath":"$ROOT/state/projects/t/orders/one/attempts/implementer-2/test.log"}]}]}],"features":[{"feature":"req","title":"Both things","order":"t/land","linePlace":null,"landed":"01504a9","task":{"n":1,"role":"tester-fixer","state":"passed"},"slices":[{"order":"t/one","landed":"b9d1127"},{"order":"t/two","landed":"6349700"}]}]}]}
+```
+
+</details>
+
+<details>
+<summary>before timing</summary>
+
+```json
+{"timings":[{"id":"req","kind":"feature","title":"Both things","orders":["t/one","t/two","t/land"],"state":"merged","floorMinutes":40,"roles":{"implementer":{"runs":3,"minutes":12,"usage":{"tokens":{"input":121,"cacheRead":2601,"cacheCreation":181,"output":91},"refusedCalls":3,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":3,"running":0,"unmeasured":0,"cold":{"runs":3,"minutes":12,"usage":{"tokens":{"input":121,"cacheRead":2601,"cacheCreation":181,"output":91},"refusedCalls":3,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}},"tester-fixer":{"runs":1,"minutes":8,"usage":{"tokens":{"input":12,"cacheRead":902,"cacheCreation":42,"output":22},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":23,"gateMinutes":1,"peakWorkers":2,"changedLines":11,"usage":{"tokens":{"input":133,"cacheRead":3503,"cacheCreation":223,"output":113},"refusedCalls":4,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.908}},{"id":"t/solo","kind":"order","title":"The solo","orders":["t/solo"],"state":"merged","floorMinutes":8,"roles":{"implementer":{"runs":1,"minutes":5,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0,"cold":{"runs":1,"minutes":5,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}}},"handoffMinutes":2,"gateMinutes":1,"peakWorkers":1,"changedLines":7,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.942}},{"id":"t/blocked","kind":"order","title":"The blocked","orders":["t/blocked"],"state":"blocked","floorMinutes":518262.8,"roles":{"implementer":{"runs":1,"minutes":2,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0,"cold":{"runs":1,"minutes":2,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}}},"handoffMinutes":518260.8,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.94}},{"id":"t/cancelled","kind":"order","title":"The cancelled","orders":["t/cancelled"],"state":"cancelled","floorMinutes":3,"roles":{"planner":{"runs":1,"minutes":1,"usage":{"tokens":{"input":15,"cacheRead":905,"cacheCreation":45,"output":25},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":2,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":15,"cacheRead":905,"cacheCreation":45,"output":25},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.938}},{"id":"t/open","kind":"order","title":"The open","orders":["t/open"],"state":"open","floorMinutes":518257.8,"roles":{"planner":{"runs":1,"minutes":1,"usage":{"tokens":{"input":16,"cacheRead":906,"cacheCreation":46,"output":26},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":518256.8,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":16,"cacheRead":906,"cacheCreation":46,"output":26},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.936}}]}
+```
+
+</details>
+
+<details>
+<summary>after timing</summary>
+
+```json
+{"timings":[{"id":"req","kind":"feature","title":"Both things","orders":["t/one","t/two","t/land"],"state":"merged","floorMinutes":40,"roles":{"implementer":{"runs":3,"minutes":12,"usage":{"tokens":{"input":121,"cacheRead":2601,"cacheCreation":181,"output":91},"refusedCalls":3,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":3,"running":0,"unmeasured":0,"cold":{"runs":3,"minutes":12,"usage":{"tokens":{"input":121,"cacheRead":2601,"cacheCreation":181,"output":91},"refusedCalls":3,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}},"tester-fixer":{"runs":1,"minutes":8,"usage":{"tokens":{"input":12,"cacheRead":902,"cacheCreation":42,"output":22},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":23,"gateMinutes":1,"peakWorkers":2,"changedLines":11,"usage":{"tokens":{"input":133,"cacheRead":3503,"cacheCreation":223,"output":113},"refusedCalls":4,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.908}},{"id":"t/solo","kind":"order","title":"The solo","orders":["t/solo"],"state":"merged","floorMinutes":8,"roles":{"implementer":{"runs":1,"minutes":5,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0,"cold":{"runs":1,"minutes":5,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}}},"handoffMinutes":2,"gateMinutes":1,"peakWorkers":1,"changedLines":7,"usage":{"tokens":{"input":13,"cacheRead":903,"cacheCreation":43,"output":23},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.942}},{"id":"t/blocked","kind":"order","title":"The blocked","orders":["t/blocked"],"state":"blocked","floorMinutes":518262.8,"roles":{"implementer":{"runs":1,"minutes":2,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0,"cold":{"runs":1,"minutes":2,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0}},"resumed":{"runs":0,"minutes":0,"usage":{"tokens":null,"refusedCalls":null,"missingTokenRuns":0,"missingRefusalRuns":0}}}},"handoffMinutes":518260.8,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":14,"cacheRead":904,"cacheCreation":44,"output":24},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.94}},{"id":"t/cancelled","kind":"order","title":"The cancelled","orders":["t/cancelled"],"state":"cancelled","floorMinutes":3,"roles":{"planner":{"runs":1,"minutes":1,"usage":{"tokens":{"input":15,"cacheRead":905,"cacheCreation":45,"output":25},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":2,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":15,"cacheRead":905,"cacheCreation":45,"output":25},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.938}},{"id":"t/open","kind":"order","title":"The open","orders":["t/open"],"state":"open","floorMinutes":518257.8,"roles":{"planner":{"runs":1,"minutes":1,"usage":{"tokens":{"input":16,"cacheRead":906,"cacheCreation":46,"output":26},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0},"sessions":1,"running":0,"unmeasured":0}},"handoffMinutes":518256.8,"gateMinutes":null,"peakWorkers":1,"changedLines":null,"usage":{"tokens":{"input":16,"cacheRead":906,"cacheCreation":46,"output":26},"refusedCalls":1,"missingTokenRuns":0,"missingRefusalRuns":0,"cacheReadShare":0.936}}]}
 ```
 
 </details>
