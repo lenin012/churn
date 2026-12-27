@@ -309,6 +309,49 @@ async function assertRefused(dir: string, text: string, diagnostic: RegExp): Pro
   }, text);
 }
 
+test("an account's MCP servers load as written", async (t) => {
+  const dir = await temporary(t);
+  const mcpServers = {
+    docs: { url: "https://example.test/mcp", headers: { Authorization: "token" }, tools: ["search", "read-page"] },
+    local: { command: "server", args: ["--stdio"], env: { A: "b" }, tools: [] },
+  };
+  await writeFile(join(dir, "config.yaml"), JSON.stringify({ accounts: { personal: { mcpServers }, other: {} } }));
+  const { accounts } = await loadUserConfig(dir);
+  assert.deepEqual(accounts.personal, { env: {}, secretEnv: {}, mcpServers });
+  assert.deepEqual(accounts.other, { env: {}, secretEnv: {} });
+});
+
+test("malformed MCP servers are refused without their values", async (t) => {
+  const dir = await temporary(t);
+  const at = "/accounts/a/mcpServers";
+  const url = "https://sesame.test";
+  const docs = (server: object, path: string): [object, RegExp] => [{ docs: server }, new RegExp(`${at}/docs${path}`)];
+  const cases: [mcpServers: object, diagnostic: RegExp][] = [
+    docs({ tools: ["sesame"] }, ""),
+    docs({ command: "sesame", url, tools: [] }, " "),
+    docs({ url, args: ["sesame"], tools: [] }, "/command"),
+    docs({ url, env: { A: "sesame" }, tools: [] }, "/command"),
+    docs({ command: "sesame", headers: { A: "sesame" }, tools: [] }, "/url"),
+    docs({ url: "sesame", tools: [] }, "/url"),
+    docs({ command: "sesame", env: { A: ["sesame"] }, tools: [] }, "/env/A"),
+    docs({ url, headers: { A: ["sesame"] }, tools: [] }, "/headers/A"),
+    docs({ url, tools: [], extra: "sesame" }, "/extra unknown key"),
+    docs({ url }, "/tools"),
+    docs({ url, tools: "sesame" }, "/tools"),
+    docs({ url, tools: ["sesame", "sesame"] }, "/tools"),
+    ...["*", "sesame*", "a(sesame)", "a__sesame", "_sesame", "sesame_", "a.sesame", "", 1].map((tool) =>
+      docs({ url, tools: [tool] }, "/tools/0"),
+    ),
+    ...["*", "a__sesame", "a.sesame", "_sesame"].map((name): [object, RegExp] => [
+      { [name]: { url, tools: [] } },
+      new RegExp(`${at} `),
+    ]),
+  ];
+  for (const [mcpServers, diagnostic] of cases) {
+    await assertRefused(dir, JSON.stringify({ accounts: { a: { mcpServers } } }), diagnostic);
+  }
+});
+
 test("malformed driver settings and dropEnv entries are refused without their values", async (t) => {
   const dir = await temporary(t);
   const cases: [text: string, diagnostic: RegExp][] = [

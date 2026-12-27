@@ -94,6 +94,7 @@ function toUserConfig(text: string, path: string): UserConfig {
           ...(a.piSignInDir === undefined ? {} : { piSignInDir: expand(a.piSignInDir) }),
           ...(a.piModels === undefined ? {} : { piModels: a.piModels }),
           ...(a.dropEnv === undefined ? {} : { dropEnv: a.dropEnv }),
+          ...(a.mcpServers === undefined ? {} : { mcpServers: a.mcpServers }),
         },
       ]),
     ),

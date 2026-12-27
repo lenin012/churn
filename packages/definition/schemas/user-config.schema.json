@@ -62,6 +62,11 @@
           "secretEnv": { "$ref": "#/$defs/strings" },
           "piSignInDir": { "type": "string", "minLength": 1 },
           "dropEnv": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\*?$" } },
+          "mcpServers": {
+            "type": "object",
+            "propertyNames": { "$ref": "#/$defs/mcpName" },
+            "additionalProperties": { "$ref": "#/$defs/mcpServer" }
+          },
           "piModels": {
             "type": "object",
             "required": ["default"],
@@ -117,6 +122,22 @@
   },
   "$defs": {
     "model": { "type": "string", "pattern": "^[^/\\s]+/\\S+$" },
-    "strings": { "type": "object", "additionalProperties": { "type": "string" } }
+    "strings": { "type": "object", "additionalProperties": { "type": "string" } },
+    "mcpName": { "type": "string", "pattern": "^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$" },
+    "mcpServer": {
+      "type": "object",
+      "required": ["tools"],
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "env": { "$ref": "#/$defs/strings" },
+        "url": { "type": "string", "pattern": "^https?://[^/\\s]\\S*$" },
+        "headers": { "$ref": "#/$defs/strings" },
+        "tools": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/mcpName" } }
+      },
+      "oneOf": [{ "required": ["command"] }, { "required": ["url"] }],
+      "dependentRequired": { "args": ["command"], "env": ["command"], "headers": ["url"] }
+    }
   }
 }

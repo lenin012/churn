@@ -157,6 +157,8 @@ export interface Account {
   piModels?: { default: string; curator?: string; foreman?: string; lead?: string };
   /** Inherited variables that this account's sessions do not get: names, or prefixes that end in `*`. */
   dropEnv?: string[];
+  /** MCP servers of this account's Claude Code workers, by name. `tools` are those that need no other allow rule. */
+  mcpServers?: Record<string, McpServer & { tools: string[] }>;
 }
 
 /** Whose work an installation does. */
