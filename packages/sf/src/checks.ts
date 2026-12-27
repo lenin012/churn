@@ -196,6 +196,15 @@ export async function runCheck(
   if (header) writeSync(log, header);
   // `env` is the wrapper's environment, never the agent's.
   const { SF_WORKER: _, ...unmarked } = env;
+  // A signal ends `sf check` and `sf merge` here, with the check. A process that already listens for one, as the wrapper
+  // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
+  // a command without a gate begins at once.
+  const abandon = () => {
+    signalGroup("SIGKILL");
+    process.exit(1);
+  };
+  const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
+  for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
   // Nobody watches the terminal, so a check that asks something gets no answer.
   const child = spawn("sh", args, {
     cwd: worktree,
@@ -220,14 +229,6 @@ export async function runCheck(
       if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
     }
   };
-  // A signal ends `sf check` and `sf merge` here, with the check. A process that already listens for one, as the wrapper
-  // of an attempt does once its agent has exited, has its own answer to it and goes on.
-  const abandon = () => {
-    signalGroup("SIGKILL");
-    process.exit(1);
-  };
-  const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
-  for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
 
   let timedOut = false;
   let kill: NodeJS.Timeout | undefined;
