@@ -14,7 +14,7 @@ function real(path: string): string {
 
 /** ADR 0020: a Problem when `account` is unknown or may not run in `dir`. */
 export function checkAccount(config: UserConfig, account: string, dir: string): Problem | undefined {
-  const problem = (message: string): Problem => ({ level: "error", file: "factory.yaml", path: "/x-sf/account", message });
+  const problem = (message: string): Problem => ({ level: "error", file: "factory.yaml", path: "/x-churn/account", message });
   if (!Object.hasOwn(config.accounts, account)) return problem(`account "${account}" is not in the user config`);
 
   const target = real(dir);

@@ -12,9 +12,9 @@ export async function readGuidance(source: Source, documents: Document[], report
   for (const { kind, file, data } of documents) {
     if (kind !== "factory" && kind !== "worker") continue;
     const at = kind === "factory" ? "/workerDefaults" : "";
-    const named: string[] = (kind === "factory" ? data.workerDefaults : data)?.["x-sf"]?.guidance ?? [];
+    const named: string[] = (kind === "factory" ? data.workerDefaults : data)?.["x-churn"]?.guidance ?? [];
     for (const [i, name] of named.entries()) {
-      const problem = (message: string) => report(file, at + pointer("x-sf", "guidance", i), message);
+      const problem = (message: string) => report(file, at + pointer("x-churn", "guidance", i), message);
       const path = posix.normalize(name);
       if (posix.isAbsolute(path) || path === ".." || path.startsWith("../")) {
         problem(`${name} must be inside the repository`);

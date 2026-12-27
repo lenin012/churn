@@ -1,7 +1,7 @@
 ---
 description: Makes one scoped change and runs the checks.
 workerRole: implement
-x-sf:
+x-churn:
   permissions:
     access: write
     unlisted: deny

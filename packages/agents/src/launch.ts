@@ -42,7 +42,7 @@ const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
 
 /** The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark. */
 export function checkEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
-  const removed = new Set([...Object.keys(config.accounts[options.account]!.secretEnv), ...options.secrets, "SF_WORKER"]);
+  const removed = new Set([...Object.keys(config.accounts[options.account]!.secretEnv), ...options.secrets, "CHURN_WORKER"]);
   return Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name)));
 }
 
@@ -64,7 +64,7 @@ export function launchEnvironment(
   Object.assign(env, account.env);
   for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name, secretLimitMs);
   for (const name of options.secrets) env[name] = secretValue(config, name, secretLimitMs);
-  env.SF_WORKER = "1";
+  env.CHURN_WORKER = "1";
   return env;
 }
 
@@ -74,7 +74,7 @@ export function replaceProcess(argv: string[], env: NodeJS.ProcessEnv): never {
   throw new Error(`cannot run ${file}`);
 }
 
-/** `sf launch`: replaces this process with `argv`, or throws and starts nothing. */
+/** `churn launch`: replaces this process with `argv`, or throws and starts nothing. */
 export function launch(config: UserConfig, options: LaunchOptions, argv: string[]): never {
   replaceProcess(argv, launchEnvironment(config, options));
 }

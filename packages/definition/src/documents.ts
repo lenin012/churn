@@ -22,8 +22,8 @@ const layout: [RegExp, Kind, string][] = [
   [/^webhooks\/([^/]+)\.yaml$/, "webhook", "webhook"],
 ];
 
-// Where x-sf is read: JSON pointer of the object that carries it, and the definition in x-sf.schema.json.
-const xsfPlaces: Partial<Record<Kind, [RegExp, string][]>> = {
+// Where x-churn is read: JSON pointer of the object that carries it, and the definition in x-churn.schema.json.
+const xchurnPlaces: Partial<Record<Kind, [RegExp, string][]>> = {
   factory: [
     [/^$/, "factory"],
     [/^\/workerDefaults$/, "worker"],
@@ -64,20 +64,20 @@ export function readDocuments(files: Record<string, string>): { documents: Docum
   }
 
   for (const { kind, file, data } of documents) {
-    const places = xsfPlaces[kind] ?? [];
+    const places = xchurnPlaces[kind] ?? [];
     const walk = (value: unknown, at: string): void => {
       if (typeof value !== "object" || value === null) return;
       for (const [key, child] of Object.entries(value)) {
-        if (key !== "x-sf") walk(child, at + pointer(key));
+        if (key !== "x-churn") walk(child, at + pointer(key));
         else if (!places.some(([pattern]) => pattern.test(at)))
-          error(file, at + "/x-sf", "x-sf is not read on this object");
+          error(file, at + "/x-churn", "x-churn is not read on this object");
       }
     };
     walk(data, "");
 
-    // Checked from the object's side so that a required x-sf that is absent is reported too.
+    // Checked from the object's side so that a required x-churn that is absent is reported too.
     const check = (object: any, definition: string, at: string) =>
-      problems.push(...schemaProblems(`x-sf.schema.json#/$defs/${definition}`, object?.["x-sf"] ?? {}, file, at + "/x-sf"));
+      problems.push(...schemaProblems(`x-churn.schema.json#/$defs/${definition}`, object?.["x-churn"] ?? {}, file, at + "/x-churn"));
     if (kind === "factory") {
       check(data, "factory", "");
       check(data.workerDefaults, "worker", "/workerDefaults");

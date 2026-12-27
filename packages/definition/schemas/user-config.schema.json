@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "~/.config/software-factories/config.yaml",
+  "title": "~/.config/churn/config.yaml",
   "type": "object",
   "additionalProperties": false,
   "properties": {

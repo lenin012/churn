@@ -1,6 +1,0 @@
-{
-  "place": "none",
-  "title": "Factory roster",
-  "overlay": { "width": 640, "height": 520 },
-  "palette": [{ "title": "Factory roster", "command": "mod.open", "args": { "name": "sf-roster" }, "words": "sf workers orders" }]
-}

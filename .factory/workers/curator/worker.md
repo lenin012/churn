@@ -6,7 +6,7 @@ harness:
 # pi has no Claude Code hooks and no MCP, so the curator takes neither.
 hooks: []
 mcpServers: {}
-x-sf:
+x-churn:
   guidance: [AGENTS.md, docs/adr/README.md]
   permissions:
     deny:

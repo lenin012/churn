@@ -1,0 +1,18 @@
+{
+  "place": "none",
+  "title": "Factory desk",
+  "palette": [
+    {
+      "title": "Toggle factory column",
+      "command": "layout.toggle",
+      "args": { "id": "factory" },
+      "words": "churn factory roster orders workers"
+    },
+    {
+      "title": "Show factory column",
+      "command": "layout.show",
+      "args": { "id": "factory" },
+      "words": "churn factory roster open"
+    }
+  ]
+}

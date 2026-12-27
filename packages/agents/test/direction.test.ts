@@ -10,7 +10,7 @@ const sample = fileURLToPath(new URL("./fixtures/session.jsonl", import.meta.url
 const { direction } = createClaudeCodeAdapter({});
 
 function transcript(text: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), "sf-agents-")), "session.jsonl");
+  const path = join(mkdtempSync(join(tmpdir(), "churn-agents-")), "session.jsonl");
   writeFileSync(path, text);
   return path;
 }

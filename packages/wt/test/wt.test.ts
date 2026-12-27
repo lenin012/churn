@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { WtError } from "@churn/contracts";
 import { wtDriver as wt } from "../src/index.ts";
 
-const TMP = realpathSync(mkdtempSync(join(tmpdir(), "sf-wt-")));
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), "churn-wt-")));
 // Keeps the owner's wt, git, and gpg settings out of the tests.
 process.env.WORKTRUNK_CONFIG_PATH = join(TMP, "user.toml");
 process.env.WORKTRUNK_APPROVALS_PATH = join(TMP, "approvals.toml");
@@ -151,7 +151,7 @@ async function makeLeftConflict() {
   return { ...made, conflict };
 }
 
-const UNRESOLVED = "sf: unresolved";
+const UNRESOLVED = "churn: unresolved";
 const subject = (path: string) => git(path, "log", "-1", "--format=%s");
 const overMain = (path: string) => git(path, "rev-list", "--count", "main..HEAD");
 

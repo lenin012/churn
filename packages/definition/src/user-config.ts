@@ -46,7 +46,7 @@ export async function loadUserConfig(dir: string): Promise<UserConfig> {
 /** The factory id that the checkout at `repo` declares, if it has a factory.yaml with one. */
 export async function factoryId(repo: string): Promise<FactoryId | undefined> {
   const text = await directorySource(repo).read(".factory/factory.yaml");
-  return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-sf"]?.id;
+  return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-churn"]?.id;
 }
 
 /** A problem when another registered factory already uses the id of the factory at `repo`. */
@@ -55,7 +55,7 @@ export async function factoryIdProblem(config: UserConfig, repo: string, id: Fac
     if (other.path === expand(repo)) continue;
     // A registered checkout that cannot be read now must not block registering another.
     if ((await factoryId(other.path).catch(() => undefined)) === id) {
-      return { level: "error", file: "factory.yaml", path: "/x-sf/id", message: `"${id}" is already used by ${other.path}` };
+      return { level: "error", file: "factory.yaml", path: "/x-churn/id", message: `"${id}" is already used by ${other.path}` };
     }
   }
   return undefined;
@@ -70,7 +70,7 @@ export async function registerFactory(dir: string, repo: string): Promise<void> 
   if (config.factories.some((f) => f.path === absolute)) return;
 
   const id = await factoryId(absolute);
-  if (id === undefined) throw new Error(`${absolute} has no .factory/factory.yaml with x-sf.id`);
+  if (id === undefined) throw new Error(`${absolute} has no .factory/factory.yaml with x-churn.id`);
   const problem = await factoryIdProblem(config, absolute, id);
   if (problem !== undefined) throw new Error(problem.message);
 

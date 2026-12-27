@@ -26,16 +26,16 @@ export function buildBlueprint(
   }
   if (blueprint.worker !== foreman) error("/blueprint/worker", "the blueprint's worker must be the foreman");
 
-  const checks = factory["x-sf"].checks ?? {};
-  const attempts: number = factory["x-sf"].limits?.attempts ?? 3;
-  const manual = (factory["x-sf"].merge?.policy ?? "manual") === "manual";
+  const checks = factory["x-churn"].checks ?? {};
+  const attempts: number = factory["x-churn"].limits?.attempts ?? 3;
+  const manual = (factory["x-churn"].merge?.policy ?? "manual") === "manual";
   const raw: Record<string, any> = blueprint.stages;
-  const isMerge = (name: string) => Object.hasOwn(raw, name) && raw[name]["x-sf"]?.action === "merge";
+  const isMerge = (name: string) => Object.hasOwn(raw, name) && raw[name]["x-churn"]?.action === "merge";
 
   const stages = Object.entries(raw).map(([name, stage]): [string, Stage] => {
     const at = pointer("blueprint", "stages", name);
-    const xsf = stage["x-sf"] ?? {};
-    const action = xsf.action ?? "work";
+    const xchurn = stage["x-churn"] ?? {};
+    const action = xchurn.action ?? "work";
 
     if (!Object.hasOwn(roles, stage.worker)) error(at + "/worker", `workers/${stage.worker}/worker.md does not exist`);
     else if (roles[stage.worker]!.kind === "curator") error(at + "/worker", "a stage may not use the curator");
@@ -51,8 +51,8 @@ export function buildBlueprint(
       else error(at + "/prompt/file", `${stage.prompt.file} does not exist`);
     }
 
-    (xsf.checks ?? []).forEach((check: string, i: number) => {
-      if (!Object.hasOwn(checks, check)) error(at + pointer("x-sf", "checks", i), `check "${check}" is not declared`);
+    (xchurn.checks ?? []).forEach((check: string, i: number) => {
+      if (!Object.hasOwn(checks, check)) error(at + pointer("x-churn", "checks", i), `check "${check}" is not declared`);
     });
 
     const gates = Object.entries<any>(stage.gates ?? {});
@@ -62,18 +62,18 @@ export function buildBlueprint(
         ? undefined
         : {
             name: gates[0]![0],
-            openOn: gates[0]![1]["x-sf"].openOn,
+            openOn: gates[0]![1]["x-churn"].openOn,
             prompt: gates[0]![1].prompt,
-            answers: gates[0]![1]["x-sf"].answers,
+            answers: gates[0]![1]["x-churn"].answers,
           };
     if (action === "merge") {
-      if (xsf.checks !== undefined) error(at + "/x-sf/checks", "a merge stage has no checks");
+      if (xchurn.checks !== undefined) error(at + "/x-churn/checks", "a merge stage has no checks");
       if (gate !== undefined) error(at + "/gates", "a merge stage has no gate");
     }
 
     const list = Array.isArray(stage.to);
     const to: Edge[] = list
-      ? stage.to.map((e: any) => ({ to: e.stage, outcomes: e["x-sf"].outcomes, when: e.when }))
+      ? stage.to.map((e: any) => ({ to: e.stage, outcomes: e["x-churn"].outcomes, when: e.when }))
       : [{ to: stage.to, outcomes: ["done"] }];
     const edgeAt = (i: number) => at + (list ? pointer("to", i) : "/to");
 
@@ -84,7 +84,7 @@ export function buildBlueprint(
         error(target, "with merge.policy manual, an edge into a merge stage accepts only this stage's gate answers");
       edge.outcomes.forEach((outcome, j) => {
         if (reserved.includes(outcome))
-          error(edgeAt(i) + pointer("x-sf", "outcomes", j), `"${outcome}" is reserved`);
+          error(edgeAt(i) + pointer("x-churn", "outcomes", j), `"${outcome}" is reserved`);
       });
     });
 
@@ -95,7 +95,7 @@ export function buildBlueprint(
       if (second !== undefined) error(edgeAt(second), `"${word}" leads to more than one edge`);
     }
     if (gate !== undefined) {
-      const gateAt = at + pointer("gates", gate.name, "x-sf");
+      const gateAt = at + pointer("gates", gate.name, "x-churn");
       for (const key of ["openOn", "answers"] as const) {
         gate[key].forEach((word, i) => {
           if (reserved.includes(word)) error(gateAt + pointer(key, i), `"${word}" is reserved`);
@@ -119,8 +119,8 @@ export function buildBlueprint(
         prompt,
         ...(stage.inputs !== undefined && { inputs: stage.inputs }),
         ...(stage.outputs !== undefined && { outputs: stage.outputs }),
-        checks: xsf.checks ?? [],
-        attempts: xsf.attempts ?? attempts,
+        checks: xchurn.checks ?? [],
+        attempts: xchurn.attempts ?? attempts,
         ...(gate && { gate }),
         to,
       },
@@ -130,9 +130,9 @@ export function buildBlueprint(
   const run = new Set(stages.flatMap(([, stage]) => stage.checks));
   for (const [name, check] of Object.entries<any>(checks)) {
     // The engine records the roles' setup commands as checks of these names.
-    if (/^setup-\d+$/.test(name)) error(pointer("x-sf", "checks", name), `the name "${name}" is kept for setup commands`);
+    if (/^setup-\d+$/.test(name)) error(pointer("x-churn", "checks", name), `the name "${name}" is kept for setup commands`);
     if ((check.required ?? true) && !run.has(name))
-      error(pointer("x-sf", "checks", name), `required check "${name}" is run by no stage`);
+      error(pointer("x-churn", "checks", name), `required check "${name}" is run by no stage`);
   }
 
   const entry = blueprint.start.to;

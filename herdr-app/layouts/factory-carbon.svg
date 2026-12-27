@@ -44,7 +44,7 @@
     <!-- Space 1 (active) -->
     <rect x="10" y="114" width="248" height="30" rx="7" fill="#232831" />
     <circle cx="24" cy="129" r="4.5" fill="#3fb950" />
-    <text x="37" y="133" fill="#eceff4" font-size="13" font-weight="500">software-factories</text>
+    <text x="37" y="133" fill="#eceff4" font-size="13" font-weight="500">churn</text>
     <text x="220" y="133" fill="#7c828d" font-size="11.5">main</text>
 
     <!-- Space 2 -->
@@ -84,12 +84,12 @@
     <circle cx="246" cy="884" r="5.5" fill="none" stroke="#7c828d" stroke-width="1.5" />
     <circle cx="246" cy="884" r="1.8" fill="#7c828d" />
 
-    <!-- ==================== TOP WORK BAR (46 px: sheet-tabs + sf-carbon-bar) ==================== -->
+    <!-- ==================== TOP WORK BAR (46 px: sheet-tabs + churn-carbon-bar) ==================== -->
     <!-- Active tab seamlessly joined to sheet (#0d0f12) with curved feet -->
     <path d="M277 46 a9 9 0 0 0 9 -9 V20 a9 9 0 0 1 9 -9 h164 a9 9 0 0 1 9 9 v17 a9 9 0 0 0 9 9 Z" fill="#0d0f12" />
     <rect x="297" y="22" width="13" height="11" rx="2" fill="none" stroke="#9da5b1" stroke-width="1.4" />
     <path d="M300 25.5 l2.5 2 l-2.5 2" fill="none" stroke="#9da5b1" stroke-width="1.3" />
-    <text x="317" y="32" fill="#eceff4" font-size="12.5" font-weight="500">zsh · software-factories</text>
+    <text x="317" y="32" fill="#eceff4" font-size="12.5" font-weight="500">zsh · churn</text>
     <text x="453" y="32" fill="#6e7681" font-size="12">×</text>
 
     <!-- Second tab -->
@@ -106,7 +106,7 @@
     <text x="1102" y="33" fill="#8b949e" font-size="12.5">Files</text>
     <text x="1152" y="33" fill="#8b949e" font-size="12.5">Changes</text>
 
-    <!-- sf-carbon-bar (216 px at top-right: always visible even if factory column is hidden) -->
+    <!-- churn-carbon-bar (216 px at top-right: always visible even if factory column is hidden) -->
     <line x1="1222" y1="21" x2="1222" y2="36" stroke="#292e37" stroke-width="1" />
 
     <!-- + Order button -->
@@ -147,7 +147,7 @@
         <text x="694" y="106" fill="#8b949e">❯</text>
         <text x="710" y="106" fill="#e6edf3">npm test</text>
 
-        <text x="288" y="134" fill="#6e7681">&gt; software-factories@0.1.0 test</text>
+        <text x="288" y="134" fill="#6e7681">&gt; churn@0.1.0 test</text>
         <text x="288" y="156" fill="#6e7681">&gt; npm test --workspaces --if-present</text>
 
         <text x="288" y="188" fill="#3fb950">✔</text>
@@ -163,7 +163,7 @@
         <text x="844" y="236" fill="#6e7681">(108.7ms)</text>
 
         <text x="288" y="260" fill="#3fb950">✔</text>
-        <text x="306" y="260" fill="#c9d1d9">@churn/sf — intake, foreman wake, proof checks, and merge rules</text>
+        <text x="306" y="260" fill="#c9d1d9">@churn/cli — intake, foreman wake, proof checks, and merge rules</text>
         <text x="844" y="260" fill="#6e7681">(812.3ms)</text>
 
         <text x="288" y="294" fill="#58a6ff">ℹ tests 89</text>
@@ -191,7 +191,7 @@
       </g>
     </g>
 
-    <!-- ==================== FACTORY COLUMN (360 x 846, rx=11, sf-carbon-desk) ==================== -->
+    <!-- ==================== FACTORY COLUMN (360 x 846, rx=11, churn-carbon-desk) ==================== -->
     <g clip-path="url(#desk-clip)">
       <rect x="1072" y="46" width="360" height="846" rx="11" fill="#181b21" />
 
@@ -216,7 +216,7 @@
       <text x="1094" y="107.5" fill="#eceff4" font-size="11.5" font-weight="500">All</text>
 
       <rect x="1123" y="92" width="172" height="23" rx="6" fill="#0d0f12" stroke="#282d36" stroke-width="1" />
-      <text x="1131" y="107.5" fill="#a7aeb9" font-size="11.5">software-factories</text>
+      <text x="1131" y="107.5" fill="#a7aeb9" font-size="11.5">churn</text>
       <text x="1252" y="107.5" fill="#ff7b72" font-size="10.5" font-weight="700">!1</text>
       <text x="1271" y="107.5" fill="#58a6ff" font-size="10.5" font-weight="600">⟳1</text>
 
@@ -237,7 +237,7 @@
 
       <rect x="1095" y="167" width="58" height="19" rx="4" fill="#f85149" fill-opacity="0.2" />
       <text x="1101" y="180" fill="#ff7b72" font-size="10.5" font-weight="700">! Blocked</text>
-      <text x="1161" y="180" fill="#6e7681" font-size="11">software-factories</text>
+      <text x="1161" y="180" fill="#6e7681" font-size="11">churn</text>
       <text x="1364" y="180" fill="#6e7681" font-size="11">1 task ▾</text>
 
       <text x="1095" y="202" fill="#eceff4" font-size="12.5" font-weight="600">Stop a check at its limit</text>
@@ -281,9 +281,9 @@
       <text x="1171" y="435" fill="#9da5b1" font-size="11.5">Note</text>
 
       <!-- ==================== SECTION 2: REPOSITORIES (RUNNING & NEXT) ==================== -->
-      <!-- Repo 1: software-factories (busy) -->
+      <!-- Repo 1: churn (busy) -->
       <circle cx="1090" cy="482" r="3.5" fill="#58a6ff" />
-      <text x="1101" y="486" fill="#eceff4" font-size="12.5" font-weight="600">software-factories</text>
+      <text x="1101" y="486" fill="#eceff4" font-size="12.5" font-weight="600">churn</text>
       <text x="1224" y="486" fill="#58a6ff" font-size="11.5">1 running</text>
       <g transform="translate(1402, 475)" stroke="#8b949e" stroke-width="1.5">
         <line x1="6" y1="1" x2="6" y2="11" />
@@ -316,7 +316,7 @@
       <text x="1255" y="577" fill="#eceff4" font-size="11">Peek t3</text>
       <text x="1095" y="598" fill="#6e7681" font-size="11">Next: verifier</text>
 
-      <!-- Folded settled shelf for software-factories -->
+      <!-- Folded settled shelf for churn -->
       <text x="1094" y="633" fill="#6e7681" font-size="11.5">▸  4 merged · latest 5243c26</text>
 
       <!-- Repo 2: policy-desk (idle, 1 ready above) -->

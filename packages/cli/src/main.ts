@@ -1,0 +1,225 @@
+import { existsSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { createHcDriver } from "@churn/hc";
+import { statePaths } from "@churn/journal";
+import { attempt } from "./attempt.ts";
+import { check } from "./check.ts";
+import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
+import { serveDashboard } from "./dashboard-server.ts";
+import { openDb, outboxAfter, rosterRows } from "./db.ts";
+import { leadRun } from "./lead-run.ts";
+import { merge, mergeRun } from "./merge.ts";
+import { moveState } from "./move.ts";
+import { onboard } from "./onboard.ts";
+import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
+import { reconcile } from "./reconcile.ts";
+import { rm } from "./rm.ts";
+import { rosterOf } from "./roster.ts";
+import { loadFactory, mainCheckout, start } from "./start.ts";
+import { dbDirs } from "./state.ts";
+import { timing } from "./timing.ts";
+import { wake, wakeRun } from "./wake.ts";
+
+const usage = `usage:
+  churn start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
+  churn order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
+  churn say <order id> --text-file <file> [--key <key>]
+  churn hold <order id> [--until <order id>]
+  churn release <order id>
+  churn cancel <order id>
+  churn retire-task <order id> <task number> --reason <text>
+  churn wake <order id>
+  churn merge <order id>
+  churn factories --json
+  churn onboard <repo> [--id <id>] [--account <name>] [--yes]
+  churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
+  churn curate answer <request id> --text-file <file> [--key <key>]
+  churn curate hand-in <request id>
+  churn curate list --json
+  churn attempt <run directory>
+  churn check [name [file...]]
+  churn rm <path>
+  churn reconcile
+  churn move-state [--repo <path>]
+  churn roster --json
+  churn dashboard [--port <n>]
+  churn outbox --json [--after <seq>] [--repo <path>]
+  churn timing [<feature or order>] [--json]`;
+
+/** `churn reconcile` and `churn roster`, which first reconciles. */
+async function reconciled(print: boolean) {
+  const hc = createHcDriver();
+  try {
+    const rows: ReturnType<typeof rosterRows> = [];
+    for (const paths of dbDirs()) {
+      const db = openDb(paths.db);
+      try {
+        await reconcile(db, hc, paths, { unhandled: true });
+        if (print) rows.push(...rosterRows(db));
+      } finally {
+        db.close();
+      }
+    }
+    if (print) console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top)));
+  } finally {
+    await hc.close();
+  }
+}
+
+/** With `repoDir`, only the events in its project's database. Each database numbers its own, so a cursor is of one. */
+async function outbox(after = "0", repoDir?: string) {
+  const seq = Number(after);
+  if (!/^\d+$/.test(after) || !Number.isSafeInteger(seq)) throw new Error(`--after must be a whole number, not "${after}"`);
+  let repo: string | undefined;
+  let path = statePaths(process.env).db;
+  if (repoDir !== undefined) {
+    repo = mainCheckout(repoDir);
+    path = statePaths(process.env, (await loadFactory(repo)).definition.id).db;
+    // `openDb` would create it.
+    if (!existsSync(path)) return console.log(JSON.stringify({ events: [], cursor: seq }));
+  }
+  const db = openDb(path);
+  try {
+    console.log(JSON.stringify(outboxAfter(db, seq, repo)));
+  } finally {
+    db.close();
+  }
+}
+
+/** Serves until the process is stopped. */
+async function dashboard(option = "4173") {
+  const port = Number(option);
+  if (!/^\d+$/.test(option) || port > 65_535) throw new Error(`--port must be a number up to 65535, not "${option}"`);
+  const server = await serveDashboard(port).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EADDRINUSE") throw error;
+    throw new Error(`port ${port} is in use; give another with --port <n>`);
+  });
+  console.log(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+}
+
+async function main() {
+  // Only alone, and not as a parser option: `churn reconcile --help` must fail rather than reconcile.
+  const [only, ...rest] = process.argv.slice(2);
+  if (!process.env.CHURN_WORKER && !rest.length && (only === "--help" || only === "-h")) {
+    console.log(usage);
+    return;
+  }
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      brief: { type: "string" },
+      order: { type: "string" },
+      repo: { type: "string" },
+      event: { type: "string" },
+      json: { type: "boolean" },
+      title: { type: "string" },
+      "goal-file": { type: "string" },
+      "text-file": { type: "string" },
+      slug: { type: "string" },
+      direct: { type: "boolean" },
+      foreman: { type: "boolean" },
+      again: { type: "boolean" },
+      external: { type: "boolean" },
+      after: { type: "string" },
+      key: { type: "string" },
+      until: { type: "string" },
+      reason: { type: "string" },
+      id: { type: "string" },
+      account: { type: "string" },
+      yes: { type: "boolean" },
+      port: { type: "string" },
+    },
+  });
+  const [command, first, second] = positionals;
+  // A worker reports in its last message, so it needs only its checks and a way to delete a file (ADRs 0033, 0045).
+  if (process.env.CHURN_WORKER && command !== "check" && command !== "rm") {
+    throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
+  }
+  if (values.key === "") throw new Error(usage);
+  if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
+  const ofOnboard = ["id", "account", "yes"];
+  if (command !== "onboard" && Object.keys(values).some((name) => ofOnboard.includes(name))) throw new Error(usage);
+  if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
+
+  // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
+  process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
+  process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+
+  if (command === "start" && first && values.brief && values.order) {
+    await start({ role: first, brief: values.brief, order: values.order, repo: values.repo, event: values.event });
+  } else if (command === "order" && values.title && values["goal-file"]) {
+    const { title, repo, slug, direct = false } = values;
+    await order({ title, goalFile: values["goal-file"], repo, slug, direct });
+  } else if (command === "say" && first && values["text-file"]) {
+    say(first, values["text-file"], values.key);
+  } else if (command === "hold" && first && !second && values.until !== "") {
+    await hold(first, values.until);
+  } else if (command === "release" && first) {
+    await release(first);
+  } else if (command === "cancel" && first && !second && !Object.keys(values).length) {
+    await cancel(first);
+  } else if (
+    command === "retire-task" && positionals.length === 3 && /^[1-9]\d*$/.test(second!) &&
+    Number.isSafeInteger(Number(second)) && values.reason?.trim() && Object.keys(values).length === 1
+  ) {
+    await retire(first!, Number(second), values.reason);
+  } else if (command === "wake" && first) {
+    wake(first);
+  } else if (command === "wake-run" && first) {
+    // What `churn wake`, and `churn` itself, start in the background.
+    await wakeRun(first);
+  } else if (command === "merge" && first) {
+    await merge(first);
+  } else if (command === "merge-run" && first) {
+    // What `churn merge`, and a wake for the foreman, start in the background.
+    await mergeRun(first, values.foreman ? "foreman" : "owner");
+  } else if (command === "factories" && values.json) {
+    await factories();
+  } else if (command === "onboard" && first && !second && Object.keys(values).every((name) => ofOnboard.includes(name))) {
+    await onboard({ repo: first, id: values.id, account: values.account, yes: values.yes });
+  } else if (command === "curate" && first === "new" && values["text-file"]) {
+    const { repo, external, key } = values;
+    await curateNew({ textFile: values["text-file"], repo, external, key });
+  } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
+    curateAnswer(second, values["text-file"], values.key);
+  } else if (command === "curate" && first === "hand-in" && second) {
+    await curateHandIn(second);
+  } else if (command === "curate" && first === "list" && values.json) {
+    curateList();
+  } else if (command === "curate-run" && first) {
+    // What `churn curate new` and `churn curate answer` start in the background.
+    await curateRun(first);
+  } else if (command === "lead-run" && first) {
+    // What `churn order` and a hand-in start in the background, if the factory has a lead. `--again` is for a queue that
+    // has changed since: it takes the orders that the lead made wait, too.
+    await leadRun(first, { again: values.again });
+  } else if (command === "attempt" && first) {
+    await attempt(resolve(first));
+  } else if (command === "check" && !Object.keys(values).length) {
+    await check(first, positionals.slice(2));
+  } else if (command === "rm" && first && !second) {
+    rm(first);
+  } else if (command === "reconcile") {
+    await reconciled(false);
+  } else if (command === "move-state" && !first) {
+    await moveState(values.repo);
+  } else if (command === "roster" && values.json) {
+    await reconciled(true);
+  } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
+    await dashboard(values.port);
+  } else if (command === "outbox" && values.json) {
+    await outbox(values.after, values.repo);
+  } else if (command === "timing" && !second) {
+    timing(first, values.json);
+  } else {
+    throw new Error(usage);
+  }
+}
+
+await main().catch((error: Error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

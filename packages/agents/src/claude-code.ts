@@ -40,18 +40,18 @@ function shellWriteWarning({ access, unlisted }: Role["permissions"]) {
 const rulePath = (path: string) => `/${path}`;
 
 function permissions(request: LaunchRequest, runDir: string, brief: string, configDir: string) {
-  const { role, sfPath } = request;
-  const state = rulePath(dirname(dirname(sfPath)));
+  const { role, churnPath } = request;
+  const state = rulePath(dirname(dirname(churnPath)));
   const config = rulePath(configDir);
   const write = role.permissions.access === "write";
   return {
     allow: [
       ...role.permissions.allow,
-      // ADR 0033 and ADR 0045: the only `sf` commands a worker may run, `sf rm` for write roles. The CLI refuses the others.
+      // ADR 0033 and ADR 0045: the only `churn` commands a worker may run, `churn rm` for write roles. The CLI refuses the others.
       // A review runs no check. An implementer runs only the bare command, so that it can name no check and no test file.
-      ...(role.kind === "review" ? [] : ["Bash(sf check)"]),
-      ...(role.kind === "review" || role.kind === "implement" ? [] : ["Bash(sf check *)"]),
-      ...(write ? ["Bash(sf rm *)"] : []),
+      ...(role.kind === "review" ? [] : ["Bash(churn check)"]),
+      ...(role.kind === "review" || role.kind === "implement" ? [] : ["Bash(churn check *)"]),
+      ...(write ? ["Bash(churn rm *)"] : []),
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,
       `Read(${rulePath(runDir)}/plugin/**)`,
@@ -59,13 +59,13 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
     deny: [
       ...role.permissions.deny,
       ...alwaysDenied,
-      `Bash(${sfPath} *)`,
-      // Denied by name, so that the classifier under `unlisted: auto` cannot allow `sf rm`.
-      ...(write ? [] : ["Edit", "Write", "NotebookEdit", "Bash(sf rm *)"]),
+      `Bash(${churnPath} *)`,
+      // Denied by name, so that the classifier under `unlisted: auto` cannot allow `churn rm`.
+      ...(write ? [] : ["Edit", "Write", "NotebookEdit", "Bash(churn rm *)"]),
       // Not all of the state directory: the brief and the skills are read from it.
       `Read(${state}/token)`,
-      `Read(${state}/sf.sqlite*)`,
-      `Read(${state}/projects/*/sf.sqlite*)`,
+      `Read(${state}/churn.sqlite*)`,
+      `Read(${state}/projects/*/churn.sqlite*)`,
       `Read(${state}/daemon.*)`,
       `Read(${state}/definitions/**)`,
       `Edit(${state}/**)`,
@@ -121,7 +121,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
       role.instructions,
       ...shellWriteWarning(role.permissions),
       ...(role.permissions.access === "write"
-        ? ["Delete a file with `sf rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`."]
+        ? ["Delete a file with `churn rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`."]
         : []),
     ].join("\n\n"),
   );
@@ -143,7 +143,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
 
 export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): AgentAdapter {
   const home = env.HOME || homedir();
-  const configDir = env.SF_CONFIG_DIR || join(home, ".config/software-factories");
+  const configDir = env.CHURN_CONFIG_DIR || join(home, ".config/churn");
   const claudeDir = (account: Account) => account.env.CLAUDE_CONFIG_DIR || join(home, ".claude");
 
   /** Where the session's transcript is, or will be. Unknown before the first turn when the folder name is hashed. */

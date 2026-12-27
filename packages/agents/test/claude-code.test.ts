@@ -37,7 +37,7 @@ const live = await loadDefinition(directorySource(repo));
 assert.ok(live.ok);
 const { roles: liveRoles, checks: liveChecks } = live.definition;
 
-/** Runs the declared command of the test check on `files`, as `sf check` does. */
+/** Runs the declared command of the test check on `files`, as `churn check` does. */
 function runFiles(cwd: string, files: string[]) {
   // A test run inside a test run would report to the outer one.
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;
@@ -47,7 +47,7 @@ function runFiles(cwd: string, files: string[]) {
 
 const testFile = "packages/journal/test/brief.test.ts";
 const checkForms = [
-  "sf check typecheck", "sf check install", "sf check unit", "sf check test", `sf check test ${testFile}`,
+  "churn check typecheck", "churn check install", "churn check unit", "churn check test", `churn check test ${testFile}`,
 ];
 const testCommands = [
   "npm test", `npm test ${testFile}`, "npm test -w @churn/journal", "npm run test --workspaces", "node --test",
@@ -66,12 +66,12 @@ async function livePermissions(name: string) {
 test("lets the live implementer run setup and the bare check, and no named check or test command", async () => {
   const { request, permitted, mode } = await livePermissions("implementer");
   assert.equal(mode, "dontAsk");
-  for (const command of ["npm ci", "sf check"]) assert.ok(permitted(command), command);
+  for (const command of ["npm ci", "churn check"]) assert.ok(permitted(command), command);
   for (const command of ["npm ci --force", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
 
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
   for (const said of [
-    "without running any test: tests run at landing", "exactly `npm ci`", "exactly `sf check`, which for you runs only the typecheck",
+    "without running any test: tests run at landing", "exactly `npm ci`", "exactly `churn check`, which for you runs only the typecheck",
     "the typecheck passes, hand off",
   ]) {
     assert.ok(instructions.includes(said), said);
@@ -83,7 +83,7 @@ test("gives the live implement stage only the typecheck, and the spike every che
   assert.deepEqual(stage("implement").checks, ["typecheck"]);
   assert.deepEqual(stage("spike").checks, ["install", "typecheck", "test"]);
   assert.equal(live.definition.limits.workers, 4);
-  for (const said of ["without running any test", "exactly `npm ci`", "exactly `sf check`", "Tests run at landing"]) {
+  for (const said of ["without running any test", "exactly `npm ci`", "exactly `churn check`", "Tests run at landing"]) {
     assert.ok(stage("implement").prompt.includes(said), said);
   }
 });
@@ -91,18 +91,18 @@ test("gives the live implement stage only the typecheck, and the spike every che
 test("lets the live reviewer run no check", async () => {
   const { permitted, mode } = await livePermissions("reviewer");
   assert.equal(mode, "dontAsk");
-  for (const command of ["sf check", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
+  for (const command of ["churn check", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
 });
 
 test("lets the live tester-fixer run the check forms, on named files too, and no test command", async () => {
   const { request, permitted, mode } = await livePermissions("tester-fixer");
   assert.equal(mode, "dontAsk");
-  for (const command of ["npm ci", "git show HEAD", "sf check", ...checkForms]) assert.ok(permitted(command), command);
+  for (const command of ["npm ci", "git show HEAD", "churn check", ...checkForms]) assert.ok(permitted(command), command);
   for (const command of testCommands) assert.ok(!permitted(command), command);
 
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
   for (const said of [
-    "Read the whole brief", "`sf check test [file...]`", "exactly `sf check typecheck`", "Never weaken a test", "Do not commit",
+    "Read the whole brief", "`churn check test [file...]`", "exactly `churn check typecheck`", "Never weaken a test", "Do not commit",
   ]) {
     assert.ok(instructions.includes(said), said);
   }
@@ -110,7 +110,7 @@ test("lets the live tester-fixer run the check forms, on named files too, and no
 
 test("lets the live spiker run every check form, on named files too", async () => {
   const { permitted } = await livePermissions("spiker");
-  for (const command of ["npm ci", "sf check", ...checkForms]) assert.ok(permitted(command), command);
+  for (const command of ["npm ci", "churn check", ...checkForms]) assert.ok(permitted(command), command);
 });
 
 test("runs the declared test command on files of two packages", () => {
@@ -119,7 +119,7 @@ test("runs the declared test command on files of two packages", () => {
 });
 
 test("runs each package's files from its folder, and stops at the first run that fails", (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-run-files-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-run-files-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   symlinkSync(join(repo, "node_modules"), join(root, "node_modules"));
   const write = (path: string, body: string) => {
@@ -175,7 +175,7 @@ test("renders guidance, MCP servers, and skills", async () => {
 
   assert.equal(
     read("instructions.md"),
-    `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.\n\nDelete a file with \`sf rm <path>\`, one file at a time. Run it exactly as written, with no prefix such as \`cd ...\`.`,
+    `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.\n\nDelete a file with \`churn rm <path>\`, one file at a time. Run it exactly as written, with no prefix such as \`cd ...\`.`,
   );
   assert.deepEqual(JSON.parse(read("mcp.json")).mcpServers, {
     docs: { type: "http", url: "https://example.com/mcp" },
@@ -190,7 +190,7 @@ test("warns only a dontAsk role not to write files through the shell", async () 
   const warning =
     "Do not write files through the shell: redirects to a file, heredocs, `tee`, `sed -i`, and the like are refused.";
   const remove =
-    "Delete a file with `sf rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`.";
+    "Delete a file with `churn rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`.";
   for (const [access, unlisted, expected] of [
     ["write", "deny", `${base}\n\n${warning} Use the Edit and Write tools from the start.\n\n${remove}`],
     ["read", "deny", `${base}\n\n${warning}`],
@@ -235,7 +235,7 @@ test("denies .env files by name and leaves .env.example readable", async () => {
   assert.ok(!denied(".env.example"));
 });
 
-test("lets a worker run sf check, a write role sf rm, and no other sf command", async () => {
+test("lets a worker run churn check, a write role churn rm, and no other churn command", async () => {
   for (const [name, bare, named] of [
     ["implementer", true, false], ["reviewer", false, false], ["planner", true, true],
   ] as const) {
@@ -244,13 +244,13 @@ test("lets a worker run sf check, a write role sf rm, and no other sf command", 
     const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
     const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
 
-    assert.equal(permitted("sf check"), bare, `${name}: sf check`);
-    assert.equal(permitted("sf check test"), named, `${name}: sf check test`);
-    for (const command of ["sf", "sf merge x", "sf start implementer", "sf checkout", `${request.sfPath} merge x`]) {
+    assert.equal(permitted("churn check"), bare, `${name}: churn check`);
+    assert.equal(permitted("churn check test"), named, `${name}: churn check test`);
+    for (const command of ["churn", "churn merge x", "churn start implementer", "churn checkout", `${request.churnPath} merge x`]) {
       assert.ok(!permitted(command), `${name}: ${command}`);
     }
-    assert.equal(permitted("sf rm a.txt"), name === "implementer", `${name}: sf rm`);
-    assert.equal(matches(deny, "sf rm a.txt"), name !== "implementer", `${name}: sf rm denied`);
+    assert.equal(permitted("churn rm a.txt"), name === "implementer", `${name}: churn rm`);
+    assert.equal(matches(deny, "churn rm a.txt"), name !== "implementer", `${name}: churn rm denied`);
   }
 });
 
@@ -277,10 +277,10 @@ test("maps unlisted to a permission mode", async () => {
 
 test("puts no secret value in any file, argument, or variable", async () => {
   const { root, request, adapter } = sandbox(full);
-  process.env.SF_TEST_SECRET = "hunter2-value";
-  const account = { env: {}, secretEnv: { ANTHROPIC_AUTH_TOKEN: "SF_TEST_SECRET" } };
+  process.env.CHURN_TEST_SECRET = "hunter2-value";
+  const account = { env: {}, secretEnv: { ANTHROPIC_AUTH_TOKEN: "CHURN_TEST_SECRET" } };
   const launch = await adapter.prepare({ ...request, account });
-  delete process.env.SF_TEST_SECRET;
+  delete process.env.CHURN_TEST_SECRET;
 
   const everything = [JSON.stringify(launch), ...files(root).map((f) => readFileSync(f, "utf8"))];
   assert.ok(everything.every((text) => !text.includes("hunter2-value")));

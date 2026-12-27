@@ -10,10 +10,10 @@ import { stubAdapter } from "../src/index.ts";
 import { sandbox } from "./helpers.ts";
 
 async function setup(body: string, attemptId = "o/implement/1") {
-  const dir = mkdtempSync(join(tmpdir(), "sf-agents-"));
-  const sf = join(dir, "sf");
-  writeFileSync(sf, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/sf.args'\n[ "$1" != answer ]\n`);
-  chmodSync(sf, 0o755);
+  const dir = mkdtempSync(join(tmpdir(), "churn-agents-"));
+  const churn = join(dir, "churn");
+  writeFileSync(churn, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/churn.args'\n[ "$1" != answer ]\n`);
+  chmodSync(churn, 0o755);
   const brief = join(dir, "brief.md");
   writeFileSync(brief, `# Attempt ${attemptId}\n\n${body}\n\n## Report\n\nwrite task.txt no\n`);
   const { request } = sandbox({} as never);
@@ -100,9 +100,9 @@ test("picks the most specific script for the role and attempt", async () => {
   }
 });
 
-test("runs sf with the arguments and goes on when it fails", async () => {
-  const { status, read } = await run("stub:\nsf answer sf-1 approve\nsf ls\nwrite after.txt yes");
+test("runs churn with the arguments and goes on when it fails", async () => {
+  const { status, read } = await run("stub:\nchurn answer churn-1 approve\nchurn ls\nwrite after.txt yes");
   assert.equal(status, 0);
-  assert.equal(read("sf.args"), "answer sf-1 approve\nls\n");
+  assert.equal(read("churn.args"), "answer churn-1 approve\nls\n");
   assert.equal(read("after.txt"), "yes\n");
 });

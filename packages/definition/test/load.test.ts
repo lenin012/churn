@@ -21,7 +21,7 @@ test("the PLAN section 3 example loads with no problems", async () => {
   assert.ok(result.ok);
   const d = result.definition;
   assert.match(result.hash, /^[0-9a-f]{64}$/);
-  assert.equal(d.id, "sf");
+  assert.equal(d.id, "churn");
   assert.equal(d.account, "personal");
   assert.equal(d.foreman, "foreman");
   assert.equal(d.start, "plan");
@@ -84,7 +84,7 @@ test("this repository's definition declares the spiker", async () => {
     "Bash(git push *)",
     "Bash(git * push)",
     "Bash(git * push *)",
-    "Edit(~/.local/state/software-factories/**)",
+    "Edit(~/.local/state/churn/**)",
     "Edit(~/.config/**)",
     "Edit(~/.claude/**)",
     "Edit(~/.claude.json)",
@@ -105,7 +105,7 @@ test("this repository's definition declares the spiker", async () => {
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]
-  x-sf:
+  x-churn:
     guidance: [docs/a.md]
     permissions:
       access: write
@@ -113,7 +113,7 @@ test("workerDefaults are inherited, overridden by key, and lists are replaced", 
 `);
   files = replace(files, planner, "    access: read\n", "");
   files = replace(files, planner, "harness:\n  model: opus\n  reasoningLevel: high\n", "secrets: []\nharness:\n  reasoningLevel: low\n");
-  files = replace(files, planner, "x-sf:\n", "x-sf:\n  guidance: [./docs/b.md]\n");
+  files = replace(files, planner, "x-churn:\n", "x-churn:\n  guidance: [./docs/b.md]\n");
   const d = await definitionOf({ ...files, "docs/a.md": "A\r\n", "docs/b.md": "B\n" });
   const role = d.roles.planner!;
   assert.deepEqual(role.harness, { type: "claude-code", model: "sonnet", effort: "low" });
@@ -160,7 +160,7 @@ type Case = [name: string, edit: (files: Files) => Files, file: string, path: st
 
 const stage = "/blueprint/stages";
 const review = `${stage}/review`;
-const gate = `${review}/gates/merge_approval/x-sf`;
+const gate = `${review}/gates/merge_approval/x-churn`;
 const openOn = "            openOn: [approve]\n";
 const answers = "            answers: [merge, revise]\n";
 const mergeEdge = "            outcomes: [merge]\n";
@@ -168,38 +168,38 @@ const automation = "---\ntriggers:\n  - provider: github\n    event: issue\n";
 
 const cases: Case[] = [
   // Rule 1: what is named exists.
-  ["a missing check", inFactory("checks: [typecheck, test]", "checks: [typecheck, test, lint]"), "factory.yaml", `${stage}/implement/x-sf/checks/2`],
+  ["a missing check", inFactory("checks: [typecheck, test]", "checks: [typecheck, test, lint]"), "factory.yaml", `${stage}/implement/x-churn/checks/2`],
   ["a missing worker", inFactory("worker: planner", "worker: nobody"), "factory.yaml", `${stage}/plan/worker`],
   ["a missing runner", inFactory("runner: mac", "runner: linux"), "factory.yaml", "/workerDefaults/runner"],
   ["a missing prompt file", inFactory("file: stages/plan.md", "file: stages/none.md"), "factory.yaml", `${stage}/plan/prompt/file`],
-  ["a missing guidance file", edit(planner, "x-sf:\n", "x-sf:\n  guidance: [NONE.md]\n"), "workers/planner/worker.md", "/x-sf/guidance/0"],
-  ["guidance outside the repository", edit(planner, "x-sf:\n", "x-sf:\n  guidance: [a/../../x.md]\n"), "workers/planner/worker.md", "/x-sf/guidance/0"],
-  ["absolute guidance", inFactory("  runner: mac\n", "  runner: mac\n  x-sf:\n    guidance: [/etc/hosts]\n"), "factory.yaml", "/workerDefaults/x-sf/guidance/0"],
+  ["a missing guidance file", edit(planner, "x-churn:\n", "x-churn:\n  guidance: [NONE.md]\n"), "workers/planner/worker.md", "/x-churn/guidance/0"],
+  ["guidance outside the repository", edit(planner, "x-churn:\n", "x-churn:\n  guidance: [a/../../x.md]\n"), "workers/planner/worker.md", "/x-churn/guidance/0"],
+  ["absolute guidance", inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    guidance: [/etc/hosts]\n"), "factory.yaml", "/workerDefaults/x-churn/guidance/0"],
   // Rule 2: outcomes, gates and edges.
   ["a word both opens the gate and answers it", inFactory(openOn, "            openOn: [approve, merge]\n"), "factory.yaml", `${gate}/openOn/1`],
   ["an outcome leads to the gate and an edge", inFactory(openOn, "            openOn: [approve, changes_requested]\n"), "factory.yaml", `${gate}/openOn/1`],
-  ["an outcome leads to two edges", inFactory(mergeEdge, `${mergeEdge}        - stage: end\n          when: Never.\n          x-sf:\n            outcomes: [changes_requested]\n`), "factory.yaml", `${review}/to/2`],
+  ["an outcome leads to two edges", inFactory(mergeEdge, `${mergeEdge}        - stage: end\n          when: Never.\n          x-churn:\n            outcomes: [changes_requested]\n`), "factory.yaml", `${review}/to/2`],
   ["an answer leads to two edges", inFactory(mergeEdge, "            outcomes: [merge, revise]\n"), "factory.yaml", `${review}/to/1`],
   ["an answer leads nowhere", inFactory(answers, "            answers: [merge, revise, later]\n"), "factory.yaml", `${gate}/answers/2`],
-  ["a plain to leaves a gate answer nowhere", inFactory("      to: implement\n", "      to: implement\n      gates:\n        ok:\n          prompt: Ok?\n          outputs: yes\n          x-sf: { openOn: [ready], answers: ['yes'] }\n"), "factory.yaml", `${stage}/plan/gates/ok/x-sf/answers/0`],
-  ["a list edge without outcomes", inFactory("          x-sf:\n            outcomes: [merge]\n", ""), "factory.yaml", `${review}/to/1/x-sf/outcomes`],
+  ["a plain to leaves a gate answer nowhere", inFactory("      to: implement\n", "      to: implement\n      gates:\n        ok:\n          prompt: Ok?\n          outputs: yes\n          x-churn: { openOn: [ready], answers: ['yes'] }\n"), "factory.yaml", `${stage}/plan/gates/ok/x-churn/answers/0`],
+  ["a list edge without outcomes", inFactory("          x-churn:\n            outcomes: [merge]\n", ""), "factory.yaml", `${review}/to/1/x-churn/outcomes`],
   ["a gate without openOn", inFactory(openOn, ""), "factory.yaml", `${gate}/openOn`],
   // Rule 3: reserved words.
-  ["needs_input as an outcome", inFactory("[changes_requested, revise]", "[changes_requested, revise, needs_input]"), "factory.yaml", `${review}/to/0/x-sf/outcomes/2`],
+  ["needs_input as an outcome", inFactory("[changes_requested, revise]", "[changes_requested, revise, needs_input]"), "factory.yaml", `${review}/to/0/x-churn/outcomes/2`],
   ["failed as a gate outcome", inFactory(openOn, "            openOn: [approve, failed]\n"), "factory.yaml", `${gate}/openOn/1`],
   // Rule 4: manual merge.
   ["a plain to into merge", inFactory("      to: implement\n", "      to: merge\n"), "factory.yaml", `${stage}/plan/to`],
   ["a worker outcome into merge", inFactory(mergeEdge, "            outcomes: [merge, lgtm]\n"), "factory.yaml", `${review}/to/1/stage`],
   ["a start at merge", inFactory("    to: plan\n", "    to: merge\n"), "factory.yaml", "/blueprint/start/to"],
   // Rule 5: required checks run.
-  ["a required check no stage runs", inFactory("checks: [typecheck, test]", "checks: [typecheck]"), "factory.yaml", "/x-sf/checks/test"],
+  ["a required check no stage runs", inFactory("checks: [typecheck, test]", "checks: [typecheck]"), "factory.yaml", "/x-churn/checks/test"],
   // Rule 6: foreman and merge stages.
   ["the foreman in a work stage", inFactory("worker: planner", "worker: foreman"), "factory.yaml", `${stage}/plan/worker`],
-  ["a merge stage with checks", inFactory("        action: merge\n", "        action: merge\n        checks: [test]\n"), "factory.yaml", `${stage}/merge/x-sf/checks`],
-  ["a merge stage with a gate", inFactory("      prompt: Merge the approved branch into main and remove its worktree.\n", "      prompt: Merge.\n      gates:\n        g:\n          prompt: Sure?\n          outputs: yes\n          x-sf: { openOn: [a], answers: [b] }\n"), "factory.yaml", `${stage}/merge/gates`],
+  ["a merge stage with checks", inFactory("        action: merge\n", "        action: merge\n        checks: [test]\n"), "factory.yaml", `${stage}/merge/x-churn/checks`],
+  ["a merge stage with a gate", inFactory("      prompt: Merge the approved branch into main and remove its worktree.\n", "      prompt: Merge.\n      gates:\n        g:\n          prompt: Sure?\n          outputs: yes\n          x-churn: { openOn: [a], answers: [b] }\n"), "factory.yaml", `${stage}/merge/gates`],
   // Rule 7 (uniqueness is in user-config.test.ts) and the account's presence.
-  ["a bad id", inFactory("id: sf\n", "id: Software-Factory\n"), "factory.yaml", "/x-sf/id"],
-  ["no account", inFactory("  account: personal\n", ""), "factory.yaml", "/x-sf/account"],
+  ["a bad id", inFactory("id: churn\n", "id: Software-Factory\n"), "factory.yaml", "/x-churn/id"],
+  ["no account", inFactory("  account: personal\n", ""), "factory.yaml", "/x-churn/account"],
   // The curator (ADR 0032).
   ["a curator on claude-code", withCurator("type: pi", "type: claude-code"), "workers/curator/worker.md", "/harness/type"],
   ["a curator that inherits claude-code", withCurator("  type: pi\n", ""), "workers/curator/worker.md", "/harness/type"],
@@ -231,16 +231,16 @@ const cases: Case[] = [
   ["an unlisted benchmark task", edit(suite, "tasks: [wt-remove-missing-branch]", "tasks: []"), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", ""],
   ["a listed task with no file", edit(suite, "tasks: [wt-remove-missing-branch]", "tasks: [wt-remove-missing-branch, gone]"), "benchmarks/core/suite.yaml", "/tasks/1"],
   ["a benchmark of a missing worker", edit(suite, "name: sonnet\n    workers:\n      - worker: implementer", "name: sonnet\n    workers:\n      - worker: nobody"), "benchmarks/core/suite.yaml", "/configurations/0/workers/0/worker"],
-  ["a task with no commit", edit(task, `startingRepoRefs:\n  - github.com:SocialSystemsLabs/software-factories@${"0".repeat(40)}\n`, ""), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", "/startingRepoRefs"],
+  ["a task with no commit", edit(task, `startingRepoRefs:\n  - github.com:SocialSystemsLabs/churn@${"0".repeat(40)}\n`, ""), "benchmarks/core/tasks/wt-remove-missing-branch.yaml", "/startingRepoRefs"],
   ["an automation for a missing worker", add(".factory/automations/a/automation.md", `${automation}worker: nobody\n---\nDo it.\n`), "automations/a/automation.md", "/worker"],
   // Schemas and file form.
-  ["an unknown decision kind", inFactory("  id: sf\n", "  id: sf\n  curator: { mustAsk: [public_name, naming] }\n"), "factory.yaml", "/x-sf/curator/mustAsk/1"],
-  ["an invalid public name expression", inFactory("  id: sf\n", "  id: sf\n  curator: { publicNames: ['ok', '('] }\n"), "factory.yaml", "/x-sf/curator/publicNames/1"],
-  ["an unknown x-sf key", inFactory("  id: sf\n", "  id: sf\n  colour: red\n"), "factory.yaml", "/x-sf/colour"],
-  ["x-sf where nothing reads it", inFactory("  start:\n    to: plan\n", "  start:\n    to: plan\n    x-sf: { a: 1 }\n"), "factory.yaml", "/blueprint/start/x-sf"],
-  ["an account on a worker", edit(planner, "x-sf:\n", "x-sf:\n  account: work\n"), "workers/planner/worker.md", "/x-sf/account"],
-  ["an unknown spec key", inFactory("name: software-factories\ndescription", "colour: red\nname: software-factories\ndescription"), "factory.yaml", "/colour"],
-  ["a duplicate YAML key", inFactory("  id: sf\n", "  id: sf\n  id: other\n"), "factory.yaml", ""],
+  ["an unknown decision kind", inFactory("  id: churn\n", "  id: churn\n  curator: { mustAsk: [public_name, naming] }\n"), "factory.yaml", "/x-churn/curator/mustAsk/1"],
+  ["an invalid public name expression", inFactory("  id: churn\n", "  id: churn\n  curator: { publicNames: ['ok', '('] }\n"), "factory.yaml", "/x-churn/curator/publicNames/1"],
+  ["an unknown x-churn key", inFactory("  id: churn\n", "  id: churn\n  colour: red\n"), "factory.yaml", "/x-churn/colour"],
+  ["x-churn where nothing reads it", inFactory("  start:\n    to: plan\n", "  start:\n    to: plan\n    x-churn: { a: 1 }\n"), "factory.yaml", "/blueprint/start/x-churn"],
+  ["an account on a worker", edit(planner, "x-churn:\n", "x-churn:\n  account: work\n"), "workers/planner/worker.md", "/x-churn/account"],
+  ["an unknown spec key", inFactory("name: churn\ndescription", "colour: red\nname: churn\ndescription"), "factory.yaml", "/colour"],
+  ["a duplicate YAML key", inFactory("  id: churn\n", "  id: churn\n  id: other\n"), "factory.yaml", ""],
   ["a duplicate frontmatter key", edit(planner, "workerRole: spec", "workerRole: spec\nworkerRole: spec"), "workers/planner/worker.md", ""],
   ["a worker without frontmatter", add(".factory/workers/x/worker.md", "Just text.\n"), "workers/x/worker.md", ""],
   ["no factory.yaml", (files) => Object.fromEntries(Object.entries(files).filter(([p]) => p !== factory)), "factory.yaml", ""],
@@ -273,8 +273,8 @@ const cases: Case[] = [
   ["cloudProviders", inFactory("workerDefaults:\n", "cloudProviders: {}\nworkerDefaults:\n"), "factory.yaml", "/cloudProviders"],
   ["requiredRepos", edit(planner, "workerRole: spec", "workerRole: spec\nrequiredRepos: []"), "workers/planner/worker.md", "/requiredRepos"],
   ["a nested scope", inFactory("    plan:\n      worker: planner\n", "    group:\n      worker: planner\n      start: { to: inner }\n      stages:\n        inner: { worker: planner, prompt: x, to: end }\n      to: end\n    plan:\n      worker: planner\n"), "factory.yaml", `${stage}/group/stages`],
-  ["two repositories", inFactory("    name: software-factories\n", "    name: software-factories\n  - { owner: a, name: b }\n"), "factory.yaml", "/repositories"],
-  ["two gates", inFactory("      to:\n        - stage: implement", "        second: { prompt: p, outputs: o, x-sf: { openOn: [a], answers: [b] } }\n      to:\n        - stage: implement"), "factory.yaml", `${review}/gates`],
+  ["two repositories", inFactory("    name: churn\n", "    name: churn\n  - { owner: a, name: b }\n"), "factory.yaml", "/repositories"],
+  ["two gates", inFactory("      to:\n        - stage: implement", "        second: { prompt: p, outputs: o, x-churn: { openOn: [a], answers: [b] } }\n      to:\n        - stage: implement"), "factory.yaml", `${review}/gates`],
   ["a linux runner", edit(runner, "os: macos\n  arch: aarch64\n", "os: linux\n  linux: { dockerImage: node }\n"), "runners/mac.yaml", "/platform/os"],
   ["a windows runner", edit(runner, "os: macos", "os: windows"), "runners/mac.yaml", "/platform/os"],
   ["another architecture", edit(runner, "arch: aarch64", `arch: ${process.arch === "arm64" ? "x86_64" : "aarch64"}`), "runners/mac.yaml", "/platform/arch"],
@@ -343,13 +343,13 @@ test("warns about unlisted root guidance, an @ import, and a pre-merge hook", as
   assert.ok(unlisted.ok);
   assert.deepEqual(unlisted.problems.map((p) => p.file), ["../CLAUDE.md", "../AGENTS.md", "../.config/wt.toml"]);
 
-  const listed = await load(replace(files, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md, CLAUDE.md]\n"));
+  const listed = await load(replace(files, planner, "x-churn:\n", "x-churn:\n  guidance: [AGENTS.md, CLAUDE.md]\n"));
   assert.deepEqual(listed.problems.map((p) => p.file), ["../AGENTS.md", "../.config/wt.toml"]);
 });
 
 test("an @ inside code or a commented hook does not warn", async () => {
   const result = await load({
-    ...replace(example, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md]\n"),
+    ...replace(example, planner, "x-churn:\n", "x-churn:\n  guidance: [AGENTS.md]\n"),
     "AGENTS.md": "Use `@churn/contracts`.\n```\n@a/b.md\n```\nMail a@b.com.\n",
     ".config/wt.toml": '# pre-merge = "no"\n[post-start]\ndeps = "npm ci"\n',
   });
@@ -357,7 +357,7 @@ test("an @ inside code or a commented hook does not warn", async () => {
 });
 
 test("the hash ignores key order and comments, and follows guidance", async () => {
-  const files = { ...replace(example, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md]\n"), "AGENTS.md": "one" };
+  const files = { ...replace(example, planner, "x-churn:\n", "x-churn:\n  guidance: [AGENTS.md]\n"), "AGENTS.md": "one" };
   const hash = async (f: Files) => {
     const result = await load(f);
     assert.ok(result.ok);
@@ -405,7 +405,7 @@ test("a bad workerDefault or runFiles is rejected", async () => {
   ] as const) {
     const result = await load(addCheck(name, keys));
     assert.equal(result.ok, false, keys);
-    assert.ok(result.problems.every((p) => p.path.startsWith(`/x-sf/checks/${name}`)), JSON.stringify(result.problems));
+    assert.ok(result.problems.every((p) => p.path.startsWith(`/x-churn/checks/${name}`)), JSON.stringify(result.problems));
   }
 });
 
@@ -417,7 +417,7 @@ test("a check named like a setup command is rejected", async () => {
 
 test("the curator's rules load, and each has its own default", async () => {
   const rules = async (curator: string) =>
-    (await definitionOf(replace(example, factory, "  id: sf\n", `  id: sf\n  curator: ${curator}\n`))).curator;
+    (await definitionOf(replace(example, factory, "  id: churn\n", `  id: churn\n  curator: ${curator}\n`))).curator;
   const mustAsk = ["public_name", "breaking"];
   assert.deepEqual((await definitionOf(example)).curator, { mustAsk, publicNames: [] });
   assert.deepEqual(await rules("{ mustAsk: [behavior, placement, internal], publicNames: ['ERR_[A-Z_]+'] }"), {
@@ -465,14 +465,14 @@ test("a role's denied permissions load unchanged", async () => {
 test("a role's limits default to 60 minutes and no diff limit", async () => {
   const defaults = await definitionOf(example);
   assert.deepEqual(defaults.roles.implementer!.limits, { minutes: 60 });
-  const own = await definitionOf(replace(example, implementer, "x-sf:\n", "x-sf:\n  limits: { minutes: 0.5, diffLines: 400 }\n"));
+  const own = await definitionOf(replace(example, implementer, "x-churn:\n", "x-churn:\n  limits: { minutes: 0.5, diffLines: 400 }\n"));
   assert.deepEqual(own.roles.implementer!.limits, { minutes: 0.5, diffLines: 400 });
   assert.deepEqual(own.roles.planner!.limits, { minutes: 60 });
 });
 
 test("a limit must be a positive number, and no other limit exists", async () => {
   for (const limits of ["{ minutes: 0 }", "{ diffLines: -1 }", "{ minutes: '30' }", "{ tokens: 5 }"]) {
-    const result = await load(replace(example, implementer, "x-sf:\n", `x-sf:\n  limits: ${limits}\n`));
+    const result = await load(replace(example, implementer, "x-churn:\n", `x-churn:\n  limits: ${limits}\n`));
     assert.equal(result.ok, false, limits);
   }
 });

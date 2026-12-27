@@ -1,4 +1,4 @@
-// Against the real hc. Every terminal here carries sf.test=<id> and is acted on by address.
+// Against the real hc. Every terminal here carries churn.test=<id> and is acted on by address.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -11,7 +11,7 @@ import { HcError, type HcDriver, type HcEvent, type HcTerminal } from "@churn/co
 import { createHcDriver } from "../src/index.ts";
 
 const id = randomBytes(4).toString("hex");
-const labels = { "sf.test": id };
+const labels = { "churn.test": id };
 const hc = createHcDriver();
 let started = 0;
 
@@ -62,8 +62,8 @@ test("run, read, and exit code", async () => {
 
 test("label sets some labels and keeps the others", async () => {
   const { address } = await run("sleep 60");
-  await hc.label(address, { "sf.result": "reported" });
-  assert.deepEqual((await hc.get(address))!.labels, { ...labels, "sf.result": "reported" });
+  await hc.label(address, { "churn.result": "reported" });
+  assert.deepEqual((await hc.get(address))!.labels, { ...labels, "churn.result": "reported" });
 });
 
 test("a live name is name_taken", async () => {
@@ -83,7 +83,7 @@ test("a finished terminal is found by label", async () => {
 });
 
 test("env reaches the program", async () => {
-  const { address } = await run('echo "got:$SF_VALUE"', { SF_VALUE: id });
+  const { address } = await run('echo "got:$CHURN_VALUE"', { CHURN_VALUE: id });
   await finished(address);
   assert.ok((await hc.read(address, 10)).includes(`got:${id}`));
 });
@@ -99,7 +99,7 @@ test("a terminal outlives the Node process that started it", async () => {
 });
 
 test("killing the event child loses no final state", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "sf-hc-"));
+  const dir = mkdtempSync(join(tmpdir(), "churn-hc-"));
   const pids = join(dir, "pids");
   const driver = createHcDriver({ command: ["sh", "-c", 'echo $$ >> "$0"; exec hc connect', pids] });
   t.after(async () => {

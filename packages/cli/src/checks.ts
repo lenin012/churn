@@ -1,0 +1,347 @@
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import {
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import type { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import type { CheckSpec } from "@churn/contracts";
+import { commitSource, directorySource, loadDefinition } from "@churn/definition";
+import { writeFileAtomic } from "@churn/journal";
+import { alive, type Db, fileProof, findPass, recordPass } from "./db.ts";
+import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
+
+const STOP_POLL_MS = 50;
+
+export type Check = CheckSpec & { name: string };
+
+/** The git tree that a commit of the worktree would have now. The real index is not touched. */
+export function filesTree(worktree: string, runDir: string): string {
+  // An empty index, not a copy: a copy is newer than the files, so git could miss a same-size edit of the same second.
+  const index = join(runDir, `index.${process.pid}`);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", worktree, ...args], { env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8" });
+  try {
+    git("read-tree", "HEAD");
+    git("add", "-A");
+    return git("write-tree").trim();
+  } finally {
+    rmSync(index, { force: true });
+  }
+}
+
+const git = (worktree: string, ...args: string[]) =>
+  execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
+
+/** The regular files that `to` has, that match the glob, and that are new or changed since `from`. */
+function changedFiles(worktree: string, from: string, to: string, glob: string): string[] {
+  const out = git(worktree, "diff-tree", "-r", "-z", "--no-renames", from, to, "--", `:(top,glob)${glob}`).split("\0");
+  const files: string[] = [];
+  // Pairs of ":<old mode> <new mode> <old hash> <new hash> <status>" and a path.
+  for (let i = 0; i + 1 < out.length; i += 2) {
+    if (out[i]!.split(" ")[1]!.startsWith("100")) files.push(out[i + 1]!);
+  }
+  return files;
+}
+
+const eligibleFiles = (worktree: string, tree: string, glob: string) =>
+  new Set(changedFiles(worktree, git(worktree, "hash-object", "-t", "tree", "/dev/null").trim(), tree, glob));
+
+/** Whether the command would take this path for one file of the worktree, not for an option or a pattern. */
+function literalFile(worktree: string, file: string): boolean {
+  if (file.startsWith("-") || /[*?[\\]/.test(file)) return false;
+  const path = join(worktree, file);
+  try {
+    // No link, at the end or on the way.
+    return lstatSync(path).isFile() && realpathSync(path) === join(realpathSync(worktree), file);
+  } catch {
+    return false;
+  }
+}
+
+function assertFiles(check: Check, files: string[], valid: (file: string) => boolean) {
+  const refused = files.filter((file) => !valid(file));
+  if (refused.length) {
+    throw new Error(`${check.name} cannot run ${refused.map((file) => JSON.stringify(file)).join(", ")}: \
+it takes paths from the repository root of regular files that match ${check.runFiles!.files}, with no leading "-" \
+and none of * ? [ \\`);
+  }
+}
+
+/** Refuses the files that a worker names, all at once, unless each one can be run on the files of `tree`. */
+export function assertNamed(check: Check, worktree: string, tree: string, files: string[]) {
+  const eligible = eligibleFiles(worktree, tree, check.runFiles!.files);
+  assertFiles(check, files, (file) => eligible.has(file) && literalFile(worktree, file));
+}
+
+/**
+ * The files of a `runFiles` check for an attempt: those that the branch or the worktree adds or changes since it left
+ * the merge target, and those of `named` that `tree` still has.
+ */
+export async function pickFiles(
+  check: Check,
+  { repo, worktree }: { repo: string; worktree: string },
+  tree: string,
+  named: string[],
+): Promise<string[]> {
+  const loaded = await loadDefinition(directorySource(repo));
+  if (!loaded.ok) throw new Error(`cannot read the merge target from ${join(repo, ".factory")}`);
+  // Not the attempt's base, which has the work of earlier steps.
+  const base = git(worktree, "merge-base", "HEAD", `refs/heads/${loaded.definition.merge.target}`).trim();
+  const glob = check.runFiles!.files;
+  const eligible = eligibleFiles(worktree, tree, glob);
+  const files = [...new Set([...changedFiles(worktree, base, tree, glob), ...named.filter((file) => eligible.has(file))])];
+  assertFiles(check, files, (file) => literalFile(worktree, file));
+  return files.sort();
+}
+
+/** The checks that `commit` declares, in their order. */
+export async function checksAt(repo: string, commit: string): Promise<Record<string, CheckSpec>> {
+  const loaded = await loadDefinition(commitSource(repo, commit));
+  if (!loaded.ok) {
+    const errors = loaded.problems
+      .filter((p) => p.level === "error")
+      .map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
+    throw new Error(`invalid factory definition at ${commit.slice(0, 7)}: ${errors.join("\n")}`);
+  }
+  return loaded.definition.checks;
+}
+
+/** The checks that differ between two declarations: added, removed, different in a field, or moved among the others. */
+export function changedChecks(before: Record<string, CheckSpec>, after: Record<string, CheckSpec>): string[] {
+  const keptBefore = Object.keys(before).filter((name) => Object.hasOwn(after, name));
+  const keptAfter = Object.keys(after).filter((name) => Object.hasOwn(before, name));
+  return [...new Set([...Object.keys(after), ...Object.keys(before)])].filter(
+    (name) => !isDeepStrictEqual(before[name], after[name]) || keptBefore.indexOf(name) !== keptAfter.indexOf(name),
+  );
+}
+
+/** The first file, by path, that `commit` has for a `runFiles` check. The worktree holds `commit`. */
+export function firstFile(check: Check, worktree: string, commit: string): string | undefined {
+  return [...eligibleFiles(worktree, commit, check.runFiles!.files)].sort().find((file) => literalFile(worktree, file));
+}
+
+/** The name of the log of a check, or of its run on `files`. */
+export function logName(check: string, files?: string[]): string {
+  const hash = files && createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+  return `${check}${hash ? `.files.${hash}` : ""}.log`;
+}
+
+const selectionPath = (runDir: string) => join(runDir, "selected-files.json");
+
+/** What the worker has asked of `runFiles` checks by name: each such check, with the files that it named. */
+export function readSelections(runDir: string): Map<string, string[]> {
+  const path = selectionPath(runDir);
+  return new Map(existsSync(path) ? Object.entries(JSON.parse(readFileSync(path, "utf8"))) : []);
+}
+
+export async function saveSelection(runDir: string, name: string, files: string[]) {
+  const selections = readSelections(runDir);
+  selections.set(name, [...new Set([...(selections.get(name) ?? []), ...files])]);
+  await writeFileAtomic(selectionPath(runDir), `${JSON.stringify(Object.fromEntries(selections))}\n`);
+}
+
+/**
+ * The order's earlier pass of this check on the files of `tree`, or else a run of it (ADR 0033). A `runFiles` check
+ * needs `files`, and any other takes none. Each file has a result and a pass of its own, and one run takes all that
+ * have no pass.
+ */
+export async function passOrRun(
+  db: Db,
+  attemptId: string,
+  check: Check,
+  { worktree, runDir, tree, logDir, env, files, quiet, onStart }: {
+    worktree: string;
+    runDir: string;
+    tree: string;
+    logDir: string;
+    env: NodeJS.ProcessEnv;
+    files?: string[];
+    quiet?: boolean;
+    onStart?: (pid: number) => void | Promise<void>;
+  },
+) {
+  // A worker never runs the whole command of a `runFiles` check.
+  if (!files !== !check.runFiles) throw new Error(`${check.name} ${files ? "takes no" : "needs a selection of"} files`);
+  // Without a file, the command of `runFiles` would run everything.
+  if (files && !files.length) {
+    console.log(`${check.name} passed: no files to run`);
+    return [];
+  }
+  const command = files ? check.runFiles!.run : check.run;
+  const found = [...new Set(files ?? [undefined])].map((file) => {
+    const name = file === undefined ? check.name : fileProof(check.name, file);
+    return { file, name, earlier: findPass(db, attemptId, name, tree, command) };
+  });
+  const missing = found.filter(({ earlier }) => !earlier);
+  let run: (Awaited<ReturnType<typeof runCheck>> & { logPath: string; ranAt: string }) | undefined;
+  let held = false;
+  if (missing.length) {
+    const named = files && missing.map(({ file }) => file!);
+    const logPath = join(logDir, logName(check.name, named));
+    // An earlier check may have changed the files.
+    const heldBefore = filesTree(worktree, runDir) === tree;
+    const header = named && `tree ${tree}\nfiles ${JSON.stringify(named)}\n`;
+    const ran = await runCheck(check, worktree, logPath, env, { files: named, header, quiet, onStart });
+    run = { ...ran, logPath, ranAt: new Date().toISOString() };
+    held = heldBefore && filesTree(worktree, runDir) === tree;
+  }
+  const cached = found.length - missing.length;
+  if (files && cached) console.log(`${check.name}: ${cached} of ${found.length} files already passed on this tree`);
+  return found.map(({ name, earlier }) => {
+    if (earlier) {
+      if (!files) console.log(`${name} already passed on these files at ${earlier.ranAt}, log ${earlier.logPath}`);
+      return { name, ...earlier, ran: false };
+    }
+    const result = { name, ...run!, ran: true };
+    if (result.passed && held) recordPass(db, attemptId, tree, result);
+    return result;
+  });
+}
+
+/**
+ * Runs one check in its own process group, keeping its output in `logPath` and, unless `quiet`, showing it here. With
+ * `files`, it runs the command of `runFiles` on them. The command begins only after `onStart` has returned with the
+ * ID of its process group.
+ */
+export async function runCheck(
+  check: Check,
+  worktree: string,
+  logPath: string,
+  env = process.env,
+  { files, header, quiet, onStart }: {
+    files?: string[];
+    header?: string;
+    quiet?: boolean;
+    onStart?: (pid: number) => void | Promise<void>;
+  } = {},
+) {
+  const command = files ? check.runFiles!.run : check.run;
+  // The shell waits for a line on fd 3. If this process dies first, it reads the end of the pipe and runs nothing. The
+  // gate is on the first line of the command, so that the shell's messages keep their line numbers.
+  const gate = onStart ? "read -r _ <&3 || exit 1; exec 3<&-; " : "";
+  // The files are arguments of the shell and never part of its source. A trailing newline would end the command early.
+  const args = files ? ["-c", `${gate}${command.trimEnd()} "$@"`, "sh", ...files] : ["-c", `${gate}${command}`];
+  mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+  const log = openSync(logPath, "w", 0o600);
+  if (header) writeSync(log, header);
+  // `env` is the wrapper's environment, never the agent's.
+  const { CHURN_WORKER: _, ...unmarked } = env;
+  // A signal ends `churn check` and `churn merge` here, with the check. A process that already listens for one, as the wrapper
+  // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
+  // a command without a gate begins at once.
+  let abandoned = false;
+  const abandon = () => {
+    if (abandoned) return;
+    abandoned = true;
+    void stop().finally(() => process.exit(1));
+  };
+  // For an abandoned call, which must not return and let its caller go on before the process exits.
+  const never = () => new Promise<never>(() => {});
+  const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
+  for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
+  // Nobody watches the terminal, so a check that asks something gets no answer.
+  const child = spawn("sh", args, {
+    cwd: worktree,
+    env: unmarked,
+    stdio: ["ignore", "pipe", "pipe", ...(onStart ? ["pipe" as const] : [])],
+    detached: true,
+  });
+  // A shell that has ended breaks the pipe. Its exit status tells that.
+  const release = child.stdio[3] as Writable | null | undefined;
+  release?.on("error", () => {});
+  for (const [from, to] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
+    from.on("data", (chunk: Buffer) => {
+      writeSync(log, chunk);
+      if (!quiet) to.write(chunk);
+    });
+  }
+
+  // The shell's id names its group while the shell or a member of the group is there. Once the shell is reaped, a
+  // process with that id shows that the group had ended and the id was given out again. A group that was once seen to be
+  // gone is never signalled again.
+  let gone = false;
+  const running = () => {
+    const { pid, exitCode, signalCode } = child;
+    const reaped = exitCode !== null || signalCode !== null;
+    gone ||= pid === undefined || !alive(-pid) || (reaped && alive(pid));
+    return !gone;
+  };
+  /** Says whether the signal went out. */
+  const signalGroup = (signal: NodeJS.Signals) => {
+    if (!running()) return false;
+    try {
+      process.kill(-child.pid!, signal);
+      return true;
+    } catch (error) {
+      if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+      return false;
+    }
+  };
+
+  // One stop for every reason to stop, so that none cuts the grace short or begins it again.
+  let stopped: Promise<void> | undefined;
+  const stop = () =>
+    (stopped ??= (async () => {
+      if (!signalGroup("SIGTERM")) return;
+      noteStop(child.pid!);
+      for (const end = performance.now() + KILL_GRACE_MS; running(); await sleep(STOP_POLL_MS)) {
+        if (performance.now() >= end) {
+          signalGroup("SIGKILL");
+          return;
+        }
+      }
+    })());
+
+  let timedOut = false;
+  let drain: NodeJS.Timeout | undefined;
+  const deadline = setTimeout(
+    () => {
+      timedOut = true;
+      void stop();
+    },
+    Math.min(check.timeoutMinutes * 60_000, 2 ** 31 - 1),
+  );
+  try {
+    const closed = once(child, "close");
+    child.once("exit", () => {
+      clearTimeout(deadline);
+      void stop();
+      // A process that left the group may still hold the pipes.
+      drain = setTimeout(() => {
+        child.stdout!.destroy();
+        child.stderr!.destroy();
+      }, KILL_GRACE_MS);
+    });
+    // Without a pid the spawn failed, and `closed` rejects with the reason.
+    if (onStart && child.pid !== undefined) {
+      try {
+        await onStart(child.pid);
+      } catch (error) {
+        await stop();
+        await closed;
+        if (abandoned) await never();
+        throw error;
+      }
+      if (!abandoned) release!.end("\n");
+    }
+    const [exitCode] = (await closed) as [number | null];
+    await stop();
+    if (abandoned) await never();
+    return {
+      command,
+      exitCode,
+      passed: exitCode === 0 && !timedOut,
+      timedOut,
+      outputSha256: createHash("sha256").update(readFileSync(logPath)).digest("hex"),
+    };
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(drain);
+    closeSync(log);
+    for (const signal of signals) process.off(signal, abandon);
+  }
+}

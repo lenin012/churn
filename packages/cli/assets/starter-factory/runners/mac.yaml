@@ -1,0 +1,6 @@
+description: The owner's Mac.
+platform:
+  os: macos
+setupCommands: []
+x-churn:
+  machine: local

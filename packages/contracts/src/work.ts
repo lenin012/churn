@@ -1,8 +1,8 @@
 import type { DefinitionHash, FactoryId } from "./definition.ts";
 
-export type ItemId = string; // "sf-12"
-export type RunId = string; // "sf-12/implement/2"
-export type CheckRunId = string; // "sf-12/checks/3/test"
+export type ItemId = string; // "churn-12"
+export type RunId = string; // "churn-12/implement/2"
+export type CheckRunId = string; // "churn-12/checks/3/test"
 
 export type ItemStatus =
   | "queued" // waiting for a worker slot
@@ -77,7 +77,7 @@ export interface WorkItem {
   runs: RunRecord[];
   checks: CheckRecord[];
   attention?: Attention;
-  controlSeq: number; // the next sf.control key is `c${controlSeq}`
+  controlSeq: number; // the next churn.control key is `c${controlSeq}`
   mergedAs?: string;
   bench?: { suite: string; task: string; configuration: string };
   createdAt: string;

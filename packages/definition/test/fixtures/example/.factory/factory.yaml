@@ -1,11 +1,11 @@
 schemaVersion: "0.2.0"
-name: software-factories
+name: churn
 description: Builds the local software factory runtime with itself.
 
 codeForges: [github]
 repositories:
   - owner: SocialSystemsLabs
-    name: software-factories
+    name: churn
 
 workerDefaults:
   harness:
@@ -13,8 +13,8 @@ workerDefaults:
     model: sonnet
   runner: mac
 
-x-sf:
-  id: sf
+x-churn:
+  id: churn
   account: personal
   merge:
     policy: manual
@@ -53,7 +53,7 @@ blueprint:
       outputs: A short summary of what changed and why.
       prompt:
         file: stages/implement.md
-      x-sf:
+      x-churn:
         checks: [typecheck, test]
       to: review
 
@@ -68,22 +68,22 @@ blueprint:
           when: The reviewer approved the change.
           prompt: Checks passed and the reviewer approved. Merge this into main?
           outputs: "'merge' to merge, or 'revise' with what to change."
-          x-sf:
+          x-churn:
             openOn: [approve]
             answers: [merge, revise]
       to:
         - stage: implement
           when: The reviewer asked for changes, or the owner answered 'revise'.
-          x-sf:
+          x-churn:
             outcomes: [changes_requested, revise]
         - stage: merge
           when: The owner answered 'merge'.
-          x-sf:
+          x-churn:
             outcomes: [merge]
 
     merge:
       worker: foreman
       prompt: Merge the approved branch into main and remove its worktree.
-      x-sf:
+      x-churn:
         action: merge
       to: end

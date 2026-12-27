@@ -8,9 +8,9 @@ const script = fileURLToPath(new URL("./stub-agent.ts", import.meta.url));
 /** An agent without a model, for tests. */
 export const stubAdapter: AgentAdapter = {
   harness: "stub",
-  async prepare({ briefPath, runDir, sessionId, sfPath }) {
+  async prepare({ briefPath, runDir, sessionId, churnPath }) {
     // As Claude Code does, a session that has a transcript is resumed, so it goes on in that file.
-    const session = join(dirname(dirname(sfPath)), "stub-sessions", sessionId);
+    const session = join(dirname(dirname(churnPath)), "stub-sessions", sessionId);
     const earlier = existsSync(session) ? readFileSync(session, "utf8") : undefined;
     const transcriptPath = earlier && existsSync(earlier) ? earlier : join(runDir, "transcript.jsonl");
     mkdirSync(dirname(session), { recursive: true });

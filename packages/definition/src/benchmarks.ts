@@ -77,7 +77,7 @@ export function buildSuites(
           prompt: task.data.prompt,
           successCriteria: task.data.successCriteria,
           baseCommit: refs[0].commit,
-          hiddenChecks: toChecks(task.data["x-sf"]?.checks),
+          hiddenChecks: toChecks(task.data["x-churn"]?.checks),
         },
       ];
     });

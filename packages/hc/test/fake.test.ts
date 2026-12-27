@@ -7,7 +7,7 @@ import { HcError, type HcEvent } from "@churn/contracts";
 import { createHcDriver } from "../src/index.ts";
 
 function fake(t: TestContext, script: unknown[][] = [], env?: NodeJS.ProcessEnv) {
-  const dir = mkdtempSync(join(tmpdir(), "sf-hc-"));
+  const dir = mkdtempSync(join(tmpdir(), "churn-hc-"));
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   const hc = createHcDriver({ command: [process.execPath, join(import.meta.dirname, "fake-hc.mjs"), dir], env });
   t.after(async () => {

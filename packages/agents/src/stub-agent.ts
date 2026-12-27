@@ -58,9 +58,9 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
     record("user", [{ type: "tool_result", tool_use_id: id, is_error: true }], { toolDenialKind: "permission-rule" });
   } else if (command === "status") {
     process.stdout.write(`\x1b]7501;state=${first}\x1b\\`);
-  } else if (command === "sf") {
+  } else if (command === "churn") {
     // A refusal is an expected result, so only a failure to start counts.
-    const { error } = spawnSync("sf",[first!, ...rest.split(" ").filter(Boolean)], { stdio: ["ignore", "inherit", "inherit"] });
+    const { error } = spawnSync("churn",[first!, ...rest.split(" ").filter(Boolean)], { stdio: ["ignore", "inherit", "inherit"] });
     if (error) throw error;
   } else if (command === "exit") {
     process.exit(Number(first));

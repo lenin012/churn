@@ -4,7 +4,7 @@ import { WtError, type Unresolved, type Worktree, type WtDriver } from "@churn/c
 
 const COMMIT_LIMIT_MS = 120_000;
 const KILL_GRACE_MS = 1_000;
-const UNRESOLVED = "sf: unresolved";
+const UNRESOLVED = "churn: unresolved";
 
 type Run = { code: number; stdout: string; stderr: string; failure: () => WtError };
 

@@ -8,7 +8,7 @@ import { commitSource, directorySource, loadDefinition } from "../src/index.ts";
 import { exampleRepo } from "./helpers.ts";
 
 async function repository(t: test.TestContext): Promise<string> {
-  const repo = await mkdtemp(join(tmpdir(), "sf-definition-"));
+  const repo = await mkdtemp(join(tmpdir(), "churn-definition-"));
   t.after(() => rm(repo, { recursive: true, force: true }));
   await cp(exampleRepo, repo, { recursive: true });
   await writeFile(join(repo, "outside.md"), "secret\n");
@@ -46,7 +46,7 @@ test("neither source follows a symlink", async (t) => {
 
 test("a symlinked .factory is not read", async (t) => {
   const repo = await repository(t);
-  const other = await mkdtemp(join(tmpdir(), "sf-definition-"));
+  const other = await mkdtemp(join(tmpdir(), "churn-definition-"));
   t.after(() => rm(other, { recursive: true, force: true }));
   await symlink(join(repo, ".factory"), join(other, ".factory"));
   assert.deepEqual(await directorySource(other).list(".factory"), []);

@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "x-churn: the local runtime's settings, one definition per object that carries them",
+  "$defs": {
+    "factory": {
+      "type": "object",
+      "required": ["id", "account"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,7}$" },
+        "account": { "$ref": "#/$defs/text" },
+        "merge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy": { "enum": ["manual", "auto"] },
+            "target": { "$ref": "#/$defs/text" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workers": { "$ref": "#/$defs/count" },
+            "attempts": { "$ref": "#/$defs/count" }
+          }
+        },
+        "protectedPaths": { "$ref": "#/$defs/texts" },
+        "curator": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mustAsk": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["public_name", "breaking", "behavior", "placement", "internal"] }
+            },
+            "publicNames": { "$ref": "#/$defs/texts" }
+          }
+        },
+        "checks": { "$ref": "#/$defs/checks" }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "guidance": { "$ref": "#/$defs/texts", "uniqueItems": true },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "minutes": { "type": "number", "exclusiveMinimum": 0 },
+            "diffLines": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "access": { "enum": ["read", "write"] },
+            "unlisted": { "enum": ["deny", "auto", "ask"] },
+            "allow": { "$ref": "#/$defs/texts" },
+            "deny": { "$ref": "#/$defs/texts" }
+          }
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": { "enum": ["work", "merge"] },
+        "checks": { "$ref": "#/$defs/texts", "uniqueItems": true },
+        "attempts": { "$ref": "#/$defs/count" }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": ["openOn", "answers"],
+      "additionalProperties": false,
+      "properties": {
+        "openOn": { "$ref": "#/$defs/words" },
+        "answers": { "$ref": "#/$defs/words" }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["outcomes"],
+      "additionalProperties": false,
+      "properties": { "outcomes": { "$ref": "#/$defs/words" } }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "machine": { "const": "local" } }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "checks": { "$ref": "#/$defs/checks" } }
+    },
+    "checks": {
+      "type": "object",
+      "patternProperties": {
+        " -- ": { "allOf": [{ "$ref": "#/$defs/check" }, { "not": { "required": ["runFiles"] } }] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/check" }
+    },
+    "check": {
+      "type": "object",
+      "required": ["run"],
+      "additionalProperties": false,
+      "properties": {
+        "run": { "$ref": "#/$defs/text" },
+        "timeoutMinutes": { "type": "number", "exclusiveMinimum": 0 },
+        "required": { "type": "boolean" },
+        "workerDefault": { "type": "boolean" },
+        "runFiles": {
+          "type": "object",
+          "required": ["run", "files"],
+          "additionalProperties": false,
+          "properties": { "run": { "$ref": "#/$defs/text" }, "files": { "$ref": "#/$defs/text" } }
+        }
+      }
+    },
+    "text": { "type": "string", "pattern": "\\S" },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "words": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+    "count": { "type": "integer", "minimum": 1 }
+  }
+}

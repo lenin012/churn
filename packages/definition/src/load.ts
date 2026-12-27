@@ -37,7 +37,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
   if (failed()) return { ok: false, problems };
 
   const factory = documents.find((d) => d.kind === "factory")!.data;
-  const xsf = factory["x-sf"];
+  const xchurn = factory["x-churn"];
   const repository = { owner: factory.repositories[0].owner, name: factory.repositories[0].name };
   if (factory.codeForges?.length > 1 && factory.repositories[0].codeForge === undefined)
     report("factory.yaml", "/repositories/0", "codeForge is required when there is more than one code forge");
@@ -52,32 +52,32 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
   const { start, stages } = buildBlueprint(files, factory, roles, foreman, report);
   const suites = buildSuites(documents, repository, roles, stages, report, warn);
   checkInactive(documents, roles, stages, report);
-  const target: string = xsf.merge?.target ?? "main";
+  const target: string = xchurn.merge?.target ?? "main";
   const defaultBranch = await source.defaultBranch?.();
   if (defaultBranch !== undefined && target !== defaultBranch) {
     const message = `v0.1 supports only the default branch as the merge target; it is "${defaultBranch}", not "${target}"`;
-    report("factory.yaml", "/x-sf/merge/target", message);
+    report("factory.yaml", "/x-churn/merge/target", message);
   }
-  const publicNames: string[] = xsf.curator?.publicNames ?? [];
+  const publicNames: string[] = xchurn.curator?.publicNames ?? [];
   publicNames.forEach((expression, index) => {
     try {
       new RegExp(expression);
     } catch (error) {
-      report("factory.yaml", `/x-sf/curator/publicNames/${index}`, (error as Error).message);
+      report("factory.yaml", `/x-churn/curator/publicNames/${index}`, (error as Error).message);
     }
   });
 
   if (failed()) return { ok: false, problems };
   const definition: FactoryDefinition = {
-    id: xsf.id,
+    id: xchurn.id,
     name: factory.name,
-    account: xsf.account,
+    account: xchurn.account,
     repository,
-    merge: { policy: xsf.merge?.policy ?? "manual", target },
-    limits: { workers: xsf.limits?.workers ?? 3, attempts: xsf.limits?.attempts ?? 3 },
-    protectedPaths: xsf.protectedPaths ?? [],
-    curator: { mustAsk: xsf.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
-    checks: toChecks(xsf.checks),
+    merge: { policy: xchurn.merge?.policy ?? "manual", target },
+    limits: { workers: xchurn.limits?.workers ?? 3, attempts: xchurn.limits?.attempts ?? 3 },
+    protectedPaths: xchurn.protectedPaths ?? [],
+    curator: { mustAsk: xchurn.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
+    checks: toChecks(xchurn.checks),
     roles,
     foreman,
     start,

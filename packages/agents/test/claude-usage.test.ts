@@ -14,7 +14,7 @@ const lines = (...events: object[]) => events.map((event) => JSON.stringify(even
 
 /** A repository, and a stand-in `claude` on PATH that records its launch and then runs `body`. */
 function setup() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-usage-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-usage-")));
   const repo = join(root, "repo");
   const denied = join(root, "denied");
   mkdirSync(repo);
@@ -33,7 +33,7 @@ function setup() {
     ],
     secrets: {
       token: { command: ["/bin/sh", "-c", `touch '${root}/secret-read'; echo tok`] },
-      gone: { env: "SF_UNSET" },
+      gone: { env: "CHURN_UNSET" },
     },
     maxWorkers: 3,
     allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
@@ -84,8 +84,8 @@ test("reads the windows in the repository, on the account's login, keeping only 
     "-p", "/usage", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--safe-mode",
     "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence",
   ]);
-  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|SF_WORKER)/.test(name)));
-  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "tok", KEPT: "yes", SF_WORKER: "1" });
+  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|CHURN_WORKER)/.test(name)));
+  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "tok", KEPT: "yes", CHURN_WORKER: "1" });
 });
 
 test("reads no secret and starts nothing for an account that may not run in the repository", async () => {

@@ -1,6 +1,6 @@
 // The parsed form of `.factory/`, after defaults are applied. Only features v0.1 runs appear here.
 
-export type FactoryId = string; // x-sf.id: ^[a-z][a-z0-9]{0,7}$
+export type FactoryId = string; // x-churn.id: ^[a-z][a-z0-9]{0,7}$
 export type DefinitionHash = string; // sha256 hex of the canonical JSON of FactoryDefinition
 
 export interface FactoryDefinition {
@@ -154,7 +154,7 @@ export interface Account {
   secretEnv: Record<string, string>;
 }
 
-// ~/.config/software-factories/config.yaml
+// ~/.config/churn/config.yaml
 export interface UserConfig {
   factories: { path: string }[];
   accounts: Record<string, Account>;

@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Onboarding</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230D1117'/%3E%3Cpath d='M8 2.5v7M4.5 6h7' stroke='%232EA043' stroke-width='2.2'/%3E%3Cpath d='M4.5 12.5h7' stroke='%23F85149' stroke-width='2.2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/dashboard.css">
+<style>
+  :root { --go: #1f8a8c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --go: #43b5b7; }
+  }
+
+  body { line-height: 1.55; }
+  .no { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
+  .tagline { font: 700 clamp(24px, 3.4vw, 36px)/1.05 var(--display); color: var(--muted); margin: 6px 0 0; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  a.item { text-decoration-style: dotted; }
+
+  .lede { max-width: 66ch; margin-top: 22px; }
+  .lede > p:first-child { font-size: 18px; color: var(--muted); }
+
+  .layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0 60px; margin-top: 64px; align-items: start; }
+
+  /* The route: the same rail as the roadmap's line, turned to run down the page. */
+  .route { position: sticky; top: 28px; }
+  .stops { position: relative; list-style: none; margin: 0; padding: 0 0 26px; }
+  .stops::before { content: ""; position: absolute; left: 6px; top: 12px; bottom: 10px; width: 3px; background: var(--ink); transform-origin: center top; }
+  .stops::after { content: ""; position: absolute; left: 1px; bottom: 0; border-top: 11px solid var(--ink); border-left: 6.5px solid transparent; border-right: 6.5px solid transparent; }
+  .stops a { position: relative; display: grid; grid-template-columns: 15px 22px minmax(0, 1fr); gap: 0 10px; align-items: baseline; padding: 7px 0; text-decoration: none; color: var(--muted); font-size: 14.5px; line-height: 1.3; }
+  .stops a:hover { color: var(--ink); }
+  .stop { width: 15px; height: 15px; border: 3px solid var(--ink); border-radius: 2px; background: var(--floor); align-self: center; transition: background 0.2s; }
+  .stops .no { font-size: 19px; line-height: 1; text-align: right; }
+  .stops li.done .stop { background: var(--go); }
+  .stops li.here a { color: var(--ink); font-weight: 600; }
+  .tally { margin: 14px 0 0 25px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .tally button { text-decoration: underline; text-underline-offset: 3px; }
+
+  .ride .stops::before { animation: draw 0.7s cubic-bezier(0.6, 0, 0.2, 1) both; }
+  .ride .stops li { animation: rise 0.45s ease-out both; animation-delay: var(--delay); }
+  @keyframes draw { from { transform: scaleY(0); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+  /* Steps */
+  .step { margin-top: 76px; scroll-margin-top: 24px; }
+  .step:first-child { margin-top: 0; }
+  .step-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 16px; align-items: end; padding-bottom: 12px; border-bottom: 3px solid var(--ink); }
+  .step-head .no { font-size: 46px; color: var(--muted); min-width: 0.9em; }
+  .step-head h2 { font-size: 46px; }
+  .done { display: inline-flex; align-items: center; gap: 8px; padding: 6px 11px; border: 1.5px solid var(--rule); border-radius: 4px; font-size: 14px; white-space: nowrap; margin-bottom: 4px; }
+  .done:hover { border-color: var(--ink); }
+  .done i { width: 11px; height: 11px; border: 2px solid currentColor; border-radius: 2px; }
+  .done[aria-pressed="true"] { background: var(--ink); color: var(--floor); border-color: var(--ink); }
+  .done[aria-pressed="true"] i { background: var(--go); border-color: var(--go); }
+
+  .prose { max-width: 74ch; }
+  .prose p { margin: 14px 0; }
+  .prose h3 { font-size: 30px; margin: 40px 0 0; padding-top: 14px; border-top: 1px solid var(--rule); }
+  .prose ul, .prose ol { list-style: none; margin: 14px 0; padding: 0; }
+  .prose ul > li { position: relative; padding-left: 22px; margin: 8px 0; }
+  .prose ul > li::before { content: ""; position: absolute; left: 2px; top: 0.62em; width: 7px; height: 7px; background: var(--ink); border-radius: 1px; }
+  .prose ol { counter-reset: n; margin-top: 22px; }
+  .prose ol > li { counter-increment: n; position: relative; padding-left: 46px; margin: 0 0 22px; }
+  .prose ol > li::before { content: counter(n); position: absolute; left: 0; top: 1px; width: 30px; font: 700 27px/1 var(--display); text-align: right; }
+  .prose ol > li::after { content: ""; position: absolute; left: 37px; top: 4px; bottom: 2px; width: 1.5px; background: var(--rule); }
+  .prose li > :first-child { margin-top: 0; }
+  .prose li > :last-child { margin-bottom: 0; }
+
+  .cmd { margin: 12px 0; background: var(--panel); border: 1.5px solid var(--rule); border-left: 4px solid var(--ink); border-radius: 0 4px 4px 0; }
+  .cmd-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px 5px 14px; border-bottom: 1px solid var(--rule); font-size: 12px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+  .copy { font-size: 12.5px; letter-spacing: 0; text-transform: none; color: var(--ink); border: 1.5px solid var(--rule); border-radius: 4px; padding: 1px 9px; }
+  .copy:hover { border-color: var(--ink); }
+  .cmd pre { margin: 0; padding: 13px 16px 14px; overflow-x: auto; font: 13.5px/1.6 var(--mono); tab-size: 2; }
+
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; line-height: 1.45; }
+  th { text-align: left; font-size: 13px; font-weight: 600; color: var(--muted); padding: 0 16px 8px 0; border-bottom: 3px solid var(--ink); white-space: nowrap; }
+  td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  td:first-child { min-width: 13ch; max-width: 34ch; }
+  th:last-child, td:last-child { padding-right: 0; }
+
+  .notice pre { margin: 10px 0 0; font: 14px var(--mono); white-space: pre-wrap; }
+  .notice pre + p { margin-top: 10px; }
+
+  @media (max-width: 880px) {
+    .nav { padding: 20px 18px 0; }
+    main { padding: 28px 18px 72px; }
+    .layout { grid-template-columns: minmax(0, 1fr); margin-top: 40px; }
+    .route { position: static; margin-bottom: 56px; }
+    .step-head { grid-template-columns: auto minmax(0, 1fr); }
+    .step-head .no, .step-head h2 { font-size: 36px; }
+    .done { grid-column: 1 / -1; justify-self: start; margin: 10px 0 2px; }
+    .prose ol > li { padding-left: 38px; }
+    .prose ol > li::before { width: 24px; }
+    .prose ol > li::after { left: 30px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ride .stops::before, .ride .stops li { animation: none; }
+    .stop { transition: none; }
+  }
+</style>
+</head>
+<body data-files="%FILES%" data-roadmap="%ROADMAP%">
+<nav class="nav" aria-label="Pages">
+  <span class="brand">Churn <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v8M4 5h8" stroke="#2EA043" stroke-width="2.4" fill="none"/><path d="M4 13h8" stroke="#F85149" stroke-width="2.4" fill="none"/></svg> <small>Issues in. Diffs out.</small></span>
+  <a href="/">Floor</a>
+  <a href="/onboarding/" aria-current="page">Onboarding</a>
+</nav>
+<main id="app">
+  <h1>Onboarding</h1>
+</main>
+
+<script src="/assets/dashboard.js"></script>
+<script>
+const { files: FILES, roadmap: ROADMAP } = document.body.dataset;
+const SOURCE = `${FILES}docs/ONBOARDING.md`;
+const STORE = "churn.onboarding.done";
+const app = document.getElementById("app");
+const scrolling = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
+// --- The guide's Markdown, as blocks. Only what ONBOARDING.md uses: headings, paragraphs, lists with nested blocks,
+// tables and fenced code. ---
+
+const blank = (line) => !line.trim();
+
+/** The cells of a table row. A `|` inside a code span does not split. */
+function cells(line) {
+  const out = [];
+  let cell = "";
+  let code = false;
+  for (const ch of line.trim().replace(/^\||\|$/g, "")) {
+    if (ch === "`") code = !code;
+    if (ch === "|" && !code) {
+      out.push(cell.trim());
+      cell = "";
+    } else cell += ch;
+  }
+  return [...out, cell.trim()];
+}
+
+function blocks(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (blank(line)) i++;
+    else if ((m = /^```(\w*)\s*$/.exec(line))) {
+      const body = [];
+      for (i++; i < lines.length && !/^```\s*$/.test(lines[i]); i++) body.push(lines[i]);
+      i++;
+      out.push({ type: "code", lang: m[1], text: body.join("\n") });
+    } else if ((m = /^(#{1,3}) (.+)$/.exec(line))) {
+      out.push({ type: "h", level: m[1].length, text: m[2] });
+      i++;
+    } else if (line.startsWith("|") && /^\|[\s:|-]+\|\s*$/.test(lines[i + 1] ?? "")) {
+      const rows = [];
+      for (; i < lines.length && lines[i].startsWith("|"); i++) rows.push(cells(lines[i]));
+      out.push({ type: "table", head: rows[0], rows: rows.slice(2) });
+    } else if ((m = /^(\d+\.|-) +/.exec(line))) {
+      const ordered = m[1] !== "-";
+      const marker = ordered ? /^\d+\. +/ : /^- +/;
+      const items = [];
+      while (i < lines.length && (m = marker.exec(lines[i]))) {
+        const indent = " ".repeat(m[0].length);
+        const body = [lines[i].slice(indent.length)];
+        for (i++; i < lines.length; i++) {
+          // A blank line stays in the item only when indented text follows it.
+          const next = blank(lines[i]) ? lines.slice(i + 1).find((l) => !blank(l)) : lines[i];
+          if (!next?.startsWith(indent)) break;
+          body.push(lines[i].slice(indent.length));
+        }
+        items.push(blocks(body));
+        while (i < lines.length && blank(lines[i])) i++;
+      }
+      out.push({ type: "list", ordered, items });
+    } else {
+      const text = [line.trim()];
+      for (i++; i < lines.length && !blank(lines[i]) && !/^(```|#{1,3} |\||\d+\. |- )/.test(lines[i]); i++) text.push(lines[i].trim());
+      out.push({ type: "p", text: text.join(" ") });
+    }
+  }
+  return out;
+}
+
+/** The title, what stands before the first numbered section, and the sections. */
+function outline(markdown) {
+  const guide = { title: "Onboarding", tagline: "", lede: [], steps: [] };
+  let into = guide.lede;
+  for (const block of blocks(markdown.replace(/\r\n/g, "\n").split("\n"))) {
+    if (block.type === "h" && block.level === 1) {
+      const [title, ...rest] = block.text.split(": ");
+      guide.title = title;
+      guide.tagline = rest.join(": ");
+    } else if (block.type === "h" && block.level === 2) {
+      const m = /^(\d+)\. (.+)$/.exec(block.text);
+      const step = { no: m ? Number(m[1]) : guide.steps.length + 1, title: m ? m[2] : block.text, blocks: [] };
+      guide.steps.push(step);
+      into = step.blocks;
+    } else into.push(block);
+  }
+  return guide;
+}
+
+// --- Drawing ---
+
+/** `items` are the ids of the roadmap's items: a code span that names one links to it. */
+function draw(guide, items) {
+  const docs = new URL(`${FILES}docs/`, location.href);
+
+  function link(label, href) {
+    if (/^https?:/.test(href)) return el("a", { href, target: "_blank", rel: "noopener" }, ...inline(label));
+    const url = new URL(href, docs);
+    // The server gives out docs/ and spikes/ only; a link to anything else would be dead here.
+    const served = url.origin === location.origin && ["docs/", "spikes/"].some((dir) => url.pathname.startsWith(FILES + dir));
+    if (!served) return el("span", {}, ...inline(label));
+    return el("a", { href: url.pathname + url.hash }, ...inline(label));
+  }
+
+  /** Text with code spans, bold and links, built as nodes so the file is never read as HTML. */
+  function inline(text) {
+    const out = [];
+    const pattern = /`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    let last = 0;
+    for (let m; (m = pattern.exec(text)); last = pattern.lastIndex) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      if (m[1] !== undefined) {
+        const code = el("code", { text: m[1] });
+        out.push(items.has(m[1]) ? el("a", { class: "item", href: `${ROADMAP}#${m[1]}`, title: "Open on the roadmap" }, code) : code);
+      } else if (m[2] !== undefined) out.push(el("strong", {}, ...inline(m[2])));
+      else out.push(link(m[3], m[4]));
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+
+  function code({ lang, text }) {
+    const copy = el("button", { class: "copy", text: "Copy", onclick: () =>
+      navigator.clipboard.writeText(text).then(() => {
+        copy.textContent = "Copied";
+        setTimeout(() => (copy.textContent = "Copy"), 1400);
+      }) });
+    return el("div", { class: "cmd" },
+      el("div", { class: "cmd-head" }, el("span", { text: lang === "sh" ? "terminal" : lang || "text" }), copy),
+      el("pre", {}, el("code", { text, style: "background:none;padding:0;font-size:inherit;overflow-wrap:normal" })));
+  }
+
+  function block(b) {
+    if (b.type === "p") return el("p", {}, ...inline(b.text));
+    if (b.type === "h") return el("h3", {}, ...inline(b.text));
+    if (b.type === "code") return code(b);
+    if (b.type === "list") return el(b.ordered ? "ol" : "ul", {}, ...b.items.map((item) => el("li", {}, ...item.map(block))));
+    return el("div", { class: "table" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...b.head.map((cell) => el("th", {}, ...inline(cell))))),
+      el("tbody", {}, ...b.rows.map((row) => el("tr", {}, ...row.map((cell) => el("td", {}, ...inline(cell))))))));
+  }
+
+  let done = new Set();
+  try {
+    done = new Set(JSON.parse(localStorage.getItem(STORE) ?? "[]"));
+  } catch {}
+  const stops = new Map();
+  const buttons = new Map();
+  const tally = el("span");
+  const clear = el("button", { text: "Clear marks", onclick: () => { done.clear(); sync(); } });
+
+  function sync() {
+    for (const [no, stop] of stops) stop.classList.toggle("done", done.has(no));
+    for (const [no, button] of buttons) {
+      button.setAttribute("aria-pressed", String(done.has(no)));
+      button.lastChild.textContent = done.has(no) ? "Done" : "Mark done";
+    }
+    tally.textContent = `${done.size} of ${guide.steps.length} done`;
+    clear.hidden = done.size === 0;
+    try {
+      localStorage.setItem(STORE, JSON.stringify([...done]));
+    } catch {}
+  }
+
+  const route = el("aside", { class: "route", "aria-label": "Steps" },
+    el("ol", { class: "stops" }, ...guide.steps.map((step, i) => {
+      const stop = el("li", { style: `--delay:${0.3 + i * 0.05}s` },
+        el("a", { href: `#step-${step.no}`, onclick: (event) => {
+          event.preventDefault();
+          document.getElementById(`step-${step.no}`).scrollIntoView({ behavior: scrolling() });
+          history.replaceState(null, "", `#step-${step.no}`);
+        } }, el("span", { class: "stop" }), el("span", { class: "no", text: step.no }), el("span", { text: step.title })));
+      stops.set(step.no, stop);
+      return stop;
+    })),
+    el("p", { class: "tally" }, tally, clear));
+
+  const sections = guide.steps.map((step) => {
+    const button = el("button", { class: "done", onclick: () => { done.has(step.no) ? done.delete(step.no) : done.add(step.no); sync(); } },
+      el("i"), el("span"));
+    buttons.set(step.no, button);
+    return el("section", { class: "step", id: `step-${step.no}`, "data-no": step.no },
+      el("div", { class: "step-head" }, el("span", { class: "no", text: step.no }), el("h2", { text: step.title }), button),
+      el("div", { class: "prose" }, ...step.blocks.map(block)));
+  });
+
+  document.title = guide.title;
+  app.replaceChildren(
+    el("h1", { text: guide.title }),
+    guide.tagline && el("p", { class: "tagline", text: guide.tagline[0].toUpperCase() + guide.tagline.slice(1) }),
+    el("div", { class: "lede prose" }, ...guide.lede.map(block)),
+    el("div", { class: "layout" }, route, el("div", {}, ...sections)),
+    el("footer", {}, ...inline("This page draws `docs/ONBOARDING.md` as it is. Change the guide there. The marks you set are kept in this browser only.")),
+  );
+  sync();
+  route.classList.add("ride");
+
+  // The stop of the section that is being read.
+  const seen = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      for (const [no, stop] of stops) stop.classList.toggle("here", String(no) === entry.target.dataset.no);
+    }
+  }, { rootMargin: "-15% 0px -75% 0px" });
+  for (const section of sections) seen.observe(section);
+
+  if (location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+}
+
+const text = (path) => fetch(path, { cache: "no-store" }).then((response) => {
+  if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+  return response.text();
+});
+
+Promise.all([
+  text(SOURCE),
+  // Without the roadmap the guide still reads; its item names are then plain.
+  text(`${ROADMAP}roadmap.json`).then((json) => new Set(JSON.parse(json).items.map((item) => item.id))).catch(() => new Set()),
+])
+  .then(([markdown, items]) => draw(outline(markdown), items))
+  .catch((error) => {
+    app.append(el("div", { class: "notice" },
+      el("p", { text: "This page reads docs/ONBOARDING.md, and that did not load. Run churn dashboard and open the page from there." }),
+      el("pre", { text: "churn dashboard" }),
+      el("p", { text: String(error.message ?? error) })));
+  });
+</script>
+</body>
+</html>

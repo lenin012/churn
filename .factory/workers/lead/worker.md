@@ -6,7 +6,7 @@ harness:
 # pi has no Claude Code hooks and no MCP, so the lead takes neither.
 hooks: []
 mcpServers: {}
-x-sf:
+x-churn:
   # Empty, so that a run stays small: workerDefaults would add AGENTS.md.
   guidance: []
 ---

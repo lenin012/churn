@@ -10,12 +10,12 @@ export interface LaunchRequest {
   sessionId: string; // UUID; the adapter resumes the session if its transcript exists, else starts it
   message: LaunchMessage;
   renderPrompt?: true; // give a resumed session this launch's instructions, not those it was started with
-  sfPath: string; // absolute path of the `sf` executable
+  churnPath: string; // absolute path of the `churn` executable
   account: Account; // only `env` may be used, for example to find the transcript folder
 }
 
 export interface Launch {
-  argv: string[]; // the agent's own command; the daemon puts `sf launch` before it
+  argv: string[]; // the agent's own command; the daemon puts `churn launch` before it
   env: Record<string, string>; // no secret values
   transcriptPath?: string;
 }

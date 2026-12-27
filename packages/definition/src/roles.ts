@@ -33,7 +33,7 @@ export function toHarness(
       report("reasoningLevel", `pi's thinking levels are: ${thinkingLevels.join(", ")}`);
   } else if (piRole && piRole !== "foreman") report("type", `the ${piRole}'s harness type must be "pi"`);
   else if (raw && !adapters.includes(raw.type)) report("type", `harness type "${raw.type}" is not supported`);
-  if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-sf.account");
+  if (raw?.auth?.source === "secret") report("auth", "harness.auth with a secret is not supported; use x-churn.account");
   return {
     type: raw?.type ?? "claude-code",
     model: raw?.model ?? "",
@@ -101,14 +101,14 @@ export function buildRoles(
         (key, message) => report(file, data.model != null ? "/model" : pointer("harness", key), message),
         kind === "foreman" || kind === "curator" || kind === "lead" || kind === "driver" ? kind : undefined,
       );
-      const xsf = { ...defaults["x-sf"], ...data["x-sf"] };
+      const xchurn = { ...defaults["x-churn"], ...data["x-churn"] };
       const permissions: Permissions = {
         access: "read",
         unlisted: "deny",
         allow: [],
         deny: [],
-        ...defaults["x-sf"]?.permissions,
-        ...data["x-sf"]?.permissions,
+        ...defaults["x-churn"]?.permissions,
+        ...data["x-churn"]?.permissions,
       };
       const runner: string | undefined = data.runner ?? defaults.runner ?? undefined;
       if (runner !== undefined && !runners.has(runner)) {
@@ -130,10 +130,10 @@ export function buildRoles(
         instructions: body,
         harness,
         // A name that could not be read has already been reported.
-        guidance: (xsf.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),
+        guidance: (xchurn.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),
         secrets: data.secrets ?? defaults.secrets ?? [],
         permissions,
-        limits: { minutes: 60, ...defaults["x-sf"]?.limits, ...data["x-sf"]?.limits },
+        limits: { minutes: 60, ...defaults["x-churn"]?.limits, ...data["x-churn"]?.limits },
         mcpServers: toMcpServers({ ...factory.mcpServers, ...(data.mcpServers ?? defaults.mcpServers) }),
         skills: [...own, ...sharedSkills.filter((s) => !own.some((o) => o.name === s.name))],
         // A source that could not be read has already been reported.

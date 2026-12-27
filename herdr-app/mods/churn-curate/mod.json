@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Curator requests",
+  "overlay": { "width": 640, "height": 620 },
+  "palette": [{ "title": "Curator requests", "command": "mod.open", "args": { "name": "churn-curate" }, "words": "churn factory curator request question answer" }]
+}

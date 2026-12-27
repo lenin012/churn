@@ -1,6 +1,0 @@
-{
-  "place": "none",
-  "title": "New work order",
-  "overlay": { "width": 560, "height": 520 },
-  "palette": [{ "title": "New work order", "command": "mod.open", "args": { "name": "sf-intake" }, "words": "sf factory hand in" }]
-}

@@ -1,4 +1,4 @@
-# software-factories
+# Churn
 
 A local runtime for software factories. It reads a repository's `.factory/` (Open Factory Spec) and runs coding agents through `hc` (terminals) and `wt` (git worktrees).
 
@@ -14,10 +14,10 @@ TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Turborepo runs t
 | `packages/definition` | Read, validate, hash, compare `.factory/` and user config | |
 | `packages/hc` | Driver over `hc connect` | |
 | `packages/wt` | Driver over the `wt` CLI | |
-| `packages/agents` | Agent adapters, `sf launch` | `definition` |
+| `packages/agents` | Agent adapters, `churn launch` | `definition` |
 | `packages/journal` | State directory, journals, briefs | |
-| `packages/sf` | The `sf` command: `start`, `attempt` | `definition`, `hc`, `wt`, `agents`, `journal` |
-| `packages/sf/assets/starter-factory/` | The static `.factory/` that `sf onboard` writes | |
+| `packages/cli` | The `churn` command: `start`, `attempt` | `definition`, `hc`, `wt`, `agents`, `journal` |
+| `packages/cli/assets/starter-factory/` | The static `.factory/` that `churn onboard` writes | |
 | `spikes` | Evidence for decisions; nothing imports it | |
 
 A package imports another only as the table allows. Anything else needs an ADR.
@@ -35,25 +35,25 @@ npm test -w @churn/wt  # one package
 
 `npm run typecheck` and `npm test` run every package through Turborepo, one at a time. `npm test -w @churn/wt` runs the package's own script directly.
 
-A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
+A factory worker runs the typecheck and the tests only with `churn check` (ADR 0048). It runs `churn check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
-An implementer writes tests and runs none: they run at the merge into the default branch. It runs only `npm ci` and the bare `sf check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
+An implementer writes tests and runs none: they run at the merge into the default branch. It runs only `npm ci` and the bare `churn check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
 
 For any other role that runs checks, such as the tester-fixer or the spiker:
 
 | Command | Runs |
 |---|---|
-| `sf check` | the typecheck, then the picked and named test files |
-| `sf check typecheck` | the typecheck |
-| `sf check test` | the picked and named test files, never the full suite |
-| `sf check test <file>...` | the same, after naming these files too |
-| `sf check install` | the install check, which `sf check` leaves out |
+| `churn check` | the typecheck, then the picked and named test files |
+| `churn check typecheck` | the typecheck |
+| `churn check test` | the picked and named test files, never the full suite |
+| `churn check test <file>...` | the same, after naming these files too |
+| `churn check install` | the install check, which `churn check` leaves out |
 
 Picked files are the test files that the order's branch or worktree adds or changes. Named files are others that the worker asks for, as paths from the repository root; they stay selected for the rest of the attempt. A test file matches `packages/*/test/**/*.test.ts`. The full suite runs only at merge.
 
-The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `sf` only against throwaway `SF_STATE_DIR` and `SF_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `sf check` before it reports.
+The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `churn` only against throwaway `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `churn check` before it reports.
 
-Tests must never touch the owner's state: set `SF_STATE_DIR`, `SF_CONFIG_DIR`, and `HC_SESSION` to test values.
+Tests must never touch the owner's state: set `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR`, and `HC_SESSION` to test values.
 
 ## Landing
 
@@ -65,7 +65,7 @@ These rules say how the runtime behaves now. ADRs 0049, 0050, 0052, 0053 and 006
 - A feature with a spike slice, and every feature handed in before ADR 0063, keeps a work order for each slice: reviewed slices land on the feature branch with no check run ([ADR 0052](docs/adr/0052-slices-land-on-a-feature-branch.md)), and a landing order's tester-fixer finishes the feature into the default branch ([ADR 0053](docs/adr/0053-a-tester-fixer-finishes-a-feature.md)).
 - In a standalone order or a one-order feature, an implementer step resumes the session of the step before it, unless that step did not succeed or the session or its minutes were near their limit. The tester-fixer of a one-order feature resumes it too. A reviewer and a planner always start cold.
 - Features handed in before ADR 0052, and the slices of the rollout that built it, keep landing on the default branch through the gate of [ADR 0048](docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md).
-- Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `sf check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.
+- Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `churn check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.
 - Only the owner's merge lands a change to a protected path. A change reaches the default branch only with every declared check passed on the exact commit that lands. Only the owner's merge may land a change to `turbo.json`, because it controls whether check results can be reused.
 
 ## Decisions

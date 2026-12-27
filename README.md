@@ -1,4 +1,4 @@
-# software-factories
+# Churn
 
 ## What this is
 
@@ -28,7 +28,7 @@ Nothing is pushed: nothing is sent to GitHub.
 - A Mac, git, and nvm (a tool that installs versions of Node).
 - Node 24.20.0, installed by nvm in step 1 below. The checks of this repository need this exact version.
 - `claude` (Claude Code), signed in.
-- `pi`, signed in, with access to the models named in the starter's [foreman](packages/sf/assets/starter-factory/workers/foreman/worker.md), [curator](packages/sf/assets/starter-factory/workers/curator/worker.md) and [lead](packages/sf/assets/starter-factory/workers/lead/worker.md) files. `pi` runs these three.
+- `pi`, signed in, with access to the models named in the starter's [foreman](packages/cli/assets/starter-factory/workers/foreman/worker.md), [curator](packages/cli/assets/starter-factory/workers/curator/worker.md) and [lead](packages/cli/assets/starter-factory/workers/lead/worker.md) files. `pi` runs these three.
 - `hc`, which runs the workers' terminals.
 - `wt`, which makes the separate copies of the code.
 - herdr-app, the app where you run the driver (your Claude Code session, below) and hand in work. You watch the work on the [dashboard](#watch-the-work).
@@ -47,54 +47,54 @@ Open a terminal in your copy of this repository.
    npm ci
    ```
    You should see how many packages it added, and no errors.
-3. Create the file `~/.config/software-factories/config.yaml` with the text below. If the file exists, add the indented line under its `accounts:` heading. Add the heading if it is missing.
+3. Create the file `~/.config/churn/config.yaml` with the text below. If the file exists, add the indented line under its `accounts:` heading. Add the heading if it is missing.
    ```yaml
    accounts:
      personal: {}
    ```
-   The `{}` means your normal Claude login. `sf onboard` adds each repository that it sets up to this file.
+   The `{}` means your normal Claude login. `churn onboard` adds each repository that it sets up to this file.
 4. Add the three factory panels to herdr-app.
    ```sh
    sh herdr-app/install.sh
    ```
    You should see no output. That means it worked.
 
-To run the factory that this repository already has, also add these lines to the same file, with the path of your copy. `sf onboard` refuses this repository, because its `.factory/` is not the starter.
+To run the factory that this repository already has, also add these lines to the same file, with the path of your copy. `churn onboard` refuses this repository, because its `.factory/` is not the starter.
 
 ```yaml
 factories:
-  - path: ~/path/to/software-factories
+  - path: ~/path/to/churn
 ```
 
 ## Give a repository its factory
 
-`sf onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#1-before-you-start).
+`churn onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#1-before-you-start).
 
-1. Set up your terminal. `SF_HOME` is your copy of software-factories, and `REPO` is the repository you are setting up. Change both paths.
+1. Set up your terminal. `CHURN_HOME` is your copy of Churn, and `REPO` is the repository you are setting up. Change both paths.
    ```sh
-   export SF_HOME=~/Desktop/SocialSystemsLab/software-factories
+   export CHURN_HOME=~/Desktop/SocialSystemsLab/software-factories
    export REPO=~/path/to/your-repository
    export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
-   sf() { node "$SF_HOME/packages/sf/src/main.ts" "$@"; }
+   churn() { node "$CHURN_HOME/packages/cli/src/main.ts" "$@"; }
    ```
 2. Run onboarding.
    ```sh
-   sf onboard "$REPO"
+   churn onboard "$REPO"
    ```
    You should see a summary and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
 3. Watch that order. In a second terminal, set up as in step 1, start the [dashboard](#watch-the-work) and open the address that it prints.
    ```sh
-   sf dashboard
+   churn dashboard
    ```
-   Wait until the order shows under **Needs you** with a `sf merge` command. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
+   Wait until the order shows under **Needs you** with a `churn merge` command. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
 4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#2-onboard-the-repository) says what to check.
 5. Merge it. Put the printed order id in place of `<order id>`.
    ```sh
-   sf merge <order id>
+   churn merge <order id>
    ```
    The new checks run on the exact commit that would land. A failed check lands nothing. To confirm success, look for the order under **Landed** on the dashboard.
 
-herdr-app's **New work order** works after the first worker starts, because that creates the installed `sf` command that herdr-app uses.
+herdr-app's **New work order** works after the first worker starts, because that creates the installed `churn` command that herdr-app uses.
 
 ## Every day after that
 
@@ -113,10 +113,10 @@ herdr-app's **New work order** works after the first worker starts, because that
 The dashboard is a page in your browser that shows every project: what needs you, the work on the line, what landed, and the allowance.
 
 ```sh
-sf dashboard
+churn dashboard
 ```
 
-It prints `http://127.0.0.1:4173/`. Open that address. If the port is in use, give another with `sf dashboard --port <n>`. Press Ctrl-C to stop it.
+It prints `http://127.0.0.1:4173/`. Open that address. If the port is in use, give another with `churn dashboard --port <n>`. Press Ctrl-C to stop it.
 
 The dashboard only shows. To act, tell the [driver session](#drive-a-factory-from-claude-code), or run the commands that it prints.
 
@@ -127,17 +127,17 @@ A Claude Code session can hand in your work, watch it, and bring you its questio
 You need these:
 
 - Node 24, and `pi`, signed in.
-- A project that you set up with `sf onboard`.
-- The `sf` command on your `PATH`. The first worker that starts creates it in `~/.local/state/software-factories/bin`.
+- A project that you set up with `churn onboard`.
+- The `churn` command on your `PATH`. The first worker that starts creates it in `~/.local/state/churn/bin`.
 
 1. In your copy of this repository, copy the skill (instructions for Claude Code).
    ```sh
-   mkdir -p ~/.claude/skills/sf-driver
-   cp skills/sf-driver/SKILL.md skills/sf-driver/wait.mjs ~/.claude/skills/sf-driver/
+   mkdir -p ~/.claude/skills/churn-driver
+   cp skills/churn-driver/SKILL.md skills/churn-driver/wait.mjs ~/.claude/skills/churn-driver/
    ```
-2. In the main folder of your project, add `sf` to your `PATH` and start a new session.
+2. In the main folder of your project, add `churn` to your `PATH` and start a new session.
    ```sh
-   export PATH="$HOME/.local/state/software-factories/bin:$PATH"
+   export PATH="$HOME/.local/state/churn/bin:$PATH"
    claude
    ```
 3. Tell it what you need.
@@ -153,15 +153,15 @@ If the roster cannot open yet, use the terminal, set up as in step 1 of "Give a 
 
 1. Ask for the roster.
    ```sh
-   sf roster --json
+   churn roster --json
    ```
    You should see your orders as JSON. A blocked order has a `reason`.
-2. If that does not explain it, read the file `~/.local/state/software-factories/projects/<id>/orders/<order>/wake.log`. It records what the foreman did.
+2. If that does not explain it, read the file `~/.local/state/churn/projects/<id>/orders/<order>/wake.log`. It records what the foreman did.
 3. Fix the cause. See "Common causes" below.
 4. Write what to do next in a new text file.
 5. Send it. Put the order id in place of `<order id>`, and the name of your file in place of `<file>`.
    ```sh
-   sf say <order id> --text-file <file>
+   churn say <order id> --text-file <file>
    ```
    You should see one line of JSON. The order starts again.
 
@@ -174,7 +174,7 @@ Common causes:
 
 ## Work on this repository
 
-To change software-factories itself, run these from the top folder of your copy:
+To change Churn itself, run these from the top folder of your copy:
 
 - `npm run typecheck` checks the types of every package.
 - `npm test` runs the tests of every package.

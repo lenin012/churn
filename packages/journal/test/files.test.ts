@@ -8,28 +8,28 @@ import { temporaryState } from "./state.ts";
 const mode = async (path: string) => (await stat(path)).mode & 0o777;
 
 test("paths follow the state directory layout", () => {
-  const paths = statePaths({ SF_STATE_DIR: "/s" });
+  const paths = statePaths({ CHURN_STATE_DIR: "/s" });
   assert.equal(paths.attempt("health/implementer/2"), "/s/orders/health/attempts/implementer-2");
-  assert.equal(paths.sf, "/s/bin/sf");
-  assert.equal(statePaths({ HOME: "/h" }).root, "/h/.local/state/software-factories");
+  assert.equal(paths.churn, "/s/bin/churn");
+  assert.equal(statePaths({ HOME: "/h" }).root, "/h/.local/state/churn");
 });
 
 test("a project's paths are under projects/, with the shim at the top", () => {
-  const paths = statePaths({ SF_STATE_DIR: "/s" }, "sf");
+  const paths = statePaths({ CHURN_STATE_DIR: "/s" }, "churn");
   assert.equal(paths.top, "/s");
-  assert.equal(paths.root, "/s/projects/sf");
-  assert.equal(paths.db, "/s/projects/sf/sf.sqlite");
-  assert.equal(paths.sf, "/s/bin/sf");
-  assert.equal(paths.order("health"), "/s/projects/sf/orders/health");
-  assert.equal(paths.request("r1"), "/s/projects/sf/requests/r1");
+  assert.equal(paths.root, "/s/projects/churn");
+  assert.equal(paths.db, "/s/projects/churn/churn.sqlite");
+  assert.equal(paths.churn, "/s/bin/churn");
+  assert.equal(paths.order("health"), "/s/projects/churn/orders/health");
+  assert.equal(paths.request("r1"), "/s/projects/churn/requests/r1");
   assert.equal(
     paths.attempt("health/implementer/2"),
-    "/s/projects/sf/orders/health/attempts/implementer-2",
+    "/s/projects/churn/orders/health/attempts/implementer-2",
   );
-  const shared = statePaths({ SF_STATE_DIR: "/s" });
+  const shared = statePaths({ CHURN_STATE_DIR: "/s" });
   assert.equal(shared.top, "/s");
   assert.equal(shared.root, "/s");
-  assert.equal(shared.db, "/s/sf.sqlite");
+  assert.equal(shared.db, "/s/churn.sqlite");
 });
 
 test("a write replaces the file by rename, in 0700 directories", async (t) => {

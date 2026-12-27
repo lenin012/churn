@@ -213,7 +213,7 @@
               "type": "block",
               "size": { "px": 216 },
               "window_drag": true,
-              "content": { "mod": "sf-carbon-bar" }
+              "content": { "mod": "churn-carbon-bar" }
             }
           ]
         },
@@ -319,7 +319,7 @@
                   "size": { "px": 360 },
                   "min": 288,
                   "max": 600,
-                  "content": { "mod": "sf-carbon-desk" }
+                  "content": { "mod": "churn-carbon-desk" }
                 }
               ]
             },

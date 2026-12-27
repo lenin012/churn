@@ -1,3 +1,3 @@
-The *.schema.json files (except x-sf.schema.json and hooks-json.schema.json) and LICENSE are copied unchanged from
+The *.schema.json files (except x-churn.schema.json and hooks-json.schema.json) and LICENSE are copied unchanged from
 the Open Factory Spec 0.2.0, https://github.com/warpdotdev/open-factory-spec
 commit 131a6e04ef01c287967a0470a55a9cf48b05b907

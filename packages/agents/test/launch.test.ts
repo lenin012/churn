@@ -11,7 +11,7 @@ import { checkEnvironment } from "../src/index.ts";
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
 
 function setup() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-agents-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-agents-")));
   const work = join(root, "work");
   mkdirSync(work);
   const fake = join(root, "claude");
@@ -24,7 +24,7 @@ function setup() {
       work: { env: {}, secretEnv: {} },
     },
     trees: [{ path: work, accounts: ["work"] }],
-    secrets: { token: { env: "ANTHROPIC_API_KEY" }, DEPLOY: { command: ["/bin/echo", "from-command"] }, gone: { env: "SF_UNSET" } },
+    secrets: { token: { env: "ANTHROPIC_API_KEY" }, DEPLOY: { command: ["/bin/echo", "from-command"] }, gone: { env: "CHURN_UNSET" } },
     maxWorkers: 3,
     allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
@@ -46,9 +46,9 @@ test("replaces itself with the agent on the account's variables only", () => {
   const { env, argv, pid } = started();
   assert.equal(pid, result.pid);
   assert.deepEqual(argv, ["--model", "a b"]);
-  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY|SF_WORKER)/.test(name)));
+  const ours = Object.fromEntries(Object.entries(env).filter(([name]) => /^(ANTHROPIC_|CLAUDE|KEPT|DEPLOY|CHURN_WORKER)/.test(name)));
   // The token's source variable is read before it is removed.
-  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", SF_WORKER: "1" });
+  assert.deepEqual(ours, { CLAUDE_CONFIG_DIR: "/cfg", ANTHROPIC_AUTH_TOKEN: "old-key", DEPLOY: "from-command", KEPT: "yes", CHURN_WORKER: "1" });
 });
 
 test("a check gets the environment without the agent's login, secrets, and mark", () => {
@@ -60,7 +60,7 @@ test("a check gets the environment without the agent's login, secrets, and mark"
     maxWorkers: 3,
     allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
   };
-  const inherited = { ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", AGENT_KEY: "k", DEPLOY: "d", SF_WORKER: "1", KEPT: "yes" };
+  const inherited = { ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", AGENT_KEY: "k", DEPLOY: "d", CHURN_WORKER: "1", KEPT: "yes" };
   assert.deepEqual(checkEnvironment(config, { account: "personal", secrets: ["DEPLOY"] }, inherited), { KEPT: "yes" });
 });
 

@@ -1,7 +1,7 @@
 ---
 description: Runs one spike and reports the evidence.
 workerRole: custom
-x-sf:
+x-churn:
   limits: { minutes: 120 }
   permissions:
     access: write
@@ -25,7 +25,7 @@ x-sf:
       - "Bash(git push *)"
       - "Bash(git * push)"
       - "Bash(git * push *)"
-      - "Edit(~/.local/state/software-factories/**)"
+      - "Edit(~/.local/state/churn/**)"
       - "Edit(~/.config/**)"
       - "Edit(~/.claude/**)"
       - "Edit(~/.claude.json)"
@@ -45,9 +45,9 @@ What you leave behind:
 
 What you run:
 
-- You may run tests and other commands directly. Before you report, run `sf check`. It does not run the spike's own tests, so run those yourself and put their output in the report. Do not run a check again after it passed if nothing has changed since.
-- Run any `sf` command other than `sf check` only against a throwaway `SF_STATE_DIR`, a throwaway `SF_CONFIG_DIR` and a test `HC_SESSION`. Clear `SF_WORKER` for that child process only, never for your own shell. Start it as `node <this worktree>/packages/sf/src/main.ts`. Never use the `sf` on your PATH for this: it sets the owner's state and config directories itself, whatever you set.
-- Never push. Never edit the owner's state or user configuration, such as `~/.local/state/software-factories`, `~/.config`, `~/.claude` or `~/.claude.json`. This also holds for the scripts you write.
+- You may run tests and other commands directly. Before you report, run `churn check`. It does not run the spike's own tests, so run those yourself and put their output in the report. Do not run a check again after it passed if nothing has changed since.
+- Run any `churn` command other than `churn check` only against a throwaway `CHURN_STATE_DIR`, a throwaway `CHURN_CONFIG_DIR` and a test `HC_SESSION`. Clear `CHURN_WORKER` for that child process only, never for your own shell. Start it as `node <this worktree>/packages/cli/src/main.ts`. Never use the `churn` on your PATH for this: it sets the owner's state and config directories itself, whatever you set.
+- Never push. Never edit the owner's state or user configuration, such as `~/.local/state/churn`, `~/.config`, `~/.claude` or `~/.claude.json`. This also holds for the scripts you write.
 - Spend API credit only if the brief says so, and never over its cap. If the brief gives no cap, spend none. Record what you spent in `REPORT.md`, and count what it already records against the cap.
 
 Do not commit; the factory commits. If you cannot get the evidence within these rules, report `failed` or `needs_input` and say why.

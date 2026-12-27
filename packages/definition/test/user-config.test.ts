@@ -8,7 +8,7 @@ import { checkAccount, factoryId, factoryIdProblem, loadUserConfig, registerFact
 import { exampleRepo } from "./helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "sf-config-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "churn-config-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -96,7 +96,7 @@ test("registering keeps comments, and twice adds once", async (t) => {
 });
 
 test("factoryId reads a checkout's id, and gives nothing without a factory", async (t) => {
-  assert.equal(await factoryId(exampleRepo), "sf");
+  assert.equal(await factoryId(exampleRepo), "churn");
   assert.equal(await factoryId(await temporary(t)), undefined);
 });
 
@@ -106,8 +106,8 @@ test("a second factory with the same id is refused", async (t) => {
   await cp(exampleRepo, first, { recursive: true });
   await cp(exampleRepo, second, { recursive: true });
   await registerFactory(root, first);
-  const problem = await factoryIdProblem(await loadUserConfig(root), second, "sf");
-  assert.deepEqual([problem?.file, problem?.path], ["factory.yaml", "/x-sf/id"]);
+  const problem = await factoryIdProblem(await loadUserConfig(root), second, "churn");
+  assert.deepEqual([problem?.file, problem?.path], ["factory.yaml", "/x-churn/id"]);
   await assert.rejects(registerFactory(root, second), /already used/);
   await assert.rejects(registerFactory(root, join(root, "empty")), /factory\.yaml/);
 });
@@ -147,5 +147,5 @@ test("checkAccount applies the longest matching tree", async (t) => {
     assert.deepEqual([allowed("work", path), allowed("personal", path)], [work, personal], path);
   }
   const unknown = checkAccount(config, "other", at("free"));
-  assert.deepEqual([unknown?.level, unknown?.file, unknown?.path], ["error", "factory.yaml", "/x-sf/account"]);
+  assert.deepEqual([unknown?.level, unknown?.file, unknown?.path], ["error", "factory.yaml", "/x-churn/account"]);
 });

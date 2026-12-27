@@ -17,15 +17,17 @@ An ADR records one decision that is costly to reverse, the constraint that force
 
 Code, docs, UI, and commit messages use these words, and only these, for these things.
 
+The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-named-churn.md)). Earlier ADRs, the plan and the spike reports say software-factories and `sf`, the former names.
+
 | Word | Meaning |
 |---|---|
-| factory | One repository's declared team and workflow: the `.factory/` directory. Identified by `x-sf.id`. |
+| factory | One repository's declared team and workflow: the `.factory/` directory. Identified by `x-churn.id`. |
 | definition | The parsed, validated content of `.factory/`. Its hash identifies one version. |
 | role | What a worker is declared to be: the content of `workers/<name>/worker.md`. The spec calls the file a worker. |
 | worker | A live agent session in an hc terminal, started from a role. |
 | foreman | The role with `workerRole: foreman`. pi runs it once per event, and it acts only through our tools. |
 | event | An owner's input, the end of an attempt, or a failed merge that a worker can fix. Each has an id, and each starts one run of the foreman. |
-| outbox | The table of the factory's outward events, in order, which other programs read with `sf outbox`. An outward event tells what the factory did and starts no foreman, unlike an `event`. |
+| outbox | The table of the factory's outward events, in order, which other programs read with `churn outbox`. An outward event tells what the factory did and starts no foreman, unlike an `event`. |
 | work order | What the owner asks for: the goal and how to know it is done. |
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
 | attempt | One run of a task in one hc terminal, counted from 1. It runs in a new session, or resumes that of the step before it (ADR 0063). |
@@ -42,13 +44,13 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | allowance | A provider subscription's usage windows: how much of each is used, and when it resets. |
 | allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
-| driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `sf`. |
+| driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
 | hook source | A folder under `.factory/` that holds hook commands for one harness, named in `hooks`. |
-| protected path | A path matching a pattern of `x-sf.protectedPaths`. Only the owner's merge lands a change to one. |
-| conflict commit | The one unsigned commit, `sf: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
+| protected path | A path matching a pattern of `x-churn.protectedPaths`. Only the owner's merge lands a change to one. |
+| conflict commit | The one unsigned commit, `churn: unresolved`, that holds an order's whole change on the target with conflict markers, until a worker resolves it. |
 | queued start | A task that `start_attempt` could not start because every worker was busy. It starts when an attempt ends. |
 | curator | The role in `workers/curator`. pi runs it on a request. It reads the repository, then proposes a draft or asks the owner. It is never a worker. |
 | lead | The role in `workers/lead`. pi runs it when the queue of work orders changes. From a digest of the open orders, it decides which unstarted orders wait for which. It is never a worker. |
@@ -56,7 +58,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | external request | A request whose words are not exactly what the owner typed: a model wrote or changed them, or they come from another source. |
 | draft | What the curator proposes for a request: one work order, or a feature whose slices each become a work order. It is not a work order until it is handed in. |
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
-| dashboard | The read-only local pages of `sf dashboard`. |
+| dashboard | The read-only local pages of `churn dashboard`. |
 | station | One of request, plan, build, review, test, gate on the dashboard's line. |
 
 ## Index
@@ -66,7 +68,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0001](0001-one-local-daemon.md) | One local daemon owns all factories and is the only writer | superseded by 0025 |
 | [0002](0002-build-on-hc-wt-pi-durable.md) | Build on hc, wt, and pi-durable, not on OpenRig or Warp | superseded by 0025 |
 | [0003](0003-typescript-node-npm-workspaces.md) | TypeScript on Node 24 with npm workspaces | accepted |
-| [0004](0004-open-factory-spec.md) | `.factory/` follows the Open Factory Spec; local settings live in `x-sf` | accepted |
+| [0004](0004-open-factory-spec.md) | `.factory/` follows the Open Factory Spec; local settings live in `x-churn` | accepted |
 | [0005](0005-desired-state-plan-apply.md) | Desired state is in the repository; plan and apply converge on stable ids | superseded by 0024 |
 | [0006](0006-pi-durable-is-the-ledger.md) | pi-durable holds all orchestration state; there are no tables of our own | superseded by 0025 |
 | [0007](0007-checks-gates-transitions.md) | Checks and gates decide first; judgment only chooses among what is left | accepted |
@@ -84,7 +86,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0019](0019-roles-render-to-isolated-launches.md) | A role renders to a launch that loads nothing else, and denies what is not listed | accepted |
 | [0020](0020-a-factory-names-its-account.md) | A factory names its account, and each directory tree limits which accounts may run | superseded by 0022 |
 | [0021](0021-wt-hooks-and-the-merge-rule.md) | wt owns worktrees; its hooks run once, at creation; only a checked commit merges | superseded by 0023 |
-| [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | `sf launch` sets the factory's login, passes its secrets, and marks the process as a worker | accepted |
+| [0022](0022-launch-sets-the-login-and-marks-the-worker.md) | `churn launch` sets the factory's login, passes its secrets, and marks the process as a worker | accepted |
 | [0023](0023-an-approval-covers-one-change.md) | An approval covers one change, and only the default branch is a merge target | accepted |
 | [0024](0024-terminals-are-found-by-labels.md) | Desired state is in the repository; terminals are found by labels that name their ledger | accepted |
 | [0025](0025-no-daemon-tables-events-herdr-app.md) | No daemon: plain tables, a dispatcher run by events, and herdr-app as the interface | accepted |
@@ -95,7 +97,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md) | Merges wait in line for each repository, and a merge a worker can fix goes back to the foreman | accepted |
 | [0031](0031-a-work-order-waits-for-a-free-worker.md) | A work order waits for a free worker | accepted |
 | [0032](0032-the-curator-turns-a-request-into-work-orders.md) | The curator turns a request into work orders | accepted |
-| [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `sf check`, and a pass on the same files is the proof | accepted |
+| [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md) | A worker runs checks with `churn check`, and a pass on the same files is the proof | accepted |
 | [0034](0034-the-roster-shows-a-foremans-merge.md) | The roster shows a foreman's merge from when it is asked for until it ends | superseded by 0039 |
 | [0035](0035-one-long-lived-driver-per-project.md) | One long-lived driver may run for each project, with its own state | accepted |
 | [0036](0036-a-spiker-runs-spikes.md) | A spiker runs spikes, with commands nobody listed | accepted |
@@ -107,7 +109,7 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0042](0042-the-roster-shows-a-running-foreman.md) | The roster shows when an order's foreman is running | accepted |
 | [0043](0043-the-outbox-holds-outward-events.md) | The outbox holds the factory's outward events | accepted |
 | [0044](0044-a-key-makes-a-command-run-once.md) | A key makes a command run once | accepted |
-| [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `sf rm` | accepted |
+| [0045](0045-a-worker-deletes-a-file-with-sf-rm.md) | A worker with write access deletes a file with `churn rm` | accepted |
 | [0046](0046-external-requests-wait-for-hand-in.md) | An external request waits for Hand in | accepted |
 | [0047](0047-the-project-driver-runs-in-hc.md) | The project driver runs in a kept hc terminal | accepted |
 | [0048](0048-named-tests-at-the-station-full-checks-at-merge.md) | A worker runs its own test files, and the merge runs every check | accepted |
@@ -123,9 +125,10 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
 | [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
-| [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `sf onboard` bootstraps a factory from a static starter | proposed |
+| [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
 | [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer | proposed |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
+| [0067](0067-the-factory-is-named-churn.md) | The factory is named Churn, and `churn` is its command | proposed |

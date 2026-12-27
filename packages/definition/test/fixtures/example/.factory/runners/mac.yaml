@@ -4,5 +4,5 @@ platform:
   arch: aarch64
 setupCommands:
   - npm ci
-x-sf:
+x-churn:
   machine: local

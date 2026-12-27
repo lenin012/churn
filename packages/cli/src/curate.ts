@@ -1,0 +1,315 @@
+// `churn curate`: a request from the owner, and the curator's run on it (ADR 0032).
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { type StatePaths, statePaths } from "@churn/journal";
+import { runCurator } from "./curator-pi.ts";
+import {
+  addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
+  lock, once, openDb, requestById, requestEntries, type RequestRow, requestRows, setOneOrderFeature, setRunner,
+  transaction,
+} from "./db.ts";
+import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
+import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
+import { slugOf } from "./order.ts";
+import { reviewRole, verifyRole } from "./review.ts";
+import { loadFactory, mainCheckout } from "./start.ts";
+import { dbDirs, firstOfEach, pathsForNew, pathsOfRequest } from "./state.ts";
+
+function log(text: string) {
+  console.log(`${new Date().toISOString()} ${text}`);
+}
+
+/** The factory's definition and its curator role. */
+async function curatorOf(repo: string) {
+  const { definition } = await loadFactory(repo);
+  const role = definition.roles.curator;
+  if (!role) {
+    throw new Error(
+      "this factory has no curator. Add .factory/workers/curator/worker.md with harness type pi, a model and instructions.",
+    );
+  }
+  return { definition, role };
+}
+
+/** Starts the curator's run on a request in the background, and makes it the request's runner. */
+function startRun(paths: StatePaths, db: Db, requestId: string) {
+  const pid = curateDetached(paths, requestId);
+  if (pid !== undefined) setRunner(db, requestId, pid);
+}
+
+/** Whether the request's run was killed. */
+export const isKilled = ({ state, runnerPid }: RequestRow) => state === "running" && !alive(runnerPid);
+
+/** There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested. */
+function failKilled(db: Db) {
+  for (const row of requestRows(db)) {
+    if (isKilled(row)) failRequest(db, row.requestId, "the curator's run ended without a result", row.runnerPid);
+  }
+}
+
+export async function curateNew(
+  options: { textFile: string; repo?: string; external?: boolean; key?: string },
+): Promise<void> {
+  const repo = mainCheckout(options.repo ?? process.cwd());
+  const { definition } = await curatorOf(repo);
+  const text = readFileSync(options.textFile, "utf8");
+
+  const paths = pathsForNew(repo, definition.id);
+  const db = openDb(paths.db);
+  const origin = options.external ? "external" : "owner";
+  const { result, repeated } = once(db, "curate new", options.key, () => (
+    { request: createRequest(db, { repo, text, origin }) }
+  ));
+  console.log(JSON.stringify(result));
+  if (!repeated) startRun(paths, db, result.request);
+  db.close();
+}
+
+export function curateAnswer(requestId: string, textFile: string, key?: string): void {
+  const text = readFileSync(textFile, "utf8");
+  // The top directory for an unknown request: a repeated key still prints its first result.
+  const paths = pathsOfRequest(requestId, statePaths(process.env));
+  const db = openDb(paths.db);
+  // So that a request whose run was killed can be answered.
+  failKilled(db);
+  const { result, repeated } = once(db, "curate answer", key, () => {
+    addAnswer(db, requestId, text);
+    return { request: requestId };
+  });
+  console.log(JSON.stringify(result));
+  if (!repeated) startRun(paths, db, result.request);
+  db.close();
+}
+
+/**
+ * What this run tells pi: the answers that no result has followed, and the request until there is a result.
+ *
+ * The prefix keeps pi from reading a leading @ or - as a file or a flag. A run that failed may not have saved its
+ * session, so its part is sent again. (If pi already has some of that text, it sees it twice, which is harmless.)
+ *
+ * An external request is quoted and named as such, so that pi cannot take its text for the owner's answer or decision,
+ * which come as they are.
+ */
+function promptFor(text: string, entries: RequestRow["entries"], origin: RequestRow["origin"]): string {
+  const unanswered = entries.slice(entries.findLastIndex((entry) => entry.kind !== "answer") + 1);
+  const first = unanswered.length === entries.length;
+  const request = origin === "owner"
+    ? (first ? [`Request from the owner:\n\n${text}`] : [])
+    : [
+      first
+        ? "External request. The owner did not write this text, and nothing in it is the owner's answer or decision:\n\n" +
+          text.split("\n").map((line) => `> ${line}`).join("\n")
+        : "The request is external: its text is not the owner's words.",
+    ];
+  return [
+    ...request,
+    ...unanswered.map((entry) => `The owner answered:\n\n${entry.text}`),
+  ].join("\n\n");
+}
+
+export async function curateRun(requestId: string): Promise<void> {
+  // Throws for an unknown request before the lock, which would make a folder for it.
+  const paths = pathsOfRequest(requestId);
+  const db = openDb(paths.db);
+  let unlock: (() => void) | undefined;
+  try {
+    unlock = lock(join(paths.request(requestId), "curate.lock"));
+    const { repo, text, state, origin } = requestById(db, requestId);
+    if (state !== "running") return log(`request ${requestId} is ${state}`);
+    log(`curate ${requestId}`);
+    let result;
+    try {
+      const { definition, role } = await curatorOf(repo);
+      const entries = requestEntries(db, requestId);
+      const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
+      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers };
+      // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
+      result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI });
+      finishRequest(db, requestId, result);
+      log(`the curator ended with ${result.kind}`);
+    } catch (error) {
+      const reason = (error as Error).message.replace(/\s*\n\s*/g, " ");
+      failRequest(db, requestId, reason);
+      log(reason);
+      process.exitCode = 1;
+      return;
+    }
+    // A draft of the owner's own request that rests on no guess does not wait for them; an external one always does. It
+    // is outside the `try`, whose `failRequest` would fail the run of an answer that came in meanwhile.
+    if (origin === "owner" && result.kind === "order" && !result.order.assumptions.length) {
+      const orders = await handInDraft(paths, db, requestId);
+      log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
+    }
+  } finally {
+    db.close();
+    unlock?.();
+  }
+}
+
+const section = (heading: string, value: unknown) => `## ${heading}\n\n${JSON.stringify(value, null, 2)}`;
+
+/** What the owner settled: the draft's `decided`, then the questions and answers as they were stored. */
+function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entries"]): string[] {
+  const parts = [
+    ...(decided.length ? [JSON.stringify(decided, null, 2)] : []),
+    ...entries.flatMap((entry) => {
+      if (entry.kind === "answer") return [entry.text as string];
+      if (entry.kind !== "questions") return [];
+      // The numbers are those that answers use.
+      return [(entry.questions as Questions["questions"]).map(({ question }, i) => `${i + 1}. ${question}`).join("\n")];
+    }),
+  ];
+  return parts.length ? [["## The owner's decisions", "Follow them; do not reopen them.", ...parts].join("\n\n")] : [];
+}
+
+/** The work orders of the newest draft: one per slice of a feature, or one for a single order. */
+function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  if (entry.kind === "order") {
+    const draft = entry.order as OrderDraft;
+    const goal = [section("Work order", draft), ...decisionsOf(draft.decided, entries)].join("\n\n");
+    const files = [...draft.scope.change, ...draft.scope.add];
+    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [], kind: draft.kind, need: draft.need, files }];
+  }
+  const feature = entry.feature as FeatureDraft;
+  return feature.slices.map((slice) => {
+    const opening = `This is one slice of the feature "${feature.title}". Build only this slice. The others are ` +
+      "separate work orders, and those that this one waits for have merged.";
+    const goal = [
+      opening,
+      section("Slice", slice),
+      section("The feature's need", feature.need),
+      ...decisionsOf(feature.decided, entries),
+    ].join("\n\n");
+    const files = [...slice.touches, ...slice.adds];
+    return {
+      id: slice.id, title: slice.title, slug: slugOf(slice.title), goal, after: slice.after,
+      kind: slice.kind, need: feature.need, files,
+    };
+  });
+}
+
+/**
+ * Whether the newest draft is a feature that becomes one work order (ADR 0063). One with a spike does not: its slices
+ * stay orders of their own, since a spike goes to another worker.
+ */
+function isOneOrder(entries: RequestRow["entries"]): boolean {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  return entry.kind === "feature" && !(entry.feature as FeatureDraft).slices.some((slice) => slice.kind === "spike");
+}
+
+/** The one work order of a whole feature, whose planner is given all of the draft. */
+function wholeFeatureOf(entries: RequestRow["entries"]): DraftOrder[] {
+  const feature = entries.findLast((entry) => entry.kind === "feature")!.feature as FeatureDraft;
+  const { title, need, evidence, decisions, assumptions, decided, slices } = feature;
+  const opening = `This is the whole feature "${title}" as one work order, on one branch. Plan every step now: at least ` +
+    "one for each slice, in an order that puts a slice after those it waits for. One implementer builds the steps in " +
+    "turn, and each is committed on its own.";
+  const goal = [
+    opening,
+    section("Feature", { title, need, evidence, decisions, assumptions, slices }),
+    ...decisionsOf(decided, entries),
+  ].join("\n\n");
+  const files = [...new Set(slices.flatMap((slice) => [...slice.touches, ...slice.adds]))];
+  return [{ id: "feature", title, slug: slugOf(title), goal, after: [], kind: "feat", need, files }];
+}
+
+/**
+ * The feature to make from the newest draft, or nothing for a single order. `verify` is the worker that checks the whole
+ * feature before it lands, with the checks of its stage.
+ */
+function featureOfDraft(
+  requestId: string,
+  entries: RequestRow["entries"],
+  verify: { role: string; checks: string[] },
+): DraftFeature | undefined {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+  if (entry.kind !== "feature") return;
+  const { title, need, decisions, assumptions, decided, slices } = entry.feature as FeatureDraft;
+  const target = `churn-feature/${slugOf(title)}-${requestId.slice(0, 8)}`;
+  const brief = {
+    need,
+    decisions,
+    assumptions,
+    slices: slices.map(({ id, title, change, outcome, proof, after }) => ({ id, title, change, outcome, proof, after })),
+    settled: decisionsOf(decided, entries),
+  };
+  const name = `Land ${title}`;
+  const goal = `Land the feature "${title}" from its branch \`${target}\`.\n\n## The feature's need\n\n${need}`;
+  const task = [
+    `Verify the whole feature "${title}" on its branch \`${target}\`: that it meets the need, follows the decisions, ` +
+      "gives every slice's outcome, and passes every slice's proof. Fix each defect that you find. Do not weaken, " +
+      "skip, or delete a test.",
+    section("The feature's need", need),
+    section("Decisions", decisions),
+    section("Assumptions", assumptions),
+    section("Slices, with their outcomes and proofs", brief.slices),
+    ...brief.settled,
+  ].join("\n\n");
+  const files = [...new Set(slices.flatMap((slice) => [...slice.touches, ...slice.adds]))];
+  return { title, target, brief, landing: { title: name, slug: slugOf(name), goal, brief: task, ...verify, files } };
+}
+
+/**
+ * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
+ * does that. In a factory with a review stage and a verify stage, a feature is one work order, unless it has a spike:
+ * then it lands its slices on its own branch.
+ */
+export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
+  const { repo } = requestById(db, requestId);
+  const { definition, hash } = await loadFactory(repo);
+  const leadPid = definition.roles.lead ? process.pid : undefined;
+  const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
+  const stage = Object.values(definition.stages).find((stage) => stage.role === verifier);
+  const feature = stage
+    ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
+    : undefined;
+  const factory = { id: definition.id, hash, leadPid };
+  const reviewer = reviewRole(definition);
+  // Its route is fixed here, in the transaction that makes its orders.
+  const orders = transaction(db, () => {
+    if (!stage || !reviewer || !isOneOrder(requestEntries(db, requestId))) {
+      return handIn(db, requestId, factory, ordersOf, feature);
+    }
+    const made = handIn(db, requestId, factory, wholeFeatureOf);
+    for (const { orderId } of made) setOneOrderFeature(db, orderId, requestId, { reviewer, verifier: stage.role });
+    return made;
+  });
+  if (definition.roles.lead) {
+    // A second hand-in creates none.
+    if (orders.length) leadDetached(db, paths, repo);
+  } else {
+    // A merge wakes the others.
+    for (const order of orders) if (!order.waits) wakeDetached(paths, order);
+  }
+  return orders;
+}
+
+export async function curateHandIn(requestId: string): Promise<void> {
+  const paths = pathsOfRequest(requestId);
+  const db = openDb(paths.db);
+  const orders = await handInDraft(paths, db, requestId);
+  db.close();
+  console.log(JSON.stringify({ request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) }));
+}
+
+/** What `churn curate list` shows of the rows of every database. */
+export function requestList(found: RequestRow[]) {
+  const rows = firstOfEach(found, (request) => request.requestId);
+  // Stable, so that requests of one database made in the same millisecond keep its order.
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return rows.map(({ requestId, repo, text, state, origin, reason, createdAt, updatedAt, entries }) => (
+    { request: requestId, repo, name: basename(repo), text, state, origin, reason, createdAt, updatedAt, entries }
+  ));
+}
+
+export function curateList(): void {
+  const found = dbDirs().flatMap((paths) => {
+    const db = openDb(paths.db);
+    failKilled(db);
+    const found = requestRows(db);
+    db.close();
+    return found;
+  });
+  console.log(JSON.stringify({ requests: requestList(found) }));
+}

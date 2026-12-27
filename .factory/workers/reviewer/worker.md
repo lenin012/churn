@@ -3,7 +3,7 @@ description: Reviews the diff against the plan. Changes nothing.
 workerRole: review
 harness:
   model: opus
-x-sf:
+x-churn:
   permissions:
     access: read
     unlisted: deny

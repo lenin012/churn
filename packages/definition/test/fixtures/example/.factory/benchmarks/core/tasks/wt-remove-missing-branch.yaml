@@ -2,8 +2,8 @@ title: Removing a missing branch is success
 prompt: WtDriver.remove throws when the branch does not exist. Make it return removed false instead, and test it.
 successCriteria: A missing branch gives removed false, other failures still throw, and a test covers both.
 startingRepoRefs:
-  - github.com:SocialSystemsLabs/software-factories@0000000000000000000000000000000000000000
-x-sf:
+  - github.com:SocialSystemsLabs/churn@0000000000000000000000000000000000000000
+x-churn:
   checks:
     hidden-remove:
       run: npm test -w packages/wt

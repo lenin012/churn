@@ -4,7 +4,7 @@ workerRole: spec
 harness:
   model: opus
   reasoningLevel: high
-x-sf:
+x-churn:
   permissions:
     access: read
     unlisted: deny

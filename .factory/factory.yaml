@@ -1,11 +1,11 @@
 schemaVersion: "0.2.0"
-name: software-factories
+name: churn
 description: Builds the local software factory runtime with itself.
 
 codeForges: [github]
 repositories:
   - owner: SocialSystemsLabs
-    name: software-factories
+    name: churn
 
 workerDefaults:
   harness:
@@ -20,11 +20,11 @@ workerDefaults:
     ai-memory:
       command: ai-memory
       args: [mcp-bridge, --profile, core]
-  x-sf:
+  x-churn:
     guidance: [AGENTS.md]
 
-x-sf:
-  id: sf
+x-churn:
+  id: churn
   account: personal
   merge:
     policy: auto
@@ -94,7 +94,7 @@ blueprint:
       outputs: A short summary of what changed and why.
       prompt:
         file: stages/implement.md
-      x-sf:
+      x-churn:
         checks: [typecheck]
       to: review
 
@@ -104,7 +104,7 @@ blueprint:
       inputs: The plan or the goal, and any failed check.
       outputs: A summary of the findings and the path of the report.
       prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
-      x-sf:
+      x-churn:
         checks: [install, typecheck, test]
       to: review
 
@@ -117,11 +117,11 @@ blueprint:
       to:
         - stage: implement
           when: The reviewer asked for changes.
-          x-sf:
+          x-churn:
             outcomes: [changes_requested]
         - stage: merge
           when: The reviewer approved the change.
-          x-sf:
+          x-churn:
             outcomes: [approve]
 
     # No edge leads here: a landing order starts here, and the foreman gives this worker a check that a merge failed.
@@ -130,13 +130,13 @@ blueprint:
       inputs: The feature and its diff, or the failed check.
       outputs: A short summary of what was fixed and why.
       prompt: Make the whole change pass its checks, without weakening a test.
-      x-sf:
+      x-churn:
         checks: [typecheck, test]
       to: merge
 
     merge:
       worker: foreman
       prompt: Merge the approved branch into main and remove its worktree.
-      x-sf:
+      x-churn:
         action: merge
       to: end

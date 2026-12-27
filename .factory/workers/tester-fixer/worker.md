@@ -3,7 +3,7 @@ description: Tests a whole change and fixes what fails.
 workerRole: verify
 harness:
   model: opus
-x-sf:
+x-churn:
   limits: { minutes: 120, diffLines: 400 }
   permissions:
     access: write
@@ -28,6 +28,6 @@ If your brief holds a review of the whole change, fix each of its findings too, 
 
 Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
 
-Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, use only `sf check test [file...]`, naming test files as paths from the repository root. After your edits, run exactly `sf check typecheck`. Run no other check or test command.
+Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, use only `churn check test [file...]`, naming test files as paths from the repository root. After your edits, run exactly `churn check typecheck`. Run no other check or test command.
 
 Never weaken a test: do not delete, skip or loosen one to make it pass. Do not commit; the worker does not commit.
