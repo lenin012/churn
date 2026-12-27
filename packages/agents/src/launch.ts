@@ -4,13 +4,19 @@ import { delimiter, join, resolve } from "node:path";
 import type { UserConfig } from "@sf/contracts";
 import { checkAccount } from "@sf/definition";
 
-function secretValue(config: UserConfig, name: string): string {
+function secretValue(config: UserConfig, name: string, limitMs?: number): string {
   const secret = Object.hasOwn(config.secrets, name) ? config.secrets[name]! : undefined;
   if (!secret) throw new Error(`secret "${name}" is not in the user config`);
   const value =
     "env" in secret
       ? process.env[secret.env]
-      : execFileSync(secret.command[0]!, secret.command.slice(1), { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\n$/, "");
+      : execFileSync(secret.command[0]!, secret.command.slice(1), {
+          encoding: "utf8",
+          // A bounded read has nobody watching it, so the command's stderr is not shown.
+          stdio: ["ignore", "pipe", limitMs === undefined ? "inherit" : "ignore"],
+          timeout: limitMs,
+          killSignal: "SIGKILL",
+        }).replace(/\n$/, "");
   if (!value) throw new Error(`secret "${name}" has no value`);
   return value;
 }
@@ -42,17 +48,22 @@ export function checkEnvironment(config: UserConfig, options: LaunchOptions, inh
 
 /**
  * The environment of an agent on the account's login (ADR 0022).
- * Throws when the account may not run in the current directory or a secret is missing.
+ * Throws when the account may not run in `dir` or a secret is missing.
  */
-export function launchEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
-  const problem = checkAccount(config, options.account, process.cwd());
+export function launchEnvironment(
+  config: UserConfig,
+  options: LaunchOptions,
+  inherited = process.env,
+  { dir = process.cwd(), secretLimitMs }: { dir?: string; secretLimitMs?: number } = {},
+): NodeJS.ProcessEnv {
+  const problem = checkAccount(config, options.account, dir);
   if (problem) throw new Error(problem.message);
   const account = config.accounts[options.account]!;
 
   const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name)));
   Object.assign(env, account.env);
-  for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name);
-  for (const name of options.secrets) env[name] = secretValue(config, name);
+  for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name, secretLimitMs);
+  for (const name of options.secrets) env[name] = secretValue(config, name, secretLimitMs);
   env.SF_WORKER = "1";
   return env;
 }
