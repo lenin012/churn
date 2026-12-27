@@ -1,9 +1,10 @@
 // `churn rm <path>`: deletes one file in a running attempt's worktree, asked for by its worker (ADR 0045).
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { assertAttemptAdmitted } from "./admission.ts";
 import type { AttemptRecord } from "./start.ts";
 
-export function rm(path: string): void {
+export async function rm(path: string): Promise<void> {
   const runDir = process.env.CHURN_ATTEMPT;
   if (!runDir) throw new Error("`churn rm` works only inside an attempt");
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
@@ -26,6 +27,7 @@ export function rm(path: string): void {
     refuse("it is a link that leads outside the worktree");
   }
 
+  await assertAttemptAdmitted(record);
   unlinkSync(file);
   console.log(`removed ${relative(worktree, file)}`);
 }

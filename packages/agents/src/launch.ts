@@ -40,9 +40,21 @@ type LaunchOptions = { account: string; secrets: string[] };
 /** Variables of the model and its harness, which only the account may set. */
 const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
 
+/** The driver's credentials, which on an installation with a side no worker inherits (ADR 0068). */
+const DRIVER_VARIABLES = ["GH_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR"];
+
+const driverVariables = (config: UserConfig) => (config.side === undefined ? [] : DRIVER_VARIABLES);
+
 /** The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark. */
 export function checkEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
-  const removed = new Set([...Object.keys(config.accounts[options.account]!.secretEnv), ...options.secrets, "CHURN_WORKER"]);
+  const removed = new Set([
+    ...Object.keys(config.accounts[options.account]!.secretEnv),
+    ...options.secrets,
+    "CHURN_WORKER",
+    ...driverVariables(config),
+  ]);
+  // With a side, the session is the factory's, whatever a secret is called.
+  if (config.side !== undefined) removed.delete("HC_SESSION");
   return Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name)));
 }
 
@@ -60,10 +72,18 @@ export function launchEnvironment(
   if (problem) throw new Error(problem.message);
   const account = config.accounts[options.account]!;
 
-  const env = Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name)));
+  const dropped = driverVariables(config);
+  const env = Object.fromEntries(
+    Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !dropped.includes(name)),
+  );
   Object.assign(env, account.env);
   for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name, secretLimitMs);
   for (const name of options.secrets) env[name] = secretValue(config, name, secretLimitMs);
+  if (config.side !== undefined) {
+    // Neither an account nor a secret moves a worker to another session.
+    if (inherited.HC_SESSION === undefined) delete env.HC_SESSION;
+    else env.HC_SESSION = inherited.HC_SESSION;
+  }
   env.CHURN_WORKER = "1";
   return env;
 }

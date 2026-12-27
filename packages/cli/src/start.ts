@@ -72,14 +72,19 @@ export const mainCheckout = (dir: string) =>
 
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
-/** `<state>/bin/churn`: finds these directories whatever environment it is called with (ADR 0022). */
-function writeShim(path: string) {
+/**
+ * `<state>/bin/churn`: finds these directories and the hc session whatever environment it is called with (ADR 0022
+ * and 0068).
+ */
+export function writeShim(path: string) {
   const script = [
     "#!/bin/sh",
     // A terminal need not inherit the caller's environment. Only tests set the commit limit and the stopped grace.
     ...["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "CHURN_COMMIT_LIMIT_MS", "CHURN_STOPPED_GRACE_MS"]
       .filter((name) => process.env[name] !== undefined)
       .map((name) => `export ${name}=${quoted(process.env[name]!)}`),
+    // A caller's session never takes the place of the factory's, and none is the default one.
+    process.env.HC_SESSION === undefined ? "unset HC_SESSION" : `export HC_SESSION=${quoted(process.env.HC_SESSION)}`,
     `exec ${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("./main.ts", import.meta.url)))} "$@"`,
     "",
   ].join("\n");

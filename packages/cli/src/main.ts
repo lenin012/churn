@@ -201,7 +201,7 @@ async function main() {
   } else if (command === "check" && !Object.keys(values).length) {
     await check(first, positionals.slice(2));
   } else if (command === "rm" && first && !second) {
-    rm(first);
+    await rm(first);
   } else if (command === "reconcile") {
     await reconciled(false);
   } else if (command === "move-state" && !first) {

@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "@churn/contracts";
-import { checkEnvironment } from "../src/index.ts";
+import { checkEnvironment, launchEnvironment } from "../src/index.ts";
 
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
 
@@ -62,6 +62,39 @@ test("a check gets the environment without the agent's login, secrets, and mark"
   };
   const inherited = { ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", AGENT_KEY: "k", DEPLOY: "d", CHURN_WORKER: "1", KEPT: "yes" };
   assert.deepEqual(checkEnvironment(config, { account: "personal", secrets: ["DEPLOY"] }, inherited), { KEPT: "yes" });
+});
+
+test("with a side, the driver's credentials and session stay the factory's", () => {
+  const dir = realpathSync(tmpdir());
+  const config: UserConfig = {
+    factories: [],
+    accounts: { personal: { env: {}, secretEnv: {} } },
+    trees: [{ path: dir, accounts: ["personal"] }],
+    secrets: {},
+    maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+  };
+  const driver = { GH_TOKEN: "g", SSH_AUTH_SOCK: "s", PI_CODING_AGENT_DIR: "p" };
+  const inherited = { ...driver, HC_SESSION: "factory", HOME: "/h", GNUPGHOME: "/g", GPG_TTY: "/t" };
+  const options = { account: "personal", secrets: [] };
+  const { GH_TOKEN, SSH_AUTH_SOCK, PI_CODING_AGENT_DIR, ...kept } = inherited;
+
+  assert.deepEqual(launchEnvironment(config, options, inherited, { dir }), { ...inherited, CHURN_WORKER: "1" });
+  assert.deepEqual(checkEnvironment(config, options, inherited), inherited);
+  const sided: UserConfig = { ...config, side: "personal" };
+  assert.deepEqual(launchEnvironment(sided, options, inherited, { dir }), { ...kept, CHURN_WORKER: "1" });
+  assert.deepEqual(checkEnvironment(sided, options, inherited), kept);
+
+  const replacing: UserConfig = {
+    ...sided,
+    accounts: { personal: { env: { HC_SESSION: "account", GH_TOKEN: "own" }, secretEnv: {} } },
+    secrets: { HC_SESSION: { command: ["/bin/echo", "secret"] } },
+  };
+  const secret = { account: "personal", secrets: ["HC_SESSION"] };
+  const set = launchEnvironment(replacing, secret, inherited, { dir });
+  assert.deepEqual([set.HC_SESSION, set.GH_TOKEN], ["factory", "own"]);
+  assert.ok(!("HC_SESSION" in launchEnvironment(replacing, secret, driver, { dir })));
+  assert.equal(checkEnvironment(replacing, secret, inherited).HC_SESSION, "factory");
 });
 
 test("starts nothing when it may not", () => {

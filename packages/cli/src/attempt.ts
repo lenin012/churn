@@ -9,6 +9,7 @@ import type { HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
+import { assertAttemptAdmitted } from "./admission.ts";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
   type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof, recordResult,
@@ -92,8 +93,16 @@ async function runAgent(
   note: (reason: string | null) => void,
   grouped: (group: number) => void,
 ): Promise<AgentEnd> {
+  // Before any secret is read.
+  await assertAttemptAdmitted(record);
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
-  const env = launchEnvironment(config, record, { ...process.env, ...record.env });
+  const inherited: NodeJS.ProcessEnv = { ...process.env, ...record.env };
+  if (config.side !== undefined) {
+    // The session is the terminal's, not what the attempt's record says.
+    if (process.env.HC_SESSION === undefined) delete inherited.HC_SESSION;
+    else inherited.HC_SESSION = process.env.HC_SESSION;
+  }
+  const env = launchEnvironment(config, record, inherited);
   // For the worker's `churn check`, which gets the wrapper's environment for its checks, not the agent's.
   env.PATH = [dirname(statePaths(process.env).churn), env.PATH].filter(Boolean).join(delimiter);
   env.CHURN_ATTEMPT = runDir;
@@ -258,6 +267,7 @@ function changedLines(worktree: string, base: string): number {
 
 /** Commits the work and records a proof of each check against that commit. */
 async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: string): Promise<boolean[]> {
+  await assertAttemptAdmitted(record);
   const slug = record.id.split("/")[0];
   const trailer = `Work order ${slug}, attempt ${record.id}.`;
   // Asked before the commit, which removes that state. A resolution stands for the whole work order, so it takes its title.

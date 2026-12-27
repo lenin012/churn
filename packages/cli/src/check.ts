@@ -1,6 +1,7 @@
 // `churn check`: the checks of a running attempt's task, asked for by its worker (ADR 0033).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { assertAttemptAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { assertNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection } from "./checks.ts";
 import { lock, openDb, orderOfAttempt } from "./db.ts";
@@ -23,6 +24,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   }
   if (files.length && !checks[0]!.runFiles) throw new Error(`${name} takes no files`);
   const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
+  await assertAttemptAdmitted(record);
 
   const paths = pathsOfRun(runDir);
   const db = openDb(paths.db);

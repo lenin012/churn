@@ -76,6 +76,20 @@ export async function admission(repo: string, config?: UserConfig): Promise<Refu
   }
 }
 
+/**
+ * With a side, what a running attempt may still do: its repository is admitted, and its account may run in its
+ * worktree, by the config as it is now.
+ */
+export async function assertAttemptAdmitted(
+  { repo, worktree, account }: { repo: string; worktree: string; account: string },
+): Promise<void> {
+  const config = await sidedConfig();
+  if (!config) return;
+  await assertAdmitted(repo, config);
+  const problem = checkAccount(config, account, worktree);
+  if (problem) throw new AdmissionError({ kind: problem.kind, repo, reason: problem.reason, remedy: problem.remedy });
+}
+
 /** The repository of a work order or request, or with a saved result of `keyed`, of that one instead. */
 function recordedRepo(
   db: Db,
