@@ -10,7 +10,9 @@ const RESULT_TONE = {
   over_diff: "blocked",
   lost: "blocked",
   not_started: "blocked",
+  stopped: "muted",
 };
+const STOP_LINE = { hold: "owner hold", cancel: "cancelled" };
 
 const two = (n) => String(n).padStart(2, "0");
 const secondsSince = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
@@ -25,9 +27,12 @@ const awaitsFix = (order) =>
     task.attempts.some((a) => Date.parse(a.startedAt) >= Date.parse(order.mergeFailure.at)),
   );
 export const isReady = (order) => order.state === "open" && Boolean(order.mergeable) && !awaitsFix(order);
-export const needsOwner = (order) => order.state === "blocked" || isReady(order);
-export const isActiveOpen = (order) => order.state === "open" && !isReady(order);
 export const isSettled = (order) => order.state === "merged" || order.state === "cancelled";
+const isHeld = (order) => Boolean(order.hold) && !isSettled(order);
+// A held order waits for the owner by their own choice, so its block raises no alert.
+export const isBlocked = (order) => order.state === "blocked" && !order.hold;
+export const needsOwner = (order) => isBlocked(order) || isReady(order);
+export const isActiveOpen = (order) => isHeld(order) || (order.state === "open" && !isReady(order));
 
 function endedLabel(iso) {
   if (!iso) return "";
@@ -65,6 +70,19 @@ const waitLine = (waitsFor) =>
       return `${w.title || w.slug}${note && ` (${note})`}`;
     })
     .join(", ")}`;
+
+// `orders` are those of the held order's repository.
+function holdLines({ order, hold }, orders) {
+  const target = hold.until && orders.find((o) => o.order === hold.until);
+  const until = hold.until ? ` · until ${target?.title || target?.slug || hold.until}` : "";
+  const release = `\`sf release ${order}\``;
+  return [
+    `By ${hold.by} · ${endedLabel(hold.at)}${until}`,
+    target?.state === "cancelled"
+      ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
+      : `To release it, run ${release}`,
+  ];
+}
 
 function mergeLine(merge, t) {
   const doing = merge.doing === "checking" ? "Running checks" : "Waiting in line";
@@ -185,7 +203,9 @@ function attemptLine(view, a, repo, t, liveTerminals) {
       else view.toggle(key, () => (a.summary ?? "(no summary recorded)").split("\n"), cx);
     })
     .child(div().text_size(11).font_medium().text_color(tone).child(a.result))
-    .when(Boolean(a.outcome), (el) => el.child(div().text_size(11).text_color(t.foreground).child(a.outcome)))
+    .when(Boolean(a.stoppedBy || a.outcome), (el) =>
+      el.child(div().text_size(11).text_color(t.foreground).child(a.stoppedBy ? STOP_LINE[a.stoppedBy] : a.outcome)),
+    )
     .when(a.changedLines !== null && a.changedLines !== undefined, (el) =>
       el.child(div().text_size(11).text_color(t.dim).child(`±${a.changedLines}`)),
     )
@@ -220,11 +240,14 @@ function attemptLine(view, a, repo, t, liveTerminals) {
 
 function taskFunnelPill(task, index, t) {
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const checking = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
+  const ran = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
+  // A stopped attempt's task stays running until its processes are gone.
+  const stopping = ran && attempts[0].result === "stopped";
   const mark =
     task.state === "passed" ? "✓" : task.state === "running" ? "⟳" : task.state === "failed" ? "✗" : "→";
-  const color = t[TASK_TONE[task.state]] ?? t.muted;
-  const label = checking ? `${index + 1}. ${task.role} · checks` : `${index + 1}. ${task.role}`;
+  const color = stopping ? t.muted : (t[TASK_TONE[task.state]] ?? t.muted);
+  const note = stopping ? " · stopping" : ran ? " · checks" : "";
+  const label = `${index + 1}. ${task.role}${note}`;
   return h_flex()
     .h(20)
     .px(6)
@@ -243,11 +266,13 @@ function taskFunnelPill(task, index, t) {
 function taskDetailBlock(view, task, repo, order, t, liveTerminals) {
   const prefix = `${slugId(repo)}-${slugId(order.order)}-${task.n}`;
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const checking = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
+  const ran = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
+  const stopping = ran && attempts[0].result === "stopped";
   const openLogs = task.proofs
     .map((p) => view.expanded.get(`proof:${p.logPath}:${p.ranAt}`))
     .filter(Boolean);
-  const color = t[TASK_TONE[task.state]] ?? t.muted;
+  const state = stopping ? "stopping" : ran ? "running checks" : task.state;
+  const color = stopping ? t.muted : (t[TASK_TONE[task.state]] ?? t.muted);
 
   return v_flex()
     .gap(4)
@@ -260,7 +285,7 @@ function taskDetailBlock(view, task, repo, order, t, liveTerminals) {
         .gap(6)
         .items_center()
         .child(div().text_size(11.5).font_medium().text_color(t.foreground).child(`${task.n}. ${task.role}`))
-        .child(div().text_size(11).text_color(color).child(checking ? "running checks" : task.state))
+        .child(div().text_size(11).text_color(color).child(state))
         .children(task.proofs.map((p) => proofChip(view, p, prefix, t))),
     )
     .children(openLogs.map((lines) => logBlock(lines, t, true)))
@@ -466,7 +491,10 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
     ? [...runningTask.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
     : [];
   const liveAttempt = runningAttempts.find((a) => a.result === "running") ?? null;
-  const checkingNow = Boolean(runningTask && runningAttempts.length > 0 && !liveAttempt);
+  const stoppingNow = runningAttempts[0]?.result === "stopped";
+  const checkingNow = Boolean(runningTask && runningAttempts.length > 0 && !liveAttempt && !stoppingNow);
+  const held = isHeld(order);
+  const hold = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : [];
   const elapsedMin = liveAttempt
     ? Math.max(0, Math.floor((Date.now() - Date.parse(liveAttempt.startedAt)) / 60_000))
     : 0;
@@ -483,7 +511,11 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
       h_flex()
         .gap(7)
         .items_center()
-        .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.working).spin(900))
+        .child(
+          held
+            ? div().flex_none().text_size(11).text_color(t.muted).child("Held")
+            : svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.working).spin(900),
+        )
         .child(
           div()
             .flex_1()
@@ -522,6 +554,17 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
             .child(open ? "▴" : "▾"),
         ),
     )
+    .when(held, (el) =>
+      el.child(
+        v_flex()
+          .text_size(11.5)
+          .text_color(t.muted)
+          .children(hold.map((line) => div().whitespace_normal().child(line))),
+      ),
+    )
+    .when(held && order.state === "blocked" && Boolean(order.reason), (el) =>
+      el.child(div().text_size(11.5).whitespace_normal().text_color(t.dim).child(`Blocked: ${order.reason}`)),
+    )
     .when(Boolean(order.waitsFor?.length), (el) =>
       el.child(div().text_size(11.5).whitespace_normal().text_color(t.muted).child(waitLine(order.waitsFor))),
     )
@@ -540,7 +583,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
           .children(order.tasks.map((task, idx) => taskFunnelPill(task, idx, t))),
       ),
     )
-    .when(Boolean(liveAttempt || checkingNow || nextTasks.length > 0), (el) =>
+    .when(Boolean(liveAttempt || checkingNow || stoppingNow || nextTasks.length > 0), (el) =>
       el.child(
         h_flex()
           .flex_wrap()
@@ -583,6 +626,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
                 ),
             ),
           )
+          .when(stoppingNow, (row) => row.child(div().text_color(t.muted).child("Stopping…")))
           .when(nextTasks.length > 0, (row) =>
             row.child(
               div()

@@ -24,6 +24,7 @@ import {
   activeOrderCard,
   foremanOnly,
   isActiveOpen,
+  isBlocked,
   isReady,
   isSettled,
   needsOwner,
@@ -403,7 +404,7 @@ export default class FactoryDesk extends View {
       running += repo.running || 0;
       for (const order of repo.orders) {
         const key = `${repo.repo} ${order.order}`;
-        if (order.state === "blocked") blocked.set(key, { order, repoName: repo.name });
+        if (isBlocked(order)) blocked.set(key, { order, repoName: repo.name });
         else if (isReady(order)) ready.set(key, { order, repoName: repo.name });
         else if (foremanOnly(order)) running += 1;
       }
@@ -805,7 +806,7 @@ export default class FactoryDesk extends View {
       )
       .children(
         repos.map((r) => {
-          const blocked = r.orders.filter((o) => o.state === "blocked").length;
+          const blocked = r.orders.filter(isBlocked).length;
           const ready = r.orders.filter(isReady).length;
           const active = (r.running || 0) + r.orders.filter(foremanOnly).length;
           const marks = [];
@@ -834,7 +835,7 @@ export default class FactoryDesk extends View {
     const cancelledCount = settledOrders.length - mergedCount;
     const busyCount = (repoObj.running || 0) + repoObj.orders.filter(foremanOnly).length;
     const dotColor =
-      repoObj.orders.some((o) => o.state === "blocked")
+      repoObj.orders.some(isBlocked)
         ? t.blocked
         : busyCount > 0
           ? t.working
@@ -979,7 +980,7 @@ export default class FactoryDesk extends View {
     const readyItems = [];
     for (const repoObj of shownRepos) {
       for (const order of repoObj.orders) {
-        if (order.state === "blocked") blockedItems.push({ order, repoObj });
+        if (isBlocked(order)) blockedItems.push({ order, repoObj });
         else if (isReady(order)) readyItems.push({ order, repoObj });
       }
     }
