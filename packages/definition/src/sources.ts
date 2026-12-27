@@ -58,6 +58,11 @@ export function directorySource(repo: string): Source {
   };
 }
 
+/** A factory read from `home` at one commit, for the code checkout at `repo`, whose default branch it is. */
+export function homeSource(repo: string, home: string, commit: string): Source {
+  return { ...commitSource(home, commit), defaultBranch: defaultBranch(repo) };
+}
+
 export function commitSource(repo: string, rev: string): Source {
   const git = async (...args: string[]) =>
     (await run("git", ["--literal-pathspecs", "-C", repo, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout;

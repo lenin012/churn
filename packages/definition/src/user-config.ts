@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
 import type { FactoryId, Problem, Side, UserConfig } from "@churn/contracts";
-import { directorySource } from "./sources.ts";
+import { commitSource, directorySource, type Source } from "./sources.ts";
 import { parseFile, parseYaml } from "./parse.ts";
 import { schemaProblems } from "./schemas.ts";
 
@@ -29,7 +29,10 @@ function toUserConfig(text: string, path: string): UserConfig {
     ...(raw.side === undefined ? {} : { side: raw.side }),
     maxWorkers:raw.maxWorkers ?? 3,
     allowance: { claude: { slowPercent, holdPercent } },
-    factories: (raw.factories ?? []).map((f: any) => ({ path: expand(f.path) })),
+    factories: (raw.factories ?? []).map((f: any) => ({
+      path: expand(f.path),
+      ...(f.home === undefined ? {} : { home: { path: expand(f.home.path), commit: f.home.commit } }),
+    })),
     trees: (raw.trees ?? []).map((t: any) => ({ path: expand(t.path), accounts: t.accounts })),
     accounts: Object.fromEntries(
       Object.entries<any>(raw.accounts ?? {}).map(([name, a]) => [
@@ -51,15 +54,18 @@ export async function loadUserConfig(dir: string): Promise<UserConfig> {
   return toUserConfig(await readText(path), path);
 }
 
-/** The factory id that the checkout at `repo` declares, if it has a factory.yaml with one. */
-export async function factoryId(repo: string): Promise<FactoryId | undefined> {
-  const text = await directorySource(repo).read(".factory/factory.yaml");
+/** A string is a checkout, read as it is now. */
+const sourceOf = (from: string | Source) => (typeof from === "string" ? directorySource(from) : from);
+
+/** The factory id that `from` declares, if it has a factory.yaml with one. */
+export async function factoryId(from: string | Source): Promise<FactoryId | undefined> {
+  const text = await sourceOf(from).read(".factory/factory.yaml");
   return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-churn"]?.id;
 }
 
-/** The account that the checkout at `repo` names, read without loading its definition. */
-export async function factoryAccount(repo: string): Promise<string | undefined> {
-  const text = await directorySource(repo).read(".factory/factory.yaml");
+/** The account that `from` names, read without loading its definition. */
+export async function factoryAccount(from: string | Source): Promise<string | undefined> {
+  const text = await sourceOf(from).read(".factory/factory.yaml");
   const account = text === undefined ? undefined : parseFile("factory.yaml", text).data["x-churn"]?.account;
   return typeof account === "string" ? account : undefined;
 }
@@ -68,8 +74,9 @@ export async function factoryAccount(repo: string): Promise<string | undefined> 
 export async function factoryIdProblem(config: UserConfig, repo: string, id: FactoryId): Promise<Problem | undefined> {
   for (const other of config.factories) {
     if (other.path === expand(repo)) continue;
+    const from = other.home ? commitSource(other.home.path, other.home.commit) : other.path;
     // A registered checkout that cannot be read now must not block registering another.
-    if ((await factoryId(other.path).catch(() => undefined)) === id) {
+    if ((await factoryId(from).catch(() => undefined)) === id) {
       return { level: "error", file: "factory.yaml", path: "/x-churn/id", message: `"${id}" is already used by ${other.path}` };
     }
   }

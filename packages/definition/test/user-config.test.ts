@@ -158,6 +158,41 @@ test("registering keeps comments, and twice adds once", async (t) => {
   }
 });
 
+test("a project home loads with its path expanded, and comments survive a save", async (t) => {
+  const dir = await temporary(t);
+  for (const commit of ["a".repeat(40), "0".repeat(64)]) {
+    await writeFile(
+      join(dir, "config.yaml"),
+      `# mine\nfactories:\n  - path: /code\n    home: { path: ~/home, commit: "${commit}" } # approved\n`,
+    );
+    const expected = [{ path: "/code", home: { path: join(homedir(), "home"), commit } }];
+    assert.deepEqual((await loadUserConfig(dir)).factories, expected);
+  }
+  await declareSide(dir, "work");
+  const text = await readFile(join(dir, "config.yaml"), "utf8");
+  for (const comment of ["# mine", "# approved"]) assert.ok(text.includes(comment), text);
+  assert.equal((await loadUserConfig(dir)).factories[0]!.home?.commit, "0".repeat(64));
+});
+
+test("a badly shaped project home is refused", async (t) => {
+  const dir = await temporary(t);
+  const sha = "a".repeat(40);
+  const cases: [home: string, diagnostic: RegExp][] = [
+    ["/home", /\/factories\/0\/home /],
+    [`{ path: /home }`, /\/factories\/0\/home/],
+    [`{ commit: "${sha}" }`, /\/factories\/0\/home/],
+    [`{ path: "", commit: "${sha}" }`, /\/factories\/0\/home\/path /],
+    [`{ path: /home, commit: main }`, /\/factories\/0\/home\/commit /],
+    [`{ path: /home, commit: "${"a".repeat(39)}" }`, /\/factories\/0\/home\/commit /],
+    [`{ path: /home, commit: "${"A".repeat(40)}" }`, /\/factories\/0\/home\/commit /],
+    [`{ path: /home, commit: "${sha}", branch: main }`, /\/factories\/0\/home\/branch unknown key/],
+  ];
+  for (const [home, diagnostic] of cases) {
+    await writeFile(join(dir, "config.yaml"), `factories: [{ path: /code, home: ${home} }]\n`);
+    await assert.rejects(loadUserConfig(dir), diagnostic, home);
+  }
+});
+
 test("declaring a side keeps the rest, once, and refuses another side", async (t) => {
   for (const before of ["", "# mine\nmaxWorkers: 2 # the cap\n"]) {
     const dir = join(await temporary(t), "config");

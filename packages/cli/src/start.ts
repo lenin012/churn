@@ -8,7 +8,7 @@ import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
 } from "@churn/contracts";
-import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@churn/definition";
+import { checkAccount, loadDefinition, loadUserConfig } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
@@ -18,6 +18,7 @@ import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, orderOfAttempt, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
+import { sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
   changeId, featureSections, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
@@ -123,15 +124,22 @@ export interface Factory {
   definition: FactoryDefinition;
   hash: string;
   config: UserConfig;
+  /** The commit of the project home that the definition was read at; null without a home. */
+  homeCommit: string | null;
   assertAccount: (dir: string) => void;
 }
 
-/** The definition of the repository and the user config, after checking that the account may run there. */
-export async function loadFactory(repo: string): Promise<Factory> {
+/**
+ * The definition of the repository and the user config, after checking that the account may run there. `pin` is that of
+ * `sourceFor`.
+ */
+export async function loadFactory(repo: string, pin?: string | null): Promise<Factory> {
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
   // Before the definition: loading it runs `wt`, which may write to the repository's git config.
-  await assertAdmitted(repo, config);
-  const loaded = await loadDefinition(directorySource(repo));
+  await assertAdmitted(repo, config, pin);
+  // Also without a side, a home that cannot be used is refused here.
+  const { source, homeCommit } = sourceFor(config, repo, pin);
+  const loaded = await loadDefinition(source);
   if (!loaded.ok) {
     throw new Error(loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n"));
   }
@@ -141,7 +149,7 @@ export async function loadFactory(repo: string): Promise<Factory> {
     if (problem) throw new Error(problem.message);
   };
   assertAccount(repo);
-  return { definition, hash, config, assertAccount };
+  return { definition, hash, config, homeCommit, assertAccount };
 }
 
 /** The adapter of the role, after checking that its agent may work in the repository. */

@@ -1,0 +1,109 @@
+// Where the factory of a code checkout is read from: its project home at one commit, or else the checkout itself.
+import { execFileSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import type { ProjectHome, UserConfig } from "@churn/contracts";
+import { directorySource, homeSource, type Source } from "@churn/definition";
+import { statePaths } from "@churn/journal";
+
+/** Why a registered project home cannot be used. Nothing takes its place. */
+export class HomeError extends Error {
+  readonly reason: string;
+  readonly remedy: string;
+  constructor(reason: string, remedy: string) {
+    super(`${reason}. ${remedy}`);
+    this.reason = reason;
+    this.remedy = remedy;
+  }
+}
+
+/** The real path, also of a path that does not exist yet. */
+export const canonical = (path: string): string => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(resolve(path));
+    return parent === resolve(path) ? parent : join(canonical(parent), basename(path));
+  }
+};
+
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+const gitDir = (dir: string) => canonical(git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+
+const within = (path: string, directory: string) => path === directory || path.startsWith(join(directory, sep));
+
+const hasCommit = (home: string, commit: string) => {
+  try {
+    git(home, "cat-file", "-e", `${commit}^{commit}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The home that the owner registered for the code checkout at `repo`, if any, checked for use. */
+export function homeOf(config: UserConfig, repo: string): ProjectHome | undefined {
+  const target = canonical(repo);
+  const entries = config.factories.filter(({ path }) => canonical(path) === target);
+  const home = entries.find((entry) => entry.home)?.home;
+  if (!home) return undefined;
+
+  const oneEntry = "Keep one entry for each code checkout and each home under factories: in config.yaml";
+  if (entries.length > 1) throw new HomeError(`Two entries of factories: name the checkout ${target}`, oneEntry);
+
+  const at = canonical(home.path);
+  const register = "Set home.path to the top of a separate checkout of the factory";
+  let top: string | undefined;
+  try {
+    // Fails in a bare repository and in a Git directory.
+    top = existsSync(at) ? canonical(git(at, "rev-parse", "--show-toplevel")) : undefined;
+  } catch {
+    top = undefined;
+  }
+  if (top !== at) throw new HomeError(`The project home ${home.path} is not the top of a Git checkout`, register);
+  if (gitDir(at) === gitDir(target)) {
+    throw new HomeError(`The project home ${at} shares a Git directory with the code checkout ${target}`, register);
+  }
+  for (const [name, other] of [["code checkout", target], ["state directory", canonical(statePaths(process.env).top)]] as const) {
+    if (within(at, other) || within(other, at)) {
+      throw new HomeError(`The project home ${at} and the ${name} ${other} lie inside one another`, register);
+    }
+  }
+  if (config.factories.filter((entry) => entry.home && canonical(entry.home.path) === at).length > 1) {
+    throw new HomeError(`Two entries of factories: name the home ${at}`, oneEntry);
+  }
+  if (!hasCommit(at, home.commit)) {
+    throw new HomeError(`The project home ${at} has no commit ${home.commit}`, "Fetch it there, or set home.commit to one it has");
+  }
+  return { path: at, commit: home.commit };
+}
+
+/**
+ * What the factory of `repo` is read from. Without `pin`, the approved commit of its home, or the checkout itself when
+ * it has none. A commit is read from the home. `null` is work from before the home, which a registered home refuses.
+ */
+export function sourceFor(config: UserConfig, repo: string, pin?: string | null): { source: Source; homeCommit: string | null } {
+  const home = homeOf(config, repo);
+  if (!home) {
+    if (typeof pin === "string") {
+      throw new HomeError(
+        `This work is pinned to the commit ${pin} of a project home, and ${repo} has no registered home`,
+        "Register the home again under factories: in config.yaml",
+      );
+    }
+    return { source: directorySource(repo), homeCommit: null };
+  }
+  if (pin === null) {
+    throw new HomeError(
+      `This work started before ${repo} had a project home`,
+      "Remove the home from config.yaml until the work ends, or cancel it and hand it in again",
+    );
+  }
+  const commit = pin ?? home.commit;
+  if (pin !== undefined && !hasCommit(home.path, pin)) {
+    throw new HomeError(`The project home ${home.path} has no commit ${pin}, which this work is pinned to`, "Fetch it there");
+  }
+  return { source: homeSource(repo, home.path, commit), homeCommit: commit };
+}

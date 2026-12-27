@@ -1,14 +1,15 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { UserConfig } from "@churn/contracts";
 import { type AccountProblem, checkAccount, factoryAccount, loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { type Db, type KeyedCommand, openDbToResolve, savedResult } from "./db.ts";
+import { canonical, HomeError, sourceFor } from "./project-home.ts";
 
 /** Why an installation with a side does not admit a repository (ADR 0068). */
 export interface Refusal {
-  kind: AccountProblem["kind"] | "config" | "unregistered" | "no_account";
+  kind: AccountProblem["kind"] | "config" | "unregistered" | "no_account" | "home";
   repo: string;
   reason: string;
   remedy: string;
@@ -21,14 +22,6 @@ export class AdmissionError extends Error {
     this.refusal = refusal;
   }
 }
-
-const canonical = (path: string) => {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return resolve(path);
-  }
-};
 
 const configDir = () => resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
 
@@ -48,8 +41,10 @@ export async function sidedConfig(): Promise<UserConfig | undefined> {
   return config.side === undefined ? undefined : config;
 }
 
-/** `repo` is the main checkout. Never throws; without a side everything is admitted. */
-export async function admission(repo: string, config?: UserConfig): Promise<Refusal | undefined> {
+/**
+ * `repo` is the main checkout, and `pin` is that of `sourceFor`. Never throws; without a side everything is admitted.
+ */
+export async function admission(repo: string, config?: UserConfig, pin?: string | null): Promise<Refusal | undefined> {
   const target = canonical(repo);
   const refusal = (kind: Refusal["kind"], reason: string, remedy: string): Refusal => ({ kind, repo: target, reason, remedy });
   const file = join(configDir(), "config.yaml");
@@ -65,13 +60,15 @@ export async function admission(repo: string, config?: UserConfig): Promise<Refu
           : `Run \`churn onboard\` for ${target}`,
       );
     }
-    const account = await factoryAccount(target).catch(() => undefined);
+    const { source } = sourceFor(config, target, pin);
+    const account = await factoryAccount(source).catch(() => undefined);
     if (account === undefined) {
       return refusal("no_account", `${target} names no account that can be read`, "Set x-churn.account in .factory/factory.yaml");
     }
     const problem = checkAccount(config, account, target);
     return problem && refusal(problem.kind, problem.reason, problem.remedy);
-  } catch {
+  } catch (error) {
+    if (error instanceof HomeError) return refusal("home", error.reason, error.remedy);
     return unreadableConfig(target);
   }
 }
@@ -146,7 +143,7 @@ export async function assertRecordAdmitted(
   return found;
 }
 
-export async function assertAdmitted(repo: string, config?: UserConfig): Promise<void> {
-  const refusal = await admission(repo, config);
+export async function assertAdmitted(repo: string, config?: UserConfig, pin?: string | null): Promise<void> {
+  const refusal = await admission(repo, config, pin);
   if (refusal) throw new AdmissionError(refusal);
 }

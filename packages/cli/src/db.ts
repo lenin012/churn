@@ -353,6 +353,9 @@ export const migrations = [
    ALTER TABLE attempts ADD COLUMN cache_creation_tokens INTEGER;
    ALTER TABLE attempts ADD COLUMN output_tokens INTEGER;
    ALTER TABLE attempts ADD COLUMN refused_calls INTEGER;`,
+  // The commit of the project home that an order and an attempt read their factory at. NULL is from before a home.
+  `ALTER TABLE orders ADD COLUMN home_commit TEXT;
+   ALTER TABLE attempts ADD COLUMN home_commit TEXT;`,
 ];
 
 export type Db = DatabaseSync;

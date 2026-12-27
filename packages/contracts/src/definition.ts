@@ -158,10 +158,16 @@ export interface Account {
 /** Whose work an installation does. */
 export type Side = "work" | "personal";
 
+/** The checkout that holds a project's factory, and the commit of it that the owner approved. */
+export interface ProjectHome {
+  path: string;
+  commit: string; // full sha
+}
+
 // ~/.config/churn/config.yaml
 export interface UserConfig {
   side?: Side;
-  factories: { path: string }[];
+  factories: { path: string; home?: ProjectHome }[]; // path is the code checkout
   accounts: Record<string, Account>;
   trees: { path: string; accounts: string[] }[]; // the longest matching path applies; outside all, any account, or none with a side
   secrets: Record<string, { env: string } | { command: string[] }>;
