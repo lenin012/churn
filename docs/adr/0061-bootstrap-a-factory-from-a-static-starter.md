@@ -11,8 +11,6 @@ Today the owner gives a repository a factory by copying this one's `.factory/` a
 
 ## Decision
 
-This is the plan. None of it is built yet.
-
 **One owner command.** `sf onboard <repo>` takes only `--id`, `--account`, and `--yes`. It prints one summary and asks for one confirmation, unless `--yes` is given. It uses no model. It has no bootstrap role, check-only mode, question protocol, or answers file.
 
 **Preflight comes before any write,** and each refusal says what the owner must do.

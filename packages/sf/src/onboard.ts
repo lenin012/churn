@@ -41,10 +41,11 @@ class Refusal extends Error {
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** As in the preflight: a read leaves the index alone and runs no program of the repository's. */
-const git = (repo: string, args: string[]) =>
+const git = (repo: string, args: string[], input = "") =>
   execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", repo, ...args], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    input,
+    stdio: ["pipe", "pipe", "pipe"],
     timeout: 20_000,
     killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
@@ -106,7 +107,8 @@ function committed(repo: string, files: Record<string, string>, present: boolean
 function checkIgnored(repo: string, files: Record<string, string>) {
   let ignored: string[];
   try {
-    ignored = records(git(repo, ["check-ignore", "-z", "--", ...Object.keys(files)]));
+    // `-z` works only with `--stdin`.
+    ignored = records(git(repo, ["check-ignore", "-z", "--stdin"], Object.keys(files).join("\0")));
   } catch (error) {
     if ((error as { status?: number }).status === 1) return;
     throw error;

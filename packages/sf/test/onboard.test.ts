@@ -411,6 +411,8 @@ test("another repository's order is refused by its exact id, or by its slug wher
   assert.equal((await passed(dir)).handIn, true);
   addOrder("collide", "else", "/elsewhere");
   await refused(dir, /else\/adapt-the-factory of \/elsewhere/);
+  // A new database: in the old one the slug is taken, so the order would get a suffix.
+  rmSync(statePaths(process.env).db);
   addOrder(undefined, "collide", "/elsewhere");
   await refused(dir, /collide\/adapt-the-factory for another repository/);
 });
