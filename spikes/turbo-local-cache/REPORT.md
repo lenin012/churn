@@ -1,10 +1,96 @@
 # Turborepo's local cache across worktrees
 
+## Recommendation: leave caching off
+
+**Keep `cache: false` for both `test` and `typecheck`, as the tracked `turbo.json` has it. No role and no merge should read a cached result, and nothing should populate a cache that a merge trusts.** The chosen saving is **0 s a day**.
+
+Why:
+
+- **The inputs are not complete (measured).** With the baseline configuration, a test file went from pass to fail while every package hash stayed the same, for three outside files and for the repository's default branch ([step 3](#step-3-soundness)). A dependency's change does not miss its consumers: a break in `contracts` that fails `sf`'s typecheck leaves `sf`'s hash unchanged. Declared inputs fix some of this. They do not cover Git, `wt` and `hc` state, tool versions or undeclared variables.
+- **No cache is shown to be out of a worker's reach.** See [who could write a cache](#who-could-write-a-cache).
+- **Reuse changes what a merge proof says**, and no accepted decision allows it ([below](#what-merge-reuse-would-have-to-change)).
+
+Look again only when all of these hold, each shown by evidence: the keys hold dependencies, outside files and the ambient state that tests read (or those tests stay uncached); only merge runs can write the cache, and something enforces it; and a new ADR allows a merge to reuse a result.
+
+### Savings by role
+
+| role | checks it runs | what a cache could save |
+|---|---|---|
+| implementer | the typecheck only ([ADR 0051](../../docs/adr/0051-an-implementer-runs-only-the-typecheck.md)) | typecheck only |
+| reviewer | none (0051) | nothing |
+| tester-fixer, spiker | typecheck; picked and named test files | typecheck only. Picked files run through `runFiles`, which calls `node --test` directly and bypasses Turbo (`.factory/factory.yaml`) |
+| merge | install, typecheck, full `npm test` ([ADR 0048](../../docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md)) | typecheck and test. The only place a test cache would act |
+
+**Typecheck.** The root `npm run typecheck` took **1.461 s** uncached (measured, one sample, 1 min load 2.17). No cached typecheck was timed. With `R` typecheck runs a day, a hit fraction `h` and a replay cost `c`:
+
+`saving per day = R × h × (1.461 − c)`, at most `1.461 × R` s.
+
+`R` and `h` are not measured, and `c` is not either. For scale only: the all-hit `test` replay took 1.037 s. If a typecheck replay cost the same, a hit would save about 0.4 s (**estimated** from a different task). The implementer also edits code, so its own package misses. And the typecheck hashes have the same missing dependency edges, so a hit there can hide a type error.
+
+### Seconds per day
+
+| choice | s/day | arithmetic |
+|---|---|---|
+| **caching off (chosen)** | **0** | nothing is reused |
+| foregone: factory reflog tips (**estimated**) | 6945 gross, 6885 net | 9622.0 s gross over 80 entries, ÷ 1.385 days; net also takes off 80 × 1.037 s |
+| all reflog tips (**estimated**) | 11058 gross | 15320.0 s ÷ 1.385 days |
+| first-parent landings (**estimated**) | 33345 gross | 46197.7 s ÷ 1.385 days. Counts each commit, so it overstates the number of gates |
+
+Each figure is measured cold package seconds times computed baseline hits. None is a measured saving. The factory-tip row is the closest to one gate per landing, which is an assumption: a gate can run more than once for a commit. All rows are **unsound baseline** hits, seeded also by entries that may never have run a test. A sound configuration would hit less often; no rate for one was measured here.
+
+```sh
+node spikes/turbo-local-cache/run.mjs totals
+```
+
+```
+first-parent landings: entries=299 sf hits=110 sf reruns=189 (63.2%) gross=46197.7 s gross/day=33345 s net/day=33121 s
+all reflog tips: entries=98 sf hits=37 sf reruns=61 (62.2%) gross=15320.0 s gross/day=11058 s net/day=10984 s
+factory reflog tips: entries=80 sf hits=21 sf reruns=59 (73.8%) gross=9622.0 s gross/day=6945 s net/day=6885 s
+window days=1.385
+measured root typecheck=1.461 s: with R runs/day the saving is at most 1.461 x R s/day
+chosen recommendation (caching off): saving = 0 s/day
+```
+
+### Against the earlier recommendation
+
+The [task cache spike](../task-cache/REPORT.md) said not to build a package test cache. This spike agrees. Its rerun figures and these are **not the same measure**:
+
+| | task cache spike (modeled) | this spike (computed from dry hashes) |
+|---|---|---|
+| `@sf/sf` reruns | 57/72 baseline, 62/72 with the outside-file inventory | 189/299 commits, 61/98 reflog tips, 59/80 factory tips |
+| sample | 72 recorded landings, to 2026-12-27T04:00Z | commits and reflog tips to the pin, 09:15Z the same day |
+| key | the package, the packages it may import, root files | Turborepo 2.11.17's task hash, with no task edges |
+| hit when | equal to the prior landing, which passed | equal to any earlier entry of the sample; no pass is checked |
+
+- The old model misses a consumer when an import changes. The real hashes here do not: at `361d9ca` (`contracts` changed) and `26ed1c1` (`hc` changed), `@sf/sf` is a hit, though it imports both. So a lower rerun share here is not a better cache.
+- The old spike saw no extra baseline `@sf/sf` hit from matching earlier landings of its window instead of only the prior one.
+- A commit is not a gate run, and a feature lands several commits at one gate.
+- **The workflow has changed.** [ADR 0063](../../docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md) (proposed) makes a new feature one order, without slice orders. Most of both windows is older work. How this moves hit rates, gates a day or typecheck runs was not measured.
+
+### Who could write a cache
+
+- **Observed:** with no cache directory set, a linked worktree replayed what another had written, from the main worktree's cache (step 2). That cache is inside the source checkout, outside every state directory that the deny rules name.
+- Workers, merges and the candidate's tests run as one OS user. The deny rules hold a worker's own tool calls, not what a script or a test does ([ADR 0036](../../docs/adr/0036-a-spiker-runs-spikes.md), "Rules are not a sandbox").
+- **From the configuration, not tried:** a worker's worktree can set `cache: true` in its own `turbo.json` without committing it. `turbo.json` is protected only at landing, so its typecheck would then write the shared cache.
+- A `--cache-dir` for merges alone would avoid accidental sharing. It would not stop a write by the same user. No tampering test was run, and no check of artifact integrity.
+
+So there is no writer to name: **no one should populate a merge-trusted cache**, because no location is shown that only a merge can write.
+
+### What merge reuse would have to change
+
+- **[ADR 0066](../../docs/adr/0066-run-workspace-tasks-with-turborepo.md) (proposed), "No reuse of results":** both tasks set `cache: false`, and "a merge that reuses a result needs a later ADR".
+- **[ADR 0048](../../docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md):** a new commit needs a proof that a merge made for that commit. With a cache hit, `npm test` exits 0 and `sf` would record a pass for a commit whose tests did not run. So `cache: true` alone would change what the gate means, with no change to `sf`.
+- **[ADR 0062](../../docs/adr/0062-prove-check-changes-from-the-landing-commit.md) (proposed):** when check declarations change, the owner's merge runs every check and no earlier proof counts. A Turbo hit inside `npm test` could still replay an old run, and 0062 compares declarations, not `turbo.json`. Such a merge would have to force execution (`turbo --force`, documented, not tried), and so would a change of cache configuration or of tools.
+
+No ADR was written here.
+
+## Status
+
 Full-suite executions used: 1 of 2
 
-**Status: step 3.** Step 3 measured what the hashes miss ([soundness](#step-3-soundness)). Step 1 built the script base, the cap guard and the historical hash replay; it ran no test of this repository. Step 2 timed one cold run, one same-commit replay, one run after a one-line change, and the typecheck, and priced the step 1 hits with the cold times. One full-suite execution was used, no model or API credit was spent (cap: zero), and nothing was logged in to.
+**Step 4: final.** Steps 1 to 3 measured; step 4 recommends and ran no test. No model or API credit was spent (cap: zero), and nothing was logged in to.
 
-## Summary
+## Summary of the measurements
 
 **Step 3: a baseline hit is not safe to reuse as a pass.** In each of these cases a test file passed before and failed after, while the baseline hash of every package stayed the same:
 
@@ -47,6 +133,7 @@ A hit here means: Turborepo 2.11.17 gave this package's `test` task a hash that 
 
 ```sh
 N=~/.nvm/versions/node/v24.20.0/bin/node
+$N spikes/turbo-local-cache/run.mjs totals           # the recommendation's figures, from this file; runs no task
 $N spikes/turbo-local-cache/run.mjs verify-config
 $N spikes/turbo-local-cache/run.mjs guard-test
 $N spikes/turbo-local-cache/run.mjs sound --write    # step 3; no full-suite slot
@@ -110,6 +197,16 @@ Limits: it guards only runs made through this script. It was not exercised with 
 - `78ce700` misses everywhere with one changed path, `.gitattributes`: the dry output lists it under `globalCacheInputs.files`.
 
 ## Not verified
+
+Of the recommendation:
+
+- That a safe key can be built at all: no configuration with both dependencies and outside inputs was made, and no skip was compared with a test result across history.
+- Cache trust: whether a permission rule would stop a worker's write to the shared cache, whether Turborepo detects a changed artifact, and `cache: true` set in a worker's worktree.
+- Use across machines or separate clones, including a remote cache.
+- Hit rates, gates and typecheck runs a day after the pin, and under ADR 0063.
+- Timings under other load or on another machine, and the time of a cached typecheck.
+
+Of the measurements:
 
 - The step 1 replay wrote and read no cache: its figures are from dry hashes. Step 2 observed restores for one commit and one changed commit only.
 - Timings are one sample each, on one machine (12 CPUs), with whatever else was running. No repeat gives a spread. The run order was not varied.
@@ -484,6 +581,30 @@ Ways to limit this (not built): run the tests that read the live repository or t
 - One exploratory run of `sound`, before it gave test runs their own `TMPDIR`, left test sandboxes in the per-user temporary directory: `sfo-boLY1o`, `sfob-80e0DB`, and up to 58 `sf-agents-*` among about 11,000 of that name. They were not removed, because ownership of each could not be shown. The final run left no new `sf*` entry.
 
 `sf check` (spiker attempt 3): `typecheck passed`, `test passed: no files to run`. Its typecheck does not cover `spikes/`; the spike has no test files. No API credit was spent.
+
+## Step 4: closing checks
+
+### Stored data
+
+- `run.mjs estimate` printed a block equal (`diff`) to the one in this file.
+- `run.mjs totals` recomputed the hit and rerun counts from the replay cells. They equal the summary lines of the replay.
+- The step 2 wall times, package times and loads equal those in its `data.json`, which was still in that session's scratchpad: `/private/tmp/claude-502/s/336166145728/scratchpad/run1/data.json`. It is temporary and not committed.
+- `guard-test`, `verify-config`, `replay`, `sound` and `time` were not run again. Step 4 added the `totals` phase to `run.mjs` and changed no other phase.
+
+### Cap and ledger
+
+The count under [Status](#status) is **1 of 2**, one slot unused. The guard takes the higher of that line and its ledger, so the report alone keeps the count.
+The ledger, `sf-spike-turbo-local-cache-ledger.json` in the per-user temporary directory, is **left in place**: `sf rm` refused it ("it is outside the worktree"), and it was not deleted another way. It holds `{"used":1}`.
+
+`sf check` (spiker attempt 4): `typecheck passed`, `test passed: no files to run`. The typecheck does not cover `spikes/`, and the spike has no test files.
+
+### Cleanup
+
+- No `sf-turbo-cache-*` root and no `/tmp/sfh-*` home was left, no process named one, and `git worktree list` showed no worktree of the spike.
+- Source checkout, read only: `git status --porcelain` empty, `turbo.json` unchanged, and `.turbo/cache` empty (0 files; directory time 27 Dec 03:46 local), also after this attempt's `sf check`.
+- **Not removed, because ownership cannot be shown:**
+  - `sfo-boLY1o` and `sfob-80e0DB` in the per-user temporary directory. Both are empty and were created in the same second, 04:50:46. The prefixes are those of `onboard-preflight.test.ts` and `onboard.test.ts`, which `sound` runs, but any run of those tests on this machine uses them, and `sound` runs one file at a time, which does not explain the shared second.
+  - `sf-agents-*` directories created at 04:39, 04:46 and 04:50. Three `agents` test files use that name, and so does every other run of them on this machine. Step 2's cold run also used the user's temporary directory.
 
 <!-- replay:start -->
 ## First-parent landings

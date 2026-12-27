@@ -1,5 +1,5 @@
 // Spike: Turborepo's local cache across worktrees. Node 24. See REPORT.md.
-//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write]>
+//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write] | totals>
 //   node spikes/turbo-local-cache/run.mjs time --out <dir> [--preflight-only]   # a cold run takes a full-suite slot
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -702,6 +702,33 @@ function estimate(write) {
   writeFileSync(REPORT, report.replace(marked, (_, start, end) => `${start}${out.join("\n")}\n${end}`));
 }
 
+// ---- Totals: the recommendation's figures, recomputed from what REPORT.md stores. Runs no task. ----
+
+function totals() {
+  const report = readFileSync(REPORT, "utf8");
+  const { packages, overhead } = JSON.parse(report.match(TIMES)[1]);
+  const typecheck = Number(report.match(/`npm run typecheck`: exit 0, \*\*([\d.]+) s\*\*/)[1]);
+  const pinTime = Number(sh("git", ["-C", source, "log", "-1", "--format=%ct", PIN]).stdout.trim());
+  const days = (pinTime - SINCE) / 86400;
+  const [landings, tips] = report.split("<!-- replay:start -->")[1].split("<!-- replay:end -->")[0].split("## Main reflog tips");
+  const rows = (text) => [...text.matchAll(/^\| [0-9a-f]{7} \| \d\d-\d\dT[\d:]{8} \| (?:(\w+) \| )?`([Hm-]{7})` \|/gm)]
+    .map((m) => ({ kind: m[1], cells: m[2] }));
+  const sfAt = PACKAGES.indexOf("@sf/sf");
+  for (const [title, list] of [
+    ["first-parent landings", rows(landings)],
+    ["all reflog tips", rows(tips)],
+    ["factory reflog tips", rows(tips).filter((r) => r.kind === "factory")],
+  ]) {
+    const gross = list.reduce((sum, r) => sum + PACKAGES.reduce((s, name, i) => s + (r.cells[i] === "H" ? packages[name] : 0), 0), 0);
+    const hits = list.filter((r) => r.cells[sfAt] === "H").length;
+    console.log(`${title}: entries=${list.length} sf hits=${hits} sf reruns=${list.length - hits} (${(100 * (1 - hits / list.length)).toFixed(1)}%) ` +
+      `gross=${gross.toFixed(1)} s gross/day=${(gross / days).toFixed(0)} s net/day=${((gross - list.length * overhead) / days).toFixed(0)} s`);
+  }
+  console.log(`window days=${days.toFixed(3)}`);
+  console.log(`measured root typecheck=${typecheck} s: with R runs/day the saving is at most ${typecheck} x R s/day`);
+  console.log("chosen recommendation (caching off): saving = 0 s/day");
+}
+
 // ---- Soundness: what the hashes miss. Dry runs, plus single test files run directly. ----
 
 const ALL_OUTSIDE = ["tsconfig.base.json", ".factory/**", "AGENTS.md", "docs/adr/README.md", ".config/wt.toml", "CLAUDE.md"];
@@ -983,4 +1010,5 @@ else if (phase === "replay") replay(rest.includes("--write"));
 else if (phase === "time" && rest[0] === "--out" && rest[1]) time(rest[1], rest.includes("--preflight-only"));
 else if (phase === "sound") sound(rest.includes("--write"));
 else if (phase === "estimate") estimate(rest.includes("--write"));
-else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write] | time --out <dir> [--preflight-only]>");
+else if (phase === "totals") totals();
+else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write] | totals | time --out <dir> [--preflight-only]>");
