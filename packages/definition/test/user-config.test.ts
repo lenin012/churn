@@ -4,7 +4,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { checkAccount, factoryAccount, factoryId,factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
+import {
+  checkAccount, declareSide, factoryAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory,
+} from "../src/index.ts";
 import { exampleRepo } from "./helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
@@ -153,6 +155,21 @@ test("registering keeps comments, and twice adds once", async (t) => {
     const text = await readFile(join(dir, "config.yaml"), "utf8");
     for (const comment of before.match(/# [a-z ]+/g) ?? []) assert.ok(text.includes(comment), text);
     assert.deepEqual((await loadUserConfig(dir)).factories, [{ path: repo }]);
+  }
+});
+
+test("declaring a side keeps the rest, once, and refuses another side", async (t) => {
+  for (const before of ["", "# mine\nmaxWorkers: 2 # the cap\n"]) {
+    const dir = join(await temporary(t), "config");
+    await mkdir(dir);
+    if (before !== "") await writeFile(join(dir, "config.yaml"), before);
+    await declareSide(dir, "work");
+    const text = await readFile(join(dir, "config.yaml"), "utf8");
+    for (const comment of before.match(/# [a-z ]+/g) ?? []) assert.ok(text.includes(comment), text);
+    assert.equal((await loadUserConfig(dir)).side, "work");
+    await declareSide(dir, "work");
+    await assert.rejects(declareSide(dir, "personal"), /the side is work, not personal/);
+    assert.equal(await readFile(join(dir, "config.yaml"), "utf8"), text);
   }
 });
 

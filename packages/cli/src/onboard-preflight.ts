@@ -2,10 +2,10 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createClaudeCodeAdapter } from "@churn/agents";
-import type { FactoryDefinition, FactoryId, UserConfig } from "@churn/contracts";
+import type { FactoryDefinition, FactoryId, Side, UserConfig } from "@churn/contracts";
 import { checkAccount, factoryId, factoryIdProblem, loadUserConfig } from "@churn/definition";
 
 export interface OnboardInputs {
@@ -18,6 +18,8 @@ export interface OnboardInputs {
   id: FactoryId;
   /** A name in the user config. */
   account: string;
+  /** The configured side, else the one given. */
+  side?: Side;
   /** What may stall the commit; none of it refuses. */
   advisories: string[];
   staged: string[];
@@ -30,6 +32,7 @@ interface Options {
   repo: string;
   id?: string;
   account?: string;
+  side?: Side;
   /** For each command. */
   limitMs?: number;
 }
@@ -39,12 +42,13 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** The command to run again, with the options given. */
 function retry(options: Options, overrides: Partial<Options> = {}) {
-  const { repo, id, account } = { ...options, repo: resolve(options.repo), ...overrides };
+  const { repo, id, account, side } = { ...options, repo: resolve(options.repo), ...overrides };
   return [
     "churn onboard",
     quoted(repo),
     ...(id === undefined ? [] : ["--id", quoted(id)]),
     ...(account === undefined ? [] : ["--account", quoted(account)]),
+    ...(side === undefined ? [] : ["--side", quoted(side)]),
   ].join(" ");
 }
 
@@ -289,6 +293,25 @@ function chooseAccount(options: Options, { path, config }: { path: string; confi
   if (options.account !== undefined && !problem) return options.account;
   if (options.account === undefined && eligible.length === 1) return eligible[0]!;
 
+  // With a side, a repository outside every tree is outside for every account.
+  const names = Object.keys(config.accounts);
+  const outside = options.account === undefined
+    ? names.map((name) => checkAccount(config, name, repo)).find((found) => found?.kind === "outside_trees")
+    : problem?.kind === "outside_trees" ? problem : undefined;
+  if (outside) {
+    const account = options.account ?? (names.length === 1 ? names[0]! : "<account>");
+    // The parent, because worktrees are made beside the checkout.
+    throw new Refusal(
+      outside.reason,
+      [
+        `Add this under \`trees:\` in ${quoted(path)}:`,
+        `  - path: ${JSON.stringify(dirname(repo))}`,
+        `    accounts: [${account}]`,
+        `Then run \`${retry(options)}\``,
+      ].join("\n"),
+    );
+  }
+
   const next = eligible.length
     ? eligible.map((account) => `Run \`${retry(options, { account })}\``).join("\n")
     : `Add an account under \`accounts:\` (for example \`personal: {}\`) in ${quoted(path)}, or allow one in a matching \`trees:\` entry, then run \`${retry(options)}\``;
@@ -372,13 +395,31 @@ export async function onboardPreflight(options: Options): Promise<Preflight> {
       );
     const { repository } = found;
     const user = await userConfig(options);
-    const id = await chooseId(options, user.config, repo, repository.name);
-    const account = chooseAccount(options, user, repo);
-    await checkTrust(options, user.config, account, repo);
+    const declared = user.config.side;
+    if (options.side !== undefined && declared !== undefined && declared !== options.side)
+      throw new Refusal(
+        `${user.path} declares the side ${declared}, not ${options.side}`,
+        `Run \`${retry(options, { side: undefined })}\``,
+      );
+    const side = declared ?? options.side;
+    const config = side === undefined ? user.config : { ...user.config, side };
+    const id = await chooseId(options, config, repo, repository.name);
+    const account = chooseAccount(options, { path: user.path, config }, repo);
+    await checkTrust(options, config, account, repo);
     const advisories = await commitAdvisories(repo, limitMs);
     return {
       ok: true,
-      inputs: { repo, folder: basename(repo), repository, target, id, account, advisories, ...(await changes(options, repo, limitMs)) },
+      inputs: {
+        repo,
+        folder: basename(repo),
+        repository,
+        target,
+        id,
+        account,
+        ...(side === undefined ? {} : { side }),
+        advisories,
+        ...(await changes(options, repo, limitMs)),
+      },
     };
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;

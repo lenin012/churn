@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
-import type { FactoryId, Problem, UserConfig } from "@churn/contracts";
+import type { FactoryId, Problem, Side, UserConfig } from "@churn/contracts";
 import { directorySource } from "./sources.ts";
 import { parseFile, parseYaml } from "./parse.ts";
 import { schemaProblems } from "./schemas.ts";
@@ -89,15 +89,40 @@ export async function registerFactory(dir: string, repo: string): Promise<void> 
   const problem = await factoryIdProblem(config, absolute, id);
   if (problem !== undefined) throw new Error(problem.message);
 
-  const document = parseDocument(text);
+  const document = editable(text);
   const entry = document.createNode({ path: absolute });
-  if (!isMap(document.contents)) document.contents = document.createNode({}) as never;
   const factories = document.get("factories");
   if (isSeq(factories)) {
     factories.flow = false;
     factories.add(entry);
   } else document.set("factories", document.createNode([entry]));
 
+  await save(dir, document);
+}
+
+/** Sets the side of an installation that declares none, keeping its comments. Declaring its own again changes nothing. */
+export async function declareSide(dir: string, side: Side): Promise<void> {
+  const path = join(dir, "config.yaml");
+  const text = await readText(path);
+  const { side: declared } = toUserConfig(text, path);
+  if (declared === side) return;
+  if (declared !== undefined) throw new Error(`${path}: the side is ${declared}, not ${side}`);
+
+  const document = editable(text);
+  document.set("side", side);
+  await save(dir, document);
+}
+
+/** The document of `text`, with a map to set keys in, so that comments stay. */
+function editable(text: string) {
+  const document = parseDocument(text);
+  if (!isMap(document.contents)) document.contents = document.createNode({}) as never;
+  return document;
+}
+
+/** Writes `config.yaml` by a temporary file, so that a reader sees the old file or the new one. */
+async function save(dir: string, document: ReturnType<typeof editable>): Promise<void> {
+  const path = join(dir, "config.yaml");
   await mkdir(dir, { recursive: true });
   await writeFile(`${path}.tmp`, document.toString({ lineWidth: 0 }));
   await rename(`${path}.tmp`, path);

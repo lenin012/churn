@@ -276,6 +276,32 @@ test("another branch and a detached HEAD are refused with the switch and the ret
   }
 });
 
+test("a side is returned, and the retry commands keep it", async () => {
+  const dir = join(root, "sideplain");
+  mkdirSync(dir);
+  const { next } = await refused({ repo: dir, side: "work" });
+  assert.ok(next.includes(`churn onboard '${dir}' --side 'work'`), next);
+
+  const outside = await refused({ repo: clean, side: "work" });
+  assert.match(outside.problem, /outside every tree of this work installation/);
+  assert.ok(outside.next.includes(`  - path: ${JSON.stringify(root)}\n    accounts: [personal]`), outside.next);
+  assert.ok(outside.next.includes(`churn onboard '${clean}' --side 'work'`), outside.next);
+
+  const trees = `trees: [{ path: '${root}', accounts: [personal] }]\n`;
+  write(process.env.CHURN_CONFIG_DIR!, "config.yaml", `${DEFAULT_CONFIG}${trees}`);
+  try {
+    const result = await onboardPreflight({ repo: clean, side: "work" });
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(result.inputs.side, "work");
+    write(process.env.CHURN_CONFIG_DIR!, "config.yaml", `side: personal\n${DEFAULT_CONFIG}${trees}`);
+    const conflict = await refused({ repo: clean, side: "work" });
+    assert.match(conflict.problem, /declares the side personal, not work/);
+    assert.equal(conflict.next, `Run \`churn onboard '${clean}'\``);
+  } finally {
+    write(process.env.CHURN_CONFIG_DIR!, "config.yaml", DEFAULT_CONFIG);
+  }
+});
+
 /** A checkout whose factory.yaml declares `id`. */
 function factory(name: string, id: string) {
   const dir = makeRepo(name);

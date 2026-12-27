@@ -300,9 +300,9 @@ test("onboarding leaves the refs of origin as they are", async () => {
 
 test("y at the question onboards", async () => {
   const dir = makeRepo("asked");
-  const result = cli("y\n", dir);
+  const result = cli("\ny\n", dir);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Proceed\? \[y\/N\]/);
+  assert.match(result.stdout, /Side of this installation[\s\S]*Proceed\? \[y\/N\]/);
   await onboarded(dir, "asked");
 });
 
@@ -310,7 +310,7 @@ test("n, the end of the input, and an unsupported option change nothing", () => 
   const dir = makeRepo("declined");
   const all = () => [dir, process.env.CHURN_CONFIG_DIR!].map(snapshot);
   const before = all();
-  for (const input of ["n\n", ""]) {
+  for (const input of ["\nn\n", "\n", "personal", ""]) {
     const result = cli(input, dir);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Nothing was changed/);
@@ -320,6 +320,93 @@ test("n, the end of the input, and an unsupported option change nothing", () => 
   assert.match(refusal.stderr, /usage:/);
   assert.deepEqual(all(), before);
   assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
+});
+
+const SIGN_IN = join(root, "signin");
+write(SIGN_IN, "auth.json", "{}\n");
+
+/** A config that is ready for a side: a sign-in for pi, and a tree over every repository. */
+const ready = (head = "", signIn = true) =>
+  `${head}accounts: { personal: {${signIn ? ` piSignInDir: '${SIGN_IN}' ` : ""}} }\n` +
+  `trees: [{ path: '${root}', accounts: [personal] }]\n`;
+const configText = () => readFileSync(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"), "utf8");
+
+for (const [how, id, input, args] of [
+  ["the question", "byasking", "personal\ny\n", []],
+  ["the flag", "byflag", "", ["--side", "personal", "--yes"]],
+] as const)
+  test(`${how} sets the side once, and keeps the rest of the config`, async () => {
+    const dir = makeRepo(id);
+    config(ready("# mine\nmaxWorkers: 2 # the cap\n"));
+    const result = cli(input, dir, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(effects(result.stdout).includes("declare this installation's side: personal"), result.stdout);
+    assert.doesNotMatch(result.stderr, /No side is declared/);
+    await onboarded(dir, id);
+    for (const kept of ["# mine", "# the cap", "piSignInDir", "trees:"]) assert.ok(configText().includes(kept), kept);
+    assert.equal(configText().match(/^side: personal$/gm)?.length, 1);
+
+    const before = configText();
+    const again = cli("", dir, ...args);
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /^No changes: /);
+    assert.equal(configText(), before);
+  });
+
+test("a configured side is used without a question", async () => {
+  const dir = makeRepo("sided");
+  config(ready("side: personal\n"));
+  const result = cli("y\n", dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /Side of this installation/);
+  await onboarded(dir, "sided");
+  const before = configText();
+  assert.equal(cli("", dir).status, 0);
+  assert.equal(configText(), before);
+});
+
+test("--yes without a side goes on, with the warning", async () => {
+  const dir = makeRepo("unsided");
+  const result = cli("", dir, "--yes");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /No side is declared/);
+  assert.doesNotMatch(configText(), /side:/);
+});
+
+test("a refused side changes nothing and starts nothing", () => {
+  const dir = makeRepo("sideno");
+  const all = () => [dir, process.env.CHURN_CONFIG_DIR!, process.env.HOME!].map(snapshot);
+  const cases: [text: string, input: string, args: string[], problem: RegExp][] = [
+    [ready("side: personal\n"), "", ["--side", "work", "--yes"], /declares the side personal, not work/],
+    [ready(), "", ["--side", "home", "--yes"], /--side is work or personal/],
+    [ready(), "home\ny\n", [], /"home" is no side/],
+    [CONFIG, "", ["--side", "personal", "--yes"], /outside every tree[\s\S]*under `trees:`[\s\S]*- path: /],
+    [ready("", false), "", ["--side", "personal", "--yes"], /no pi sign-in[\s\S]*--side 'personal'/],
+    [ready("", false), "personal\ny\n", [], /no pi sign-in/],
+  ];
+  for (const [text, input, args, problem] of cases) {
+    config(text);
+    const before = all();
+    const result = cli(input, dir, ...args);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, problem);
+    assert.deepEqual(all(), before);
+    assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
+  }
+});
+
+test("no order is handed in before the registration is in the config", async () => {
+  const dir = makeRepo("inorder");
+  config(ready("side: personal\n"));
+  // The config cannot be written, so the registration fails.
+  const blocker = join(process.env.CHURN_CONFIG_DIR!, "config.yaml.tmp");
+  mkdirSync(blocker);
+  const failed = cli("", dir, "--yes");
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.ok(!existsSync(statePaths(process.env, "inorder").db));
+  rmSync(blocker, { recursive: true });
+  resumed(dir, "inorder", [REGISTER, HAND_IN]);
+  await onboarded(dir, "inorder");
 });
 
 test("each step is reported until it is done, and nothing is written", async () => {
