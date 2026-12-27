@@ -27,6 +27,27 @@ Paid API credit spent: $0. No API key was set or used.
 - **What the probes read and wrote in the home.** The script reads the server names from `config.toml` to turn each one off, and the first line of the home's `AGENTS.md` to test whether it is sent; it prints neither. `debug prompt-input` and `app-server` start Codex in process with the login store set to memory. `config.toml` and `auth.json` kept their size and time. Other files that Codex keeps there may have been written; they were not listed before and after.
 - Not run: any `hc` or `wt` command, `codex exec`, a fake provider, another home.
 
+## Step 3 runs (no model prompt)
+
+- 2026-12-27: `sh spikes/codex-workers/rerun.sh --live`. It refused, reserved no ledger row and started no program. Output below.
+- By hand: reads and searches of the public source at tag `rust-v0.180.0` (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`) for a way to keep the personal `AGENTS.md` and `.env` out of a session (REPORT.md row 2). No owner file was read.
+- Not run: any model prompt, `codex exec`, `hc`, `wt`, `churn` other than `churn check`, or an allowance read.
+
+```
+live trial refused; nothing was run, reserved or sent.
+blockers (REPORT.md row 10):
+  B1 the personal AGENTS.md reaches the model, and no launch option stops it
+  B2 codex loads the personal .env into its own environment, so "no API key is set or used" cannot be shown
+  B3 it cannot be shown in advance that a turn leaves the stored login unchanged
+  B4 it is not shown that a write-access launch leaves folder trust unchanged
+trials:
+  1 A write: not run (B1 B2 B3 B4)
+  2 B read-only review of A: not run (B1 B2 B3; also needs A's diff)
+  3 A resumed: not run (B1 B2 B3 B4; also needs A's session ID)
+  4 C read-only allow and deny: not run (B1 B2 B3)
+rc=3
+```
+
 ## Passive output
 
 ```

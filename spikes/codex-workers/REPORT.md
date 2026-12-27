@@ -1,6 +1,6 @@
 # Codex workers
 
-macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`). **Draft: step 2 of 4.** No model prompt has been sent. Row 10, the readiness verdict and the rollout plan are not written.
+macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOME="$HOME/.codex-personal"`). **Draft: step 3 of 4.** No model prompt has been sent: the live trial was refused (row 10). The readiness verdict and the rollout plan are not written.
 
 **Readiness verdict:** not yet given for planner, implementer, reviewer, tester-fixer or spiker.
 
@@ -10,12 +10,14 @@ macOS, 2026-12-27. Codex CLI 0.180.0 with the personal ChatGPT login (`CODEX_HOM
 - With approval `never`, Codex **allows** a command that no rule names. The sandbox limits it, but it is not the factory's "deny what is not listed".
 - Under the sandbox, `churn check` cannot write its state, and `git commit` is refused.
 - The factory reads every transcript with the Claude reader, and needs the transcript path before the start.
+- So **no live trial was run**, and nothing about a real Codex turn is proven.
 
 ## How to rerun
 
 ```sh
 npm ci
-sh spikes/codex-workers/rerun.sh   # passive: no model prompt, no hc or wt command
+sh spikes/codex-workers/rerun.sh          # passive: no model prompt, no hc or wt command
+sh spikes/codex-workers/rerun.sh --live   # refused, exit 3: runs nothing (row 10)
 ```
 
 It needs `codex` on `PATH` and the personal home. It runs the `codex` binary itself, not the owner's shell function, so it does not run that function's `cc-allowed` directory check. `cc-allowed personal` passed in this worktree. Its latest output, and the ledger, are in [`evidence.md`](evidence.md).
@@ -73,6 +75,8 @@ Every dedicated flag above is in the installed help of its command (`evidence.md
 - The `hc` and `wt` versions and flags: the worker is refused `hc` and `wt` commands, so none was run, and the script does not run them through the drivers either. The hc facts above are from the source of this repository.
 - Whether hc reports a Codex session's status or turns.
 
+Step 3 launched nothing (row 10), so these stay unverified.
+
 ## 6. Session ID and resume
 
 **Verdict: possible, with the limit that the ID is learned after the start.**
@@ -84,6 +88,8 @@ Every dedicated flag above is in the installed help of its command (`evidence.md
 - **`exec resume` has no `--sandbox`, `--cd` or `--profile`.** It takes `--model`, `--effort` and `-c`. From the source, a resume sends a sandbox or approval policy only when the launch names one, and otherwise the session keeps its own (`exec/src/lib.rs:1957-2062`). A tester-fixer that resumes with other permissions must pass them as `-c`.
 
 **Unverified:** that the event arrives first, that a resume appends to the same file, that `-c sandbox_mode=...` changes a resumed session's sandbox, and how to find the ID of an interactive session.
+
+Step 3 made no session and learned no ID, so the resume trial was not run (row 10).
 
 ## 7. Folder trust
 
@@ -140,6 +146,8 @@ A factory must not pass `--trust`: by the warning at `exec/src/lib.rs:741`, it a
 
 **A reading after a turn.** A session file records `token_count` events, which carry `rate_limits` (`protocol/src/protocol.rs:2761`, `rollout/src/policy.rs:150`). This may be the safer source for a factory: it needs no extra request. Step 3 can check it on the sessions it makes.
 
+Step 3 read no allowance, before or after: it sent no prompt, and the no-turn read above is still not shown to be safe. So the headroom of this login is unknown, and there is no session file to read `rate_limits` from.
+
 This is the Codex CLI's personal login. It says nothing about the allowance of pi's login, which [`usage-allowance`](../usage-allowance/REPORT.md) measured on another account.
 
 **Unverified:** every value, field and message above on this login.
@@ -175,6 +183,9 @@ prompt-input, candidate isolation flags:
 
 - **A skill that is not advertised is still there.** `skills/list` showed `user=6 system=6` with the features off. A worker can read the files.
 - **The role instructions and the first message work** in the preview: `developer_instructions` is in a developer block and the message is the last user block. The repository guidance must go into `developer_instructions`, as ADR 0019 asks.
+- **Step 3 looked again in the source for a way around the two leaks, and found none that can run a worker.**
+  - `AGENTS.md`: the session loads the home's instructions whenever it has a provider (`core/src/agents_md_manager.rs:105-109`). The app server's `thread/start.isolatedDynamicTools` starts a session without them, but it is experimental, requires a fresh ephemeral thread (so no resume) with no environment, and offers only the client's own tools, not Codex's shell or patch tools (`app-server-protocol/src/protocol/v2/thread.rs:161-164`, `core/src/thread_manager.rs:636-690`, `app-server/src/request_processors/thread_processor.rs:1782-1787`). `codex exec` was not seen to reach it.
+  - `.env`: `load_dotenv()` is called with no option or condition around it (`arg0/src/lib.rs:167-169`, `:318-326`). It runs before the program reads its arguments.
 - **The two leaks have no per-launch switch.** A factory-only `CODEX_HOME` with its own login would have neither. That is the owner's decision, and it was not tried: this step may use only the personal home.
 - **The `.env` file matters for money and secrets.** `dropEnv` cannot remove what Codex loads itself, so a key in that file would reach a worker. Its names and values were not looked at.
 
@@ -246,6 +257,8 @@ An untrusted hook does not run. The launcher can give the trust by `-c hooks.sta
 
 **Unverified:** that a hook fires and blocks in a turn; that `exec` accepts `default_permissions` as the sandbox choice (the preview's config loader did); `wt`, `hc` and `churn` themselves (the worker may run none of the first two, and `churn` needs a running attempt, so dummy files and a socket stood in); a launch's `npm ci` with real dependencies; and listening on a port.
 
+The allow and deny trial of step 3 was not run (row 10): no action was attempted by a model, so none was refused and none ran. The probes above are the only evidence, and they run no model.
+
 ## 4. Role MCP servers, skills and tools
 
 **Verdict: possible for MCP servers, with limits for hooks, skills and tool lists.**
@@ -292,6 +305,8 @@ Sources: `exec/src/lib.rs:1754-1868`, `event_processor_with_jsonl_output.rs:765-
 
 **Unverified:** every record and field on a real session file, the order of `thread.started`, the file after a kill, resume and compaction, and changed instructions on resume.
 
+Step 3 made no session (row 10), so nothing here was checked against a real one, and no report was read with `readReport`.
+
 ## Candidate argv for rows 6, 7 and step 3
 
 A write role. A read-only role extends `":read-only"`. None of this has been sent to a model.
@@ -316,6 +331,33 @@ codex exec --ignore-user-config --ignore-rules --json -o <runDir>/last-message.t
 
 `--dangerously-bypass-hook-trust` is not proposed: it would also run hooks the factory did not write.
 
-## Rows not yet run
+## 10. Live trial
 
-10. Live trial. **Not yet run.**
+**Verdict: not run, so nothing is proven. It was refused before any prompt, because its safety conditions cannot be established with the personal home.**
+
+```
+$ sh spikes/codex-workers/rerun.sh --live    # exit 3
+live trial refused; nothing was run, reserved or sent.
+```
+
+| Blocker | What shows it | What would lift it (the owner's decision; not tried) |
+|---|---|---|
+| B1. The personal `AGENTS.md` reaches the model | `personal AGENTS.md: true` under the candidate flags (`evidence.md`); no launch option in the source (row 2) | A factory-only `CODEX_HOME` without the file, or accepting that workers get it |
+| B2. Codex loads the home's `.env`, which the spike must not read. A key in it cannot be ruled out, and `dropEnv` cannot remove it | the file is present (step 2); `arg0/src/lib.rs:312-347` | A factory-only `CODEX_HOME` without the file, or the owner stating that it holds no key and nothing a worker must not have |
+| B3. A turn may refresh the stored login and rewrite `auth.json` | row 9; the token's end time is inside the file, and its recent time does not prove it | Accepting that a worker refreshes the login as any use of Codex does |
+| B4. A write-access launch is not shown to leave folder trust unchanged | two guards in the source, no command (candidate argv, "Trust limits") | Accepting the source guards, with a read-only session first and `config.toml`'s size and time compared |
+
+B1 and B2 each forbid even a read-only prompt. No other Codex home was used.
+
+| Trial | Result |
+|---|---|
+| 1. Session A writes a small change with a test and a naming rule | **not run** |
+| 2. Session B reviews A's diff, read-only | **not run** |
+| 3. A resumed by its learned ID, referring to the naming rule | **not run** |
+| 4. Session C tries one allowed and one denied action, read-only | **not run**: nothing refused, nothing ran, nothing attempted |
+
+**Totals:** 0 prompts of 8, 0 sessions of 4, $0 of paid API credit. No `hc` or `wt` command was run, and no fixture worktree was made for a live run.
+
+**Session files.** The trial made none, so there is nothing to remove. A trial that runs would leave one `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<local time>-<id>.jsonl` per session, at most 4, and whatever else Codex keeps in that home. The spike deletes no owner file.
+
+**`--live` is only the refusal.** It holds no code that starts a session, so a lifted blocker does not make it run: the trial would have to be written. It would be a hand-driven trial, not the factory's integration.

@@ -1,11 +1,26 @@
 #!/bin/sh
 # Passive (default): installed version, help, login status, bundled models, the launch environment, the sandbox,
 # rule, prompt, hook and skill probes, and the ledger checks. It sends no model prompt and runs no hc or wt command.
-# --live: the live trial. It refuses until step 3 fills it in.
+# --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
+# (REPORT.md row 10). It runs nothing, reserves no ledger row and sends no prompt.
 set -eu
 case "$#:${1-}" in
   0:) ;;
-  1:--live) echo "live mode is not written yet (step 3); nothing was sent" >&2; exit 3 ;;
+  1:--live)
+    cat >&2 <<'END'
+live trial refused; nothing was run, reserved or sent.
+blockers (REPORT.md row 10):
+  B1 the personal AGENTS.md reaches the model, and no launch option stops it
+  B2 codex loads the personal .env into its own environment, so "no API key is set or used" cannot be shown
+  B3 it cannot be shown in advance that a turn leaves the stored login unchanged
+  B4 it is not shown that a write-access launch leaves folder trust unchanged
+trials:
+  1 A write: not run (B1 B2 B3 B4)
+  2 B read-only review of A: not run (B1 B2 B3; also needs A's diff)
+  3 A resumed: not run (B1 B2 B3 B4; also needs A's session ID)
+  4 C read-only allow and deny: not run (B1 B2 B3)
+END
+    exit 3 ;;
   *) echo "usage: sh rerun.sh [--live]" >&2; exit 2 ;;
 esac
 dir=$(cd "$(dirname "$0")" && pwd -P)
