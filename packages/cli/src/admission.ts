@@ -76,6 +76,20 @@ export async function admission(repo: string, config?: UserConfig): Promise<Refu
   }
 }
 
+/** The refusals of the registered checkouts and of `recorded`, once for each real path. None without a side. */
+export async function refusedRepos(config: UserConfig, recorded: string[]): Promise<Refusal[]> {
+  if (config.side === undefined) return [];
+  const repos = new Set([...config.factories.map(({ path }) => path), ...recorded].map(canonical));
+  const refusals = await Promise.all([...repos].map((repo) => admission(repo, config)));
+  return refusals.filter((refusal) => refusal !== undefined);
+}
+
+export const refusalLine = ({ repo, reason, remedy }: Refusal) => `${repo}: ${reason}. ${remedy}`;
+
+export const noSideWarning = (configPath: string) =>
+  `No side is declared in ${configPath}, so every repository outside the trees is admitted: ` +
+  "set `side: work` or `side: personal` (docs/ONBOARDING.md)";
+
 /**
  * With a side, what a running attempt may still do: its repository is admitted, and its account may run in its
  * worktree, by the config as it is now.

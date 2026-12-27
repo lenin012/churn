@@ -3217,6 +3217,12 @@ export function readSnapshot<T>(db: Db, run: () => T): T {
   }
 }
 
+/** The repositories with work that goes on: an open or blocked order, or a running request. */
+export function openRepos(db: Db): string[] {
+  const sql = "SELECT repo FROM orders WHERE state IN ('open', 'blocked') UNION SELECT repo FROM requests WHERE state = 'running'";
+  return db.prepare(sql).all().map((row) => row.repo as string);
+}
+
 /** The repositories that have a work order or a request. */
 export function recordRepos(db: Db): string[] {
   return db.prepare("SELECT repo FROM orders UNION SELECT repo FROM requests").all().map((row) => row.repo as string);

@@ -3,13 +3,15 @@ import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { loadUserConfig } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { statePaths } from "@churn/journal";
+import { AdmissionError, noSideWarning, refusalLine, refusedRepos, sidedConfig } from "./admission.ts";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { serveDashboard } from "./dashboard-server.ts";
-import { openDb, outboxAfter, rosterRows } from "./db.ts";
+import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
@@ -19,7 +21,7 @@ import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
-import { dbDirs } from "./state.ts";
+import { dbDirs, readDbs } from "./state.ts";
 import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 
@@ -48,6 +50,27 @@ const usage = `usage:
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]`;
+
+/** A line for each repository, registered or with work going on, that this installation refuses. Only reads. */
+async function warnRefused() {
+  try {
+    const config = await sidedConfig();
+    if (!config) return;
+    for (const refusal of await refusedRepos(config, readDbs(openRepos).found.flat())) {
+      console.error(refusalLine(refusal));
+    }
+  } catch (error) {
+    if (!(error instanceof AdmissionError)) throw error;
+    console.error(error.message);
+  }
+}
+
+/** After an owner's command, on an installation that declares no side. A config that does not load says nothing here. */
+async function warnNoSide() {
+  const dir = process.env.CHURN_CONFIG_DIR!;
+  const config = await loadUserConfig(dir).catch(() => undefined);
+  if (config && config.side === undefined) console.error(noSideWarning(join(dir, "config.yaml")));
+}
 
 /** `churn reconcile` and `churn roster`, which first reconciles. */
 async function reconciled(print: boolean) {
@@ -204,19 +227,25 @@ async function main() {
     await rm(first);
   } else if (command === "reconcile") {
     await reconciled(false);
+    await warnRefused();
   } else if (command === "move-state" && !first) {
     await moveState(values.repo);
   } else if (command === "roster" && values.json) {
     await reconciled(true);
+    await warnRefused();
   } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);
   } else if (command === "timing" && !second) {
     timing(first, values.json);
+    await warnRefused();
   } else {
     throw new Error(usage);
   }
+  // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
+  const own = !["attempt", "check", "rm", "dashboard"].includes(command!) && !command!.endsWith("-run");
+  if (own && !process.exitCode) await warnNoSide();
 }
 
 await main().catch((error: Error) => {

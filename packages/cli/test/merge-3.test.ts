@@ -251,7 +251,7 @@ test("the foreman is refused a merge during the owner's merge", withPi, async ()
     const said = churn(["say", "t/crossed", "--text-file", text]);
     assert.equal(said.status, 0, said.stderr);
     // The merge only waits in line.
-    assert.equal(said.stderr, "");
+    assert.equal(withoutSetup(said.stderr), "");
     const decision = () =>
       sql("SELECT d.result FROM decisions d JOIN events e USING (event_id) WHERE e.order_id = 't/crossed' AND d.tool = 'merge'")[0];
     await until(() => decision() && !running("wake-run", "crossed"), "the wake of crossed");
@@ -268,6 +268,10 @@ test("the foreman is refused a merge during the owner's merge", withPi, async ()
 });
 
 const warning = "A merge is running: this reply may not be read\n";
+/** stderr without the line that an installation with no side adds. */
+function withoutSetup(stderr: string) {
+  return stderr.replace(/^No side is declared.*\n/m, "");
+}
 
 /** Sends the owner's reply and returns what `churn say` wrote to stderr. */
 function say(slug: string, reply: string): string {
@@ -276,7 +280,7 @@ function say(slug: string, reply: string): string {
   const said = churn(["say", `t/${slug}`, "--text-file", text]);
   assert.equal(said.status, 0, said.stderr);
   assert.deepEqual(Object.keys(JSON.parse(said.stdout)), ["order", "slug", "event"]);
-  return said.stderr;
+  return withoutSetup(said.stderr);
 }
 
 const settled = (slug: string) =>

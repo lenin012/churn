@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
+import { admission } from "./admission.ts";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
 import { type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, type StartAllowance } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";
@@ -75,6 +76,8 @@ export async function eligibleStarts(
   // A repository whose factory does not load has none.
   const repos = new Map<string, { factory: Factory; allowance: Record<string, StartAllowance> } | undefined>();
   for (const [repo, queued] of Map.groupBy(candidates(), (candidate) => candidate.repo)) {
+    // A refused repository's starts stay queued, with no wake that would block them.
+    if (await admission(repo)) continue;
     try {
       const factory = await loadFactory(repo);
       // With every worker taken, no start needs a verdict, so the provider is not asked.

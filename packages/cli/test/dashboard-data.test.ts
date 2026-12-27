@@ -248,9 +248,10 @@ test("the allowance of each account shows its windows and verdicts, and is not c
       .map(({ model, window, windowModel }) => [model, window, windowModel])),
     [["opus", "weekly_scoped", "Opus"], ["sonnet", "weekly_all", null]],
   );
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /does not load/);
-  assert.doesNotMatch(warnings[0]!, /secret/);
+  const others = warnings.filter((warning) => !warning.startsWith("No side is declared"));
+  assert.equal(others.length, 1);
+  assert.match(others[0]!, /does not load/);
+  assert.doesNotMatch(others[0]!, /secret/);
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
@@ -336,8 +337,9 @@ test("an older database is named beside the healthy data, and no database change
   const { warnings, line } = await readFloor();
 
   assert.equal(line.length, 1);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /churn reconcile/);
+  const others = warnings.filter((warning) => !warning.startsWith("No side is declared"));
+  assert.equal(others.length, 1);
+  assert.match(others[0]!, /churn reconcile/);
   assert.deepEqual([database(), database("older")].map((path) => readFileSync(path)), before);
 });
 

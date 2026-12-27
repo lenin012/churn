@@ -15,7 +15,7 @@ import {
   type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof, recordResult,
   setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
 } from "./db.ts";
-import { wakeDetached, wakeQueued } from "./detach.ts";
+import { admittedOrders, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
@@ -429,6 +429,9 @@ export async function attempt(runDir: string): Promise<void> {
   // A worker is free now, whosever order this attempt was.
   const filled = await wakeQueued(db, paths);
   if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);
+  const woken = order && !filled.some(({ orderId }) => orderId === order.orderId)
+    ? await admittedOrders(db, [order])
+    : [];
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";
@@ -439,5 +442,5 @@ export async function attempt(runDir: string): Promise<void> {
   }
   await hc.close();
   process.exitCode = result === "reported" && !failure ? 0 : 1;
-  if (order && !filled.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
+  for (const last of woken) wakeDetached(paths, last);
 }

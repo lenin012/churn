@@ -3,7 +3,10 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@churn/journal";
-import { type Db, endLeadRun, locked, type Merger, passLeadRun, releasedOrders, unhandledOrders } from "./db.ts";
+import { admission } from "./admission.ts";
+import {
+  type Db, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, unhandledOrders,
+} from "./db.ts";
 import { eligibleStarts } from "./worker-allowance.ts";
 
 type DetachedOrder = { orderId: string; slug: string };
@@ -42,6 +45,18 @@ export function leadDetached(db: Db, paths: StatePaths, repo: string) {
 /** Starts a run of the lead on the orders of a repository that have not started, after its queue has changed. */
 export const leadAgainDetached = (paths: StatePaths, repo: string) =>
   detach(paths, join(paths.root, "lead"), ["lead-run", "--again", repo], "lead.log");
+/** Those of `orders` whose repository is admitted, which is asked once for each. Only these are woken unasked. */
+export async function admittedOrders<T extends { orderId: string }>(db: Db, orders: T[]): Promise<T[]> {
+  const asked = new Map<string, boolean>();
+  const admitted: T[] = [];
+  for (const order of orders) {
+    const { repo } = orderById(db, order.orderId);
+    let ok = asked.get(repo);
+    if (ok === undefined) asked.set(repo, (ok = !(await admission(repo))));
+    if (ok) admitted.push(order);
+  }
+  return admitted;
+}
 /** Releases the orders that the run of `pid` holds, and wakes those that can go on. */
 export function wakeAfterLead(db: Db, paths: StatePaths, repo: string, pid: number, { failed = false } = {}) {
   return wakeWork(db, paths, endLeadRun(db, repo, pid, { failed }));
@@ -64,7 +79,7 @@ export async function wakeWork(
 ): Promise<DetachedOrder[]> {
   const woken: DetachedOrder[] = fill ? await wakeQueued(db, paths, { skipLocked }) : [];
   const done = new Set(woken.map((order) => order.orderId));
-  for (const order of events) {
+  for (const order of await admittedOrders(db, events)) {
     if (done.has(order.orderId)) continue;
     done.add(order.orderId);
     autoWakeDetached(paths, order);
@@ -78,9 +93,9 @@ export function wakeReleased(db: Db, paths: StatePaths) {
   return wakeWork(db, paths, releasedOrders(db));
 }
 /** Wakes the orders with an unhandled event, but none in `woken` and none that a wake is at work on. */
-export function wakeUnhandled(db: Db, paths: StatePaths, woken: DetachedOrder[]) {
+export async function wakeUnhandled(db: Db, paths: StatePaths, woken: DetachedOrder[]) {
   const done = new Set(woken.map((order) => order.orderId));
-  for (const order of unhandledOrders(db)) {
+  for (const order of await admittedOrders(db, unhandledOrders(db))) {
     if (!done.has(order.orderId) && !waking(paths, order)) wakeDetached(paths, order);
   }
 }

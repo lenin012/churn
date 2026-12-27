@@ -1,11 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
+import { admission } from "./admission.ts";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
   settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
 } from "./db.ts";
-import { mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork } from "./detach.ts";
+import {
+  admittedOrders, mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork,
+} from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
 import { groupRuns, sweepLines } from "./test-line.ts";
@@ -27,13 +30,15 @@ export async function reconcile(
   { unhandled = false, fill = true } = {},
 ): Promise<boolean> {
   const led: { orderId: string; slug: string }[] = [];
+  // What a refused repository holds, waits for or has in line to merge stays, for when it is admitted again.
   for (const { repo, pid } of leadRuns(db)) {
-    if (!alive(pid)) led.push(...endLeadRun(db, repo, pid, { failed: true }));
+    if (!alive(pid) && !(await admission(repo))) led.push(...endLeadRun(db, repo, pid, { failed: true }));
   }
   // First, so that the check of a dead merge is stopped before the merge is started again.
   await sweepLines(db, paths);
   for (const { orderId, slug, repo } of deadMerges(db)) {
-    if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
+    if (await admission(repo)) continue;
+    if(restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
   let freed = false;
   for (const { attemptId } of pendingStops(db)) {
@@ -47,8 +52,10 @@ export async function reconcile(
   const released = releasedOrders(db).filter((order) => !waking(paths, order));
   const woken = await wakeWork(db, paths, [...released, ...led], { fill, skipLocked: !freed });
   // Locked ones too: an attempt is settled only once, and the wake at work may already have read its last event.
-  for (const order of lost) if (!woken.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
-  if (unhandled) wakeUnhandled(db, paths, [...woken, ...lost]);
+  for (const order of await admittedOrders(db, lost)) {
+    if (!woken.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
+  }
+  if (unhandled) await wakeUnhandled(db, paths, [...woken, ...lost]);
   return freed;
 }
 

@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { StatePaths } from "@churn/journal";
-import { assertAdmitted } from "./admission.ts";
+import { admission, assertAdmitted } from "./admission.ts";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";
@@ -16,7 +16,7 @@ function log(text: string) {
 
 /** Starts another run of the lead for a repository whose queue has changed, if the lead has something to order. */
 export async function askLeadAgain(db: Db, paths: StatePaths, repo: string): Promise<void> {
-  if (!hasWork(queueDigest(db, repo))) return;
+  if (!hasWork(queueDigest(db, repo)) || await admission(repo)) return;
   try {
     if (!(await loadFactory(repo)).definition.roles.lead) return;
   } catch {

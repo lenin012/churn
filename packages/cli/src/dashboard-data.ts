@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import type { AccountAllowance, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
+import { AdmissionError, noSideWarning, refusalLine, refusedRepos } from "./admission.ts";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
-import { recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
+import { openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
 import { slugOf } from "./order.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory } from "./start.ts";
@@ -50,7 +51,15 @@ async function projectsOf(recorded: string[]) {
   const registered = new Set((config?.factories ?? []).map((factory) => realPath(factory.path)));
   const repos = new Set([...registered, ...recorded.map(realPath)]);
   const projects = [...repos].map((repo): Project => ({ key: keyOf(repo), name: basename(repo), repo }));
-  return { projects, registered, warnings };
+  return { projects, registered, warnings, config };
+}
+
+/** What the owner has to do about admission: a line for each refused repository, or to declare a side. */
+async function admissionWarnings(config: UserConfig | undefined, recorded: string[]) {
+  // A config that does not load is named already.
+  if (!config) return [];
+  if (config.side === undefined) return [noSideWarning(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"))];
+  return (await refusedRepos(config, recorded)).map(refusalLine);
 }
 
 export async function findProjects(): Promise<{ projects: Project[]; warnings: string[] }> {
@@ -123,9 +132,9 @@ async function allowanceOf(projects: Project[], registered: Set<string>, top: st
       for (const { harness } of workerRoles(definition)) {
         if (harness.type === "claude-code") account.models.add(harness.model);
       }
-    } catch {
-      // The cause is dropped, because it may hold a secret.
-      if (registered.has(repo)) warnings.push(`The factory of ${name} does not load.`);
+    } catch (error) {
+      // The cause is dropped, because it may hold a secret. A refusal is shown already.
+      if (registered.has(repo) && !(error instanceof AdmissionError)) warnings.push(`The factory of ${name} does not load.`);
     }
   }
   const allowance = [...accounts].flatMap(([account, { thresholds, models }]) => {
@@ -194,10 +203,13 @@ const unreadWarning = ({ path, kind }: Unread) =>
 
 /** Everything that the floor page shows. */
 export async function readFloor(now = new Date()) {
-  const { found, unread } = readDbs((db) => ({ rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db) }));
+  const { found, unread } = readDbs((db) => (
+    { rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db), open: openRepos(db) }
+  ));
   const top = statePaths(process.env).top;
   const recorded = found.flatMap(({ records, requests }) => [...records.orders, ...requests].map((row) => row.repo));
-  const { projects, registered, warnings } = await projectsOf(recorded);
+  const { projects, registered, warnings, config } = await projectsOf(recorded);
+  const admissions = await admissionWarnings(config, found.flatMap((database) => database.open));
   const records = found.map((database) => database.records);
 
   const repos = (await rosterOf(found.flatMap((database) => database.rows), top)).repos as unknown as LineRepo[];
@@ -208,7 +220,7 @@ export async function readFloor(now = new Date()) {
 
   return {
     at: now.toISOString(),
-    warnings: [...warnings, ...unread.map(unreadWarning), ...allowance.warnings, ...next.warnings],
+    warnings: [...warnings, ...admissions, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
     needs: needsOf(repos, requests),
     line: lineOf(repos, requests, records.flatMap(({ orders }) => [...timingGroups(orders).values()])),
     landed: landedOf(records, now.getTime()),
