@@ -113,3 +113,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0053](0053-a-tester-fixer-finishes-a-feature.md) | A tester-fixer finishes a feature | proposed |
 | [0054](0054-the-roster-groups-a-features-orders.md) | The roster groups a feature's orders | proposed |
 | [0055](0055-blocked-orders-name-the-owner-action.md) | A blocked order names the owner's action | proposed |
+| [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
