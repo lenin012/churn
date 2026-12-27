@@ -4,50 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Roadmap</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/dashboard.css">
 <style>
-  :root {
-    --floor: #e6eaed;
-    --panel: #f6f7f8;
-    --ink: #17212b;
-    --muted: #586571;
-    --rule: #c3ccd4;
-    --flash: #f3d36b;
-    --display: "DIN Condensed", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
-    --text: "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
-    color-scheme: light dark;
-  }
+  :root { --flash: #f3d36b; }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --floor: #161d24;
-      --panel: #1f2831;
-      --ink: #e9edf0;
-      --muted: #9aa7b2;
-      --rule: #36434f;
-      --flash: #6b5a1c;
-    }
+    :root { --flash: #6b5a1c; }
     .swatch, .tick i, .mark i { filter: brightness(1.35) saturate(0.9); }
   }
 
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--floor);
-    color: var(--ink);
-    font: 16px/1.5 var(--text);
-  }
-  .nav { max-width: 1120px; margin: 0 auto; padding: 28px 28px 0; display: flex; gap: 24px; }
-  .nav a { font: 700 22px/1 var(--display); letter-spacing: 0.05em; text-transform: uppercase; text-decoration: none; color: var(--muted); padding-bottom: 6px; border-bottom: 3px solid transparent; }
-  .nav a:hover { color: var(--ink); }
-  .nav a[aria-current] { color: var(--ink); border-color: var(--ink); }
-  main { max-width: 1120px; margin: 0 auto; padding: 36px 28px 96px; }
-  h1, h2, .count { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
-  h1 { font-size: clamp(52px, 9vw, 104px); letter-spacing: 0.005em; }
+  .count { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
   .intro { max-width: 62ch; margin: 18px 0 0; font-size: 18px; color: var(--muted); }
   .updated { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
-  code { font: 0.92em ui-monospace, "SF Mono", Menlo, monospace; background: color-mix(in srgb, var(--ink) 9%, transparent); padding: 1px 4px; border-radius: 3px; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
-  :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-  a { color: inherit; }
 
   /* The line: work enters on the left and leaves on the right. */
   .line { margin: 56px 0 0; overflow-x: auto; padding-bottom: 4px; }
@@ -105,7 +74,7 @@
   .row-head .mark { width: 14px; height: 14px; margin-top: 6px; }
   .title { font-size: 18px; font-weight: 600; line-height: 1.3; }
   .summary { color: var(--muted); max-width: 72ch; margin-top: 3px; font-size: 15.5px; }
-  .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 13px; color: var(--muted); white-space: nowrap; padding-top: 3px; }
+  .meta { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: flex-end; gap: 4px; font-size: 13px; color: var(--muted); white-space: nowrap; padding-top: 3px; }
   .owner-tag { color: var(--ink); border: 1.5px solid var(--ink); border-radius: 3px; padding: 0 6px; font-weight: 600; }
   .progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
   .bar { width: 160px; height: 6px; background: var(--rule); border-radius: 3px; overflow: hidden; }
@@ -115,20 +84,17 @@
   .row-body > div { overflow: hidden; }
   .body-inner { padding: 0 8px 18px 36px; max-width: 78ch; display: grid; gap: 12px; }
   .body-inner p { margin: 0; }
-  .body-inner h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .body-inner h3 { margin: 0 0 2px; font: 600 13px/1.5 var(--text); color: var(--muted); }
   .links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; }
   .links button, .links a { text-decoration: underline; text-underline-offset: 3px; font-size: 15px; }
   .links .where { color: var(--muted); font-size: 13px; }
   .row.flash { animation: flash 1.4s ease-out; }
   @keyframes flash { from { background: var(--flash); } }
 
-  .notice { margin-top: 40px; padding: 20px 22px; background: var(--panel); border-left: 4px solid var(--ink); max-width: 70ch; }
-  .notice pre { margin: 10px 0 0; font: 14px ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; }
-  footer { margin-top: 72px; color: var(--muted); font-size: 14px; max-width: 70ch; }
+  .notice pre { margin: 10px 0 0; font: 14px var(--mono); white-space: pre-wrap; }
+  .notice pre + p { margin-top: 10px; }
 
   @media (max-width: 640px) {
-    .nav { padding: 20px 18px 0; }
-    main { padding: 28px 18px 72px; }
     .row-head { grid-template-columns: 22px minmax(0, 1fr); }
     .meta { grid-column: 2; flex-direction: row; align-items: center; gap: 10px; padding-top: 8px; }
     .body-inner { padding-left: 32px; }
@@ -141,34 +107,34 @@
 </head>
 <body>
 <nav class="nav" aria-label="Pages">
-  <a href="./" aria-current="page">Roadmap</a>
-  <a href="../onboarding/">Onboarding</a>
+  <a href="/">Floor</a>
+  <a href="/projects/sf/roadmap/" aria-current="page">Roadmap</a>
+  <a href="/onboarding/">Onboarding</a>
 </nav>
 <main id="app">
   <h1 id="title">Roadmap</h1>
 </main>
 
+<script src="/assets/dashboard.js"></script>
 <script>
 const PALETTE = ["#1d4f91", "#7a4fa3", "#1f8a8c", "#2e7d5b", "#b4472e", "#a23e73", "#d99a00", "#55616c"];
 const app = document.getElementById("app");
 const scrolling = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
 
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) {
-    if (value === false || value == null) continue;
-    if (name === "class") node.className = value;
-    else if (name === "text") node.textContent = value;
-    else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
-    else node.setAttribute(name, value === true ? "" : value);
-  }
-  node.append(...children.filter((child) => child != null));
-  return node;
-}
-
 /** Text with `code` spans, built as nodes so the JSON is never read as HTML. */
 function rich(text) {
   return String(text).split("`").map((part, i) => (i % 2 ? el("code", { text: part }) : document.createTextNode(part)));
+}
+
+/** A source of an item: a web address, or a path from `docs/roadmap/` to a file of this project's docs or spikes. */
+function source({ label, path }) {
+  if (/^https:/.test(path)) return el("a", { href: path, target: "_blank", rel: "noopener", text: label });
+  const files = new URL("../files/", location.href);
+  const base = new URL("docs/roadmap/", files);
+  const url = URL.canParse(path, base) ? new URL(path, base) : null;
+  const served = url?.origin === location.origin &&
+    ["docs/", "spikes/"].some((dir) => url.pathname.startsWith(files.pathname + dir));
+  return served ? el("a", { href: url.href, text: label }) : el("span", { text: label });
 }
 
 function mark(item, look) {
@@ -181,7 +147,11 @@ function render(data) {
   const stageOf = new Map(stages.map((stage) => [stage.id, stage]));
   const themeOf = new Map(themes.map((theme) => [theme.id, theme]));
   const look = {
-    color: (id) => themeOf.get(id)?.color ?? PALETTE[Math.max(0, themes.findIndex((t) => t.id === id)) % PALETTE.length],
+    color: (id) => {
+      const given = themeOf.get(id)?.color;
+      // It goes into a style, so only a plain colour is taken.
+      return /^#[0-9a-f]{3,8}$/i.test(given) ? given : PALETTE[Math.max(0, themes.findIndex((t) => t.id === id)) % PALETTE.length];
+    },
     shape: (id) => Math.max(0, kinds.findIndex((k) => k.id === id)) % 4,
   };
   const holds = new Map();
@@ -261,7 +231,7 @@ function render(data) {
     return { stage, tally, empty, section };
   });
   app.append(...sections.map(({ section }) => section));
-  app.append(el("footer", {}, ...rich("This page draws whatever `docs/roadmap/roadmap.json` holds. Add an item there with an `id`, a `title`, a `stage`, a `theme`, a `kind` and a `summary`, and it appears here. New stages, themes and kinds work the same way.")));
+  app.append(el("footer", {}, ...rich("This page draws this project's `docs/roadmap/roadmap.json`. Add an item there with an `id`, a `title`, a `stage`, a `theme`, a `kind` and a `summary`, and it appears here. New stages, themes and kinds work the same way.")));
 
   function row(item) {
     const jump = (other) => el("li", {},
@@ -273,8 +243,8 @@ function render(data) {
       item.detail && el("p", {}, ...rich(item.detail)),
       waits.length ? el("div", {}, el("h3", { text: "Waits for" }), el("ul", { class: "links" }, ...waits.map(jump))) : null,
       held.length ? el("div", {}, el("h3", { text: "Holds up" }), el("ul", { class: "links" }, ...held.map(jump))) : null,
-      item.sources?.length ? el("div", {}, el("h3", { text: "Sources" }), el("ul", { class: "links" }, ...item.sources.map(({ label, path }) =>
-        el("li", {}, el("a", /^https:/.test(path) ? { href: path, target: "_blank", rel: "noopener", text: label } : { href: path, text: label })))))
+      item.sources?.length ? el("div", {}, el("h3", { text: "Sources" }), el("ul", { class: "links" }, ...item.sources.map((entry) =>
+        el("li", {}, source(entry)))))
         : null,
     );
     const hasBody = body.childElementCount > 0;
@@ -372,8 +342,8 @@ fetch("roadmap.json", { cache: "no-store" })
   .then(render)
   .catch((error) => {
     app.append(el("div", { class: "notice" },
-      el("p", {}, ...rich("This page reads `roadmap.json` beside it, and that did not load. A browser will not read it from a file opened directly, so run this from the repository root and open the page from there.")),
-      el("pre", { text: "npm run roadmap\nopen http://127.0.0.1:4173/docs/roadmap/" }),
+      el("p", {}, ...rich("This page reads `roadmap.json` beside it, and that did not load. Run `sf dashboard` and open the page from there.")),
+      el("pre", { text: "sf dashboard" }),
       el("p", { class: "updated", text: String(error.message ?? error) })));
   });
 </script>
