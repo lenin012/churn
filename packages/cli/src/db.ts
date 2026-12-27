@@ -356,6 +356,9 @@ export const migrations = [
   // The commit of the project home that an order and an attempt read their factory at. NULL is from before a home.
   `ALTER TABLE orders ADD COLUMN home_commit TEXT;
    ALTER TABLE attempts ADD COLUMN home_commit TEXT;`,
+  // The commit of the project home that a proof was run under, and the approved one that an order landed under.
+  `ALTER TABLE proofs ADD COLUMN home_commit TEXT;
+   ALTER TABLE orders ADD COLUMN landed_home_commit TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -825,18 +828,21 @@ export interface Proof {
  */
 export const fileProof = (check: string, file: string) => `${check} -- ${file}`;
 
-export function recordProof(db: Db, attemptId: string, proof: Proof) {
+/** `homeCommit` is that of the factory which declared the command; without one, the attempt's pin. */
+export function recordProof(db: Db, attemptId: string, proof: Proof & { homeCommit?: string | null }) {
   db.prepare(
     `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
-       output_sha256, ran_at)
-     SELECT order_id, ?, ?, task_id, attempt_id, ?, ?, ?, ?, ?, ?, ? FROM attempts
+       output_sha256, ran_at, home_commit)
+     SELECT order_id, ?, ?, task_id, attempt_id, ?, ?, ?, ?, ?, ?, ?, iif(?, home_commit, ?) FROM attempts
      WHERE attempt_id = ? AND result != 'stopped'
      ON CONFLICT (order_id, name, commit_sha) DO UPDATE SET
        task_id = excluded.task_id, attempt_id = excluded.attempt_id, command = excluded.command,
        exit_code = excluded.exit_code, passed = excluded.passed, timed_out = excluded.timed_out,
-       log_path = excluded.log_path, output_sha256 = excluded.output_sha256, ran_at = excluded.ran_at`,
+       log_path = excluded.log_path, output_sha256 = excluded.output_sha256, ran_at = excluded.ran_at,
+       home_commit = excluded.home_commit`,
   ).run(proof.name, proof.commit, proof.command, proof.exitCode, Number(proof.passed), Number(proof.timedOut),
-    proof.logPath, proof.outputSha256, proof.ranAt ?? now(), attemptId);
+    proof.logPath, proof.outputSha256, proof.ranAt ?? now(), Number(proof.homeCommit === undefined),
+    proof.homeCommit ?? null, attemptId);
 }
 
 /** Keeps a pass for the files of `tree`. The first one of a command stays, and so does its log. */
@@ -2396,17 +2402,26 @@ export function failedChecks(db: Db, orderId: string): string[] {
 
 /**
  * With `scope` "merge", a proof whose log is in a run directory of one of the order's attempts does not count. The log
- * tells it apart, because a proof of a merge names an attempt too.
+ * tells it apart, because a proof of a merge names an attempt too. With `home`, only a proof of this command under this
+ * commit of the project home counts.
  */
-export function hasPassingProof(db: Db, orderId: string, name: string, commit: string, scope?: "merge"): boolean {
+export function hasPassingProof(
+  db: Db,
+  orderId: string,
+  name: string,
+  commit: string,
+  scope?: "merge",
+  home?: { commit: string; command: string },
+): boolean {
   const notOfAttempt = `AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = proofs.order_id
     AND substr(proofs.log_path, 1, length(run_dir) + 1) = run_dir || '/')`;
   return Boolean(
     db
       .prepare(
-        `SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed ${scope ? notOfAttempt : ""}`,
+        `SELECT 1 FROM proofs WHERE order_id = ? AND name = ? AND commit_sha = ? AND passed ${scope ? notOfAttempt : ""}
+         ${home ? "AND home_commit = ? AND command = ?" : ""}`,
       )
-      .get(orderId, name, commit),
+      .get(orderId, name, commit, ...(home ? [home.commit, home.command] : [])),
   );
 }
 
@@ -2415,14 +2430,16 @@ export function newestAttempt(db: Db, orderId: string): string {
     .attempt_id as string;
 }
 
-export function setMerged(db: Db, orderId: string, commit: string) {
+/** `homeCommit` is the approved commit of the project home that the merge landed under. */
+export function setMerged(db: Db, orderId: string, commit: string, homeCommit: string | null = null) {
   transaction(db, () => {
     const at = now();
     const { repo, state } = orderById(db, orderId);
     db.prepare(
-      `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, updated_at = ?
+      `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, landed_home_commit = ?,
+         updated_at = ?
        WHERE order_id = ?`,
-    ).run(commit, at, orderId);
+    ).run(commit, homeCommit, at, orderId);
     if (state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
     // A merge that dies during the clean-up is started once more too.
     db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);

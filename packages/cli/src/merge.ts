@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec } from "@churn/contracts";
+import { loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted } from "./admission.ts";
@@ -15,8 +16,9 @@ import {
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
+import { sourceFor } from "./project-home.ts";
 import { changeId, reviewRole } from "./review.ts";
-import { loadFactory } from "./start.ts";
+import { type Factory, loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { repoLockPath, takeTurn } from "./test-line.ts";
 
@@ -73,16 +75,22 @@ export async function merge(orderId: string): Promise<void> {
  * every declared check, and a merge that lands nothing needs none. A landing order's merge is always such a gate.
  * Otherwise the owner's merge, and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
  * declared check when the tasks name none. A factory with a project home always has the full gate, and a check that its
- * tasks name and it no longer declares is dropped.
+ * tasks name and it no longer declares is dropped. `factory` is the approved one.
  */
 async function prove(
   db: Db,
   paths: StatePaths,
   order: Order,
   by: Merger,
-  { worktree, head, targetName, onStart }: { worktree: string; head: string; targetName: string; onStart: OnStart },
+  { factory, worktree, head, targetName, onStart }: {
+    factory: Factory;
+    worktree: string;
+    head: string;
+    targetName: string;
+    onStart: OnStart;
+  },
 ) {
-  const { definition, assertAccount, homeCommit } = await loadFactory(order.repo);
+  const { definition, assertAccount, homeCommit } = factory;
   assertAccount(worktree);
   const homed = homeCommit !== null;
   const known = (names: string[]) => (homed ? names.filter((name) => Object.hasOwn(definition.checks, name)) : names);
@@ -109,15 +117,45 @@ async function prove(
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
   }
   // A worker runs only a part of such a factory's checks, so its proofs do not count.
-  const proved = (name: string) => hasPassingProof(db, order.orderId, name, head, full ? "merge" : undefined);
-  for (const name of required) {
-    if (proved(name)) continue;
-    if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
-    await runAndRecord(db, paths, order, { name, ...definition.checks[name]! }, { worktree, head, onStart });
+  const proved = (name: string, file?: string) => {
+    const home = homeCommit === null
+      ? undefined
+      : { commit: homeCommit, command: file === undefined ? definition.checks[name]!.run : definition.checks[name]!.runFiles!.run };
+    const proof = file === undefined ? name : fileProof(name, file);
+    return hasPassingProof(db, order.orderId, proof, head, full ? "merge" : undefined, home);
+  };
+  // Before any command runs. A `runFiles` that the order was not made under is proved on one file, as a changed one is.
+  let picked: { name: string; file: string }[] = [];
+  if (homeCommit !== null && order.homeCommit !== homeCommit) {
+    const before = (await loadFactory(order.repo, order.homeCommit)).definition.checks;
+    picked = Object.entries(definition.checks)
+      .filter(([name, spec]) => spec.runFiles && !isDeepStrictEqual(before[name]?.runFiles, spec.runFiles))
+      .map(([name, spec]) => ({ name, file: fileToProve({ name, ...spec }, worktree, head) }));
   }
-  return required
-    .filter((name) => !proved(name))
-    .map((name) => ({ name, logPath: join(mergeLogs(paths, order, head), logName(name)) }));
+  const runs = [...required.map((name) => ({ name, file: undefined })), ...picked];
+  for (const { name, file } of runs) {
+    // One file is not run for a check that failed as a whole.
+    if (file !== undefined && !proved(name)) continue;
+    if (proved(name, file)) continue;
+    if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
+    const check = { name, ...definition.checks[name]! };
+    await runAndRecord(db, paths, order, check, { worktree, head, file, homeCommit, onStart });
+  }
+  const failed = runs.filter(({ name, file }) => !proved(name, file) && (file === undefined || proved(name)));
+  return failed.map(({ name, file }) => ({
+    name,
+    logPath: join(mergeLogs(paths, order, head), logName(name, file === undefined ? undefined : [file])),
+  }));
+}
+
+/** The first file of `head` that proves a new or changed `runFiles`. */
+function fileToProve(check: Check, worktree: string, head: string): string {
+  const file = firstFile(check, worktree, head);
+  if (file === undefined) {
+    throw new Error(`${check.name} has no file to run at ${head.slice(0, 7)} that matches \
+${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct runFiles.files`);
+  }
+  return file;
 }
 
 const mergeLogs = (paths: StatePaths, order: Order, head: string) =>
@@ -129,7 +167,13 @@ async function runAndRecord(
   paths: StatePaths,
   order: Order,
   check: Check,
-  { worktree, head, file, onStart }: { worktree: string; head: string; file?: string; onStart: OnStart },
+  { worktree, head, file, homeCommit = null, onStart }: {
+    worktree: string;
+    head: string;
+    file?: string;
+    homeCommit?: string | null;
+    onStart: OnStart;
+  },
 ) {
   const files = file === undefined ? undefined : [file];
   const name = file === undefined ? check.name : fileProof(check.name, file);
@@ -139,9 +183,10 @@ async function runAndRecord(
   const startedAt = new Date().toISOString();
   const proof = await runCheck(check, worktree, logPath, process.env, { files, header, onStart });
   recordGateRun(db, order.orderId, name, head, startedAt);
-  recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, ...proof });
+  recordProof(db, newestAttempt(db, order.orderId), { name, commit: head, logPath, homeCommit, ...proof });
   // Also false when nothing was recorded, as for a stopped attempt.
-  const passed = proof.passed && hasPassingProof(db, order.orderId, name, head, "merge");
+  const home = homeCommit === null ? undefined : { commit: homeCommit, command: proof.command };
+  const passed = proof.passed && hasPassingProof(db, order.orderId, name, head, "merge", home);
   if (!passed) log(`${check.name} failed, log ${logPath}`);
   return { logPath, passed };
 }
@@ -173,14 +218,7 @@ async function proveChanged(
   const picked = checks
     .filter(({ name, runFiles }) =>
       Object.hasOwn(after, name) && runFiles && !isDeepStrictEqual(before[name]?.runFiles, runFiles))
-    .map((check) => {
-      const file = firstFile(check, worktree, head);
-      if (file === undefined) {
-        throw new Error(`${check.name} has no file to run at ${head.slice(0, 7)} that matches \
-${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct runFiles.files`);
-      }
-      return { check, file };
-    });
+    .map((check) => ({ check, file: fileToProve(check, worktree, head) }));
   log(`the change declares other checks: ${changed.join(", ")}; its commands run with the owner's rights`);
 
   const failed = new Map<string, string>();
@@ -215,7 +253,7 @@ async function land(
   order: Order,
   by: Merger,
   onStart: OnStart | undefined,
-): Promise<{ commit: string } | { failure: MergeFailure }> {
+): Promise<{ commit: string; homeCommit: string | null } | { failure: MergeFailure }> {
   const first = await loadFactory(order.repo);
   let { definition } = first;
   const feature = featureOf(db, order.orderId);
@@ -238,7 +276,7 @@ async function land(
     feature?.landingCommit === worktree.head &&
     (await wtDriver.isAncestor(order.repo, worktree.head, `refs/heads/${targetName()}`))
   ) {
-    return { commit: worktree.head };
+    return { commit: worktree.head, homeCommit: first.homeCommit };
   }
 
   for (let tries = 0; tries <= RETRIES; tries++) {
@@ -251,6 +289,8 @@ async function land(
     // Read after the pin, so that the authority is that of the target being landed onto.
     const factory = await loadFactory(order.repo);
     definition = factory.definition;
+    // Refuses an order whose home was registered or removed meanwhile.
+    sourceFor(factory.config, order.repo, order.homeCommit);
     assertWorktree(factory);
     refuseUnreviewedSlice();
     if (targetName() !== target || !(await wtDriver.isAncestor(order.repo, pinned, head))) continue;
@@ -260,6 +300,10 @@ async function land(
       if (changed.length) {
         const why = `changes protected paths ${changed.join(", ")}; only the owner merges it`;
         throw ownerMerge(why, order, target, [...new Set(changed)]);
+      }
+      // The policy may have changed since the foreman, or the wake, read it.
+      if (factory.homeCommit !== null && definition.merge.policy !== "auto") {
+        throw ownerMerge("the approved merge policy is manual; only the owner merges it", order, target, []);
       }
     }
     // A slice declares what it likes: its feature's landing proves it. With a project home, no `.factory/` in the code
@@ -288,7 +332,7 @@ async function land(
       if (declared) factory.assertAccount(worktree.path);
       const checks = declared
         ? await proveChanged(db, paths, order, declared, at)
-        : await prove(db, paths, order, by, { ...at, targetName: target });
+        : await prove(db, paths, order, by, { ...at, factory, targetName: target });
       if (checks.length) return { failure: { cause: "check", commit: head, checks } };
       // Otherwise the checks may have run on something other than the commit.
       const after = await wtDriver.find(order.repo, order.branch);
@@ -296,6 +340,9 @@ async function land(
     }
     // What was compared and proved is this commit on that target.
     if ((await wtDriver.resolve(order.repo, `refs/heads/${target}`)) !== pinned) continue;
+    // Nor may the approval have moved: then the next try proves it under the new one.
+    const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
+    if (sourceFor(config, order.repo).homeCommit !== factory.homeCommit) continue;
     // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
     if (feature) setLanding(db, order.orderId, head);
 
@@ -305,7 +352,7 @@ async function land(
     if (result.targetHead !== head) {
       throw new Error(`${target} is at ${result.targetHead.slice(0, 7)}, not at the proved commit ${head.slice(0, 7)}`);
     }
-    return { commit: head };
+    return { commit: head, homeCommit: factory.homeCommit };
   }
   throw new Error(`${targetName()} moved during each of ${RETRIES + 1} tries`);
 }
@@ -372,7 +419,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
         wakeDetached(paths, foreman);
         return log(`not merged, and the foreman is told: ${what}`);
       }
-      setMerged(db, orderId, landed.commit);
+      setMerged(db, orderId, landed.commit, landed.homeCommit);
       log(`merged ${landed.commit}`);
       // A locked order is woken too: its wake may have read "still waiting" just before the merge.
       await wakeReleased(db, paths);
