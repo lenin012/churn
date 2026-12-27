@@ -30,6 +30,8 @@ export interface Direction {
   apiError?: { rejection?: AllowanceRejection };
   todos: { text: string; status: "pending" | "in_progress" | "completed" }[]; // best effort; often empty
   lastMessage?: string;
+  /** What the session holds, of what it can hold; absent unless both are known. */
+  context?: { used: number; window: number };
   recentTools: { name: string; summary: string; at: string }[]; // newest last, at most 10
   denied: { tool: string; input: string }[]; // refused by a permission rule; newest last, at most 10
 }
@@ -37,8 +39,8 @@ export interface Direction {
 export interface AgentAdapter {
   readonly harness: string; // matches Role.harness.type
   prepare(request: LaunchRequest): Promise<Launch>;
-  /** Never throws: an unreadable transcript gives undefined. */
-  direction(transcriptPath: string): Promise<Direction | undefined>;
+  /** Of what was written after byte `from`. Never throws: an unreadable or shortened transcript gives undefined. */
+  direction(transcriptPath: string, from?: number): Promise<Direction | undefined>;
   /** Whether the owner has trusted the main checkout; undefined when unknown or not needed. */
   isTrusted(repo: string, account: Account): Promise<boolean | undefined>;
 }

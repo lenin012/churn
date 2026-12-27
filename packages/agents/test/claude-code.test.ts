@@ -303,6 +303,9 @@ test("resumes exactly when the transcript exists", async () => {
   assert.equal(second.argv[second.argv.indexOf("--resume") + 1], sessionId);
   assert.ok(!second.argv.includes("--session-id"));
   assert.match(second.argv.at(-1)!, /^You were stopped/);
+
+  const next = await adapter.prepare({ ...request, message: "next" });
+  assert.match(next.argv.at(-1)!, /^Your next task is in the brief at /);
 });
 
 test("finds the transcript under the account's folder, through a symlink, and when the name is hashed", async () => {

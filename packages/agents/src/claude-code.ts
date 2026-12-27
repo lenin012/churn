@@ -21,6 +21,8 @@ const messages: Record<LaunchMessage, (brief: string) => string> = {
   start: (brief) => `Read the brief at ${brief} and do what it says.`,
   report: (brief) => `You have not reported yet. Read ${brief} again, finish your work, and end your final message as it says.`,
   continue: (brief) => `You were stopped. Read the brief at ${brief} again, because it may have changed, and continue.`,
+  next: (brief) =>
+    `Your next task is in the brief at ${brief}. Read it and do what it says. Report only on this task, as it says.`,
 };
 
 const permissionMode = ({ access, unlisted }: Role["permissions"]) =>

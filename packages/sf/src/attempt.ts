@@ -337,7 +337,9 @@ export async function attempt(runDir: string): Promise<void> {
     return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
   });
 
-  const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
+  const direction = record.transcriptPath
+    ? await readDirection(record.transcriptPath, record.transcriptOffset)
+    : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
   const worked =

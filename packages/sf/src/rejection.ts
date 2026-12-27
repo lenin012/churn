@@ -29,7 +29,9 @@ export async function lostRejection(runDir: string) {
   } catch {
     return undefined;
   }
-  const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
+  const direction = record.transcriptPath
+    ? await readDirection(record.transcriptPath, record.transcriptOffset)
+    : undefined;
   const rejection = confirmedRejection(record, direction, "lost");
   return rejection && { record, rejection, denied: direction!.denied };
 }

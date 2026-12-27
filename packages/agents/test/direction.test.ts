@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter } from "../src/index.ts";
+import { createClaudeCodeAdapter, readDirection } from "../src/index.ts";
 
 const sample = fileURLToPath(new URL("./fixtures/session.jsonl", import.meta.url));
 const { direction } = createClaudeCodeAdapter({});
@@ -118,4 +118,33 @@ test("gives undefined for a damaged or missing transcript", async () => {
   assert.equal(await direction(transcript("not json\n")), undefined);
   assert.equal(await direction(transcript("null\n")), undefined);
   assert.equal(await direction("/nonexistent/session.jsonl"), undefined);
+});
+
+const used = { input_tokens: 10, cache_read_input_tokens: 70_000, cache_creation_input_tokens: 5_000, output_tokens: 9 };
+const turn = (text: string, usage: object | undefined = used, model = "claude-sonnet-9") =>
+  jsonl(said(text, { message: { id: text, model, content: [{ type: "text", text }], usage } }));
+
+test("a resumed attempt reads nothing of the attempts before it", async () => {
+  for (const earlier of [turn("OUTCOME: done"), jsonl(limit({ quotaLimits: quota }))]) {
+    const path = transcript(earlier);
+    const from = statSync(path).size;
+    assert.deepEqual(await readDirection(path, from), { todos: [], recentTools: [], denied: [] });
+    appendFileSync(path, turn("Näxt.\nOUTCOME: failed"));
+    const result = (await readDirection(path, from))!;
+    assert.equal(result.lastMessage, "Näxt.\nOUTCOME: failed");
+    assert.equal(result.apiError, undefined);
+    assert.deepEqual(result.context, { used: 75_010, window: 200_000 });
+  }
+});
+
+test("context that is incomplete or of an unknown model is not given", async () => {
+  const contextOf = async (text: string) => (await direction(transcript(text)))!.context;
+  assert.equal(await contextOf(jsonl(said("a"))), undefined);
+  assert.equal(await contextOf(turn("a", used, "other-1")), undefined);
+  assert.equal(await contextOf(`${turn("a")}{"type":`), undefined);
+  assert.equal(await contextOf(turn("a") + jsonl(limit({ quotaLimits: quota }))), undefined);
+});
+
+test("a transcript shorter than where the launch began cannot be read", async () => {
+  assert.equal(await readDirection(transcript(turn("a")), 10_000), undefined);
 });

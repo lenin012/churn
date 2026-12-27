@@ -28,6 +28,17 @@ function readRejection(entry: any): AllowanceRejection | undefined {
   return { window, resetsAt: new Date(reset).toISOString() };
 }
 
+// The least that Claude Code gives a model of each family. A larger window depends on the account, which the transcript
+// does not show, and a model that is not listed has an unknown one.
+const contextWindows: [RegExp, number][] = [[/^claude-(fable|opus|sonnet|haiku)-/, 200_000]];
+
+function readContext({ model, usage }: any): Direction["context"] {
+  const window = contextWindows.find(([name]) => name.test(model))?.[1];
+  const counts = [usage?.input_tokens, usage?.cache_read_input_tokens ?? 0, usage?.cache_creation_input_tokens ?? 0];
+  if (!window || !counts.every(Number.isFinite)) return undefined;
+  return { used: counts[0] + counts[1] + counts[2], window };
+}
+
 function parse(text: string): Direction {
   const todos = new Map<string, Direction["todos"][number]>();
   const calls = new Map<string, { name: string; input: any }>();
@@ -37,6 +48,7 @@ function parse(text: string): Direction {
   let lastMessageId: string | undefined;
 
   let apiError: Direction["apiError"];
+  let context: Direction["context"];
 
   // The piece after the last newline is empty, or a line Claude Code is still writing.
   const lines = text.split("\n");
@@ -50,10 +62,11 @@ function parse(text: string): Direction {
         const rejection = readRejection(entry);
         apiError = { ...(rejection && { rejection }) };
         // Neither the error's text nor what was said before it is how the session ended.
-        lastMessage = lastMessageId = undefined;
+        lastMessage = lastMessageId = context = undefined;
         continue;
       }
       apiError = undefined;
+      context = readContext(entry.message);
     }
     if (!Array.isArray(content)) continue;
     for (const block of content) {
@@ -82,6 +95,7 @@ function parse(text: string): Direction {
   return {
     todos: [...todos.values()],
     ...(lastMessage !== undefined && { lastMessage }),
+    ...(context && !unfinished && { context }),
     recentTools: recentTools.slice(-10),
     denied: denied.slice(-10),
     // The unfinished line may be model output after the error, so it confirms no rejection.
@@ -89,9 +103,12 @@ function parse(text: string): Direction {
   };
 }
 
-export async function readDirection(transcriptPath: string): Promise<Direction | undefined> {
+/** `from` is the transcript's length in bytes before a launch resumed it, so that only that launch is read. */
+export async function readDirection(transcriptPath: string, from = 0): Promise<Direction | undefined> {
   try {
-    return parse(await readFile(transcriptPath, "utf8"));
+    const transcript = await readFile(transcriptPath);
+    if (transcript.length < from) return undefined;
+    return parse(transcript.subarray(from).toString("utf8"));
   } catch {
     // The format is not documented; a failure hides the panel and nothing else (ADR 0012).
     return undefined;

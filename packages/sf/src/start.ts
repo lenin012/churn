@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
@@ -40,6 +40,8 @@ export interface AttemptRecord {
   argv: string[];
   env: Record<string, string>;
   transcriptPath?: string;
+  /** The transcript's length in bytes before this launch: what comes after it is this attempt's. */
+  transcriptOffset?: number;
   startedAt: string;
   /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
   review?: { outcomes: Record<string, string>; change: string };
@@ -330,6 +332,8 @@ export async function launchAttempt(
       argv: launch.argv,
       env: launch.env,
       transcriptPath: launch.transcriptPath,
+      // Nothing is launched yet, so this is where the session stood.
+      transcriptOffset: launch.transcriptPath ? statSync(launch.transcriptPath, { throwIfNoEntry: false })?.size : undefined,
       startedAt,
       review,
       testLine: role.kind === "verify" || undefined,

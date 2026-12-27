@@ -19,7 +19,7 @@ export type ItemStatus =
 export type ReservedOutcome = "needs_input" | "failed";
 
 /** What a launch says to the agent: read the brief, report the result, or go on after a pause or a loss. */
-export type LaunchMessage = "start" | "report" | "continue";
+export type LaunchMessage = "start" | "report" | "continue" | "next";
 
 export interface RunResult {
   outcome: string;
