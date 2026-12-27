@@ -12,6 +12,7 @@ import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { driverFloor } from "./driver-floor.ts";
 import { leadRun } from "./lead-run.ts";
 import { approve, migrate, relink } from "./home.ts";
 import { merge, mergeRun } from "./merge.ts";
@@ -53,6 +54,7 @@ const usage = `usage:
   churn reconcile
   churn move-state [--repo <path>]
   churn roster --json
+  churn driver-floor --repo <repo> --json
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]`;
@@ -284,7 +286,9 @@ async function main() {
   } else if (command === "roster" && values.json) {
     await reconciled(true);
     await warnHomes(await warnRefused());
-  } else if (command === "dashboard" && !first && Object.keys(values).every((name) => name === "port")) {
+  } else if (command === "driver-floor" && !first && values.repo && values.json && Object.keys(values).length === 2) {
+    await driverFloor(values.repo);
+  } else if (command === "dashboard" && !first &&Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);
@@ -295,7 +299,7 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const own = !["attempt", "check", "rm", "dashboard"].includes(command!) && !command!.endsWith("-run");
+  const own = !["attempt", "check", "rm", "dashboard", "driver-floor"].includes(command!) && !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }
 

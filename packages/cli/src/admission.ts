@@ -25,7 +25,7 @@ export class AdmissionError extends Error {
   }
 }
 
-const configDir = () => resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+export const configDir = () => resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
 
 // The cause is never quoted: it may hold a line of the file, and so a secret.
 const unreadableConfig = (repo: string): Refusal => ({
