@@ -1,6 +1,7 @@
 // The stations of the dashboard's line and what needs the owner, from the roster, the request list and the timing groups.
 // It reads nothing itself.
 import { createHash } from "node:crypto";
+import { approveCommand } from "./project-home.ts";
 
 interface Task {
   role: string;
@@ -21,6 +22,8 @@ export interface LineOrder {
   merge: { doing: "waiting" | "checking" } | null;
   mergeFailure: { at: string } | null;
   foreman: object | null;
+  /** A patch of the project home that waits for the owner. */
+  homePatch?: object;
   /** In the order they were made. */
   tasks: Task[];
 }
@@ -57,7 +60,7 @@ export interface Need {
   repo: string;
   project: string;
   title: string;
-  ask: "Merge" | "Reply" | "Fix" | "Answer" | "Hand in";
+  ask: "Merge" | "Reply" | "Fix" | "Approve" | "Answer" | "Hand in";
   reason: string;
   command: string;
 }
@@ -123,6 +126,19 @@ function orderNeed(repo: LineRepo, order: LineOrder): Need {
   return { kind: "order", id: order.order, repo: repo.repo, project: repo.name, title: order.title || order.slug, ask, reason, command };
 }
 
+function patchNeed(repo: LineRepo, order: LineOrder): Need {
+  return {
+    kind: "order",
+    id: order.order,
+    repo: repo.repo,
+    project: repo.name,
+    title: order.title || order.slug,
+    ask: "Approve",
+    reason: "Its patch of the project home is ready to review",
+    command: approveCommand(repo.repo),
+  };
+}
+
 function requestNeed(request: LineRequest): Need {
   const asked = request.state === "asked";
   const questions = (request.entries.findLast((entry) => entry.kind === "questions")?.questions ?? []) as { question: string }[];
@@ -142,12 +158,13 @@ function requestNeed(request: LineRequest): Need {
   };
 }
 
-/** What waits for the owner: blocked orders, then orders ready to merge, then requests. */
+/** What waits for the owner: blocked orders, then orders ready to merge, then home patches, then requests. */
 export function needsOf(repos: LineRepo[], requests: LineRequest[]): Need[] {
   const orders = repos.flatMap((repo) => repo.orders.map((order) => ({ repo, order })));
   return [
     ...[...orders.filter(({ order }) => isBlocked(order)), ...orders.filter(({ order }) => isReady(order))]
       .map(({ repo, order }) => orderNeed(repo, order)),
+    ...orders.filter(({ order }) => order.homePatch).map(({ repo, order }) => patchNeed(repo, order)),
     ...requests.filter((request) => request.state === "asked" || request.state === "drafted").map(requestNeed),
   ];
 }

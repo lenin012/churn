@@ -178,6 +178,43 @@ test("with a home, the id is that of the approved commit", () => {
   assert.deepEqual(floor().waiting.map((o: any) => o.order), ["h/one"]);
 });
 
+test("a waiting home patch is in its own project's snapshot until it is applied", () => {
+  fresh();
+  const home = factoryRepo("patched-home", "p");
+  const base = git(home, "rev-parse", "HEAD");
+  writeFileSync(join(home, "added.txt"), "x\n");
+  git(home, "add", ".");
+  const patch = join(root, "home.patch");
+  writeFileSync(patch, execFileSync("git", ["-C", home, "diff", "--cached", "--binary", "--full-index"]));
+  git(home, "reset", "-q", "--hard", base);
+  config({ ...registered, factories: [{ path: repo, home: { path: home, commit: base } }, { path: other }] });
+
+  const db = openDb(project("p"));
+  const { orderId } = createOrder(db, {
+    factory: "p", repo, slug: "adapted", title: "The adapted", goal: "g", direct: true, definitionHash: "",
+    homeCommit: base, homePatch: true,
+  });
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(orderId);
+  db.prepare("UPDATE home_patches SET patch_path = ? WHERE order_id = ?").run(patch, orderId);
+  db.close();
+  const state = () => [git(home, "rev-parse", "HEAD"), git(home, "status", "--porcelain"), git(home, "count-objects", "-v")];
+  const before = state();
+
+  const [shown, ...more] = floor().homePatches;
+  assert.deepEqual(more, []);
+  assert.equal(typeof shown.updatedAt, "string");
+  assert.deepEqual(shown, {
+    order: orderId, title: "The adapted", updatedAt: shown.updatedAt, command: `churn home approve '${repo}'`,
+  });
+  assert.deepEqual(floor(other).homePatches, []);
+  assert.deepEqual(state(), before);
+  assert.equal(existsSync(marker), false);
+
+  git(home, "apply", "--index", patch);
+  git(home, "commit", "-qm", "applied");
+  assert.deepEqual(floor().homePatches, []);
+});
+
 test("with no state, the floor is empty and nothing is created", () => {
   const state = fresh();
   const { waiting, running, requests } = floor();
