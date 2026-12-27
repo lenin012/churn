@@ -16,14 +16,22 @@ export interface Notice {
 
 export const needsOwner = (order: Floor["orders"][number]) => order.cause === "owner" || order.status === "blocked";
 
+type Request = Floor["requests"][number];
+
+/** Whether the curator is still at work on it. */
+export const curating = ({ state, runnerGone }: Request) => state === "running" && !runnerGone;
+
+/** The state as the owner sees it. */
+export const shownState = ({ state, runnerGone }: Request) => (runnerGone ? "run ended" : state);
+
 export function unresolved(floor: Floor): Notice[] {
   const first = (text: string) => text.trim().split("\n")[0]!.slice(0, 60);
   return [
     ...floor.requests
-      .filter(({ state }) => state !== "running")
-      .map(({ request, state, revision, updatedAt, text }) => ({
-        key: `request:${request}:${revision ?? updatedAt}`,
-        label: `${state}: ${first(text)} [${request.slice(0, 8)}]`,
+      .filter((row) => !curating(row))
+      .map((row) => ({
+        key: `request:${row.request}:${row.revision ?? row.updatedAt}`,
+        label: `${shownState(row)}: ${first(row.text)} [${row.request.slice(0, 8)}]`,
       })),
     ...floor.orders.filter(needsOwner).map(({ order, status, title, updatedAt }) => ({
       key: `order:${order}:${status}:${updatedAt}`,

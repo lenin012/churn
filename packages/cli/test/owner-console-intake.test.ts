@@ -1,13 +1,16 @@
 // The owner console's writes, with the real CLI and a stand-in for the curator's pi.
-import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, makeRepo, repo, root, TEST_LIMIT_MS, until } from "./env.ts";
+import {
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
+} from "./env.ts";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
 import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
 import { consoleClient, type Exec, type Outcome } from "../assets/owner-console/client.ts";
+import { createRequest, openDb, setRunner } from "../src/db.ts";
 import { writeShim } from "../src/start.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -526,7 +529,24 @@ test("a refusal and an unknown outcome differ, and the unknown one is retried wi
   }
 });
 
-test("a fresh console shows the same open items, and one without a side only reads", { timeout: TEST_LIMIT_MS }, async () => {
+test("a request whose curator was killed is shown with the command that recovers it", { timeout: TEST_LIMIT_MS }, async () => {
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  const request = createRequest(db, { repo, text: "killed" });
+  setRunner(db, request, spawnSync(process.execPath, ["-e", ""]).pid);
+  db.close();
+  const console = tui();
+  await console.run(choose(item("run ended", request)), (dialog) => {
+    assert.ok(dialog.text!.includes("churn curate list --json"), dialog.text);
+    return true;
+  });
+  assert.deepEqual(console.writes(), []);
+
+  const listed = await exec(churn, ["curate", "list", "--json"], { cwd: repo, timeout: TEST_LIMIT_MS });
+  assert.equal(listed.code, 0, listed.stderr);
+  await console.run(choose(item("failed", request)), reply(true), choose("Retry with an answer"), reply(undefined));
+});
+
+test("a fresh console shows the same open items, and one without a side only reads",{ timeout: TEST_LIMIT_MS }, async () => {
   const { console: client, row } = await made("still open");
   // Earlier tests left runs behind, and one that ends would add an item.
   await until(async () => (await requests(client)).every(({ state }) => state !== "running"), "every run to end");

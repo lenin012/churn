@@ -7,7 +7,7 @@ import type { Context } from "./attach.ts";
 import type { Binding } from "./binding.ts";
 import { historyLines } from "./briefing.ts";
 import { consoleClient, type Exec, type Floor, type Outcome } from "./client.ts";
-import { monitor, needsOwner } from "./monitor.ts";
+import { curating, monitor, needsOwner, shownState } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
 
 /** pi-tui's helpers, which `extension.ts` passes in. */
@@ -55,8 +55,16 @@ function requestLines(row: Request): string[] {
   const draft = row.draft;
   return [
     `Request ${row.request}`,
-    `State: ${row.state} · origin: ${row.origin}`,
-    `Revision: ${row.revision ?? "none while it runs"}`,
+    `State: ${shownState(row)} · origin: ${row.origin}`,
+    `Revision: ${row.revision ?? "none"}`,
+    ...(row.runnerGone
+      ? [
+        "",
+        "The curator's run ended without a result. Run this yourself; the console does not:",
+        "  churn curate list --json",
+        "It marks the request failed. Then open it here again to retry.",
+      ]
+      : []),
     ...(row.reason === null ? [] : ["", "Reason:", ...indented(row.reason)]),
     "",
     "Text:",
@@ -277,9 +285,9 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
     const first = (text: string) => plain(text.trim().split("\n")[0]!);
     const view = (lines: string[]) => async (ctx: Context) => void (await show(ctx, widths, lines));
     const requests = (floor?.requests ?? [])
-      .filter(({ state }) => state !== "running")
-      .map(({ request, state, text }): Item => (
-        [`${state}: ${first(text).slice(0, 60)} [${request.slice(0, 8)}]`, (ctx) => openRequest(ctx, request)]
+      .filter((row) => !curating(row))
+      .map((row): Item => (
+        [`${shownState(row)}: ${first(row.text).slice(0, 60)} [${row.request.slice(0, 8)}]`, (ctx) => openRequest(ctx, row.request)]
       ));
     const orders = (floor?.orders ?? [])
       .filter(needsOwner)

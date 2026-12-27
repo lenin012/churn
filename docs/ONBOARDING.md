@@ -532,7 +532,8 @@ A widget shows the project, the side, the model or why there is none, the counts
 | Entry | Does |
 |---|---|
 | `asked:`, `drafted:`, `failed:` | Shows the request whole. Then **Answer**, **Hand in** or **Revise**, or **Retry with an answer**. |
-| `held:`, `blocked:`, `needs you:` | Shows why the order waits, and the command to run where there is one. |
+| `run ended:` | A request whose curator was killed. Run `churn curate list --json` in another terminal: it marks the request `failed:`, and then you can retry it here. |
+| `held:`, `needs you:` | Shows why the order waits, and the command to run where there is one. A blocked order is under `needs you:`. |
 | `home approval:` | Shows the `churn home approve` command. |
 | `unknown write:` | A write whose outcome is not known (see Recovery). |
 | `Acknowledge notices (N)` | Hides the notices of this terminal. The items stay in the menu until they are resolved. |
@@ -559,7 +560,9 @@ A work order drafted from an owner request with no assumptions is handed in by i
 ### How current the floor is
 
 - The widget reads the floor every 15 seconds. `/churn` reads it when the menu opens, and again before a write.
-- A newly actionable item gives one notice. Each terminal keeps its own record of what you acknowledged. After you quit Pi and open it again, unresolved items are announced again.
+- A newly actionable item gives one notice. What you acknowledged is recorded for one Pi process and one session.
+  - After `/reload`, unresolved items are announced again, except those that you acknowledged.
+  - After you quit Pi and open it again, and after `/new`, `/resume` or `/fork` to another session, all unresolved items are announced again, also those that you acknowledged. Back in an earlier session of the same Pi process, its acknowledgements count again.
 - `history may be missing` means that the event record was replaced or could not be read. What needs you is still read from the current records.
 - **History is partial.** It lists every unfinished order, the newest 30 merged or cancelled ones and the newest 30 handed-in requests. It does not backfill: an older order may say that its request is not recorded. Long texts are cut and marked.
 - The assistant gets one briefing at your first message in a session, and again after a resume. It is as old as its read time. It lists at most 60 documents of the default branch's last commit, so uncommitted files are not there.
@@ -574,6 +577,7 @@ The console shows these commands and does not run them. Run them in another term
 | Reply to a blocked order | `churn say <order id> --text-file <file>` |
 | Release a held order | `churn release <order id>` |
 | Approve a home patch | `churn home approve '<repo>'` |
+| Recover a request whose curator was killed | `churn curate list --json` |
 
 ### Recovery
 

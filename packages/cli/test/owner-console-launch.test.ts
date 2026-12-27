@@ -309,7 +309,10 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
     on: (event, handler) => void handlers.set(event, handler),
     exec: async () => ({
       code: 0, stderr: "", killed: false,
-      stdout: JSON.stringify({ repo, orders: [], requests: [], homePatches: [] }),
+      stdout: JSON.stringify({
+        repo, orders: [], requests: [], homePatches: [],
+        outbox: { store: null, cursor: 0, events: [], more: false, reset: false },
+      }),
     }),
   };
   process.env.CHURN_CONSOLE = JSON.stringify(binding);

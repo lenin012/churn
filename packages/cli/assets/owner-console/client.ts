@@ -22,6 +22,8 @@ export interface Floor {
   requests: {
     request: string;
     state: "running" | "asked" | "drafted" | "failed";
+    /** Still recorded as running, but its curator's run was killed. */
+    runnerGone?: boolean;
     origin: "owner" | "external";
     reason: string | null;
     text: string;

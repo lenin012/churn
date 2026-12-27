@@ -275,6 +275,7 @@ test("the details have each request in full, and its revision guards an answer",
   assert.deepEqual([byRequest[drafted].origin, byRequest[drafted].draft.order], ["external", proposal]);
   assert.deepEqual([byRequest[failed].state, byRequest[failed].reason], ["failed", "no"]);
   assert.equal(byRequest[running].revision, null);
+  assert.equal("runnerGone" in byRequest[running], false);
 
   const text = join(root, "answer.txt");
   writeFileSync(text, "a");
@@ -405,9 +406,13 @@ blueprint:
   db.close();
   const until = new Date(Date.now() + 3_600_000).toISOString();
   recordHold(state, "personal", { window: "session", model: null, since: new Date().toISOString(), until });
+  const gitConfig = readFileSync(join(claude, ".git/config"), "utf8");
 
   const [found] = detailed(claude).orders;
   assert.deepEqual([found.status, found.cause, found.until], ["held", "allowance", until]);
+  // The queued role makes the read load the factory, which elsewhere asks `wt` for the default branch.
+  assert.equal(existsSync(marker), false);
+  assert.equal(readFileSync(join(claude, ".git/config"), "utf8"), gitConfig);
 });
 
 test("in one shared database, the details and events are of one project", () => {
@@ -479,7 +484,9 @@ test("a migrated store is read", () => {
 test("the default output keeps its keys, and --after needs --details and a whole number", () => {
   fresh();
   assert.deepEqual(Object.keys(floor()), ["about", "repo", "waiting", "running", "requests", "homePatches"]);
-  refused(repo, /^usage:/, "--after", "1");
+  const alone = run(repo, "--after", "1");
+  assert.deepEqual([alone.status, alone.stdout], [1, ""]);
+  assert.match(alone.stderr, /^usage:/);
   refused(repo, /--after must be a whole number/, "--details", "--after", "x");
 });
 
@@ -502,7 +509,8 @@ test("the read changes nothing and starts neither wt nor hc", () => {
   const listed = files();
 
   floor();
-  detailed(repo, 0);
+  const [killed] = detailed(repo, 0).requests;
+  assert.deepEqual([killed.request, killed.state, killed.runnerGone], [requestId, "running", true]);
 
   assert.deepEqual(files(), listed);
   assert.deepEqual(readFileSync(path), before);

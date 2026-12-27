@@ -4,14 +4,14 @@ How to check `churn console` by hand, and what has been seen so far. A cell is f
 
 ## What has been observed
 
-One run, recorded in [the real Pi load check](owner-console-pi-load.md): the installed Pi 1.11.0, on the personal side, in throwaway directories and an hc session, with no sign-in. The owner's delegated driver ran it and reported it.
+Two runs of one test, recorded in [the real Pi load check](owner-console-pi-load.md): the installed Pi 1.11.0, on the personal side, in throwaway directories and an hc session, with no sign-in. The first was of an early version (slice s3), and the second of the finished console.
 
 - The TUI listed `extension.ts` and showed the startup floor, `waiting 0 · running 0 · asked 0`, and that inference was off.
-- `/churn` opened the keyboard menu with Refresh and Close.
+- `/churn` opened the keyboard menu with Refresh and Close, and in the second run also with History and New request.
 - Typed input gave the no-inference warning.
-- No model request was made.
+- No answer of a model was seen.
 
-**That run was of an early version** (slice s3). The requests menu, notices, widget re-wrapping, briefing, `churn_evidence` and History did not exist yet. It was not an end-to-end walkthrough. The test's duration is not a startup time.
+**The floor was empty and no menu entry was chosen.** It was not an end-to-end walkthrough. The test's duration is not a startup time.
 
 ## Procedure
 
@@ -56,8 +56,8 @@ Measure the console's part apart from Churn's own time and from the calls that h
 | Startup to usable floor | not verified | not verified | not verified: time `churn driver-floor --details` | not verified |
 | Submit to request id | not verified | not verified | not verified: time `churn curate new` | not verified: the curator's |
 | Event to visible update | not verified | not verified | not verified | not verified |
-| Driver inference count | none in [the load check](owner-console-pi-load.md), with inference off and the early version; not verified signed in or now | not verified | not applicable | not verified: count curator and workers apart |
+| Driver inference count | none seen in [the load check](owner-console-pi-load.md), with inference off; not verified signed in | not verified | not applicable | not verified: count curator and workers apart |
 
 ## Also not verified
 
-As [the load check](owner-console-pi-load.md#not-checked) lists: signed-in routing, the work route, reload and compaction, `/new`, `/resume` and `/fork`, and narrow widths. Of the later additions, nothing has been loaded in real Pi: the requests menu, notices, briefing, `churn_evidence` and History.
+As [the load check](owner-console-pi-load.md#not-checked) lists: signed-in routing, the work route, reload and compaction, `/new`, `/resume` and `/fork`, and narrow widths. The finished extension loads in real Pi, but these have not been seen at work there: the menu's requests and orders, submitting, answering and handing in, notices, the briefing, `churn_evidence` and the History view. Tests with a stand-in for Pi cover them.

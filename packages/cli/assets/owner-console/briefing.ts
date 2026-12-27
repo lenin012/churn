@@ -3,7 +3,7 @@
 import type { Context, Pi } from "./attach.ts";
 import { type Binding, fingerprint } from "./binding.ts";
 import type { Floor } from "./client.ts";
-import { needsOwner } from "./monitor.ts";
+import { curating, needsOwner, shownState } from "./monitor.ts";
 
 const BRIEFING = "churn-briefing";
 const BRIEFING_LIMIT = 4_000;
@@ -68,13 +68,18 @@ function attention(floor: Floor & Evidence): [heading: string, lines: string[]][
   };
   return [
     ["Needs the owner", [
-      ...floor.requests.filter(({ state }) => state !== "running")
-        .map(({ request, state, text }) => `- request ${request} ${state}: ${quoted(text)}`),
-      ...floor.orders.filter(needsOwner).map((order) => line(order, [order.status])),
+      ...floor.requests.filter((row) => !curating(row))
+        .map((row) => `- request ${row.request} ${shownState(row)}: ${quoted(row.text)}` +
+          `${row.runnerGone ? "; next `churn curate list --json`, which marks it failed" : ""}`),
+      ...floor.orders.filter(needsOwner).map((order) => line(order, [
+        order.status,
+        ...(typeof order.reason === "string" ? [`reason ${quoted(order.reason)}`] : []),
+        ...(typeof order.next === "string" ? [`next ${quoted(order.next)}`] : []),
+      ])),
       ...floor.homePatches.map(({ order }) => `- order ${order}: needs home approval`),
     ]],
     ["Runs", [
-      ...floor.requests.filter(({ state }) => state === "running").map(({ request }) => `- request ${request}: the curator`),
+      ...floor.requests.filter(curating).map(({ request }) => `- request ${request}: the curator`),
       ...floor.orders.filter(({ status }) => status === "running").map((order) => line(order)),
     ]],
     ["Waits", floor.orders.filter((order) => !needsOwner(order) && order.status !== "running")

@@ -13,15 +13,19 @@ const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? nul
 
 /**
  * Sets `allowanceHold` on the rows whose queued Claude worker the allowance holds. It reads only the cache, so the
- * provider is not asked. A repository whose factory does not load gets none.
+ * provider is not asked. A repository whose factory does not load gets none. `options` are those of `loadFactory`.
  */
-export async function addAllowanceHolds(rows: ReturnType<typeof rosterRows>, top: string): Promise<void> {
+export async function addAllowanceHolds(
+  rows: ReturnType<typeof rosterRows>,
+  top: string,
+  options?: { wt: boolean },
+): Promise<void> {
   const queued = (rows as any[]).filter((order) => order.queuedRole !== null);
   for (const orders of Map.groupBy(queued, (order) => JSON.stringify([order.repo, order.home_commit])).values()) {
     const { repo, home_commit: pin } = orders[0]!;
     let factory: Factory;
     try {
-      factory = await loadFactory(repo, pin);
+      factory = await loadFactory(repo, pin, options);
     } catch {
       continue;
     }

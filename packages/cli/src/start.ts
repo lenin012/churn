@@ -142,15 +142,15 @@ export interface Factory {
 
 /**
  * The definition of the repository and the user config, after checking that the account may run there. `pin` is that of
- * `sourceFor`.
+ * `sourceFor`. Without `wt`, nothing is written: the merge target is not compared with the default branch.
  */
-export async function loadFactory(repo: string, pin?: string | null): Promise<Factory> {
+export async function loadFactory(repo: string, pin?: string | null, { wt = true } = {}): Promise<Factory> {
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
   // Before the definition: loading it runs `wt`, which may write to the repository's git config.
   await assertAdmitted(repo, config, pin);
   // Also without a side, a home that cannot be used is refused here.
   const { source, homeCommit } = sourceFor(config, repo, pin);
-  const loaded = await loadDefinition(source);
+  const loaded = await loadDefinition(wt ? source : { ...source, defaultBranch: undefined });
   if (!loaded.ok) {
     throw new Error(loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n"));
   }

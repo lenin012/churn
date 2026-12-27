@@ -81,6 +81,18 @@ test("a question, a hold and a block each give one notice, and again only when t
   assert.equal(console.notices.length, 4);
 });
 
+test("a curator's run gives no notice while it runs, and one when it was killed", async () => {
+  const console = terminal();
+  const { revision: _, ...request } = asked("r1");
+  const running = { ...request, state: "running" as const, revision: null };
+  await console.check(floor({ requests: [running] }));
+  assert.deepEqual(console.notices, []);
+  const killed = floor({ requests: [{ ...running, runnerGone: true }] });
+  await console.check(killed);
+  await console.check(killed);
+  assert.deepEqual(console.notices, ["run ended: Which answer? [request-]"]);
+});
+
 test("acknowledging hides the notice of one terminal only, until the condition changes", async () => {
   const folder = mkdtempSync(join(root, "two-"));
   const one = terminal(join(folder, "s-1.json"));
