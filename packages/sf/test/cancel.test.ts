@@ -1,15 +1,20 @@
-// What `cancelOrder` removes and keeps. A cancelled order is never revived.
+// What `cancelOrder` removes and keeps, and `sf cancel`. A cancelled order is never revived.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { statePaths } from "@sf/journal";
 import {
   addMerge, addReviewedTask, addTask, blockOrder, cancelOrder, claimAttempt, claimLeadRun, claimTask, createOrder,
   createRequest, type Db, handIn, holdOrder, longestQueued, openDb, orderById, orderHistory, pendingStops, queueDigest,
   recordTables, releasedOrders, setLeadWaits, setMerged, settleStopped, unhandledOrders,
 } from "../src/db.ts";
-import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { reconcile } from "../src/reconcile.ts";
+import {
+  hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until,
+} from "./env.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo(foremanFactory());
@@ -249,4 +254,171 @@ test("a refused cancel changes nothing", () => {
     assert.deepEqual(records(), before);
   }
   db.close();
+});
+
+// `sf cancel`, on the project's own database.
+
+const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const make = (slug: string, extra: Partial<Parameters<typeof createOrder>[1]> = {}) =>
+  withDb((db) =>
+    createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", ...extra }),
+  );
+const of = (table: "tasks" | "attempts" | "queued_starts", orderId: string) =>
+  rows(`SELECT * FROM ${table} WHERE order_id = '${orderId}'`) as any[];
+const unsettled = (orderId: string) => rows(`SELECT 1 FROM events WHERE order_id = '${orderId}' AND settled_at IS NULL`);
+const stateOf = (orderId: string) => withDb((db) => orderById(db, orderId).state);
+const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
+
+/** A brief whose stub worker does this and reports done. */
+const stubBrief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const startOne = (brief: string): Call[] => [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]];
+
+function textFile(name: string, text: string) {
+  const path = join(root, name);
+  writeFileSync(path, text);
+  return path;
+}
+
+function cancel(orderId: string, slug: string, woken: string[] = []) {
+  const result = sf(["cancel", orderId]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${JSON.stringify({ order: orderId, slug, woken, waiting: [] })}\n`);
+}
+
+test("cancelling an unstarted order starts the order that the lead made wait for it", options, async () => {
+  const { orderId: target } = make("cli-target");
+  const { orderId: waiter } = make("cli-waiter");
+  withDb((db) => setLeadWaits(db, repo, [leadWait(waiter, target)]));
+  model.scripts["cli-waiter"] = (prompt) =>
+    prompt.includes("a new work order") ? startOne(stubBrief("write fixed yes")) : [];
+
+  cancel(target, "cli-target", [waiter]);
+  await until(
+    () =>
+      of("tasks", waiter)[0]?.state === "passed" && unsettled(waiter).length === 0 && !waking(waiter),
+    `${waiter} to pass`,
+  );
+  assert.deepEqual([stateOf(target), of("tasks", target), of("attempts", target)], ["cancelled", [], []]);
+  assert.equal(model.prompts["cli-target"], undefined);
+});
+
+test("cancelling a running order ends its terminal, charges no retry, and nothing revives it", options, async () => {
+  const gate = join(root, "cli-running.gate");
+  model.scripts["cli-running"] = (prompt) =>
+    prompt.includes("a new work order") ? startOne(stubBrief("write kept yes", `wait ${gate}`)) : [];
+  const { orderId } = make("cli-running");
+  assert.equal(sf(["wake", orderId]).status, 0);
+  try {
+    await until(
+      () => existsSync(join(`${repo}.sf-cli-running`, "kept")) && !waking(orderId),
+      "the worker to write its file",
+    );
+    cancel(orderId, "cli-running");
+    await until(() => of("attempts", orderId)[0].ended_at, "the stop to settle");
+    await until(
+      async () =>
+        (await terminals()).every((t) => t.labels["sf.order"] !== "cli-running" || t.state === "finished"),
+      "the terminal to end",
+    );
+  } finally {
+    writeFileSync(gate, "");
+  }
+  assert.deepEqual(of("attempts", orderId).map((a) => [a.result, a.stopped_by]), [["stopped", "cancel"]]);
+  assert.equal(withDb((db) => orderHistory(db, orderId).tasks[0]!.used), 0);
+
+  assert.equal(sf(["wake-run", orderId]).status, 0);
+  const file = textFile("cli-running.txt", "# x\n");
+  for (const args of [
+    ["start", "implementer", "--brief", file, "--order", "cli-running"],
+    ["say", orderId, "--text-file", file],
+    ["hold", orderId],
+    ["release", orderId],
+  ]) {
+    const refused = sf(args);
+    assert.equal(refused.status, 1, args[0]);
+    assert.match(refused.stderr, /is cancelled/, args[0]);
+  }
+  assert.equal(model.prompts["cli-running"]!.length, 1);
+  assert.deepEqual([stateOf(orderId), of("attempts", orderId).length], ["cancelled", 1]);
+});
+
+for (const [name, calls] of [
+  ["start", startOne(stubBrief("write fixed yes"))],
+  ["block", [["block", { reason: "stuck" }]] as Call[]],
+] as const) {
+  test(`a cancel during a foreman decision outlasts its ${name} calls`, options, async () => {
+    const slug = `cli-deciding-${name}`;
+    const { orderId } = make(slug);
+    model.scripts[slug] = () => {
+      withDb((db) => cancelOrder(db, orderId));
+      return [...calls];
+    };
+
+    assert.equal(sf(["wake-run", orderId]).status, 0);
+    assert.equal(stateOf(orderId), "cancelled");
+    for (const table of ["tasks", "attempts", "queued_starts"] as const) assert.deepEqual(of(table, orderId), [], table);
+    assert.deepEqual(unsettled(orderId), []);
+    assert.equal(model.prompts[slug]!.length, 1);
+  });
+}
+
+test("a reconcile wakes a waiter whose wake after a cancel was lost", options, async () => {
+  const { orderId: target } = make("cli-lost-target");
+  const { orderId: waiter } = make("cli-lost-waiter");
+  withDb((db) => setLeadWaits(db, repo, [leadWait(waiter, target)]));
+  // The store alone, so that nothing is woken.
+  withDb((db) => cancelOrder(db, target));
+
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    await reconcile(db, hc, statePaths(process.env, "t"), { unhandled: true });
+  } finally {
+    db.close();
+  }
+  await until(() => model.prompts["cli-lost-waiter"] && !waking(waiter), "the foreman to be asked");
+});
+
+test("sf cancel says which orders still wait, and what each needs next", () => {
+  const { orderId: target } = make("cli-named");
+  const { orderId: required } = make("cli-required", { dependsOn: [target] });
+  const { orderId: held } = make("cli-held");
+  withDb((db) => holdOrder(db, held, "ann", target));
+
+  const result = sf(["cancel", target]);
+  assert.equal(result.status, 0, result.stderr);
+  const { woken, waiting } = JSON.parse(result.stdout);
+  assert.deepEqual(woken, []);
+  assert.deepEqual(waiting.map((w: any) => [w.order, w.next]), [[required, null], [held, `sf release ${held}`]]);
+  assert.match(waiting[0].why, /requires t\/cli-named, which is cancelled: `sf release` does not lift this/);
+  assert.match(waiting[1].why, /until t\/cli-named merges, which is cancelled/);
+});
+
+test("a refused sf cancel changes nothing", () => {
+  const { orderId } = make("cli-refused");
+  const { orderId: merged } = make("cli-refused-merged");
+  const { orderId: merging } = make("cli-refused-merging");
+  withDb((db) => {
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    setMerged(db, merged, "c");
+    db.prepare("INSERT INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, 'a', 'waiting', 'owner')")
+      .run(merging, process.pid);
+  });
+  const records = () => withDb((db) => recordTables.map(([table]) => [table, db.prepare(`SELECT * FROM ${table}`).all()]));
+  const before = records();
+
+  for (const [args, env] of [
+    [["t/cli-unknown"]],
+    [[orderId, "extra"]],
+    [[orderId, "--until", merged]],
+    [[orderId], { SF_WORKER: "1" }],
+    [[merged]],
+    [[merging]],
+  ] as [string[], Record<string, string>?][]) {
+    const result = sf(["cancel", ...args], env);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "");
+    assert.deepEqual(records(), before, args.join(" "));
+  }
+  // The merge is not real, so nothing may act on it later.
+  withDb((db) => db.prepare("DELETE FROM merges WHERE order_id = ?").run(merging));
 });

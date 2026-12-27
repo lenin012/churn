@@ -11,7 +11,7 @@ import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
-import { factories, hold, order, release, say } from "./order.ts";
+import { cancel, factories, hold, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
@@ -25,6 +25,7 @@ const usage = `usage:
   sf say <order id> --text-file <file> [--key <key>]
   sf hold <order id> [--until <order id>]
   sf release <order id>
+  sf cancel <order id>
   sf wake <order id>
   sf merge <order id>
   sf factories --json
@@ -129,6 +130,8 @@ async function main() {
     await hold(first, values.until);
   } else if (command === "release" && first) {
     release(first);
+  } else if (command === "cancel" && first && !second && !Object.keys(values).length) {
+    await cancel(first);
   } else if (command === "wake" && first) {
     wake(first);
   } else if (command === "wake-run" && first) {

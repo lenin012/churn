@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { loadUserConfig } from "@sf/definition";
 import { createHcDriver } from "@sf/hc";
-import { statePaths } from "@sf/journal";
+import { type StatePaths, statePaths } from "@sf/journal";
 import {
-  addInput, createOrder, holdOrder, locked, once, openDb, orderById, ownerHold, pendingStops, releaseOrder,
+  addInput, cancelOrder, createOrder, type Db, holdOrder, locked, once, openDb, orderById, ownerHold, pendingStops,
+  releaseOrder,
 } from "./db.ts";
 import { autoWakeDetached, leadDetached, wakeDetached } from "./detach.ts";
 import { finishStop } from "./reconcile.ts";
@@ -74,25 +75,43 @@ export function release(orderId: string): void {
   if (wake) autoWakeDetached(paths, { orderId, slug });
 }
 
+/** Ends what runs for stopped attempts, and says which of them are not settled yet. */
+async function finishStops(db: Db, paths: StatePaths, attemptIds: string[]) {
+  if (!attemptIds.length) return;
+  const hc = createHcDriver();
+  try {
+    for (const attemptId of attemptIds) {
+      await finishStop(db, hc, paths, attemptId);
+      if (pendingStops(db).some((stop) => stop.attemptId === attemptId)) {
+        console.error(`attempt ${attemptId} is still being stopped; if it stays so, run \`sf reconcile\``);
+      }
+    }
+  } finally {
+    await hc.close();
+  }
+}
+
+export async function cancel(orderId: string): Promise<void> {
+  const paths = pathsOfOrder(orderId);
+  const db = openDb(paths.db);
+  try {
+    const { slug, stopped, woken, waiting } = cancelOrder(db, orderId);
+    // Before the stops, which may be slow or fail.
+    for (const order of woken) autoWakeDetached(paths, order);
+    console.log(JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting }));
+    await finishStops(db, paths, stopped);
+  } finally {
+    db.close();
+  }
+}
+
 export async function hold(orderId: string, until?: string): Promise<void> {
   const paths = pathsOfOrder(orderId);
   const db = openDb(paths.db);
   try {
     const result = holdOrder(db, orderId, "owner", until);
     const { slug } = orderById(db, orderId);
-    if (result.held && result.stopped.length) {
-      const hc = createHcDriver();
-      try {
-        for (const attemptId of result.stopped) {
-          await finishStop(db, hc, paths, attemptId);
-          if (pendingStops(db).some((stop) => stop.attemptId === attemptId)) {
-            console.error(`attempt ${attemptId} is still being stopped; if it stays so, run \`sf reconcile\``);
-          }
-        }
-      } finally {
-        await hc.close();
-      }
-    }
+    if (result.held) await finishStops(db, paths, result.stopped);
     // A hold until a merged order changes nothing, also not an earlier hold.
     console.log(JSON.stringify({ order: orderId, slug, held: Boolean(ownerHold(db, orderId)) }));
   } finally {
