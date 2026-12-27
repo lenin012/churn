@@ -6,6 +6,7 @@
 - Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md)
 - Affected by [0052](0052-slices-land-on-a-feature-branch.md) (proposed).
 - Related: [0054](0054-the-roster-groups-a-features-orders.md) (proposed) shows a feature's work orders as one group.
+- Affected by [0057](0057-cancellation-releases-lead-waits.md) (proposed).
 
 ## Context
 
