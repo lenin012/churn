@@ -11,8 +11,8 @@ import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  type Db, findPass, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit,
-  setPreTurn, settleNotStarted,
+  type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof, recordResult,
+  setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
 } from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -82,13 +82,14 @@ async function watchStatus(
 /**
  * Runs the agent on this terminal until it exits, stops working, or runs out of time. `note` is told why no turn has
  * begun while that is so at a prompt or a closed terminal, and `null` when the prompt goes or a turn turns out to have
- * begun.
+ * begun. `grouped` is told the agent's process group as soon as there is one.
  */
 async function runAgent(
   record: AttemptRecord,
   runDir: string,
   hc: HcDriver,
   note: (reason: string | null) => void,
+  grouped: (group: number) => void,
 ): Promise<AgentEnd> {
   const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
   const env = launchEnvironment(config, record, { ...process.env, ...record.env });
@@ -183,6 +184,7 @@ async function runAgent(
     spawned = true;
     const agent = spawn(program!, args, { env, stdio: "inherit", detached: true });
     await once(agent, "spawn");
+    grouped(agent.pid!);
     signalGroup = (signal) => {
       try {
         process.kill(-agent.pid!, signal);
@@ -273,6 +275,11 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
   try {
     const env = checkEnvironment(await loadUserConfig(process.env.SF_CONFIG_DIR!), record);
     const selections = readSelections(runDir);
+    // Kept before the command begins, so that a stop either finds the group or is found here.
+    const onStart = (group: number) => {
+      setAttemptGroup(db, record.id, group);
+      if (isStopped(db, record.id)) throw new Error(`attempt ${record.id} was stopped by the owner`);
+    };
     // What a verifier's `sf check` ran besides the typecheck is diagnostics, never a proof.
     const proved = record.testLine ? record.checks.filter((check) => check.name === "typecheck") : record.checks;
     for (const check of proved) {
@@ -283,7 +290,7 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
       }
       const logDir = join(runDir, "checks");
       const files = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
-      const of = { worktree: record.worktree, runDir, tree, logDir, env, files };
+      const of = { worktree: record.worktree, runDir, tree, logDir, env, files, onStart };
       for (const result of await passOrRun(db, record.id, check, of)) {
         recordProof(db, record.id, { commit: head, ...result });
         passed.push(result.passed);
@@ -298,21 +305,32 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
 export async function attempt(runDir: string): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
-  const hc = createHcDriver();
   const paths = pathsOfRun(runDir);
-  const note = (reason: string | null) => {
+  const withDb = <T>(use: (db: Db) => T): T => {
+    const db = openDb(paths.db);
     try {
-      const db = openDb(paths.db);
-      try {
-        setPreTurn(db, record.id, reason);
-      } finally {
-        db.close();
-      }
+      return use(db);
+    } finally {
+      db.close();
+    }
+  };
+  // A stop may come before the wrapper does.
+  if (withDb((db) => isStopped(db, record.id))) {
+    process.exitCode = 1;
+    return;
+  }
+  const hc = createHcDriver();
+  /** For what is kept while the agent runs, where a failure must not end the wrapper. */
+  const keep = (write: (db: Db) => void) => {
+    try {
+      withDb(write);
     } catch (error) {
       console.error((error as Error).message);
     }
   };
-  const ended = await runAgent(record, runDir, hc, note).catch((error: Error): AgentEnd => {
+  const note = (reason: string | null) => keep((db) => setPreTurn(db, record.id, reason));
+  const grouped = (group: number) => keep((db) => setAttemptGroup(db, record.id, group));
+  const ended = await runAgent(record, runDir, hc, note, grouped).catch((error: Error): AgentEnd => {
     console.error(error.message);
     const failure = startFailure(error);
     return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
@@ -367,6 +385,13 @@ export async function attempt(runDir: string): Promise<void> {
     }
   }
   finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
+  if (isStopped(db, record.id)) {
+    // Stopped since its report. Whoever stops it settles it and wakes the queue.
+    db.close();
+    await hc.close();
+    process.exitCode = 1;
+    return;
+  }
   // The order of an attempt that did not start waits for the owner, not for the foreman.
   const order = notStarted ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.

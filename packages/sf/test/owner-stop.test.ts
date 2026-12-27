@@ -1,11 +1,11 @@
 // How an owner's stop of an attempt is stored, and how what runs for it is ended.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { HcDriver, HcRunRequest } from "@sf/contracts";
+import type { HcDriver, HcRunRequest, HcTerminal } from "@sf/contracts";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, findPass, finishAttempt, isStopped, latestReview,
   markStopped, migrations, openDb, orderById, orderHistory, pendingStops, recordPass, recordProof, recordResult,
@@ -15,10 +15,17 @@ import {
 import { finishStop, reconcile } from "../src/reconcile.ts";
 import { type Factory, launchAttempt, loadFactory } from "../src/start.ts";
 import { pathsForNew } from "../src/state.ts";
-import { agentRunning, hc, makeRepo, processes, repo, root, TEST_LIMIT_MS, until } from "./env.ts";
+import { agentRunning, finished, hc, json, makeRepo, processes, repo, root, sf, TEST_LIMIT_MS, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+// A check that says which process group it is, and then waits until a test lets it end.
+const checkGroup = join(root, "check-group");
+const files = foremanFactory();
+files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(
+  "  checks:\n",
+  `  checks:\n    waits: { run: "echo $$ > ${checkGroup}; while test ! -e ${root}/release; do sleep 0.1; done" }\n`,
+);
+makeRepo(files);
 const factory = await loadFactory(repo);
 const paths = pathsForNew(repo, "t");
 const options = { timeout: TEST_LIMIT_MS };
@@ -170,19 +177,19 @@ test("a retry gets the failed checks of the attempt before a stopped one", () =>
   db.close();
 });
 
-/** A claimed attempt of a new order, and a way to launch its worker, which stays at work. */
-function claimed(slug: string) {
+/** A claimed attempt of a new order, and a way to launch its worker, which stays at work unless `script` ends it. */
+function claimed(slug: string, { script = "sleep 600", checks = [] as string[] } = {}) {
   const db = openDb(paths.db);
   mkdirSync(paths.attempts(slug), { recursive: true, mode: 0o700 });
   const claim = claimAttempt(db, {
     factory: "t", repo, slug, title: slug, goal: "a goal", definitionHash: factory.hash, role: "implementer",
-    checks: [], minutes: 5, lastRunDir: 0, runDir: paths.attempt,
+    checks, minutes: 5, lastRunDir: 0, runDir: paths.attempt,
   });
   assert.ok("attemptId" in claim);
   const { attemptId: id, runDir, startedAt } = claim;
   const launch = (driver: HcDriver = hc, used: Factory = factory) =>
     launchAttempt({ db, hc: driver, paths, factory: used }, {
-      id, order: slug, role: "implementer", repo, title: slug, brief: "Do it.\n\nstub:\nsleep 600\n", checks: [],
+      id, order: slug, role: "implementer", repo, title: slug, brief: `Do it.\n\nstub:\n${script}\n`, checks,
       runDir, startedAt,
     });
   const state = () => ({
@@ -217,6 +224,76 @@ test("a stop ends the worker and its group before the task is free, and no other
   await until(() => processes(runDir).length === 0, "the worker to end");
   assert.deepEqual(state(), { task: "waiting", order: "open" });
   await hc.kill(other.address);
+  db.close();
+});
+
+/** Whether nothing of the process group runs. */
+function groupGone(group: number) {
+  try {
+    process.kill(-group, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+test("a wrapper that comes after a stop runs no agent and changes nothing", options, async () => {
+  const { db, id, runDir, launch } = claimed("late-wrapper", { script: "say Late.\\nOUTCOME: done" });
+  // No terminal is made, so no wrapper runs until the test runs one.
+  assert.ok(await launch({ ...hc, run: async () => ({ address: "none" }) as HcTerminal }));
+  markStopped(db, id, "hold");
+  assert.equal(await finishStop(db, hc, paths, id), true);
+  const state = () =>
+    ["attempts", "tasks", "orders", "proofs", "events", "outbox"].map((table) => rows(db, `SELECT * FROM ${table}`));
+  const settled = state();
+
+  const late = sf(["attempt", runDir]);
+  assert.equal(late.status, 1, late.stderr);
+  assert.equal(existsSync(json(runDir, "attempt.json").transcriptPath), false);
+  assert.equal(existsSync(join(runDir, "attempt-result.json")), false);
+  assert.deepEqual(state(), settled);
+  db.close();
+});
+
+test("a stop ends the agent of a killed wrapper before the task is free", options, async () => {
+  const { db, id, runDir, launch, state } = claimed("orphan");
+  const terminal = await launch();
+  assert.ok(terminal);
+  await until(agentRunning(runDir), "the agent");
+  const group = await until(() => attempt(db, id).group_pid as number | null, "the agent's group");
+  const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
+  assert.ok(wrapper);
+  process.kill(Number(wrapper), "SIGKILL");
+  await finished(terminal);
+  assert.equal(groupGone(group), false);
+
+  markStopped(db, id, "hold");
+  assert.equal(state().task, "running");
+  assert.equal(await finishStop(db, hc, paths, id), true);
+  assert.equal(groupGone(group), true);
+  assert.equal(state().task, "waiting");
+  db.close();
+});
+
+test("a stop after the report ends the check, and gives no proof and no event", options, async () => {
+  const script = "write a.txt x\nsay Done.\\nOUTCOME: done";
+  const { db, id, runDir, launch, state } = claimed("proving", { script, checks: ["waits"] });
+  assert.ok(await launch());
+  const group = await until(
+    () => existsSync(checkGroup) && Number(readFileSync(checkGroup, "utf8")),
+    "the check",
+  );
+  assert.equal(attempt(db, id).result, "reported");
+  assert.equal(attempt(db, id).group_pid, group);
+
+  markStopped(db, id, "cancel");
+  assert.equal(await finishStop(db, hc, paths, id), true);
+  assert.equal(groupGone(group), true);
+  await until(() => processes(runDir).length === 0, "the worker to end");
+  assert.equal(attempt(db, id).result, "stopped");
+  assert.equal(state().task, "waiting");
+  assert.deepEqual(rows(db, `SELECT * FROM proofs WHERE attempt_id = '${id}'`), []);
+  assert.deepEqual(rows(db, `SELECT * FROM events WHERE event_id = 'ended:${id}'`), []);
   db.close();
 });
 
