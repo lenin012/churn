@@ -1,13 +1,16 @@
 // The real git in throwaway repositories. The other tools are stubs, and `./env.ts` is left out: it runs the real hc.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadUserConfig } from "@sf/definition";
 import { statePaths } from "@sf/journal";
 import { createOrder, openDb } from "../src/db.ts";
+import { adaptationGoal, renderStarter } from "../src/onboard-starter.ts";
 import { inspect } from "../src/onboard.ts";
 
 const inherited = { ...process.env };
@@ -21,7 +24,8 @@ Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM
 after(() => {
   for (const name of Object.keys(process.env)) if (!(name in inherited)) delete process.env[name];
   Object.assign(process.env, inherited);
-  rmSync(root, { recursive: true, force: true });
+  // What a hand-in starts in the background may still be writing.
+  rmSync(root, { recursive: true, force: true, maxRetries: 10 });
 });
 function write(dir: string, file: string, text: string) {
   mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -36,7 +40,7 @@ const CONFIG = "accounts: { personal: {} }\n";
 const config = (text: string) => write(process.env.SF_CONFIG_DIR!, "config.yaml", text);
 const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
 beforeEach(() => {
-  rmSync(process.env.SF_STATE_DIR!, { recursive: true, force: true });
+  rmSync(process.env.SF_STATE_DIR!, { recursive: true, force: true, maxRetries: 10 });
   config(CONFIG);
 });
 const run = (dir: string, ...args: string[]) =>
@@ -90,6 +94,67 @@ function addOrder(project: string | undefined, factory: string, repo: string) {
   createOrder(db, { factory, repo, slug: "adapt-the-factory", title: "t", goal: "g", direct: false, definitionHash: "h" });
   db.close();
 }
+
+const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com" };
+const cli = (input: string, ...args: string[]) =>
+  spawnSync(process.execPath, [MAIN, "onboard", ...args], {
+    input,
+    encoding: "utf8",
+    env: { ...process.env, ...AUTHOR, GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+  });
+
+/** One scoped commit, one registration, and the one planned order with the fixed title and goal. */
+async function onboarded(dir: string, id: string) {
+  const files = Object.keys(await renderStarter({ id, account: "personal", owner: "local", name: id, target: "main" }));
+  assert.equal(run(dir, "rev-list", "--count", "HEAD").trim(), "2");
+  assert.deepEqual(run(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "HEAD").trim().split("\n"), files.sort());
+  assert.equal(run(dir, "status", "--porcelain"), "");
+  const { factories } = await loadUserConfig(process.env.SF_CONFIG_DIR!);
+  assert.deepEqual(factories, [{ path: dir }]);
+  const db = openDb(statePaths(process.env, id).db);
+  const orders = db.prepare("SELECT order_id, title, goal FROM orders").all().map((row) => ({ ...row }));
+  db.close();
+  const title = "Adapt the factory to this repository";
+  assert.deepEqual(orders, [{ order_id: `${id}/adapt-the-factory`, title, goal: await adaptationGoal() }]);
+}
+
+test("--yes onboards a repository once, and then there is nothing to change", async () => {
+  const dir = makeRepo("full");
+  const first = cli("", dir, "--yes");
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /Nothing is pushed\.[\s\S]*full\/adapt-the-factory\nWatch it with `sf roster --json`/);
+  await onboarded(dir, "full");
+
+  const again = cli("", dir);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^No changes: full\/adapt-the-factory\n/);
+  await onboarded(dir, "full");
+});
+
+test("y at the question onboards", async () => {
+  const dir = makeRepo("asked");
+  const result = cli("y\n", dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Proceed\? \[y\/N\]/);
+  await onboarded(dir, "asked");
+});
+
+test("n, the end of the input, and an unsupported option change nothing", () => {
+  const dir = makeRepo("declined");
+  const all = () => [dir, process.env.SF_CONFIG_DIR!].map(snapshot);
+  const before = all();
+  for (const input of ["n\n", ""]) {
+    const result = cli(input, dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Nothing was changed/);
+  }
+  const refusal = cli("", dir, "--yes", "--json");
+  assert.equal(refusal.status, 1);
+  assert.match(refusal.stderr, /usage:/);
+  assert.deepEqual(all(), before);
+  assert.ok(!existsSync(process.env.SF_STATE_DIR!));
+});
 
 test("each step is reported until it is done, and nothing is written", async () => {
   const dir = makeRepo("steps");

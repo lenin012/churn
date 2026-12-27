@@ -1,18 +1,22 @@
-// What `sf onboard` still has to do (ADR 0061). Nothing here writes.
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync,readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+// `sf onboard` (ADR 0061): `inspect` says what is still to do and writes nothing; `onboard` does it.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
-import { loadUserConfig } from "@sf/definition";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { directorySource, loadDefinition, loadUserConfig, registerFactory } from "@sf/definition";
 import { statePaths } from "@sf/journal";
-import { migrations } from "./db.ts";
+import { lock, migrations } from "./db.ts";
 import { type OnboardInputs, onboardPreflight } from "./onboard-preflight.ts";
 import { renderStarter } from "./onboard-starter.ts";
+import { order } from "./order.ts";
 import { mainCheckout } from "./start.ts";
 
 const SLUG = "adapt-the-factory";
+const TITLE = "Adapt the factory to this repository";
+const WATCH = "Watch it with `sf roster --json`";
 
 export type Inspection =
   | ({
@@ -172,6 +176,177 @@ function toHandIn(repo: string, id: string, orderId: string): boolean {
       `Give this factory the id of that order with --id if it is this factory's, else move that database's records away`,
     );
   return true;
+}
+
+interface Options {
+  repo: string;
+  id?: string;
+  account?: string;
+  yes?: boolean;
+}
+
+type Plan = Extract<Inspection, { ok: true }>;
+
+async function planOf(options: Options): Promise<Plan> {
+  const found = await inspect(options);
+  if (!found.ok) throw new Error(`${found.problem}\n${found.next}`);
+  return found;
+}
+
+function summary({ inputs, write, commit, register, handIn }: Plan) {
+  const { repo, target, id, account, repository, advisories } = inputs;
+  const effects = [
+    write && "write the starter in .factory/",
+    commit && `commit .factory/ on ${target}`,
+    register && "register the factory",
+    handIn && `hand in the order "${TITLE}"`,
+  ].filter(Boolean);
+  return [
+    `Checkout: ${repo}`,
+    `Branch: ${target}`,
+    `Id: ${id}`,
+    `Account: ${account}`,
+    `Repository: ${repository.owner}/${repository.name}`,
+    ...advisories.map((advisory) => `Advisory: ${advisory}`),
+    "To do:",
+    ...effects.map((effect) => `  - ${effect}`),
+    "Nothing is pushed.",
+  ].join("\n");
+}
+
+/** Anything but y or yes, and the end of the input, declines. */
+async function confirmed(): Promise<boolean> {
+  const lines = createInterface({ input: process.stdin });
+  process.stdout.write("Proceed? [y/N] ");
+  let answer = "";
+  for await (const line of lines) {
+    answer = line;
+    break;
+  }
+  lines.close();
+  return ["y", "yes"].includes(answer.trim().toLowerCase());
+}
+
+/** A commit with the repository's signing and hooks, stopped with all that it started if it passes its limit. */
+function commitGit(repo: string, args: string[]): Promise<void> {
+  const limitMs = Number(process.env.SF_COMMIT_LIMIT_MS) || 120_000;
+  return new Promise((done, fail) => {
+    const child = spawn("git", ["-C", repo, ...args], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk) => (output += chunk));
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-child.pid!, signal);
+      } catch {
+        // The group has ended.
+      }
+    };
+    // A signal to this process's group no longer reaches the command.
+    const abandon = () => {
+      signalGroup("SIGTERM");
+      process.exit(1);
+    };
+    const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
+    for (const signal of signals) process.on(signal, abandon);
+    let timedOut = false;
+    let timer = setTimeout(() => {
+      timedOut = true;
+      // SIGTERM first, so that git can remove its lock files.
+      signalGroup("SIGTERM");
+      timer = setTimeout(() => {
+        signalGroup("SIGKILL");
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 1_000);
+    }, limitMs);
+    const cleanup = () => {
+      for (const signal of signals) process.off(signal, abandon);
+      if (!timedOut) clearTimeout(timer);
+    };
+    child.on("error", (error) => {
+      cleanup();
+      fail(error);
+    });
+    child.on("close", (code) => {
+      cleanup();
+      if (timedOut) fail(new Error(`it passed its time limit of ${limitMs / 1000} seconds; a signing prompt may have waited`));
+      else if (code === 0) done();
+      else fail(new Error(output.trim() || `git exited with code ${code}`));
+    });
+  });
+}
+
+/** Commits the starter, and stops if a hook made the commit anything else than that on the default branch. */
+async function commitStarter({ inputs, files, head }: Plan, retry: string) {
+  const { repo, target, id, account } = inputs;
+  const paths = Object.keys(files).sort();
+  try {
+    await commitGit(repo, ["add", "--", ...paths]);
+    await commitGit(repo, ["commit", "-m", "chore: add the factory starter", "--", ...paths]);
+  } catch (error) {
+    throw new Error(`Git could not commit the starter:\n${(error as Error).message}\nFix that, then run \`${retry}\``);
+  }
+  const read = (...args: string[]) => git(repo, args).trim();
+  const commit = read("rev-parse", "HEAD");
+  const changed = records(git(repo, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, commit])).sort();
+  const after = await inspect({ repo, id, account });
+  if (
+    read("rev-parse", "--abbrev-ref", "HEAD") !== target ||
+    read("rev-list", "--parents", "-n", "1", commit) !== `${commit} ${head}` ||
+    changed.join("\0") !== paths.join("\0") ||
+    !after.ok ||
+    after.write ||
+    after.commit
+  )
+    throw new Error(
+      `The commit ${commit} did not leave exactly the starter on ${target}. ` +
+        "Nothing was registered or handed in, and the commit was not reset: look at it and at the hooks of the repository",
+    );
+}
+
+export async function onboard(options: Options): Promise<void> {
+  const plan = await planOf(options);
+  const { repo, id, account } = plan.inputs;
+  if (!plan.write && !plan.commit && !plan.register && !plan.handIn) {
+    console.log(`No changes: ${plan.orderId}\n${WATCH}`);
+    return;
+  }
+  console.log(summary(plan));
+  const resolved = { repo, id, account };
+  if (!options.yes) {
+    if (!(await confirmed())) return console.log("Nothing was changed");
+    if (JSON.stringify(await planOf(resolved)) !== JSON.stringify(plan))
+      throw new Error("The repository or the factory's records changed since the summary. Nothing was changed; run it again");
+  }
+
+  if (plan.write) {
+    for (const [file, text] of Object.entries(plan.files)) {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
+      writeFileSync(join(repo, file), text, { flag: "wx" });
+    }
+  }
+  const loaded = await loadDefinition(directorySource(repo));
+  for (const problem of loaded.problems)
+    console.error(`${problem.level}: .factory/${problem.file}${problem.path}: ${problem.message}`);
+  if (!loaded.ok) throw new Error("The factory definition does not load");
+
+  const retry = ["sf onboard", quoted(repo), "--id", quoted(id), "--account", quoted(account)].join(" ");
+  if (plan.commit) await commitStarter(plan, retry);
+
+  // One onboarding at a time registers and hands in.
+  const unlock = lock(join(statePaths(process.env).top, "onboard.lock"));
+  try {
+    if ((await planOf(resolved)).register) await registerFactory(process.env.SF_CONFIG_DIR!, repo);
+    // Looked up again right before intake, which would give a taken slug a suffix.
+    if ((await planOf(resolved)).handIn) {
+      const goalFile = fileURLToPath(new URL("../assets/adapt-factory.md", import.meta.url));
+      await order({ title: TITLE, goalFile, repo, slug: SLUG, direct: false });
+      if ((await planOf(resolved)).handIn) throw new Error(`The order ${plan.orderId} is not in the factory's records`);
+    }
+  } finally {
+    unlock();
+  }
+  console.log(`${plan.orderId}\n${WATCH}`);
 }
 
 export async function inspect(options: { repo: string; id?: string; account?: string }): Promise<Inspection> {

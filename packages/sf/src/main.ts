@@ -11,6 +11,7 @@ import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
+import { onboard } from "./onboard.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
@@ -30,6 +31,7 @@ const usage = `usage:
   sf wake <order id>
   sf merge <order id>
   sf factories --json
+  sf onboard <repo> [--id <id>] [--account <name>] [--yes]
   sf curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   sf curate answer <request id> --text-file <file> [--key <key>]
   sf curate hand-in <request id>
@@ -113,6 +115,9 @@ async function main() {
       key: { type: "string" },
       until: { type: "string" },
       reason: { type: "string" },
+      id: { type: "string" },
+      account: { type: "string" },
+      yes: { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -122,6 +127,8 @@ async function main() {
   }
   if (values.key === "") throw new Error(usage);
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
+  const ofOnboard = ["id", "account", "yes"];
+  if (command !== "onboard" && Object.keys(values).some((name) => ofOnboard.includes(name))) throw new Error(usage);
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.SF_STATE_DIR = resolve(statePaths(process.env).root);
@@ -157,6 +164,8 @@ async function main() {
     await mergeRun(first, values.foreman ? "foreman" : "owner");
   } else if (command === "factories" && values.json) {
     await factories();
+  } else if (command === "onboard" && first && !second && Object.keys(values).every((name) => ofOnboard.includes(name))) {
+    await onboard({ repo: first, id: values.id, account: values.account, yes: values.yes });
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
     await curateNew({ textFile: values["text-file"], repo, external, key });
