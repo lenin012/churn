@@ -1,6 +1,7 @@
 // An adaptation order of a project home: its workers edit a copy in the worktree, and its result is a patch of the home.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
+  worker,
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,7 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { order } from "../src/order.ts";
 import { agentDir } from "../src/pi.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo({ "README.md": "code\n" });
@@ -30,7 +31,8 @@ function commitFiles(dir: string, files: Record<string, string>) {
 const home = join(root, "flow-home");
 mkdirSync(home);
 git(home, "init", "-q", "-b", "main");
-const approved = commitFiles(home, foremanFactory());
+// Only a planner and an implementer work on a patch order.
+const approved = commitFiles(home, { ...foremanFactory(), ".factory/workers/implementer/worker.md": worker("implement") });
 
 const signIn = join(root, "sign-in");
 mkdirSync(signIn);
@@ -75,6 +77,10 @@ function script(slug: string, stub: string) {
 
 async function adapt(slug: string, stub: string) {
   script(slug, stub);
+  await handIn(slug);
+}
+
+async function handIn(slug: string) {
   const goal = join(root, "goal.md");
   writeFileSync(goal, "Adapt the factory.\n");
   await order({ title: slug, goalFile: goal, repo, direct: true, homePatch: true });
@@ -128,6 +134,26 @@ test("a patch order settles with a patch of the home, and nothing lands", option
   register({ path: home, commit: approved });
 });
 
+test("an order of two steps makes one patch, after the second", options, async () => {
+  register({ path: home, commit: approved });
+  const step = (file: string): Call =>
+    ["add_task", { role: "implementer", brief: `Adapt it.\n\nstub:\nwrite .churn-home/${file} yes\n${done}` }];
+  model.scripts.steps = (prompt) =>
+    prompt.includes("a new work order")
+      ? [step("one.md"), step("two.md"), ["start_attempt", { task: 1 }]]
+      : [["start_attempt", { task: 2 }]];
+  await handIn("steps");
+  await until(() => orderRow("steps").state !== "open" && !busy("steps"), "the steps");
+  assert.deepEqual(orderRow("steps"), { state: "merged", reason: null, merged_commit: null });
+  assert.deepEqual(rows("SELECT n, state FROM tasks WHERE order_id = 't/steps' ORDER BY n"), [
+    { n: 1, state: "passed" }, { n: 2, state: "passed" },
+  ]);
+  const [{ patch_path: patch, attempt_id: attempt }] = rows("SELECT patch_path, attempt_id FROM home_patches WHERE order_id = 't/steps'");
+  assert.equal(attempt, "steps/implementer/2");
+  const text = readFileSync(patch, "utf8");
+  for (const file of ["one.md", "two.md"]) assert.ok(text.includes(`+++ b/${file}\n`), text);
+});
+
 for (const [name, stub, error] of [
   ["empty", "", /there is no patch/],
   ["invalid", "write .churn-home/.factory/factory.yaml nonsense\n", /no valid factory/],
@@ -150,7 +176,7 @@ for (const [name, stub, error] of [
 test("a legacy adaptation order still lands", options, async () => {
   commitFiles(repo, foremanFactory());
   register();
-  script("legacy", `write .factory/notes.md adapted\n${done}`);
+  script("legacy", `write fixed yes\nwrite .factory/notes.md adapted\n${done}`);
   const goal = fileURLToPath(new URL("../assets/adapt-factory.md", import.meta.url));
   const made = churn(["order", "--title", "legacy", "--goal-file", goal, "--direct"]);
   assert.equal(made.status, 0, made.stderr);

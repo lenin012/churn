@@ -30,7 +30,6 @@ A work repository cannot carry `.factory/` ([spike report](../../spikes/project-
 - A code repository can be worked on without any factory file in it.
 - Cost: the factory has a second repository, which the owner keeps and backs up. A lost home stops its work.
 - Cost: a change to the factory is a commit in the home and an approval, not part of a code change.
-- Cost: that `wt`'s `user:` filter leaves out every hook of the repository has not been verified.
 
 ## Rollout and undo
 

@@ -1,6 +1,6 @@
 // What a worker of a factory with a project home gets, and what of the code checkout stays out. The real hc and wt,
 // stub workers, and a fake ai-memory: the real one is never run.
-import { churn, configure, finished, git, hc, makeRepo, repo, root, started, TEST_LIMIT_MS, until } from "./env.ts";
+import { churn, configure, finished, git, hc, makeRepo, repo, root, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +22,14 @@ process.env.WORKTRUNK_CONFIG_PATH = join(root, "wt-user.toml");
 
 const hook = (command: string) => JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
 const guided = (from: string) => ({ "AGENTS.md": `From the ${from}.\n`, "hooks/hooks.json": hook(`echo ${from}`) });
-const factory = foremanFactory("  hooks: [{ path: hooks }]\n  x-churn: { guidance: [AGENTS.md] }\n");
+const factory = {
+  ...foremanFactory("  x-churn: { guidance: [AGENTS.md] }\n"),
+  // Only a Claude Code role can have hooks; the stub does the work of these tests.
+  ".factory/workers/hooked/worker.md": worker(
+    "custom",
+    "harness: { type: claude-code, model: opus }\nhooks: [{ format: claude-code, path: hooks }]\n",
+  ),
+};
 
 const projectHook = join(root, "project-hook");
 makeRepo({ ...guided("code"), ".config/wt.toml": `pre-start = "touch '${projectHook}'"\npost-start = "touch '${projectHook}'"\n` });
@@ -68,8 +75,8 @@ test("a worker gets the home's guidance and hooks, and may not edit the home", a
   mkdirSync(runDir);
   writeFileSync(join(runDir, "brief.md"), "brief\n");
   await createClaudeCodeAdapter().prepare({
-    runId: "o/implementer/1",
-    role: definition.roles.implementer!,
+    runId: "o/hooked/1",
+    role: definition.roles.hooked!,
     worktree: repo,
     runDir,
     briefPath: join(runDir, "brief.md"),

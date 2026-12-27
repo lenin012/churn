@@ -15,12 +15,16 @@ import { loadFactory } from "../src/start.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+// The foreman of a woken order talks to this, and does nothing. Before the first test: during an await between two, the
+// first could end the file, and `env.ts` would clean up.
+await fakeModel(CHURN_STATE_DIR!, HOME!);
+
 const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] } });
 const fixture: Record<string, string> = {
   ...foremanFactory("  x-churn:\n    guidance: [docs/guide.md]\n"),
   ".factory/workers/implementer/worker.md": worker(
     "custom",
-    "harness:\n  type: claude-code\n  model: opus\nhooks:\n  - path: hooks/gate\n",
+    "harness:\n  type: claude-code\n  model: opus\nhooks:\n  - { format: claude-code, path: hooks/gate }\n",
   ),
   "docs/guide.md": "Committed guidance.\n",
   "hooks/gate/hooks.json": hooks,
@@ -116,9 +120,6 @@ test("the home holds the committed factory, and the code stays as it was", async
   }
   refused(/has a project home already/);
 });
-
-// The foreman of a woken order talks to this, and does nothing.
-await fakeModel(CHURN_STATE_DIR!, HOME!);
 
 /** `churn` from outside any checkout, because the checkout moves. */
 const run = (args: string[], cwd = root) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });

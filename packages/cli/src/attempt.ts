@@ -12,11 +12,11 @@ import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof,
-  recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
+  completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock, openDb, orderTitle,
+  recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
 } from "./db.ts";
 import { admittedOrders, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
-import { makePatch } from "./home-patch.ts";
+import { assertOnlyCopy, makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
@@ -411,7 +411,10 @@ export async function attempt(runDir: string): Promise<void> {
         checked = await prove(db, record, runDir, commit);
       } else {
         await assertAttemptAdmitted(record);
-        if (record.homePatch.makes) {
+        if (record.homePatch.makes && !isLastTask(db, record.id)) {
+          // The next step goes on in the same copy.
+          assertOnlyCopy(record.worktree, record.base);
+        } else if (record.homePatch.makes) {
           const made = await makePatch(record, record.homePatch, runDir);
           const written = { ...summary, base: record.homePatch.commit, command: made.command };
           await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(written, null, 2)}\n`);

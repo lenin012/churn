@@ -13,6 +13,9 @@ import { agentDir } from "../src/pi.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+// Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+
 /** The insert of the code from before the home, which names none of its columns. */
 const oldUpsert = `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed,
     timed_out, log_path, output_sha256, ran_at)
@@ -89,16 +92,16 @@ const signIn = join(root, "sign-in");
 mkdirSync(signIn);
 writeFileSync(join(signIn, "auth.json"), "{}");
 
-const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 copyFileSync(
   join(CHURN_STATE_DIR!, "pi-agent/models.json"),
   join(agentDir(CHURN_STATE_DIR!, join(signIn, "auth.json")), "models.json"),
 );
 
+/** Spaced as a save writes it, so that a test can compare the whole file. */
 const configOf = (commit: string) =>
   `side: personal\naccounts: { personal: { piSignInDir: ${signIn} } }\n` +
-  `factories: [{ path: ${repo}, home: { path: ${home}, commit: "${commit}" } }]\n` +
-  `trees: [{ path: ${root}, accounts: [personal] }]\n`;
+  `factories: [ { path: ${repo}, home: { path: ${home}, commit: "${commit}" } } ]\n` +
+  `trees: [ { path: ${root}, accounts: [ personal ] } ]\n`;
 const register = (commit: string) => writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), configOf(commit));
 
 function rows(sql: string, ...values: string[]): any[] {
@@ -200,7 +203,7 @@ function declaring(checks: Record<string, string | { run: string; files: string 
   const files = foremanFactory();
   files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
     .replace(/^ +fixed: \{ run: .*\}$/m, () => lines.join("\n"))
-    .replace("checks: [fixed]", `checks: [${Object.keys(checks)[0]}]`);
+    .replace("checks: [fixed]", `checks: [${Object.keys(checks).join(", ")}]`);
   files[".factory/workers/implementer/worker.md"] += `${note}\n`;
   for (const [name, text] of Object.entries(files)) writeFileSync(join(home, name), text);
   git(home, "add", ".");

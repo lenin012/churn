@@ -7,7 +7,8 @@ You write down what you want. AI workers make the change in a separate copy of t
 Words used here:
 
 - **Repository**: a project's folder of code, tracked by git.
-- **Factory**: a repository's team of AI workers and their steps, written in its `.factory/` folder.
+- **Factory**: a repository's team of AI workers and their steps, written in a `.factory/` folder. That folder is in the factory's project home, or in the repository itself if it has no home.
+- **Project home**: a git repository of its own, outside your code, that holds one factory.
 - **Work order**: what you ask for. It has a goal, which says how to know the work is done.
 - **Worker**: an AI session that does one job.
 - **Check**: a command that tests the change. It passes or fails.
@@ -59,7 +60,7 @@ Open a terminal in your copy of this repository.
    ```
    You should see no output. That means it worked.
 
-To run the factory that this repository already has, also add these lines to the same file, with the path of your copy. `churn onboard` refuses this repository, because its `.factory/` is not the starter.
+To run the factory that this repository already has, also add these lines to the same file, with the path of your copy. `churn onboard` refuses this repository, because it has a `.factory/` of its own and no project home.
 
 ```yaml
 factories:
@@ -68,7 +69,7 @@ factories:
 
 ## Give a repository its factory
 
-`churn onboard` writes a starter factory into a repository, and hands in a first work order that adapts it. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#before-you-start).
+`churn onboard` puts a starter factory in a new project home, and hands in a first work order that adapts it. That order returns a patch (a file of changes) for you to apply to the home. Your repository is not written to. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#before-you-start).
 
 1. Set up your terminal. `CHURN_HOME` is your copy of Churn, and `REPO` is the repository you are setting up. Change both paths.
    ```sh
@@ -81,18 +82,24 @@ factories:
    ```sh
    churn onboard "$REPO"
    ```
-   You should see a summary and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
-3. Watch that order. In a second terminal, set up as in step 1, start the [dashboard](#watch-the-work) and open the address that it prints.
+   You should see a summary, which names the project home, and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
+3. Wait for the patch. You can watch the order on the [dashboard](#watch-the-work), which shows a question of it under **Needs you**. When the order is done, the roster shows its `homePatch`, with the path of the patch and the command that applies it.
    ```sh
-   churn dashboard
+   churn roster --json
    ```
-   Wait until the order shows under **Needs you** with a `churn merge` command. Its reason holds a `git diff` command. This order changes `.factory/`, which is protected, so it waits for you.
-4. Run that command and read the diff. The [onboarding guide](docs/ONBOARDING.md#onboard-the-repository) says what to check.
-5. Merge it. Put the printed order id in place of `<order id>`.
+4. Read the patch file. The [onboarding guide](docs/ONBOARDING.md#onboard-the-repository) says what to check. Then run the command that `homePatch` shows, of this form:
    ```sh
-   churn merge <order id>
+   git -C '<home>' apply --index '<patch>'
    ```
-   The new checks run on the exact commit that would land. A failed check lands nothing. To confirm success, look for the order under **Landed** on the dashboard.
+5. Commit it in the home. Put the path of the home in place of `<home>`.
+   ```sh
+   git -C '<home>' commit -m "adapt the factory"
+   ```
+6. Approve that commit.
+   ```sh
+   churn home approve "$REPO"
+   ```
+   It shows the diff and asks. Then it runs the new checks on your default branch. You should see `approved` and the commit. A failed check approves nothing: fix the home, commit, and run it again.
 
 herdr-app's **New work order** works after the first worker starts, because that creates the installed `churn` command that herdr-app uses.
 

@@ -123,7 +123,9 @@ test("the rendered starter is a valid stackless factory", async () => {
   );
   for (const role of roles) {
     assert.deepEqual([role.setupCommands, role.hooks, role.mcpServers], [[], [], {}], role.name);
-    assert.deepEqual(role.guidance.map(({ path }) => path), [".factory/rules.md"], role.name);
+    // The lead changes nothing, and names no guidance so that its run stays small.
+    const rules = role.name === "lead" ? [] : [".factory/rules.md"];
+    assert.deepEqual(role.guidance.map(({ path }) => path), rules, role.name);
   }
   assert.match(files[".factory/rules.md"]!, /Never add factory files to the code/);
 

@@ -2475,14 +2475,29 @@ export function homePatchOf(db: Db, orderId: string): { base: string; patch: str
   return row && { base: row.base_commit as string, patch: row.patch_path as string | null };
 }
 
-/** Passes the attempt that made the patch and ends its order as merged, in one step and with no commit. */
+/** Whether every other task of the attempt's order asks for no more work. */
+export function isLastTask(db: Db, attemptId: string): boolean {
+  return !db
+    .prepare(
+      `SELECT 1 FROM tasks JOIN attempts this ON this.order_id = tasks.order_id AND this.task_id != tasks.task_id
+       WHERE this.attempt_id = ? AND NOT ${isSettled}`,
+    )
+    .get(attemptId);
+}
+
+/**
+ * Passes the attempt that made the patch and ends its order as merged, in one step and with no commit. A task added
+ * since the patch was made leaves the order open, for that task's attempt to make another.
+ */
 export function completeHomePatch(db: Db, attemptId: string, patchPath: string) {
   transaction(db, () => {
     if (isDropped(db, attemptId)) return;
-    const orderId = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!.order_id as string;
-    db.prepare("UPDATE home_patches SET attempt_id = ?, patch_path = ?, ready_at = ? WHERE order_id = ?")
-      .run(attemptId, patchPath, now(), orderId);
-    setMerged(db, orderId, null);
+    if (isLastTask(db, attemptId)) {
+      const orderId = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!.order_id as string;
+      db.prepare("UPDATE home_patches SET attempt_id = ?, patch_path = ?, ready_at = ? WHERE order_id = ?")
+        .run(attemptId, patchPath, now(), orderId);
+      setMerged(db, orderId, null);
+    }
     end(db, attemptId, true);
   });
 }

@@ -15,6 +15,9 @@ import { HomeError, sourceFor } from "../src/project-home.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
+// Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+
 const before = migrations.findIndex((migration) => migration.includes("home_commit"));
 
 /** A database as the code before the project home made it, with one order and attempt. */
@@ -154,6 +157,20 @@ test("a home that cannot be used is refused as such", async () => {
   }
 });
 
+test("while a registered checkout is gone, an unrelated repository is only unregistered", async () => {
+  const gone = join(root, "gone-checkout");
+  const unrelated = join(root, "unrelated");
+  mkdirSync(unrelated);
+  git(unrelated, "init", "-q", "-b", "main");
+  const config = configOf({ path: gone, home: { path: home, commit: approved } });
+  const refusal = await admission(unrelated, config);
+  assert.equal(refusal?.kind, "unregistered");
+  assert.doesNotMatch(refusal.reason, /gone/);
+  // The relink is a possibility, and no command that is ready to run.
+  assert.match(refusal.remedy, /^Run `churn onboard` for .*it may be .*gone-checkout.*If it moved, .* --from <old checkout>/);
+  assert.equal(await admission(unrelated, { ...config, side: undefined }), undefined);
+});
+
 test("two entries for one checkout or one home are refused", () => {
   const entry = { path: code, home: { path: home, commit: approved } };
   assert.throws(() => sourceFor(configOf(entry, { path: code }), code), /name the checkout/);
@@ -184,7 +201,6 @@ const signIn = join(root, "sign-in");
 mkdirSync(signIn);
 writeFileSync(join(signIn, "auth.json"), "{}");
 
-const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 // With a side, pi has a directory of its own for the account's sign-in.
 copyFileSync(
   join(CHURN_STATE_DIR!, "pi-agent/models.json"),

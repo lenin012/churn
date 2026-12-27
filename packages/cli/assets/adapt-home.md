@@ -2,7 +2,7 @@ Adapt this repository's factory, which is in a project home, to the repository. 
 
 The factory's checks and role text may be placeholders or may no longer fit. Read the repository and replace them with what it shows.
 
-Nothing of this work order lands. When the implementer reports `done`, the factory validates the copy and makes a patch of the home, which the owner reads and applies. Run no check, no git command and no commit.
+Nothing of this work order lands. When the implementer reports the last step `done`, the factory validates the copy and makes a patch of the home, which the owner reads and applies. Run no check, no git command and no commit.
 
 ## Keep
 

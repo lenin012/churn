@@ -37,6 +37,7 @@ function factory(word: string): Record<string, string> {
     finish:
       worker: tester-fixer
       prompt: Verify.
+      x-churn: { checks: [fixed] }
       to: end
 `);
   return {

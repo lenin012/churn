@@ -16,8 +16,9 @@ export const homeSection = `
 
 ## Where to edit
 
-\`${HOME_COPY}/\` is a copy of the factory's project home. Change files there and nowhere else. Run no git command: when
-you report, the factory makes a patch of the copy for the owner. Nothing of this work order is committed or lands.`;
+\`${HOME_COPY}/\` is a copy of the factory's project home. It holds the edits of earlier steps. Change files
+there and nowhere else. Run no git command: after the last step, the factory makes a patch of the copy for the owner.
+Nothing of this work order is committed or lands.`;
 
 /** Puts the tree of the home's `commit` into the worktree, unless an earlier attempt has. */
 export function exportHome(home: string, commit: string, worktree: string): void {
@@ -40,7 +41,7 @@ export function exportHome(home: string, commit: string, worktree: string): void
 }
 
 /** Refuses work outside the copy, and a link or a repository in it. */
-function assertOnlyCopy(worktree: string, base: string) {
+export function assertOnlyCopy(worktree: string, base: string) {
   if (git(worktree, "rev-parse", "HEAD").toString().trim() !== base) throw new Error("the worker made a commit");
   const outside = git(worktree, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
     .toString()

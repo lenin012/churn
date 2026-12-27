@@ -87,6 +87,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     created_at: at, landing_order_id: first,
   });
   insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
+  insert(db, "home_patches", { order_id: order, base_commit: "b", attempt_id: attempt, patch_path: `/old/${name}/home.patch`, ready_at: at });
   insert(db, "one_order_features", { order_id: order, request_id: `${name}-request`, reviewer: "r", verifier: "v" });
   insert(db, "outbox", { name: "order.merged", data: JSON.stringify({ id: order }), at });
   insert(db, "outbox", { name: "attempt.ended", data: JSON.stringify({ id: attempt, orderId: order }), at });
@@ -189,6 +190,7 @@ test("a copy and a drop move every row of one repository and no other", () => {
   for (const [table, rows] of Object.entries(moved)) assert.ok(rows.length, table);
   for (const row of moved.attempts!) row.run_dir = newPath(row.run_dir as string);
   for (const row of [...moved.proofs!, ...moved.check_passes!]) row.log_path = newPath(row.log_path as string);
+  for (const row of moved.home_patches!) row.patch_path = newPath(row.patch_path as string);
   for (const row of moved.events!) row.payload = newPath(row.payload as string);
 
   const ids = idsOf(from, "/a");

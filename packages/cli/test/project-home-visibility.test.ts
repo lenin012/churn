@@ -1,10 +1,12 @@
 // `churn roster` and the dashboard say when a checkout's own `.factory/` is ignored, and when a home cannot be used.
 import { CHURN_CONFIG_DIR, churn, git, makeRepo, repo, root } from "./env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { statePaths } from "@churn/journal";
 import { readFloor } from "../src/dashboard-data.ts";
+import { createOrder, openDb } from "../src/db.ts";
 
 // A tree that no factory reader would accept.
 makeRepo({ ".factory/factory.yaml": "not: [a factory\n" });
@@ -26,10 +28,10 @@ const code = join(root, "code");
 checkout(code, "README.md");
 
 const entry = (path: string, at?: string) => `  - path: ${path}\n${at ? `    home: { path: ${at}, commit: "${commit}" }\n` : ""}`;
-function register(entries: string, side = "") {
+function register(entries: string, side = "", tree = root) {
   writeFileSync(
     join(CHURN_CONFIG_DIR!, "config.yaml"),
-    `${side}accounts: { personal: {} }\ntrees: [{ path: ${root}, accounts: [personal] }]\nfactories:\n${entries}`,
+    `${side}accounts: { personal: {} }\ntrees: [{ path: ${tree}, accounts: [personal] }]\nfactories:\n${entries}`,
   );
 }
 
@@ -66,4 +68,45 @@ test("a missing home gives its own line, once also with a side", async () => {
     assert.equal(lines.length, 1, lines.join("\n"));
     assert.ok(lines[0]!.startsWith(`${code}: The project home ${gone} is not the top of a Git checkout. `), lines[0]);
   }
+});
+
+test("a refused checkout gives only its refusal, and wt does not run in it", async () => {
+  const refused = join(root, "refused");
+  checkout(refused, ".factory/factory.yaml");
+  const gitConfig = () => readFileSync(join(refused, ".git/config"), "utf8");
+  const before = gitConfig();
+  register(entry(refused, home), "side: personal\n", join(root, "elsewhere"));
+  const lines = await shown();
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0]!, /outside every tree/);
+  assert.equal(gitConfig(), before);
+});
+
+test("a ready patch whose home is missing leaves the roster and the dashboard readable", async () => {
+  const gone = join(root, "gone");
+  const db = openDb(statePaths(process.env, "t").db);
+  const { orderId } = createOrder(db, {
+    factory: "t", repo: code, slug: "adapted", title: "t", goal: "g", direct: true, definitionHash: "", homeCommit: commit,
+    homePatch: true,
+  });
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = ?").run(orderId);
+  db.prepare("UPDATE events SET settled_at = created_at WHERE order_id = ?").run(orderId);
+  db.prepare("UPDATE home_patches SET patch_path = '/home.patch' WHERE order_id = ?").run(orderId);
+  db.close();
+
+  const row = () => {
+    const roster = churn(["roster", "--json"]);
+    assert.equal(roster.status, 0, roster.stderr);
+    return { stderr: roster.stderr, order: JSON.parse(roster.stdout).repos[0].orders[0] };
+  };
+  register(entry(code, home));
+  assert.equal(row().order.homePatch.patch, "/home.patch");
+
+  register(entry(code, gone));
+  const { stderr, order } = row();
+  assert.equal(order.slug, "adapted");
+  assert.equal(order.homePatch, undefined);
+  const problem = `${code}: The project home ${gone} is not the top of a Git checkout. `;
+  assert.ok(stderr.includes(problem), stderr);
+  assert.ok((await readFloor()).warnings.some((line) => line.startsWith(problem)));
 });

@@ -249,6 +249,8 @@ for (const [step, id, missing] of [
 test("a run stopped after the registration only hands in the order", async () => {
   const dir = makeRepo("listed");
   const home = await starter(dir, "listed", "committed");
+  // The registration makes this ref before it writes the config.
+  run(home, "update-ref", `refs/churn/approved/${head(home)}`, "HEAD");
   config(`${CONFIG}factories: [{ path: '${dir}', home: { path: '${home}', commit: '${head(home)}' } }]\n`);
   const before = configText();
   resumed(dir, "listed", [HAND_IN]);

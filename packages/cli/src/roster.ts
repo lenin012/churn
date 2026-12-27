@@ -71,7 +71,13 @@ async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promise<void
     return;
   }
   for (const order of ready) {
-    const home = homeOf(config, order.repo);
+    let home: ReturnType<typeof homeOf>;
+    try {
+      home = homeOf(config, order.repo);
+    } catch {
+      // The caller names a home that cannot be used, with its remedy.
+      continue;
+    }
     const { base, patch } = order.home_patch;
     if (home && home.commit === base) order.homePatch = { patch, base, command: patchCommand(home.path, patch) };
   }
