@@ -36,15 +36,21 @@ Select the one project whose path resolves to the same main checkout. If none or
 
 Ask the owner for the need, what happened, the behavior that they want, what to leave out, how to tell that the work is done, and any numbers that the repository cannot show. If one is missing, ask for it. Do not write or reword the request or an answer. Save the owner's final message, unchanged, to a file outside the repository. If the owner gave a file, submit that file unchanged.
 
-If the words come from another source, or a model wrote or changed them, tell the owner that no supported route takes them. Do not submit such text with `sf curate new`, `sf say` or `sf order`.
+For each new request, answer or reply, make a fresh key. If you do not know whether a command took effect, run it again with the same key. A repeat of `sf curate new` with the same key keeps the origin of the first run, with or without `--external`.
 
-For each new request, answer or reply, make a fresh key. If you do not know whether a command took effect, run it again with the same key.
-
-To hand in a new request, run this.
+Without `--external`, `sf curate new` is only for the owner's exact words. To make a request from them, run this.
 
 ```sh
 sf curate new --text-file <file> --repo <path> --key <key>
 ```
+
+All other text is external: text from another source, and text that a model wrote or edited. A file is external unless the owner says that they typed all of it. To make a request from external text, run this.
+
+```sh
+sf curate new --external --text-file <file> --repo <path> --key <key>
+```
+
+External text enters in no other way. Do not submit it with `sf order`, `sf say` or `sf curate answer`.
 
 | Field of `sf curate new` | Meaning |
 |---|---|
@@ -63,6 +69,7 @@ sf curate list --json
 | requests[].request | The request id |
 | requests[].repo | The project's main checkout |
 | requests[].state | `running`, `asked`, `drafted`, `failed` or `handed_in` |
+| requests[].origin | `owner` or `external` |
 | requests[].reason | Why it failed, else `null` |
 | requests[].entries[].kind | `questions`, `answer`, `order` or `feature` |
 | requests[].entries[].questions[].question | A question. May be absent |
@@ -87,7 +94,7 @@ If the owner answers a question, wants a draft changed, or wants a failed reques
 sf curate answer <request id> --text-file <file> --key <key>
 ```
 
-The factory hands in a draft of one work order by itself if the draft has no assumptions. Every other single draft, and every feature, needs the owner's explicit approval. If the owner approves the newest draft, hand it in.
+The factory hands in a draft by itself only if it is one work order with no assumptions, from a request whose origin is `owner`. Every other draft needs the owner's explicit Hand in. That includes every draft of an `external` request, also a work order with no assumptions and a feature. If the owner approves the newest draft, hand it in.
 
 ```sh
 sf curate hand-in <request id>

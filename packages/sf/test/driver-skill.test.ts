@@ -399,6 +399,8 @@ test("the skill is named after its directory, and documents commands as sf takes
     "cancel", "retire-task", "wake", "reconcile", "factories",
   ];
   assert.deepEqual(required.filter((name) => !documented.has(name)), []);
+  const curateNewLines = sfLines.filter((line) => line.startsWith("sf curate new "));
+  assert.deepEqual([...new Set(curateNewLines.map((line) => words(line).includes("--external")))].sort(), [false, true]);
 });
 
 test("sf takes each documented command line", () => {
@@ -544,6 +546,9 @@ async function samples(): Promise<Record<string, object[]>> {
   });
 
   const curateNew = printed(["curate", "new", "--text-file", file, "--key", "sample"], { SF_PI: "/usr/bin/false" });
+  const externalNew = printed(["curate", "new", "--external", "--text-file", file, "--repo", repo, "--key", "external"], {
+    SF_PI: "/usr/bin/false",
+  });
   const handedIn = printed(["curate", "hand-in", made.drafted]);
   await blocked(handedIn.orders[0].order);
   const hold = printed(["hold", made.dependent, "--until", made.open]);
@@ -559,7 +564,7 @@ async function samples(): Promise<Record<string, object[]>> {
   ];
   return {
     "sf factories --json": [printed(["factories", "--json"])],
-    "sf curate new": [curateNew],
+    "sf curate new": [curateNew, externalNew],
     "sf curate list --json": [printed(["curate", "list", "--json"])],
     "sf curate hand-in": [handedIn],
     "sf roster --json": [rosterSample()],
@@ -584,6 +589,11 @@ function at(value: any, [segment, ...rest]: string[]): unknown[] {
 test("each documented field is printed, and is null or absent where the skill says so", async () => {
   const printedBy = await samples();
   const paths: string[] = [];
+  const origins = tables.flatMap((table) => table.rows).find(([path]) => path === "requests[].origin")![1]!;
+  assert.deepEqual(
+    [...new Set(at(printedBy["sf curate list --json"]![0], ["requests[]", "origin"]))].sort(),
+    [...origins.matchAll(/`(\w+)`/g)].map(([, value]) => value!).sort(),
+  );
   for (const { header, rows } of tables) {
     const command = /^Field of `(.+)`$/.exec(header[0]!)?.[1];
     if (!command) continue;
