@@ -3,7 +3,9 @@
 # installed version, help, login status, bundled models and the sandbox, rule, prompt, hook and skill probes. Codex
 # loads that file before it reads its arguments, so while it exists no codex program is started and those
 # measurements stay historical (evidence.md). It sends no model prompt and runs no hc or wt command.
-# --selftest: the passive run and --live against a fixture HOME and a fake codex. No real Codex is started.
+# --offline: offline-probe.mjs, which reads nothing in the personal home. Its preflight starts no codex program yet.
+# --selftest: the passive run, --live and --offline against a fixture HOME and a fake codex, then the offline
+# probe's own tests with Node as the stand-in. No real Codex is started.
 # --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
 # (REPORT.md row 10). It runs nothing, reserves no ledger row and sends no prompt.
 set -eu
@@ -14,7 +16,7 @@ selftest() (
   trap 'rm -rf "$t"' EXIT
   spike="$t/spikes/codex-workers"
   mkdir -p "$spike" "$t/home/.codex-personal" "$t/bin"
-  cp "$src/rerun.sh" "$src/evidence.md" "$spike/"
+  cp "$src/rerun.sh" "$src/evidence.md" "$src/offline-probe.mjs" "$spike/"
   : >"$t/home/.codex-personal/config.toml"
   ln -s "$repo/packages" "$t/packages"
   ln -s "$repo/node_modules" "$t/node_modules"
@@ -44,6 +46,10 @@ END
   rc=0; fake --live || rc=$?
   check "--live exits 3" test "$rc" = 3
   check "--live never starts codex" test ! -e "$t/calls"
+  rc=0; fake --offline || rc=$?
+  check "--offline refuses a script codex, with a .env present" grep -q 'script or wrapper' "$t/out"
+  check "--offline exits 1 on it" test "$rc" = 1
+  check "--offline never starts codex" test ! -e "$t/calls"
 
   rm "$t/home/.codex-personal/.env"
   rc=0; fake || rc=$?
@@ -52,12 +58,15 @@ END
   check "fixture root removed" test ! -e "$(dirname "$(cat "$t/cwd")")"
   check "sandbox fixture removed" test -z "$(find "$spike" -name '.fx-*')"
   check "app server stopped" sh -c '! kill -0 "$1" 2>/dev/null' sh "$(cat "$t/pid")"
+  node "$src/offline-probe.mjs" --selftest
 )
 case "$#:${1-}" in
   0:) ;;
   1:--selftest)
     selftest
     exit ;;
+  1:--offline)
+    exec node "$(dirname "$0")/offline-probe.mjs" ;;
   1:--live)
     cat >&2 <<'END'
 live trial refused; nothing was run, reserved or sent.
@@ -73,7 +82,7 @@ trials:
   4 C read-only allow and deny: not run (B1 B2 B3)
 END
     exit 3 ;;
-  *) echo "usage: sh rerun.sh [--live|--selftest]" >&2; exit 2 ;;
+  *) echo "usage: sh rerun.sh [--offline|--live|--selftest]" >&2; exit 2 ;;
 esac
 dir=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$dir/../.." && pwd -P)

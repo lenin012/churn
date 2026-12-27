@@ -310,3 +310,80 @@ ledger unchanged; Totals: 0 prompts of 8, 0 sessions of 4.
 ```
 
 `sh spikes/codex-workers/rerun.sh --live` exited 3 with the refusal shown under "Step 3 runs".
+
+## Offline probe, step 1: entry point, preflight, cleanup, settings (no Codex process)
+
+2026-12-27, macOS arm64, Node 26.14.0, from baseline `480e365`. 0 model prompts, $0 of API credit, no `codex` process (not even `--version` or `--help`). No owner file, home, setting or login was opened. The ledger is unchanged. `REPORT.md` was not edited in this step: what it says about `--offline` ("not built") is now out of date in that the entry point and preflight exist; no probe has run.
+
+Commands:
+
+```sh
+npm ci
+sh spikes/codex-workers/rerun.sh --offline   # exec node offline-probe.mjs, before anything that reads the personal home
+sh spikes/codex-workers/rerun.sh --selftest  # the earlier checks, --offline dispatch, and offline-probe.mjs --selftest
+sh spikes/codex-workers/rerun.sh --live      # still refuses, exit 3, no launch
+```
+
+`--selftest`, exit 0, Node as the stand-in binary (only the new lines are shown; the ten earlier checks also passed):
+
+```
+  --offline refuses a script codex, with a .env present: ok
+  --offline exits 1 on it: ok
+  --offline never starts codex: ok
+  fixture: private root, empty homes, linked worktree: ok
+  child gets the allowlist only, despite a key and a proxy in the parent: ok
+  a key or a changed HOME in the launch environment is refused: ok
+  a non-empty home before the first launch is refused: ok
+  after a launch, only synthetic and generated files pass: ok
+  a symlinked home, and a symlink in a home, are refused: ok
+  auth.json, .env and nested managed config are refused: ok
+  present system configuration is refused: ok
+  script wrappers are refused; the npm launcher gives its native binary: ok
+  a version mismatch stops: ok
+  success: the child and its detached grandchild are stopped: ok
+  timeout: the child and its detached grandchild are stopped: ok
+  probe ending by success: fixture removed, processes stopped: ok
+  probe ending by error: fixture removed, processes stopped: ok
+  probe ending by SIGTERM: fixture removed, processes stopped: ok
+  probe ending by SIGINT: fixture removed, processes stopped: ok
+offline-probe selftest: 16 of 16 passed
+```
+
+A scratch copy with the sweep's kill replaced by `break` failed the six process tests (10 of 16), so they do detect a surviving grandchild. Its six leftover sleepers were then killed by process ID.
+
+### `--offline` on this machine: refused
+
+```
+codex is installed inside an owner Codex home; not opened
+rc=1
+```
+
+The first `codex` on `PATH` resolves to a path under `~/.codex*`. The script does not read or hash it, so **no basename or SHA-256 of the real binary is recorded**, and no fixture was made. Later steps cannot launch Codex until there is a native 0.180.0 install outside the owner's Codex homes, first on `PATH`, or the owner allows reading this one. The refusal is this script's reading of "never open or use owner homes".
+
+With a stand-in first on `PATH` (a 4-byte file with a Mach-O magic number; it is read, never run), `--offline` exits 0 and prints: preflight ok, the binary's basename and SHA-256, the version not checked, no OS confinement, the settings below, the dropped names, the residual connections, and `probe 1: not run` to `probe 8: not run`.
+
+### Settings
+
+The source is a public clone at tag `rust-v0.180.0`, commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`. The table (key, value, purpose, file and line under `codex-rs/`) is `SETTINGS` in `offline-probe.mjs`, and `--offline` prints it. **Names, types and lines were read in the source; no value was run**, so no effect is shown. It sets a fake loopback provider with no login and no retries, points `openai_base_url` and `chatgpt_base_url` at loopback, keeps login stores off the keyring, and turns off the update check, web search, analytics, feedback, the three OTEL exporters and 13 features.
+
+Dropped: `disable_response_storage` (no such field), and the features `responses_websockets`, `responses_websockets_v2`, `remote_models`, `apps_mcp_path_override`, `tool_search` (stage Removed).
+
+Residual outbound connections, from source:
+
+- The interactive TUI fetches an announcement from `raw.githubusercontent.com` unconditionally (`tui/src/lib.rs:1299`, `tui/src/tooltips.rs:188`). No setting that stops the fetch was found.
+- Plugin startup sync is off only through `features.plugins=false` (`core-plugins/src/manager.rs:3315`).
+- Other fixed hosts (login, remote control, realtime) were not traced to a no-login `exec` run.
+
+No OS network confinement is used and none is claimed: no `sandbox-exec` wrapper was shown compatible with Codex's own sandbox and loopback. No traffic was observed.
+
+### System and managed configuration
+
+The launcher refuses if `/etc/codex` exists, or `com.openai.codex.plist` exists under `/Library/Managed Preferences/` for the machine or the user. By source, the system files are `/etc/codex/{config,requirements,managed_config}.toml` (`config/src/loader/mod.rs:156`, `:878`, `config/src/loader/layer_io.rs:20`), and macOS preferences load only when forced (`config/src/loader/macos.rs`). Presence only is checked. None was present here. Cloud configuration needs a ChatGPT login, which a fixture home does not have (from the report's source reading, not traced again).
+
+### Limits
+
+- A descendant that leaves its group, is not seen by the 100 ms poll while its parent lives, and works outside the fixture, is not found.
+- `SIGKILL` of the probe itself runs no cleanup.
+- The list of names Codex may generate in its home is a guess until a Codex process runs.
+- The 15 minute limit and the 60 s ceiling are set in code; the tests use shorter per-launch limits and do not wait for either.
+- Linux (`/proc`, ELF) was not run.
