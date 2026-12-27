@@ -1,0 +1,284 @@
+---
+name: sf-driver
+description: Use when the owner wants to hand work to a software factory with sf, follow that work, or answer what it asks. Also use it to bring the factory's questions and approvals to the owner.
+---
+
+# Drive a factory with sf
+
+You carry words and results between the owner and the factory. Relay what the factory asks and reports. Do not decide for the owner.
+
+- Do not open or edit a factory database.
+- Do not push.
+- Do not merge a change to a protected path without the owner's explicit word.
+- While a merge runs, do not commit to the default branch.
+
+## Pick the project
+
+In the main checkout of the project, print its real path.
+
+```sh
+pwd -P
+```
+
+Then list the configured projects.
+
+```sh
+sf factories --json
+```
+
+| Field of `sf factories --json` | Meaning |
+|---|---|
+| factories[].repo | The configured path of a project |
+
+Select the one project whose path resolves to the same main checkout. If none or more than one matches, ask the owner. Ignore every order, request and event of other projects.
+
+## Take in work
+
+Ask the owner for the need, what happened, the behavior that they want, what to leave out, how to tell that the work is done, and any numbers that the repository cannot show. If one is missing, ask for it. Do not write or reword the request or an answer. Save the owner's final message, unchanged, to a file outside the repository. If the owner gave a file, submit that file unchanged.
+
+If the words come from another source, or a model wrote or changed them, tell the owner that no supported route takes them. Do not submit such text with `sf curate new`, `sf say` or `sf order`.
+
+For each new request, answer or reply, make a fresh key. If you do not know whether a command took effect, run it again with the same key.
+
+To hand in a new request, run this.
+
+```sh
+sf curate new --text-file <file> --repo <path> --key <key>
+```
+
+| Field of `sf curate new` | Meaning |
+|---|---|
+| request | The id of the new request |
+
+## Follow a request
+
+To see the requests, run this.
+
+```sh
+sf curate list --json
+```
+
+| Field of `sf curate list --json` | Meaning |
+|---|---|
+| requests[].request | The request id |
+| requests[].repo | The project's main checkout |
+| requests[].state | `running`, `asked`, `drafted`, `failed` or `handed_in` |
+| requests[].reason | Why it failed, else `null` |
+| requests[].entries[].kind | `questions`, `answer`, `order` or `feature` |
+| requests[].entries[].questions[].question | A question. May be absent |
+| requests[].entries[].questions[].options | The possible answers. May be absent |
+| requests[].entries[].questions[].default | The answer that the curator would assume. May be absent |
+| requests[].entries[].order | A draft of one work order. May be absent |
+| requests[].entries[].order.assumptions | Its guesses. May be absent |
+| requests[].entries[].feature | A draft of a feature. May be absent |
+| requests[].entries[].feature.assumptions | Its guesses. May be absent |
+
+Act on the state:
+
+- While it is `running`, wait.
+- If it is `asked`, show the owner each question, its options and its default, word for word.
+- If it is `drafted`, show the owner the newest draft and its assumptions, word for word.
+- If it is `failed`, show the owner the reason.
+- If it is `handed_in`, follow its orders in the roster.
+
+If the owner answers a question, wants a draft changed, or wants a failed request retried, send their exact words.
+
+```sh
+sf curate answer <request id> --text-file <file> --key <key>
+```
+
+The factory hands in a draft of one work order by itself if the draft has no assumptions. Every other single draft, and every feature, needs the owner's explicit approval. If the owner approves the newest draft, hand it in.
+
+```sh
+sf curate hand-in <request id>
+```
+
+| Field of `sf curate hand-in` | Meaning |
+|---|---|
+| orders[].order | The id of a new work order |
+
+In a factory with a review stage and a verify stage, a feature also gets a landing order that waits for every slice. Without both stages, a feature has no landing order and no entry under `repos[].features`.
+
+## Read the roster
+
+```sh
+sf roster --json
+```
+
+| Field of `sf roster --json` | Meaning |
+|---|---|
+| repos[].repo | The project's main checkout |
+| repos[].orders[].order | The order id |
+| repos[].orders[].title | The title |
+| repos[].orders[].state | `open`, `blocked`, `merged` or `cancelled` |
+| repos[].orders[].reason | Why it is blocked, with the next step, else `null` |
+| repos[].orders[].ownerAction | What the owner can do, else `null` |
+| repos[].orders[].ownerAction.kind | `reply`, `release`, `fix` or `merge`. May be absent |
+| repos[].orders[].ownerAction.protectedPaths | The protected paths that change. May be absent |
+| repos[].orders[].hold | The owner's hold, else `null` |
+| repos[].orders[].hold.until | The order that ends the hold, else `null`. May be absent |
+| repos[].orders[].waitsFor[].order | An order that it waits for |
+| repos[].orders[].waitsFor[].reason | The lead's text, or `null` for a required wait |
+| repos[].orders[].queued | Whether a task waits to start |
+| repos[].orders[].foreman | The running foreman, else `null` |
+| repos[].orders[].merge | The running merge, else `null` |
+| repos[].orders[].linePlace | Its place in the test line, else `null` |
+| repos[].orders[].mergeable | Whether a merge could be asked for. It does not prove a review |
+| repos[].orders[].mergeFailure | The last failed merge of an open order, else `null` |
+| repos[].orders[].unreadReply | Whether a reply arrived too late to be read |
+| repos[].orders[].mergedCommit | The commit that landed, else `null` |
+| repos[].orders[].updatedAt | When it last changed |
+| repos[].orders[].tasks[].n | The task number |
+| repos[].orders[].tasks[].state | `waiting`, `running`, `passed` or `failed` |
+| repos[].orders[].tasks[].attempts[].result | How the attempt went |
+| repos[].orders[].tasks[].attempts[].summary | The worker's report, else `null` |
+| repos[].features | The project's features. May be absent |
+| repos[].features[].order | The landing order. May be absent |
+| repos[].features[].slices[].order | A slice's order. May be absent |
+| repos[].features[].slices[].landed | The slice's commit, else `null`. May be absent |
+
+## Handle a blocked order
+
+Show the owner `repos[].orders[].reason`, with its next step. Choose by `repos[].orders[].ownerAction.kind`, never by the words of the reason.
+
+- If it is `reply`, send the owner's exact words with the command below.
+- If it is `release`, wait for the owner's word to lift the hold.
+- If it is `fix`, wait until the owner has fixed the cause, then take the displayed next step.
+- If it is `merge`, follow the next section.
+
+If you have the owner's reply, send it.
+
+```sh
+sf say <order id> --text-file <file> --key <key>
+```
+
+## Merge
+
+A reply is no approval, so never use `sf say` to approve a merge. Show the owner `repos[].orders[].ownerAction.protectedPaths`, if present. Show the owner the diff from the target to the order's branch. If the next step shows a `git diff` command, use that command, which only reads. If you do not know the target, ask the owner, because a slice's target may not be the default branch. Wait for the owner's explicit approval of that diff. If the diff changes after the approval, ask again. When the owner has approved, merge.
+
+```sh
+sf merge <order id>
+```
+
+The merge runs in the background, so follow it in the roster. If an open order has a `repos[].orders[].mergeFailure`, wait for the automatic repair. If the order becomes blocked, show the owner the next step. If the target moved, the merge can run the whole gate again.
+
+## Control an order
+
+Run a command in this section only on the owner's word.
+
+To stop an order's attempts without using up a retry, hold it. A hold is refused during a merge.
+
+```sh
+sf hold <order id>
+```
+
+If the hold should end when another order merges, name that order.
+
+```sh
+sf hold <order id> --until <other order id>
+```
+
+| Field of `sf hold` | Meaning |
+|---|---|
+| held | Whether the owner's hold is in effect |
+
+To lift a hold or the lead's waits, release the order. A release keeps required waits and blocks.
+
+```sh
+sf release <order id>
+```
+
+If the owner wants a standalone order ended for good, cancel it. The branch is kept. A slice or a landing order cannot be cancelled.
+
+```sh
+sf cancel <order id>
+```
+
+| Field of `sf cancel` | Meaning |
+|---|---|
+| woken[] | Ids of orders that can now go on |
+| waiting[].order | An order that still waits |
+| waiting[].why | Why it waits |
+| waiting[].next | What to do, else `null` |
+
+Show the owner every order that still waits.
+
+If a later task passed in place of a failed task, the owner may retire the failed one. A retirement cannot be undone, and it skips no review or check.
+
+```sh
+sf retire-task <order id> <task number> --reason "<reason>"
+```
+
+To start the foreman's next run for an order, wake it.
+
+```sh
+sf wake <order id>
+```
+
+| Field of `sf wake` | Meaning |
+|---|---|
+| started | `false` if a wake or a merge is already active |
+
+To settle attempts whose process died, reconcile. Reading the roster also does this.
+
+```sh
+sf reconcile
+```
+
+## Wait for the factory
+
+To wait, run the helper from the main checkout of the project, as a background command. It prints JSON lines once and exits.
+
+```sh
+node ~/.claude/skills/sf-driver/wait.mjs
+```
+
+If you have keys that you already reported or handled, pass them, also after a restart.
+
+```sh
+node ~/.claude/skills/sf-driver/wait.mjs <key>
+```
+
+After any return, read the roster again and list the requests again. Look for failed requests, which the helper does not report. After you act on a reason, stop passing its key, so that an action that failed is reported again.
+
+| Field of `node ~/.claude/skills/sf-driver/wait.mjs` | Meaning |
+|---|---|
+| reason | Why it returned |
+| key | What to pass back. May be absent |
+| order | The order. May be absent |
+| request | The request. May be absent |
+
+| Value of reason | What to do |
+|---|---|
+| `merging` | Tell the owner, and wait |
+| `held` | Tell the owner, and wait for their word |
+| `blocked` | Handle the blocked order |
+| `long-attempt` | Tell the owner that an attempt runs long |
+| `idle` | Tell the owner that nothing seems to happen |
+| `answer` | Bring the questions to the owner |
+| `hand-in` | Bring the draft to the owner |
+| `heartbeat` | Nothing is new, so run the helper again |
+
+An `idle` report is only a hint, and it can miss a run of the lead. It never allows you to wake or merge. The helper reads this project's events with a cursor. If the helper exits with code 1, run it once more. If it fails again, show the owner the error.
+
+| Setting | Default in seconds |
+|---|---|
+| SF_DRIVER_POLL_SECONDS | 15 |
+| SF_DRIVER_LONG_ATTEMPT_SECONDS | 1800 |
+| SF_DRIVER_IDLE_GRACE_SECONDS | 60 |
+| SF_DRIVER_HEARTBEAT_SECONDS | 1800 |
+
+If you need the events themselves, read this project's outbox. For the first call, use 0 as the cursor.
+
+```sh
+sf outbox --json --after <seq> --repo <path>
+```
+
+| Field of `sf outbox --json` | Meaning |
+|---|---|
+| events[].name | What happened |
+| events[].at | When |
+| events[].data.id | The order, attempt or request |
+| events[].data.state | Its new state |
+| events[].data.orderId | The order of an attempt. May be absent |
+| cursor | The number to pass next time |

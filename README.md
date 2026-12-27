@@ -99,6 +99,30 @@ Send the first one from the terminal. This also sets up the `sf` command that he
 7. Watch the roster.
 8. When **Merge** appears, press it.
 
+## Drive a factory from Claude Code
+
+A Claude Code session can hand in your work, watch it, and bring you its questions.
+
+You need these:
+
+- Node 24, and `pi`, signed in.
+- Your project in `config.yaml`, with its account, and a curator in its `.factory/workers/curator/worker.md`.
+- The `sf` command on your `PATH`. Your first work order creates it in `~/.local/state/software-factories/bin`.
+
+1. In your copy of this repository, copy the skill (instructions for Claude Code).
+   ```sh
+   mkdir -p ~/.claude/skills/sf-driver
+   cp skills/sf-driver/SKILL.md skills/sf-driver/wait.mjs ~/.claude/skills/sf-driver/
+   ```
+2. In the main folder of your project, add `sf` to your `PATH` and start a new session.
+   ```sh
+   export PATH="$HOME/.local/state/software-factories/bin:$PATH"
+   claude
+   ```
+3. Tell it what you need.
+
+Your project does not need a copy of this repository inside it. To update the skill, copy it again.
+
 ## If something goes wrong
 
 - An order marked `blocked` has stopped and shows why. Fix the cause, press **Reply**, and say what to do.
