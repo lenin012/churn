@@ -34,7 +34,7 @@ const gitDir = (dir: string) => canonical(git(dir, "rev-parse", "--path-format=a
 
 const within = (path: string, directory: string) => path === directory || path.startsWith(join(directory, sep));
 
-const hasCommit = (home: string, commit: string) => {
+export const hasCommit = (home: string, commit: string) => {
   try {
     git(home, "cat-file", "-e", `${commit}^{commit}`);
     return true;
@@ -42,6 +42,16 @@ const hasCommit = (home: string, commit: string) => {
     return false;
   }
 };
+
+export const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * What the owner does after a move. `repo` is the code checkout as it is now, and `option` says what moved; a path that
+ * is not known is a `<placeholder>`.
+ */
+export const relinkHint = (repo: string, option: string) =>
+  `If it moved, run \`churn home relink ${repo} ${option}\`, then \`cd ${repo} && claude\` to accept Claude Code's ` +
+  `trust dialog, and \`git -C ${repo} worktree repair\``;
 
 /** A home at `at` lies apart from the code checkout at `target` and from the state. Both paths are canonical. */
 export function assertApart(at: string, target: string, remedy: string): void {
@@ -61,6 +71,10 @@ export function homeOf(config: UserConfig, repo: string): ProjectHome | undefine
 
   const oneEntry = "Keep one entry for each code checkout and each home under factories: in config.yaml";
   if (entries.length > 1) throw new HomeError(`Two entries of factories: name the checkout ${target}`, oneEntry);
+  if (!existsSync(target)) {
+    const hint = relinkHint("<new path>", `--from ${quoted(target)}`);
+    throw new HomeError(`The registered checkout ${target} is gone`, hint);
+  }
 
   const at = canonical(home.path);
   const register = "Set home.path to the top of a separate checkout of the factory";
@@ -71,7 +85,10 @@ export function homeOf(config: UserConfig, repo: string): ProjectHome | undefine
   } catch {
     top = undefined;
   }
-  if (top !== at) throw new HomeError(`The project home ${home.path} is not the top of a Git checkout`, register);
+  if (top !== at) {
+    const hint = relinkHint(quoted(target), "--home <new path of the home>");
+    throw new HomeError(`The project home ${home.path} is not the top of a Git checkout`, `${register}. ${hint}`);
+  }
   if (gitDir(at) === gitDir(target)) {
     throw new HomeError(`The project home ${at} shares a Git directory with the code checkout ${target}`, register);
   }

@@ -3115,6 +3115,13 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
     // A blocked order moves, and can be answered in its new place.
     const open = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND state = 'open'").get(repo);
     if (open) return `work order ${open.order_id} is open`;
+    return runningRefusal(db, repo);
+  });
+}
+
+/** What runs for the repository now, or nothing: a task, a merge, a ticket of the test line, or the curator. */
+export function runningRefusal(db: Db, repo: string): string | undefined {
+  return transaction(db, () => {
     // A blocked order can still have a live worker.
     const task = db
       .prepare("SELECT task_id FROM tasks JOIN orders USING (order_id) WHERE repo = ? AND tasks.state = 'running'")
@@ -3131,6 +3138,14 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
       .find((row) => alive(row.runner_pid as number));
     return request && `the curator is running on request ${request.request_id}`;
   });
+}
+
+/** The repository's open and blocked orders, each with its pin of a project home. */
+export function unfinishedOrders(db: Db, repo: string): { orderId: string; pin: string | null }[] {
+  return db
+    .prepare("SELECT order_id, home_commit FROM orders WHERE repo = ? AND state IN ('open', 'blocked') ORDER BY rowid")
+    .all(repo)
+    .map((row) => ({ orderId: row.order_id as string, pin: row.home_commit as string | null }));
 }
 
 /** `moveRefusal`, and also a blocked order: one from before a project home could not continue with one. */

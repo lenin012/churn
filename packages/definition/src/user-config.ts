@@ -118,6 +118,22 @@ export async function registerHome(dir: string, repo: string, home: { path: stri
   await save(dir, document);
 }
 
+/**
+ * Changes where the factory entry at `repo`, a path as `loadUserConfig` gives it, says that its checkout or its home
+ * is, keeping comments and the approved commit. The caller keeps other writers out.
+ */
+export async function relinkFactory(dir: string, repo: string, to: { path?: string; home?: string }): Promise<void> {
+  const path = join(dir, "config.yaml");
+  const text = await readText(path);
+  const index = toUserConfig(text, path).factories.findIndex((f) => f.path === repo);
+  if (index < 0) throw new Error(`${path}: no entry of factories: names ${repo}. Nothing was changed`);
+
+  const document = editable(text);
+  if (to.path !== undefined) document.setIn(["factories", index, "path"], to.path);
+  if (to.home !== undefined) document.setIn(["factories", index, "home", "path"], to.home);
+  await save(dir, document);
+}
+
 function addEntry(document: ReturnType<typeof editable>, value: object) {
   const entry = document.createNode(value);
   const factories = document.get("factories");

@@ -2,10 +2,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { UserConfig } from "@churn/contracts";
-import { type AccountProblem, checkAccount, factoryAccount, loadUserConfig } from "@churn/definition";
+import {
+  type AccountProblem, checkAccount, commitSource, factoryAccount, factoryId, loadUserConfig,
+} from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { type Db, type KeyedCommand, openDbToResolve, savedResult } from "./db.ts";
-import { canonical, HomeError, sourceFor } from "./project-home.ts";
+import { canonical, HomeError, quoted, relinkHint, sourceFor } from "./project-home.ts";
 
 /** Why an installation with a side does not admit a repository (ADR 0068). */
 export interface Refusal {
@@ -42,6 +44,21 @@ export async function sidedConfig(): Promise<UserConfig | undefined> {
 }
 
 /**
+ * A registered checkout with a home that is gone and whose factory `repo` holds a copy of, or any such one when `repo`
+ * names no factory: it has likely moved here.
+ */
+async function lostRegistration(config: UserConfig, repo: string): Promise<string | undefined> {
+  const lost = config.factories.filter(({ path, home }) => home && !existsSync(path));
+  if (!lost.length) return undefined;
+  const id = await factoryId(repo).catch(() => undefined);
+  for (const { path, home } of lost) {
+    if (id === undefined) return path;
+    if ((await factoryId(commitSource(home!.path, home!.commit)).catch(() => undefined)) === id) return path;
+  }
+  return undefined;
+}
+
+/**
  * `repo` is the main checkout, and `pin` is that of `sourceFor`. Never throws; without a side everything is admitted.
  */
 export async function admission(repo: string, config?: UserConfig, pin?: string | null): Promise<Refusal | undefined> {
@@ -50,8 +67,18 @@ export async function admission(repo: string, config?: UserConfig, pin?: string 
   const file = join(configDir(), "config.yaml");
   try {
     config ??= await loadUserConfig(configDir());
+    const registered = config.factories.some(({ path }) => canonical(path) === target);
+    // Also without a side: the checkout's own `.factory/` must not quietly take the place of its home.
+    const lost = registered ? undefined : await lostRegistration(config, target);
+    if (lost) {
+      const reason = `${target} is not registered, and ${lost}, the registered checkout of its factory, is gone`;
+      return refusal("home", reason, relinkHint(quoted(target), `--from ${quoted(lost)}`));
+    }
     if (config.side === undefined) return undefined;
-    if (!config.factories.some(({ path }) => canonical(path) === target)) {
+    if (registered && !existsSync(target)) {
+      return refusal("home", `The registered checkout ${target} is gone`, relinkHint("<new path>", `--from ${quoted(target)}`));
+    }
+    if (!registered) {
       return refusal(
         "unregistered",
         `${target} is not registered on this ${config.side} installation`,

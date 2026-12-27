@@ -1,21 +1,22 @@
 // `churn home approve`: the owner's approval of another commit of a project home, after its checks have passed.
 // `churn home migrate`: moves the factory of a code checkout into a project home of its own.
+// `churn home relink`: tells the registry where a moved checkout or home is now.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition, UserConfig } from "@churn/contracts";
 import {
-  approveHomeCommit, checkAccount, commitSource, directorySource, factoryIdProblem, homeSource, loadDefinition,
-  loadUserConfig, registerHome, type Source,
+  approveHomeCommit, checkAccount, commitSource, directorySource, factoryAccount, factoryId, factoryIdProblem,
+  homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
 } from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
 import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
-import { lock, openDb, quietRefusal } from "./db.ts";
+import { lock, openDb, quietRefusal, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
 import { questions } from "./onboard.ts";
-import { assertApart, canonical, homeOf } from "./project-home.ts";
+import { assertApart, canonical, hasCommit, homeOf, quoted, sourceFor } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
-import { heldLock, pathsForNew } from "./state.ts";
+import { dbDirs, heldLock, pathsForNew } from "./state.ts";
 import { waitForRepoLock } from "./test-line.ts";
 
 const git = (dir: string, ...args: string[]) =>
@@ -226,6 +227,103 @@ ${files.map(({ path }) => `  ${path}`).join("\n")}`);
   }
   console.log(`The factory of ${repo} is now read from ${at}.
 Its old .factory/ stays in the checkout and is ignored from now on. Removing it is up to you.`);
+}
+
+/**
+ * Refuses a relink that the records of the checkout at `old` do not allow, and returns the pins of its unfinished
+ * orders. A moved checkout may have none; a moved home may, with nothing running.
+ */
+function relinkPins(old: string, id: string, moved: "checkout" | "home"): string[] {
+  const pins = new Set<string>();
+  for (const paths of dbDirs()) {
+    const db = openDb(paths.db);
+    try {
+      const other = recordsOf(db, old).orders.find((order) => order.factory !== id);
+      if (other) throw new Error(`work order ${other.orderId} of ${old} is not of the factory ${id}. Nothing was changed`);
+      const unfinished = unfinishedOrders(db, old);
+      if (moved === "checkout" && unfinished.length) {
+        throw new Error(`work order ${unfinished[0]!.orderId} is unfinished. Move the checkout back to ${old}, run \
+\`git -C ${quoted(old)} worktree repair\`, finish or cancel the work, and then relink. Nothing was changed`);
+      }
+      const reason = runningRefusal(db, old) ?? heldLock(db, old, paths);
+      if (reason) throw new Error(`cannot relink ${old}: ${reason}. Nothing was changed`);
+      for (const { pin } of unfinished) if (pin !== null) pins.add(pin);
+    } finally {
+      db.close();
+    }
+  }
+  return [...pins];
+}
+
+export async function relink({ repo: dir, from, home: given, yes }: {
+  repo: string;
+  from?: string;
+  home?: string;
+  yes?: boolean;
+}) {
+  if ((from === undefined) === (given === undefined)) {
+    throw new Error("give either --from <old checkout> or --home <new home>");
+  }
+  const repo = mainCheckout(dir);
+  const configDir = process.env.CHURN_CONFIG_DIR!;
+  const config = await loadUserConfig(configDir);
+  const moved = from === undefined ? "home" : "checkout";
+  const old = from === undefined ? repo : canonical(resolve(from));
+  const entries = config.factories.filter((entry) => canonical(entry.path) === canonical(old));
+  if (entries.length !== 1) throw new Error(`there must be one entry of factories: for ${old}, found ${entries.length}`);
+  const entry = entries[0]!;
+  if (given !== undefined && !entry.home) throw new Error(`${old} has no project home under factories: in config.yaml`);
+  if (moved === "checkout") {
+    // Else this is a second clone, which needs a registration of its own.
+    if (existsSync(old)) throw new Error(`${old} is still there, so ${repo} has not taken its place. Nothing was changed`);
+    if (config.factories.some((other) => canonical(other.path) === canonical(repo))) {
+      throw new Error(`${repo} is registered already. Nothing was changed`);
+    }
+  }
+
+  const at = given === undefined ? undefined : canonical(resolve(given));
+  const relinked = {
+    path: moved === "checkout" ? repo : entry.path,
+    ...(entry.home && { home: { path: at ?? entry.home.path, commit: entry.home.commit } }),
+  };
+  // The config as it will be, so that the home passes the same rules as at any use.
+  const prospective = { ...config, factories: config.factories.map((other) => (other === entry ? relinked : other)) };
+  const { source } = sourceFor(prospective, repo);
+  const [id, account] = [await factoryId(source), await factoryAccount(source)];
+  if (id === undefined || account === undefined) throw new Error(`${repo} has no factory id and account. Nothing was changed`);
+  if (moved === "checkout") {
+    const own = await factoryId(repo);
+    if (own !== undefined && own !== id) {
+      throw new Error(`${repo} holds the factory ${own}, not ${id}. Nothing was changed`);
+    }
+  }
+  assertAccount(prospective, account, repo);
+
+  const commits = () => {
+    const pins = relinkPins(old, id, moved);
+    if (at === undefined) return [];
+    const missing = pins.find((pin) => !hasCommit(at, pin));
+    if (missing) throw new Error(`${at} has no commit ${missing}, which unfinished work is pinned to. Nothing was changed`);
+    return [entry.home!.commit, ...pins];
+  };
+  commits();
+  console.log(moved === "home" ? `The home of ${repo} moves to ${at}` : `The checkout ${old} moves to ${repo}`);
+  if (!yes) {
+    const input = questions();
+    const answer = await input.ask("Proceed? [y/N] ").finally(input.close);
+    if (!["y", "yes"].includes(answer?.toLowerCase() ?? "")) return console.log("Nothing was changed");
+  }
+
+  const unlock = lock(join(statePaths(process.env).top, "onboard.lock"));
+  try {
+    // Asked again, right before the save.
+    for (const commit of commits()) git(at!, "update-ref", `refs/churn/approved/${commit}`, commit);
+    await relinkFactory(configDir, entry.path, moved === "home" ? { home: at } : { path: repo });
+  } finally {
+    unlock();
+  }
+  console.log(`Relinked. Accept Claude Code's trust dialog with \`cd ${quoted(repo)} && claude\`, and run \
+\`git -C ${quoted(repo)} worktree repair\`.`);
 }
 
 export async function approve({ repo: dir, commit: rev, yes }: { repo?: string; commit?: string; yes?: boolean }) {

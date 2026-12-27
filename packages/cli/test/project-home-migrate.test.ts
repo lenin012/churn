@@ -1,13 +1,18 @@
-// `churn home migrate`: the factory of a checkout moves into a home of its own. No agent runs.
-import { CHURN_CONFIG_DIR, churn, git, makeRepo, repo, root, worker } from "./env.ts";
+// `churn home migrate` and `relink`: the factory of a checkout moves into a home of its own, and both may move.
+import {
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until,
+  worker,
+} from "./env.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync, cpSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync, cpSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { commitSource, loadDefinition, loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { createOrder, openDb } from "../src/db.ts";
 import { loadFactory } from "../src/start.ts";
+import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] } });
@@ -110,4 +115,101 @@ test("the home holds the committed factory, and the code stays as it was", async
     assert.equal((await loadFactory(repo)).hash, committed);
   }
   refused(/has a project home already/);
+});
+
+// The foreman of a woken order talks to this, and does nothing.
+await fakeModel(CHURN_STATE_DIR!, HOME!);
+
+/** `churn` from outside any checkout, because the checkout moves. */
+const run = (args: string[], cwd = root) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+const relink = (at: string, args: string[]) => run(["home", "relink", at, ...args, "--yes"]);
+
+function relinkRefused(at: string, args: string[], expected: RegExp) {
+  const before = config();
+  const result = relink(at, args);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, expected);
+  assert.equal(config(), before);
+}
+
+function relinked(at: string, args: string[]) {
+  const result = relink(at, args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /worktree repair/);
+}
+
+const approvedHome = async () => (await loadUserConfig(CHURN_CONFIG_DIR!)).factories[0]!.home!;
+const orders = () => {
+  const db = openDb(statePaths(process.env, "t").db);
+  try {
+    return db.prepare("SELECT * FROM orders WHERE repo = ? ORDER BY rowid").all(repo).map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+};
+
+const movedHome = join(root, "moved-home");
+const moved = join(root, "moved");
+
+test("a moved home is refused until the relink, which needs every pinned commit", async () => {
+  const { commit } = await approvedHome();
+  const { hash } = await loadFactory(repo);
+  renameSync(home, movedHome);
+  await assert.rejects(loadFactory(repo), /churn home relink .* --home .*claude.*worktree repair/);
+
+  const db = openDb(statePaths(process.env, "t").db);
+  try {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug: "pinned", title: "t", goal: "g", direct: true, definitionHash: "",
+    });
+    db.prepare("UPDATE orders SET home_commit = ? WHERE order_id = ?").run("0".repeat(40), orderId);
+    relinkRefused(repo, ["--home", movedHome], /has no commit 0{40}/);
+    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
+  } finally {
+    db.close();
+  }
+
+  git(movedHome, "update-ref", "-d", `refs/churn/approved/${commit}`);
+  relinked(repo, ["--home", movedHome]);
+  assert.deepEqual(await approvedHome(), { path: movedHome, commit });
+  assert.equal(git(movedHome, "rev-parse", `refs/churn/approved/${commit}`), commit);
+  assert.equal((await loadFactory(repo)).hash, hash);
+});
+
+test("a moved checkout is refused until the relink, and a clone is not a move", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+  const { hash } = await loadFactory(repo);
+  const clone = join(root, "clone");
+  cpSync(repo, clone, { recursive: true });
+  relinkRefused(clone, ["--from", repo], /is still there/);
+
+  const before = orders();
+  renameSync(repo, moved);
+  await assert.rejects(loadFactory(moved), /churn home relink .* --from .*claude.*worktree repair/);
+  await assert.rejects(loadFactory(repo), /is gone.*churn home relink/);
+
+  // With a side, the trees admit the new path or refuse it.
+  const unmoved = config();
+  writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: personal\naccounts: { personal: {} }\nfactories: [{ path: ${repo}, home: { path: ${movedHome}, ` +
+    `commit: "${(await approvedHome()).commit}" } }]\ntrees: [{ path: ${repo}, accounts: [personal] }]\n`);
+  relinkRefused(moved, ["--from", repo], /tree/i);
+  writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), unmoved);
+
+  relinked(moved, ["--from", repo]);
+  assert.equal((await loadFactory(moved)).hash, hash);
+  assert.deepEqual(orders(), before);
+
+  const brief = join(root, "after.md");
+  writeFileSync(brief, "# Work\n\nstub:\nsay Done.\\nOUTCOME: done\n");
+  const started = run(["start", "planner", "--brief", brief, "--order", "after"], moved);
+  assert.equal(started.status, 0, started.stderr);
+  const { terminal } = JSON.parse(started.stdout);
+  await finished(terminal);
+  await hc.rm(terminal);
+  await until(() => spawnSync("pgrep", ["-f", "main.ts wake-run t/after$"]).status !== 0, "the wake to end");
+
+  // Unfinished work holds the checkout where it is.
+  const again = join(root, "again");
+  renameSync(moved, again);
+  relinkRefused(again, ["--from", moved], /is unfinished\. Move the checkout back/);
 });
