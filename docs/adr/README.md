@@ -120,3 +120,5 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
 | [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
+| [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `sf onboard` bootstraps a factory from a static starter | proposed |
+| [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |

@@ -17,6 +17,7 @@ TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Node runs the `.
 | `packages/agents` | Agent adapters, `sf launch` | `definition` |
 | `packages/journal` | State directory, journals, briefs | |
 | `packages/sf` | The `sf` command: `start`, `attempt` | `definition`, `hc`, `wt`, `agents`, `journal` |
+| `packages/sf/assets/starter-factory/` | The static `.factory/` that `sf onboard` writes | |
 | `spikes` | Evidence for decisions; nothing imports it | |
 
 A package imports another only as the table allows. Anything else needs an ADR.
