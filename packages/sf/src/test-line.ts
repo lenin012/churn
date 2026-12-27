@@ -21,11 +21,12 @@ const ticketOf = (db: Db, repo: string, seq: number) => lineTickets(db, repo).fi
 
 /**
  * Whether the ticket's group may still run (EPERM too). It is signalled only while its leader is the recorded one, with
- * what `signalOf` then says, if anything.
+ * what `signalOf` then says, if anything. `termSent` is called once a TERM has gone out.
  */
 export function groupRuns(
   ticket: Pick<Ticket, "group" | "groupStarted">,
   signalOf: () => NodeJS.Signals | undefined = () => "SIGKILL",
+  termSent: () => void = () => {},
 ): boolean {
   const state = groupState(ticket);
   if (state === "ended") return false;
@@ -35,6 +36,7 @@ export function groupRuns(
     if (signal && groupState(ticket) === "led") {
       try {
         process.kill(-ticket.group!, signal);
+        if (signal === "SIGTERM") termSent();
       } catch (error) {
         if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
       }
@@ -46,19 +48,48 @@ export function groupRuns(
 /** When the ticket's group was first asked to end, as the time of this file, which all processes share. */
 const stopPath = (paths: StatePaths, seq: number) => join(paths.root, "merge", `stop-${seq}`);
 
-/** TERM for the first who stops the ticket's group, then nothing while the grace runs, and KILL after it. */
-function stopSignal(paths: StatePaths, seq: number): NodeJS.Signals | undefined {
-  const path = stopPath(paths, seq);
+/** Creates the file from whose time the grace runs, unless it is there. Only for a TERM that has gone out. */
+function startGrace(path: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   try {
     closeSync(openSync(path, "wx", 0o600));
-    return "SIGTERM";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  // Gone if another process has seen the group end.
+}
+
+/**
+ * TERM until one is noted as sent, then nothing while the grace runs, and KILL after it. A process that dies between
+ * its TERM and the note leaves the next one to send TERM again.
+ */
+function stopSignal(path: string): NodeJS.Signals | undefined {
   const asked = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-  return asked !== undefined && Date.now() - asked >= KILL_GRACE_MS ? "SIGKILL" : undefined;
+  if (asked === undefined) return "SIGTERM";
+  return Date.now() - asked >= KILL_GRACE_MS ? "SIGKILL" : undefined;
+}
+
+/** Stops the ticket's group and says whether it may still run. */
+function stopRuns(paths: StatePaths, ticket: Ticket): boolean {
+  const path = stopPath(paths, ticket.seq);
+  return groupRuns(ticket, () => stopSignal(path), () => startGrace(path));
+}
+
+/** The stop file of each group that a turn of this process has registered. */
+const registered = new Map<number, string>();
+
+/**
+ * Notes that TERM has just gone to a group of this process's turn, so that whoever stops it after this process has died
+ * joins that grace. Best effort: a file that cannot be written does not stop the caller's cleanup, and a later sweep
+ * then begins with TERM again.
+ */
+export function noteStop(group: number) {
+  const path = registered.get(group);
+  if (path === undefined) return;
+  try {
+    startGrace(path);
+  } catch (error) {
+    console.error(`could not note the stop of the process group ${group}: ${(error as Error).message}`);
+  }
 }
 
 const forgetStop = (paths: StatePaths, seq: number) => rmSync(stopPath(paths, seq), { force: true });
@@ -80,7 +111,7 @@ function sweep(db: Db, paths: StatePaths, repo: string, logged: Set<number>, log
     // Read again: the runner may have recorded a group before it died. Now its row cannot change.
     const ticket = ticketOf(db, repo, seq);
     if (!ticket) continue;
-    if (!groupRuns(ticket, () => stopSignal(paths, seq))) leaveLine(db, paths, seq);
+    if (!stopRuns(paths, ticket)) leaveLine(db, paths, seq);
     else {
       stopping ||= groupState(ticket) === "led";
       if (!logged.has(seq)) {
@@ -142,7 +173,7 @@ export async function takeTurn(
   async function groupEnded() {
     for (let polls = 0; ; polls++) {
       const ticket = ticketOf(db, repo, seq);
-      if (!ticket || !groupRuns(ticket, () => stopSignal(paths, seq))) return;
+      if (!ticket || !stopRuns(paths, ticket)) return;
       // A group that was just signalled is often still there at first.
       if (polls === 1) log(lingering(ticket));
       await sleep(POLL_MS);
@@ -150,17 +181,22 @@ export async function takeTurn(
   }
 
   let released: Promise<void> | undefined;
+  let current: number | undefined;
+  const unregister = () => current !== undefined && registered.delete(current);
   return {
-    async onStart(group: number) {
+    async onStart(group: number): Promise<void> {
       // The ticket keeps one group, so the one before must have ended.
       await groupEnded();
       if (released) throw new Error("the turn in the test line was released");
       // The new group has a grace of its own.
       forgetStop(paths, seq);
       setTicketGroup(db, seq, group);
+      unregister();
+      registered.set((current = group), stopPath(paths, seq));
     },
     release(): Promise<void> {
       return (released ??= groupEnded().then(() => {
+        unregister();
         leaveLine(db, paths, seq);
         unlock!();
       }));

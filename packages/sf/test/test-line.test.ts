@@ -82,6 +82,51 @@ test("a command whose onStart throws never runs", { timeout: TEST_LIMIT_MS }, as
   assert.equal(existsSync(marker), false);
 });
 
+test("a timed-out command's group has time to clean up after its shell", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, log } = place("timeout");
+  writeFileSync(join(dir, "member.mjs"), `
+    import { writeFileSync } from "node:fs";
+    process.on("SIGTERM", () => setTimeout(() => {
+      writeFileSync("cleaned", "");
+      process.exit(0);
+    }, 1_000));
+    setInterval(() => {}, 1_000);
+  `);
+  let group = 0;
+  try {
+    const run = `${JSON.stringify(process.execPath)} member.mjs >/dev/null 2>&1 & sleep 100`;
+    const result = await runCheck({ ...check(run), timeoutMinutes: 0.05 }, dir, log, process.env, {
+      quiet: true,
+      onStart: (pid) => void (group = pid),
+    });
+    assert.equal(result.timedOut, true);
+    assert.equal(result.passed, false);
+    assert.equal(existsSync(join(dir, "cleaned")), true);
+  } finally {
+    if (group && alive(-group)) process.kill(-group, "SIGKILL");
+  }
+});
+
+test("a member that ignores TERM is killed only after the grace", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, log } = place("leftover");
+  let group = 0;
+  try {
+    const run = `sh -c 'trap "" TERM; touch ready; sleep 100' >/dev/null 2>&1 &
+      n=0; while test ! -e ready && test $n -lt 100; do sleep 0.1; n=$((n + 1)); done; test -e ready`;
+    const start = Date.now();
+    const result = await runCheck(check(run), dir, log, process.env, {
+      quiet: true,
+      onStart: (pid) => void (group = pid),
+    });
+    assert.ok(Date.now() - start >= 5_000);
+    assert.equal(result.passed, true);
+    assert.equal(result.timedOut, false);
+    await until(() => !alive(-group), "the group to end");
+  } finally {
+    if (group && alive(-group)) process.kill(-group, "SIGKILL");
+  }
+});
+
 test("a command never runs if its runner is killed before it is released", { timeout: TEST_LIMIT_MS }, async () => {
   const { dir, log, marker } = place("killed");
   const script = `

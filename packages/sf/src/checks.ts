@@ -6,13 +6,15 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec } from "@sf/contracts";
 import { commitSource, directorySource, loadDefinition } from "@sf/definition";
 import { writeFileAtomic } from "@sf/journal";
-import { type Db, fileProof, findPass, recordPass } from "./db.ts";
+import { alive, type Db, fileProof, findPass, recordPass } from "./db.ts";
+import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
 
-const KILL_GRACE_MS = 5_000;
+const STOP_POLL_MS = 50;
 
 export type Check = CheckSpec & { name: string };
 
@@ -231,10 +233,14 @@ export async function runCheck(
   // A signal ends `sf check` and `sf merge` here, with the check. A process that already listens for one, as the wrapper
   // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
   // a command without a gate begins at once.
+  let abandoned = false;
   const abandon = () => {
-    signalGroup("SIGKILL");
-    process.exit(1);
+    if (abandoned) return;
+    abandoned = true;
+    void stop().finally(() => process.exit(1));
   };
+  // For an abandoned call, which must not return and let its caller go on before the process exits.
+  const never = () => new Promise<never>(() => {});
   const signals = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
   for (const signal of signals.filter((signal) => process.listenerCount(signal) === 0)) process.on(signal, abandon);
   // Nobody watches the terminal, so a check that asks something gets no answer.
@@ -254,29 +260,56 @@ export async function runCheck(
     });
   }
 
+  // The shell's id names its group while the shell or a member of the group is there. Once the shell is reaped, a
+  // process with that id shows that the group had ended and the id was given out again. A group that was once seen to be
+  // gone is never signalled again.
+  let gone = false;
+  const running = () => {
+    const { pid, exitCode, signalCode } = child;
+    const reaped = exitCode !== null || signalCode !== null;
+    gone ||= pid === undefined || !alive(-pid) || (reaped && alive(pid));
+    return !gone;
+  };
+  /** Says whether the signal went out. */
   const signalGroup = (signal: NodeJS.Signals) => {
+    if (!running()) return false;
     try {
       process.kill(-child.pid!, signal);
+      return true;
     } catch (error) {
       if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code!)) throw error;
+      return false;
     }
   };
 
+  // One stop for every reason to stop, so that none cuts the grace short or begins it again.
+  let stopped: Promise<void> | undefined;
+  const stop = () =>
+    (stopped ??= (async () => {
+      if (!signalGroup("SIGTERM")) return;
+      noteStop(child.pid!);
+      for (const end = performance.now() + KILL_GRACE_MS; running(); await sleep(STOP_POLL_MS)) {
+        if (performance.now() >= end) {
+          signalGroup("SIGKILL");
+          return;
+        }
+      }
+    })());
+
   let timedOut = false;
-  let kill: NodeJS.Timeout | undefined;
   let drain: NodeJS.Timeout | undefined;
   const deadline = setTimeout(
     () => {
       timedOut = true;
-      signalGroup("SIGTERM");
-      kill = setTimeout(() => signalGroup("SIGKILL"), KILL_GRACE_MS);
+      void stop();
     },
     Math.min(check.timeoutMinutes * 60_000, 2 ** 31 - 1),
   );
   try {
     const closed = once(child, "close");
     child.once("exit", () => {
-      signalGroup("SIGKILL");
+      clearTimeout(deadline);
+      void stop();
       // A process that left the group may still hold the pipes.
       drain = setTimeout(() => {
         child.stdout!.destroy();
@@ -288,13 +321,16 @@ export async function runCheck(
       try {
         await onStart(child.pid);
       } catch (error) {
-        signalGroup("SIGKILL");
+        await stop();
         await closed;
+        if (abandoned) await never();
         throw error;
       }
-      release!.end("\n");
+      if (!abandoned) release!.end("\n");
     }
     const [exitCode] = (await closed) as [number | null];
+    await stop();
+    if (abandoned) await never();
     return {
       command,
       exitCode,
@@ -304,7 +340,6 @@ export async function runCheck(
     };
   } finally {
     clearTimeout(deadline);
-    clearTimeout(kill);
     clearTimeout(drain);
     closeSync(log);
     for (const signal of signals) process.off(signal, abandon);

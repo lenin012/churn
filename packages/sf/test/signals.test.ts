@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { alive } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -146,5 +147,56 @@ test("a signal still ends `sf check`", options, async () => {
     assert.deepEqual(await exited, [1, null]);
   } finally {
     rmSync(holdCheck, { force: true });
+  }
+});
+
+test("a signalled `sf check` lets its check end what it started", options, async () => {
+  const { run_dir: runDir } = attempt("in-check");
+  const ready = join(root, "graceful-ready");
+  const cleaned = join(root, "graceful-cleaned");
+  const fixture = join(root, "graceful.mjs");
+  writeFileSync(fixture, `
+    import { spawn } from "node:child_process";
+    import { once } from "node:events";
+    import { renameSync, writeFileSync } from "node:fs";
+    import { setTimeout as sleep } from "node:timers/promises";
+    const child = spawn("sleep", ["300"], { detached: true, stdio: "ignore" });
+    process.on("SIGTERM", async () => {
+      await sleep(500);
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+      writeFileSync(${JSON.stringify(cleaned)}, "");
+      process.exit(0);
+    });
+    writeFileSync(${JSON.stringify(`${ready}.tmp`)}, String(child.pid));
+    renameSync(${JSON.stringify(`${ready}.tmp`)}, ${JSON.stringify(ready)});
+    setInterval(() => {}, 1_000);
+  `);
+  const recordPath = join(runDir, "attempt.json");
+  const original = readFileSync(recordPath, "utf8");
+  const record = JSON.parse(original);
+  record.checks.find((check: { name: string }) => check.name === "fixed").run =
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} >/dev/null 2>&1`;
+  let check: ReturnType<typeof spawn> | undefined;
+  let started: number | undefined;
+  try {
+    writeFileSync(recordPath, JSON.stringify(record));
+    check = spawn(process.execPath, [cli, "check", "fixed"], {
+      cwd: `${repo}.sf-in-check`,
+      env: { ...process.env, SF_ATTEMPT: runDir, SF_CHECK_ENV: JSON.stringify(process.env) },
+      stdio: "ignore",
+    });
+    const exited = once(check, "exit");
+    await until(() => existsSync(ready), "the check");
+    started = Number(readFileSync(ready, "utf8"));
+    check.kill("SIGTERM");
+    assert.deepEqual(await exited, [1, null]);
+    assert.equal(existsSync(cleaned), true);
+    assert.equal(alive(started), false);
+  } finally {
+    writeFileSync(recordPath, original);
+    check?.kill("SIGTERM");
+    if (started && alive(started)) process.kill(started, "SIGKILL");
   }
 });
