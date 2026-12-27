@@ -1,5 +1,5 @@
 // Spike: Turborepo's local cache across worktrees. Node 24. See REPORT.md.
-//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write] | estimate [--write]>
+//   node spikes/turbo-local-cache/run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write]>
 //   node spikes/turbo-local-cache/run.mjs time --out <dir> [--preflight-only]   # a cold run takes a full-suite slot
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -702,6 +702,278 @@ function estimate(write) {
   writeFileSync(REPORT, report.replace(marked, (_, start, end) => `${start}${out.join("\n")}\n${end}`));
 }
 
+// ---- Soundness: what the hashes miss. Dry runs, plus single test files run directly. ----
+
+const ALL_OUTSIDE = ["tsconfig.base.json", ".factory/**", "AGENTS.md", "docs/adr/README.md", ".config/wt.toml", "CLAUDE.md"];
+const JOURNAL = ["package.json", "tsconfig.json", "src/**", "test/brief.test.ts", "test/state.ts"].map((p) => `packages/journal/${p}`);
+const INPUTS = {
+  "@sf/definition": ALL_OUTSIDE,
+  "@sf/agents": [...ALL_OUTSIDE, ...JOURNAL],
+  "@sf/sf": [...ALL_OUTSIDE, "skills/sf-driver/**", "docs/ONBOARDING.md", "docs/roadmap/roadmap.json",
+    "package.json", "package-lock.json", "turbo.json", ".gitignore", ".nvmrc"],
+};
+
+// Preload for the trace: records each path under $TRACE_ROOT that a process opens, lists, stats or imports.
+const TRACE = `import fs from "node:fs";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
+const root = process.env.TRACE_ROOT;
+const log = fs.appendFileSync;
+const seen = new Set();
+const record = (value) => {
+  const path = value instanceof URL || String(value).startsWith("file:") ? fileURLToPath(value) : String(value);
+  if (path.startsWith(root) && !seen.has(path)) seen.add(path), log(process.env.TRACE_OUT, path.slice(root.length) + "\\n");
+};
+const wrap = (object, name) => {
+  const real = object[name];
+  object[name] = function (path, ...rest) {
+    if (typeof path === "string" || path instanceof URL) record(path);
+    return real.call(this, path, ...rest);
+  };
+  Object.assign(object[name], real); // realpathSync.native, among others.
+};
+for (const n of ["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "openSync", "realpathSync", "cpSync", "copyFileSync"]) wrap(fs, n);
+for (const n of ["readFile", "readdir", "stat", "lstat", "open", "cp"]) wrap(fs.promises, n);
+syncBuiltinESMExports();
+registerHooks({ load: (url, context, next) => (url.startsWith("file:") && record(url), next(url, context)) });
+`;
+
+const TRACED = [
+  "dashboard-cli", "dashboard-data", "dashboard-http", "dashboard-read", "dashboard-terminals-view",
+  "merge-candidate-checks", "onboard", "onboard-preflight", "onboard-starter", "timing",
+];
+
+function sound(write) {
+  const out = [];
+  const say = (...lines) => {
+    out.push(...lines);
+    console.log(lines.join("\n"));
+  };
+  const temps = () => ["/tmp", tmpdir()].flatMap((dir) => readdirSync(dir).filter((n) => /^sf/.test(n)).map((n) => join(dir, n)));
+  const before = new Set(temps());
+  const sourceStatus = () => sh("git", ["-C", source, "status", "--porcelain", "--", ".", ":!spikes/turbo-local-cache"]).stdout;
+  assert.equal(sourceStatus(), "", "the worktree has changes outside the spike");
+
+  withClone(({ root, clone, env: cloned, git, bin, configPath }) => {
+    // Tests leave sandboxes in TMPDIR; this one is removed with them. Short, like HOME, for socket paths.
+    const temp = shortHome();
+    const base = { ...cloned, HOME: shortHome(), HC_SESSION: "sf-tc", TMPDIR: temp };
+    writeFileSync(join(base.HOME, ".gitconfig"), "[init]\n\tdefaultBranch = main\n[user]\n\tname = sf spike\n\temail = spike@example.invalid\n");
+    try {
+      const variant = (name, value) => {
+        const path = join(root, `turbo.${name}.json`);
+        writeFileSync(path, JSON.stringify(value, null, 2));
+        return path;
+      };
+      const configs = {
+        baseline: configPath,
+        inputs: variant("inputs", {
+          ...config,
+          tasks: {
+            ...config.tasks,
+            test: { cache: true, inputs: ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.base.json"] },
+            ...Object.fromEntries(Object.entries(INPUTS).map(([name, paths]) =>
+              [`${name}#test`, { cache: true, inputs: ["$TURBO_DEFAULT$", ...paths.map((p) => `$TURBO_ROOT$/${p}`)] }])),
+          },
+        }),
+        global: variant("global", { ...config, globalDependencies: [...new Set(Object.values(INPUTS).flat())] }),
+        env: variant("env", { ...config, tasks: { ...config.tasks, test: { cache: true, env: ["HC_SESSION"] } } }),
+        typecheck: variant("typecheck", { ...config, tasks: { ...config.tasks, typecheck: { cache: true } } }),
+      };
+      const hashes = (name, { task = "test", env = base } = {}) =>
+        Object.fromEntries(dry({ bin, cwd: clone, env, configPath: configs[name], task }).map((t) => [t.package, t.hash]));
+      const names = Object.keys(hashes("baseline")).sort();
+      assert.deepEqual(names, PACKAGES);
+      const changed = (a, b) => names.filter((n) => a[n] !== b[n]).map((n) => n.slice(4)).join(" ") || "none";
+      const clean = () => assert.equal(git("status", "--porcelain"), "");
+
+      const run = (pkg, file, extra = {}) => {
+        const result = spawnSync(process.execPath, ["--import", "tsx", "--test", `test/${file}`],
+          { cwd: join(clone, "packages", pkg), env: { ...base, ...extra }, encoding: "utf8", timeout: 600_000, maxBuffer: 1 << 28 });
+        const count = (key) => Number(result.stdout.match(new RegExp(`^ℹ ${key} (\\d+)$`, "m"))?.[1]);
+        const failed = [...new Set([...result.stdout.matchAll(/^\s*✖ (.+?) \(\d/gm)].map((m) => m[1]))];
+        const error = result.stdout.split("\n").find((l) => /^\s*(\w*Error\b|error:)/.test(l))?.trim().slice(0, 160);
+        return { status: result.status, tests: count("tests"), fail: count("fail"), skipped: count("skipped"), failed, error };
+      };
+      const ran = (r) => `exit ${r.status}, tests ${r.tests}, fail ${r.fail}, skipped ${r.skipped}${r.failed.length ? `; failing: ${r.failed.join("; ")}` : ""}`;
+
+      const replace = (path, from, to) => () => {
+        const file = join(clone, path);
+        const text = readFileSync(file, "utf8");
+        assert(text.includes(from), `${path} lacks ${from}`);
+        writeFileSync(file, text.replace(from, to));
+      };
+      const trials = [
+        { title: "`.factory/workers/implementer/worker.md`: `without running any test` → `without running tests`",
+          mutate: replace(".factory/workers/implementer/worker.md", "without running any test", "without running tests"),
+          reader: ["agents", "claude-code.test.ts"] },
+        { title: "`skills/sf-driver/SKILL.md`: heartbeat default `1800` → `1801`",
+          mutate: replace("skills/sf-driver/SKILL.md", "| SF_DRIVER_HEARTBEAT_SECONDS | 1800 |", "| SF_DRIVER_HEARTBEAT_SECONDS | 1801 |"),
+          reader: ["sf", "driver-skill.test.ts"] },
+        { title: "`docs/adr/README.md`: one comment line appended",
+          mutate: () => appendFileSync(join(clone, "docs/adr/README.md"), "<!-- spike -->\n"),
+          reader: ["definition", "load.test.ts"] },
+        { title: "`docs/adr/README.md`: file removed",
+          mutate: () => rmSync(join(clone, "docs/adr/README.md")),
+          reader: ["definition", "load.test.ts"] },
+      ];
+
+      const start = Object.fromEntries(["baseline", "inputs", "global"].map((c) => [c, hashes(c)]));
+      say("## Step 3: soundness", "",
+        `Pin \`${PIN}\`, one temporary clone, Node ${process.version}, Turborepo ${TURBO}. Hashes are **measured** dry-run hashes; test results are **measured** direct runs of one file (\`node --import tsx --test\`). No \`turbo run\` executed a task.`, "",
+        "### Configurations", "",
+        "- `baseline`: the external file of step 1.",
+        `- \`inputs\`: baseline plus \`tsconfig.base.json\` as an input of every \`test\` task, and package tasks whose \`inputs\` are \`$TURBO_DEFAULT$\` and \`$TURBO_ROOT$/<path>\`: ${Object.entries(INPUTS).map(([n, p]) => `\`${n}#test\`: ${p.map((x) => `\`${x}\``).join(", ")}`).join("; ")}.`,
+        "- `global`: baseline plus `globalDependencies` with the union of those paths.", "",
+        "### Three outside files");
+      for (const trial of trials) {
+        const [pkg, file] = trial.reader;
+        const green = run(pkg, file);
+        clean();
+        trial.mutate();
+        const after = Object.fromEntries(Object.keys(start).map((c) => [c, hashes(c)]));
+        const red = run(pkg, file);
+        git("checkout", "-q", "--", ".");
+        clean();
+        const restored = Object.fromEntries(Object.keys(start).map((c) => [c, hashes(c)]));
+        assert.deepEqual(restored, start, "restoration did not return the hashes");
+        say("", `#### ${trial.title}`, "",
+          "| package | baseline before | baseline after | inputs before | inputs after |", "|---|---|---|---|---|",
+          ...names.map((n) => `| ${n} | ${start.baseline[n]} | ${after.baseline[n]} | ${start.inputs[n]} | ${after.inputs[n]} |`), "",
+          `- Changed hashes: baseline: ${changed(start.baseline, after.baseline)}; inputs: ${changed(start.inputs, after.inputs)}; global: ${changed(start.global, after.global)}.`,
+          "- After restoring the file, all hashes of all three configurations equal the ones before.",
+          `- \`packages/${pkg}/test/${file}\` before: ${ran(green)}.`,
+          `- The same file after: ${ran(red)}.`);
+      }
+
+      say("", "### State that is no file: the default branch", "");
+      const loadBefore = run("definition", "load.test.ts");
+      git("branch", "other");
+      git("config", "worktrunk.default-branch", "other");
+      const moved = hashes("inputs");
+      const movedBase = hashes("baseline");
+      const loadAfter = run("definition", "load.test.ts");
+      git("config", "--unset", "worktrunk.default-branch");
+      git("branch", "-q", "-D", "other");
+      clean();
+      say("In the clone, `git branch other` and `git config worktrunk.default-branch other`.", "",
+        `- Changed hashes: baseline: ${changed(start.baseline, movedBase)}; inputs: ${changed(start.inputs, moved)}.`,
+        `- \`packages/definition/test/load.test.ts\` before: ${ran(loadBefore)}.`,
+        `- After: ${ran(loadAfter)}.`);
+
+      // HC_SESSION: two synthetic values, loose mode.
+      const values = ["sf-spike-a", "sf-spike-b"];
+      const under = (name) => values.map((HC_SESSION) => hashes(name, { env: { ...base, HC_SESSION } }));
+      const [loose, declared] = [under("baseline"), under("env")];
+      const probe = join(root, "probe.ts");
+      writeFileSync(probe, `import { createHcDriver } from ${JSON.stringify(join(clone, "packages/hc/src/index.ts"))};
+const hc = createHcDriver({ command: [process.execPath, ${JSON.stringify(join(clone, "packages/hc/test/fake-hc.mjs"))}, process.argv[2]] });
+await hc.list({});
+await hc.close();
+`);
+      const seen = values.map((HC_SESSION, i) => {
+        const dir = join(root, `hc-${i}`);
+        mkdirSync(dir);
+        sh(process.execPath, [probe, dir], { env: { ...base, HC_SESSION } });
+        return JSON.parse(readFileSync(join(dir, "starts.jsonl"), "utf8").trim()).HC_SESSION;
+      });
+      assert.deepEqual(seen, values);
+      say("", "### HC_SESSION in loose mode", "",
+        `Reader: \`createHcDriver\` of \`packages/hc/src/index.ts\` with no \`env\` option, its command replaced by the repository's \`fake-hc.mjs\`. The child recorded ${seen.map((v) => `\`${v}\``).join(" then ")} (measured). The real \`hc\` was not run.`, "",
+        "| package | undeclared, a | undeclared, b | `env: [\"HC_SESSION\"]`, a | declared, b |", "|---|---|---|---|---|",
+        ...names.map((n) => `| ${n} | ${loose[0][n]} | ${loose[1][n]} | ${declared[0][n]} | ${declared[1][n]} |`), "",
+        `- Changed between a and b: undeclared: ${changed(...loose)}; declared: ${changed(...declared)}.`);
+
+      // Typecheck hashes across a change of contracts.
+      const index = "packages/contracts/src/index.ts";
+      const types = () => hashes("typecheck", { task: "typecheck" });
+      const tsc = (...args) => spawnSync(join(clone, "node_modules/.bin/tsc"), args, { cwd: join(clone, "packages/sf"), env: base, encoding: "utf8", maxBuffer: 1 << 28 });
+      const typed = types();
+      appendFileSync(join(clone, index), COMMENT);
+      const commented = types();
+      git("checkout", "-q", "--", ".");
+      const listing = tsc("--listFilesOnly");
+      assert.equal(listing.status, 0, listing.stdout + listing.stderr);
+      const read = listing.stdout.split("\n").filter((l) => l.includes("packages/contracts/")).map((l) => l.slice(l.indexOf("packages/")));
+      const okBefore = tsc();
+      replace(index, 'export * from "./wt.ts";\n', "")();
+      const broken = types();
+      const okAfter = tsc();
+      git("checkout", "-q", "--", ".");
+      clean();
+      assert.deepEqual(types(), typed);
+      say("", "### Typecheck hashes across `contracts`", "",
+        "Configuration `typecheck`: baseline with `typecheck` cached, no task edges.", "",
+        `| package | before | comment added to \`${index}\` | \`export * from "./wt.ts"\` removed |`, "|---|---|---|---|",
+        ...names.map((n) => `| ${n} | ${typed[n]} | ${commented[n]} | ${broken[n]} |`), "",
+        `- Changed by the comment: ${changed(typed, commented)}. Unchanged consumers: ${names.filter((n) => n !== "@sf/contracts" && typed[n] === commented[n]).join(", ")}.`,
+        `- \`tsc --listFilesOnly\` in \`packages/sf\` (measured) lists: ${read.map((p) => `\`${p}\``).join(", ")}.`,
+        `- \`tsc\` in \`packages/sf\`: exit ${okBefore.status} before, exit ${okAfter.status} with the export removed, ${(okAfter.stdout.match(/error TS\d+/g) ?? []).length} errors, first: \`${okAfter.stdout.split("\n")[0]}\`. The \`@sf/sf\` hash is ${typed["@sf/sf"] === broken["@sf/sf"] ? "the same in both" : "different"}.`,
+        "- After restoring, the typecheck hashes equal the ones before.");
+
+      // Root and docs files that the newer tests read.
+      say("", "### Newer outside reads", "", "One change at a time, restored after each; which test hashes changed (measured):", "",
+        "| file | change | baseline | inputs |", "|---|---|---|---|");
+      const json = (path, edit) => () => {
+        const value = JSON.parse(readFileSync(join(clone, path), "utf8"));
+        edit(value);
+        writeFileSync(join(clone, path), JSON.stringify(value, null, 2) + "\n");
+      };
+      const line = (path) => () => appendFileSync(join(clone, path), "\n");
+      for (const [path, what, mutate] of [
+        ["tsconfig.base.json", "newline appended", line("tsconfig.base.json")],
+        ["package.json", "`description` added", json("package.json", (v) => (v.description = "spike"))],
+        ["package-lock.json", "`license` of `node_modules/tsx` changed", json("package-lock.json", (v) => (v.packages["node_modules/tsx"].license = "spike"))],
+        ["turbo.json", "newline appended", line("turbo.json")],
+        [".gitignore", "newline appended", line(".gitignore")],
+        [".nvmrc", "newline appended", line(".nvmrc")],
+        ["docs/ONBOARDING.md", "newline appended", line("docs/ONBOARDING.md")],
+        ["docs/roadmap/roadmap.json", "newline appended", line("docs/roadmap/roadmap.json")],
+      ]) {
+        mutate();
+        const [b, i] = [hashes("baseline"), hashes("inputs")];
+        git("checkout", "-q", "--", ".");
+        clean();
+        say(`| \`${path}\` | ${what} | ${changed(start.baseline, b)} | ${changed(start.inputs, i)} |`);
+      }
+
+      const trace = join(root, "trace.mjs");
+      writeFileSync(trace, TRACE);
+      say("", "Runtime trace of the newer `sf` test files, each run alone with a preload. Paths read in the clone outside `packages/` and `node_modules/`:", "",
+        "| test file | without preload | with preload | outside paths |", "|---|---|---|---|");
+      const short = (r) => `exit ${r.status}, ${r.tests} tests, ${r.fail} fail, ${r.skipped} skipped`;
+      for (const name of TRACED) {
+        const log = join(root, `trace-${name}.txt`);
+        writeFileSync(log, "");
+        const plain = run("sf", `${name}.test.ts`);
+        if (plain.status !== 0) console.error(`${name}: ${plain.error}`);
+        const result = run("sf", `${name}.test.ts`, { NODE_OPTIONS: `--import=${trace}`, TRACE_ROOT: `${clone}/`, TRACE_OUT: log });
+        const paths = [...new Set(readFileSync(log, "utf8").split("\n"))]
+          .filter((p) => p && !p.startsWith("packages") && !p.split("/").includes("node_modules")).sort();
+        assert(readFileSync(log, "utf8").includes(`packages/sf/test/${name}.test.ts\n`), `${name}: the trace missed the test file`);
+        say(`| ${name} | ${short(plain)} | ${short(result)} | ${paths.map((p) => `\`${p}\``).join(" ") || "none"} |`);
+        clean();
+      }
+      assert.deepEqual(hashes("baseline"), start.baseline);
+    } finally {
+      const strays = stopStrays([root, base.HOME, temp]);
+      removeHome(base.HOME);
+      removeHome(temp);
+      say("", "### Cleanup", "", `- Processes of this run stopped at the end: ${strays.length}.`);
+    }
+  });
+  const left = temps().filter((path) => !before.has(path));
+  assert.equal(sourceStatus(), "");
+  say(`- New \`sf*\` entries left in \`/tmp\` and the temporary directory: ${left.join(", ") || "none"}.`,
+    "- `git status` of this worktree shows nothing outside `spikes/turbo-local-cache/`.");
+
+  if (!write) return;
+  const report = readFileSync(REPORT, "utf8");
+  const marked = /(<!-- sound:start -->\n)[\s\S]*?(<!-- sound:end -->)/;
+  assert(marked.test(report), "no sound markers in REPORT.md");
+  writeFileSync(REPORT, report.replace(marked, (_, begin, end) => `${begin}${out.join("\n")}\n${end}`));
+}
+
 assert.equal(process.versions.node.split(".")[0], "24", "run with Node 24 (24.20.0 preferred)");
 console.error(`node ${process.version}`);
 const [phase, ...rest] = process.argv.slice(2);
@@ -709,5 +981,6 @@ if (phase === "verify-config") verifyConfig();
 else if (phase === "guard-test") guardTest();
 else if (phase === "replay") replay(rest.includes("--write"));
 else if (phase === "time" && rest[0] === "--out" && rest[1]) time(rest[1], rest.includes("--preflight-only"));
+else if (phase === "sound") sound(rest.includes("--write"));
 else if (phase === "estimate") estimate(rest.includes("--write"));
-else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | time --out <dir> [--preflight-only]>");
+else throw new Error("usage: run.mjs <verify-config | guard-test | replay [--write] | estimate [--write] | sound [--write] | time --out <dir> [--preflight-only]>");

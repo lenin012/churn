@@ -2,9 +2,21 @@
 
 Full-suite executions used: 1 of 2
 
-**Status: step 2.** Step 1 built the script base, the cap guard and the historical hash replay; it ran no test of this repository. Step 2 timed one cold run, one same-commit replay, one run after a one-line change, and the typecheck, and priced the step 1 hits with the cold times. One full-suite execution was used, no model or API credit was spent (cap: zero), and nothing was logged in to.
+**Status: step 3.** Step 3 measured what the hashes miss ([soundness](#step-3-soundness)). Step 1 built the script base, the cap guard and the historical hash replay; it ran no test of this repository. Step 2 timed one cold run, one same-commit replay, one run after a one-line change, and the typecheck, and priced the step 1 hits with the cold times. One full-suite execution was used, no model or API credit was spent (cap: zero), and nothing was logged in to.
 
 ## Summary
+
+**Step 3: a baseline hit is not safe to reuse as a pass.** In each of these cases a test file passed before and failed after, while the baseline hash of every package stayed the same:
+
+| change | failing reader | declaring it as a file input |
+|---|---|---|
+| a phrase in the implementer's `worker.md` | `agents` `claude-code.test.ts` | misses `agents`, `definition`, `sf` |
+| a default in `skills/sf-driver/SKILL.md` | `sf` `driver-skill.test.ts` | misses `sf` |
+| `docs/adr/README.md` removed | `definition` `load.test.ts` | misses `agents`, `definition`, `sf` |
+| the configured default branch | `definition` `load.test.ts` | **cannot be declared as a file** |
+
+- `HC_SESSION` is not in a hash in loose mode until `env` names it.
+- A break in `contracts` that fails `sf`'s typecheck leaves `sf`'s typecheck hash unchanged: there are no task edges.
 
 | step 2, one sample each (measured) | wall | packages executed / replayed |
 |---|---|---|
@@ -37,6 +49,7 @@ A hit here means: Turborepo 2.11.17 gave this package's `test` task a hash that 
 N=~/.nvm/versions/node/v24.20.0/bin/node
 $N spikes/turbo-local-cache/run.mjs verify-config
 $N spikes/turbo-local-cache/run.mjs guard-test
+$N spikes/turbo-local-cache/run.mjs sound --write    # step 3; no full-suite slot
 $N spikes/turbo-local-cache/run.mjs replay           # prints the section below
 $N spikes/turbo-local-cache/run.mjs replay --write   # puts it into this file
 $N spikes/turbo-local-cache/run.mjs estimate --write # reprices the stored hits; runs no task
@@ -257,6 +270,220 @@ Read these figures with their limits:
 - **A landing or a reflog tip is not a gate run.** A gate can run more than once for a commit, or not at all (a direct commit), and the two samples overlap: they must not be added.
 - **Hits are computed** from dry hashes and assume that every earlier entry ran, passed and stayed cached. A hit does not mean the skip was safe.
 - **The overhead is from the all-hit run**, which includes npm and Turbo start-up and seven restores. It is charged once per entry, also to entries with no hit, and nothing was subtracted for writing the cache on a miss.
+
+<!-- sound:start -->
+## Step 3: soundness
+
+Pin `36b8608b0f3ba3f2eed74c62f64695e40b232442`, one temporary clone, Node v24.20.0, Turborepo 2.11.17. Hashes are **measured** dry-run hashes; test results are **measured** direct runs of one file (`node --import tsx --test`). No `turbo run` executed a task.
+
+### Configurations
+
+- `baseline`: the external file of step 1.
+- `inputs`: baseline plus `tsconfig.base.json` as an input of every `test` task, and package tasks whose `inputs` are `$TURBO_DEFAULT$` and `$TURBO_ROOT$/<path>`: `@sf/definition#test`: `tsconfig.base.json`, `.factory/**`, `AGENTS.md`, `docs/adr/README.md`, `.config/wt.toml`, `CLAUDE.md`; `@sf/agents#test`: `tsconfig.base.json`, `.factory/**`, `AGENTS.md`, `docs/adr/README.md`, `.config/wt.toml`, `CLAUDE.md`, `packages/journal/package.json`, `packages/journal/tsconfig.json`, `packages/journal/src/**`, `packages/journal/test/brief.test.ts`, `packages/journal/test/state.ts`; `@sf/sf#test`: `tsconfig.base.json`, `.factory/**`, `AGENTS.md`, `docs/adr/README.md`, `.config/wt.toml`, `CLAUDE.md`, `skills/sf-driver/**`, `docs/ONBOARDING.md`, `docs/roadmap/roadmap.json`, `package.json`, `package-lock.json`, `turbo.json`, `.gitignore`, `.nvmrc`.
+- `global`: baseline plus `globalDependencies` with the union of those paths.
+
+### Three outside files
+
+#### `.factory/workers/implementer/worker.md`: `without running any test` → `without running tests`
+
+| package | baseline before | baseline after | inputs before | inputs after |
+|---|---|---|---|---|
+| @sf/agents | 034ac2018f23e42e | 034ac2018f23e42e | c3fd0fc23266a31d | 4955607d49f85520 |
+| @sf/contracts | 8629259be59c5a58 | 8629259be59c5a58 | 3568cad09d5828a6 | 3568cad09d5828a6 |
+| @sf/definition | 43fb098290693d78 | 43fb098290693d78 | 01ddc53d041c8e3c | 50e07398bd38e24f |
+| @sf/hc | 79fbfb9c0c402fe1 | 79fbfb9c0c402fe1 | c609c227a4f031fe | c609c227a4f031fe |
+| @sf/journal | 7c2cbbdd96f7b3d3 | 7c2cbbdd96f7b3d3 | 9ee5d7e5b066167f | 9ee5d7e5b066167f |
+| @sf/sf | 7c2115120fb682f0 | 7c2115120fb682f0 | 14741a79df6cc941 | 5dbaf257e130e1f6 |
+| @sf/wt | 94431ea6bbf7260a | 94431ea6bbf7260a | c7009e0793080fb1 | c7009e0793080fb1 |
+
+- Changed hashes: baseline: none; inputs: agents definition sf; global: agents contracts definition hc journal sf wt.
+- After restoring the file, all hashes of all three configurations equal the ones before.
+- `packages/agents/test/claude-code.test.ts` before: exit 0, tests 22, fail 0, skipped 0.
+- The same file after: exit 1, tests 22, fail 1, skipped 0; failing: lets the live implementer run setup and the bare check, and no named check or test command.
+
+#### `skills/sf-driver/SKILL.md`: heartbeat default `1800` → `1801`
+
+| package | baseline before | baseline after | inputs before | inputs after |
+|---|---|---|---|---|
+| @sf/agents | 034ac2018f23e42e | 034ac2018f23e42e | c3fd0fc23266a31d | c3fd0fc23266a31d |
+| @sf/contracts | 8629259be59c5a58 | 8629259be59c5a58 | 3568cad09d5828a6 | 3568cad09d5828a6 |
+| @sf/definition | 43fb098290693d78 | 43fb098290693d78 | 01ddc53d041c8e3c | 01ddc53d041c8e3c |
+| @sf/hc | 79fbfb9c0c402fe1 | 79fbfb9c0c402fe1 | c609c227a4f031fe | c609c227a4f031fe |
+| @sf/journal | 7c2cbbdd96f7b3d3 | 7c2cbbdd96f7b3d3 | 9ee5d7e5b066167f | 9ee5d7e5b066167f |
+| @sf/sf | 7c2115120fb682f0 | 7c2115120fb682f0 | 14741a79df6cc941 | 63d4b42cef8fd39b |
+| @sf/wt | 94431ea6bbf7260a | 94431ea6bbf7260a | c7009e0793080fb1 | c7009e0793080fb1 |
+
+- Changed hashes: baseline: none; inputs: sf; global: agents contracts definition hc journal sf wt.
+- After restoring the file, all hashes of all three configurations equal the ones before.
+- `packages/sf/test/driver-skill.test.ts` before: exit 0, tests 27, fail 0, skipped 0.
+- The same file after: exit 1, tests 27, fail 1, skipped 0; failing: by default a heartbeat ends the wait at 30 minutes, and an attempt is long at 30 minutes.
+
+#### `docs/adr/README.md`: one comment line appended
+
+| package | baseline before | baseline after | inputs before | inputs after |
+|---|---|---|---|---|
+| @sf/agents | 034ac2018f23e42e | 034ac2018f23e42e | c3fd0fc23266a31d | dccbc3a5b730bbf2 |
+| @sf/contracts | 8629259be59c5a58 | 8629259be59c5a58 | 3568cad09d5828a6 | 3568cad09d5828a6 |
+| @sf/definition | 43fb098290693d78 | 43fb098290693d78 | 01ddc53d041c8e3c | 5ce0d932cc3f9522 |
+| @sf/hc | 79fbfb9c0c402fe1 | 79fbfb9c0c402fe1 | c609c227a4f031fe | c609c227a4f031fe |
+| @sf/journal | 7c2cbbdd96f7b3d3 | 7c2cbbdd96f7b3d3 | 9ee5d7e5b066167f | 9ee5d7e5b066167f |
+| @sf/sf | 7c2115120fb682f0 | 7c2115120fb682f0 | 14741a79df6cc941 | bcad8abfefd565e3 |
+| @sf/wt | 94431ea6bbf7260a | 94431ea6bbf7260a | c7009e0793080fb1 | c7009e0793080fb1 |
+
+- Changed hashes: baseline: none; inputs: agents definition sf; global: agents contracts definition hc journal sf wt.
+- After restoring the file, all hashes of all three configurations equal the ones before.
+- `packages/definition/test/load.test.ts` before: exit 0, tests 124, fail 0, skipped 0.
+- The same file after: exit 0, tests 124, fail 0, skipped 0.
+
+#### `docs/adr/README.md`: file removed
+
+| package | baseline before | baseline after | inputs before | inputs after |
+|---|---|---|---|---|
+| @sf/agents | 034ac2018f23e42e | 034ac2018f23e42e | c3fd0fc23266a31d | db7a130e1c18b171 |
+| @sf/contracts | 8629259be59c5a58 | 8629259be59c5a58 | 3568cad09d5828a6 | 3568cad09d5828a6 |
+| @sf/definition | 43fb098290693d78 | 43fb098290693d78 | 01ddc53d041c8e3c | ffd124ddec12b711 |
+| @sf/hc | 79fbfb9c0c402fe1 | 79fbfb9c0c402fe1 | c609c227a4f031fe | c609c227a4f031fe |
+| @sf/journal | 7c2cbbdd96f7b3d3 | 7c2cbbdd96f7b3d3 | 9ee5d7e5b066167f | 9ee5d7e5b066167f |
+| @sf/sf | 7c2115120fb682f0 | 7c2115120fb682f0 | 14741a79df6cc941 | c00c91d5c7a383bb |
+| @sf/wt | 94431ea6bbf7260a | 94431ea6bbf7260a | c7009e0793080fb1 | c7009e0793080fb1 |
+
+- Changed hashes: baseline: none; inputs: agents definition sf; global: agents contracts definition hc journal sf wt.
+- After restoring the file, all hashes of all three configurations equal the ones before.
+- `packages/definition/test/load.test.ts` before: exit 0, tests 124, fail 0, skipped 0.
+- The same file after: exit 1, tests 124, fail 3, skipped 0; failing: this repository's definition declares the curator; this repository's definition declares the lead; this repository's definition declares the spiker.
+
+### State that is no file: the default branch
+
+In the clone, `git branch other` and `git config worktrunk.default-branch other`.
+
+- Changed hashes: baseline: none; inputs: none.
+- `packages/definition/test/load.test.ts` before: exit 0, tests 124, fail 0, skipped 0.
+- After: exit 1, tests 124, fail 4, skipped 0; failing: the PLAN section 3 example loads with no problems; this repository's definition declares the curator; this repository's definition declares the lead; this repository's definition declares the spiker.
+
+### HC_SESSION in loose mode
+
+Reader: `createHcDriver` of `packages/hc/src/index.ts` with no `env` option, its command replaced by the repository's `fake-hc.mjs`. The child recorded `sf-spike-a` then `sf-spike-b` (measured). The real `hc` was not run.
+
+| package | undeclared, a | undeclared, b | `env: ["HC_SESSION"]`, a | declared, b |
+|---|---|---|---|---|
+| @sf/agents | 034ac2018f23e42e | 034ac2018f23e42e | 8665fd4aecf9c0cb | d1bdf249f34ba965 |
+| @sf/contracts | 8629259be59c5a58 | 8629259be59c5a58 | ad30d08a768be5ab | 1db52edbf944e33c |
+| @sf/definition | 43fb098290693d78 | 43fb098290693d78 | 09f8db2f7d98c64c | 8760a470b4051deb |
+| @sf/hc | 79fbfb9c0c402fe1 | 79fbfb9c0c402fe1 | 85559d9cea3dd8fa | f119a74dd9ae46a5 |
+| @sf/journal | 7c2cbbdd96f7b3d3 | 7c2cbbdd96f7b3d3 | 7f12eb3838166cba | 6fbdfe3871354a91 |
+| @sf/sf | 7c2115120fb682f0 | 7c2115120fb682f0 | 97b1e150743f75dd | ebfa81642c7b534d |
+| @sf/wt | 94431ea6bbf7260a | 94431ea6bbf7260a | 6b3020f630f2b1c8 | 3cc2062d5faedf79 |
+
+- Changed between a and b: undeclared: none; declared: agents contracts definition hc journal sf wt.
+
+### Typecheck hashes across `contracts`
+
+Configuration `typecheck`: baseline with `typecheck` cached, no task edges.
+
+| package | before | comment added to `packages/contracts/src/index.ts` | `export * from "./wt.ts"` removed |
+|---|---|---|---|
+| @sf/agents | 04093112c3d81357 | 04093112c3d81357 | 04093112c3d81357 |
+| @sf/contracts | 93f282e38d9abe95 | 804e0e2b0222c524 | 43efb66a8942adbf |
+| @sf/definition | 24e62f2bb37a774a | 24e62f2bb37a774a | 24e62f2bb37a774a |
+| @sf/hc | 08264b4fd8b0b4ff | 08264b4fd8b0b4ff | 08264b4fd8b0b4ff |
+| @sf/journal | 852848f4d274190a | 852848f4d274190a | 852848f4d274190a |
+| @sf/sf | 2ba16f777862d68e | 2ba16f777862d68e | 2ba16f777862d68e |
+| @sf/wt | b3ed401ea986e050 | b3ed401ea986e050 | b3ed401ea986e050 |
+
+- Changed by the comment: contracts. Unchanged consumers: @sf/agents, @sf/definition, @sf/hc, @sf/journal, @sf/sf, @sf/wt.
+- `tsc --listFilesOnly` in `packages/sf` (measured) lists: `packages/contracts/src/definition.ts`, `packages/contracts/src/hc.ts`, `packages/contracts/src/wt.ts`, `packages/contracts/src/work.ts`, `packages/contracts/src/agent.ts`, `packages/contracts/src/allowance.ts`, `packages/contracts/src/index.ts`.
+- `tsc` in `packages/sf`: exit 0 before, exit 2 with the export removed, 22 errors, first: `src/merge.ts(199,66): error TS7006: Parameter 'path' implicitly has an 'any' type.`. The `@sf/sf` hash is the same in both.
+- After restoring, the typecheck hashes equal the ones before.
+
+### Newer outside reads
+
+One change at a time, restored after each; which test hashes changed (measured):
+
+| file | change | baseline | inputs |
+|---|---|---|---|
+| `tsconfig.base.json` | newline appended | none | agents contracts definition hc journal sf wt |
+| `package.json` | `description` added | none | sf |
+| `package-lock.json` | `license` of `node_modules/tsx` changed | none | sf |
+| `turbo.json` | newline appended | none | sf |
+| `.gitignore` | newline appended | none | sf |
+| `.nvmrc` | newline appended | none | sf |
+| `docs/ONBOARDING.md` | newline appended | none | sf |
+| `docs/roadmap/roadmap.json` | newline appended | none | sf |
+
+Runtime trace of the newer `sf` test files, each run alone with a preload. Paths read in the clone outside `packages/` and `node_modules/`:
+
+| test file | without preload | with preload | outside paths |
+|---|---|---|---|
+| dashboard-cli | exit 0, 11 tests, 0 fail, 0 skipped | exit 0, 11 tests, 0 fail, 0 skipped | `docs/ONBOARDING.md` `docs/roadmap/roadmap.json` `tsconfig.base.json` |
+| dashboard-data | exit 0, 19 tests, 0 fail, 0 skipped | exit 0, 19 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| dashboard-http | exit 0, 6 tests, 0 fail, 0 skipped | exit 0, 6 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| dashboard-read | exit 0, 7 tests, 0 fail, 0 skipped | exit 0, 7 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| dashboard-terminals-view | exit 0, 2 tests, 0 fail, 0 skipped | exit 0, 2 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| merge-candidate-checks | exit 0, 10 tests, 0 fail, 0 skipped | exit 0, 10 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| onboard | exit 0, 21 tests, 0 fail, 0 skipped | exit 0, 21 tests, 0 fail, 0 skipped | `.nvmrc` `tsconfig.base.json` |
+| onboard-preflight | exit 0, 29 tests, 0 fail, 0 skipped | exit 0, 29 tests, 0 fail, 0 skipped | `.nvmrc` `tsconfig.base.json` |
+| onboard-starter | exit 0, 2 tests, 0 fail, 0 skipped | exit 0, 2 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+| timing | exit 0, 5 tests, 0 fail, 0 skipped | exit 0, 5 tests, 0 fail, 0 skipped | `tsconfig.base.json` |
+
+### Cleanup
+
+- Processes of this run stopped at the end: 0.
+- New `sf*` entries left in `/tmp` and the temporary directory: none.
+- `git status` of this worktree shows nothing outside `spikes/turbo-local-cache/`.
+<!-- sound:end -->
+
+## Step 3: reading the results
+
+### Scope of invalidation
+
+- **`inputs` misses the packages that declare the path**, and no others. Declaring one too few leaves that package hitting.
+- **`globalDependencies` misses all seven** for any of its paths, also `contracts`, `hc`, `journal` and `wt`, for which the inventory lists no read of them (`tsconfig.base.json` aside). It needs one list and no mapping to packages, and it gives up those hits.
+- **Neither configuration declares dependencies.** A change in an imported package still does not miss its importers, except `journal` for `agents`, which is listed as a path. A sound configuration needs that as well (task edges or inputs); it was not built here.
+- A configuration change changes hashes by itself, so compare a column with its own "before", not across columns.
+
+### Inventory at the pin
+
+It starts from [the task cache spike](../task-cache/REPORT.md), step 2. "Newer" rows are reads that its table does not have.
+
+| read | by | evidence here |
+|---|---|---|
+| `.factory/**` | `agents`, `definition`, `sf` | mutation above (`agents`); hashes |
+| `AGENTS.md`, `docs/adr/README.md` | `agents`, `definition`, `sf` (guidance) | removal above (`definition`) |
+| `CLAUDE.md`, `.config/wt.toml` (absent; presence is read) | the same three | the older inventory only |
+| `packages/journal/` files | `agents` | the older inventory only |
+| `skills/sf-driver/**` | `sf` | mutation above |
+| newer: `docs/ONBOARDING.md`, `docs/roadmap/roadmap.json` | `sf` `dashboard-cli.test.ts` | trace |
+| newer: `package.json`, `package-lock.json`, `turbo.json`, `.gitignore`, `node_modules/turbo`, `node_modules/@turbo` | `sf` `root-test-runner.test.ts` (copies, reads and links them) | read in the code only; the file was not run, because it runs `turbo run test` in a fixture |
+| newer: `.nvmrc` | `sf` `onboard.test.ts`, `onboard-preflight.test.ts`, through `src/onboard-preflight.ts` | trace |
+| `tsconfig.base.json` | every traced test file | trace; its change misses nothing in the baseline |
+
+- The `dashboard-cli` test compares what the server returns with its own read of the same file. From the code, an edit of the text cannot fail it, and a removal or a move can. Neither was run.
+- The root runner test also depends on the installed Turbo, which it links from `node_modules`.
+
+### Maintenance, and what an omission hides
+
+A list of paths has to change with every new read, in the same commit as the test or source that reads. Nothing in Turborepo reports a missing entry: the result is a hit that replays an old pass. The reads are often indirect (guidance named in `.factory/`, `.nvmrc` read by a source file), so searching test files is not enough. A trace like this one sees only what the run reaches, and JavaScript reads and imports only, not what `git`, `wt`, `hc` or `pi` read.
+
+What no path list covers:
+
+- **Tools and runtime:** Node, npm, `git`, `wt`, `hc`, `pi`, `gpg`, the platform, and installed `node_modules` that differ from the lockfile. A replay keeps a pass that an older tool gave.
+- **`git`, `wt` and `hc` state:** shown for the default branch above. Global git config, a running `hc` server and its config are of the same kind.
+- **Environment:** each variable has to be named in `env` or `globalEnv`. In loose mode an unnamed one reaches the test and not the hash.
+- **Intermittent results:** one pass of a flaky or load-dependent test is replayed until an input changes, and a later failure is never seen.
+
+Ways to limit this (not built): run the tests that read the live repository or tool state uncached; put a digest of tool versions into `globalEnv`; force a full run at some interval.
+
+### Not verified in step 3
+
+- Dry hashes only: no cache was written or restored in this step.
+- A passing result turning into a failing one for the newer reads, `.nvmrc`, `tsconfig.base.json`, the `journal` files, `CLAUDE.md` and `.config/wt.toml`. The hash effect of the last three kinds was not measured either.
+- Tool version, platform, `PATH` and other variables than `HC_SESSION`.
+- The other `sf` test files: they were not traced again. The older inventory classified them from their text.
+- `root-test-runner.test.ts` was not run or traced.
+- Test files that load `sf/test/env.ts` use the real `hc`, `wt` and `git` in a throwaway session and roots of their own. What those read was not traced.
+- One exploratory run of `sound`, before it gave test runs their own `TMPDIR`, left test sandboxes in the per-user temporary directory: `sfo-boLY1o`, `sfob-80e0DB`, and up to 58 `sf-agents-*` among about 11,000 of that name. They were not removed, because ownership of each could not be shown. The final run left no new `sf*` entry.
+
+`sf check` (spiker attempt 3): `typecheck passed`, `test passed: no files to run`. Its typecheck does not cover `spikes/`; the spike has no test files. No API credit was spent.
 
 <!-- replay:start -->
 ## First-parent landings
