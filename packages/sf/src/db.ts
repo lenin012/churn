@@ -1831,8 +1831,9 @@ export function mergeDecided(db: Db, eventId: string): boolean {
   return Boolean(
     db
       .prepare(
+        // A refusal for the owner's hold only defers the decision.
         `SELECT 1 FROM decisions WHERE event_id = ? AND tool = 'merge' AND NOT voided AND NOT is_error
-         AND result NOT LIKE 'refused:%'`,
+         AND (result NOT LIKE 'refused:%' OR result LIKE 'refused: ${HELD}%')`,
       )
       .get(eventId),
   );
@@ -2075,6 +2076,24 @@ export function blockIfIdle(db: Db, orderId: string, reason: string, review = fa
       .get(orderId, Number(unapproved));
     if (idle) block(db, orderId, reason, replyStep(orderId));
     return Boolean(idle);
+  });
+}
+
+/**
+ * Settles a handled event and blocks the order if that leaves it idle, in one step. A held order keeps the event, for
+ * the wake after its release.
+ */
+export function settleUnlessHeld(
+  db: Db,
+  orderId: string,
+  eventId: string,
+  reason: string,
+  review: boolean,
+): { held: true } | { held: false; blocked: boolean } {
+  return transaction(db, () => {
+    if (ownerHold(db, orderId)) return { held: true };
+    settleEvent(db, eventId);
+    return { held: false, blocked: blockIfIdle(db, orderId, reason, review) };
   });
 }
 

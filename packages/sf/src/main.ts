@@ -11,7 +11,7 @@ import { openDb, outboxAfter, rosterRows } from "./db.ts";
 import { leadRun } from "./lead-run.ts";
 import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
-import { factories, order, release, say } from "./order.ts";
+import { factories, hold, order, release, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
 import { roster } from "./roster.ts";
@@ -23,6 +23,7 @@ const usage = `usage:
   sf start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
   sf order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
   sf say <order id> --text-file <file> [--key <key>]
+  sf hold <order id> [--until <order id>]
   sf release <order id>
   sf wake <order id>
   sf merge <order id>
@@ -103,6 +104,7 @@ async function main() {
       again: { type: "boolean" },
       after: { type: "string" },
       key: { type: "string" },
+      until: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
@@ -123,6 +125,8 @@ async function main() {
     await order({ title, goalFile: values["goal-file"], repo, slug, direct });
   } else if (command === "say" && first && values["text-file"]) {
     say(first, values["text-file"], values.key);
+  } else if (command === "hold" && first && !second && values.until !== "") {
+    await hold(first, values.until);
   } else if (command === "release" && first) {
     release(first);
   } else if (command === "wake" && first) {

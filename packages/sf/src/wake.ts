@@ -8,16 +8,16 @@ import { createHcDriver } from "@sf/hc";
 import { lastRunDir, type StatePaths } from "@sf/journal";
 import { excerpt } from "./check-log.ts";
 import {
-  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, heldForLead,
-  isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb, type Order, orderById,
-  orderHistory, queuedStart, removeForemanRun, repairStep, setNotStarted, setStarter, setTerminal, settleEvent,
-  unstartedAttempt, waitsFor, wasDecided,
+  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
+  heldForLead, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, openDb,
+  type Order, orderById, orderHistory, ownerHold, pendingStops, queuedStart, removeForemanRun, repairStep, setNotStarted,
+  setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
-import { reconcile } from "./reconcile.ts";
+import { finishStop, reconcile } from "./reconcile.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
@@ -130,15 +130,25 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     await freeName(hc, order.slug, role, paths.root);
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
-    log(`started ${id} on terminal ${terminal}`);
+    if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
   } catch (error) {
     const reason = (error as Error).message;
-    // launchAttempt has marked it, unless the failure came before it.
-    setNotStarted(db, id, reason);
+    // launchAttempt has marked it, unless the failure came before it. One that the owner stopped is no failure.
+    if (!setNotStarted(db, id, reason)) return log(`${id} was stopped by the owner before it started: ${reason}`);
     blockOrder(db, order.orderId, reason, repairStep(order.orderId, "the factory, the worktree or the launcher"));
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
     wakeQueued(db, paths);
+  }
+}
+
+/**
+ * Settles the stopped attempts that this process claimed and made no terminal for. No other process may, while this one
+ * lives.
+ */
+async function giveUpStopped(db: Db, hc: HcDriver, paths: StatePaths) {
+  for (const { attemptId, terminal, starterPid } of pendingStops(db)) {
+    if (terminal === null && starterPid === process.pid) await finishStop(db, hc, paths, attemptId, { gaveUp: true });
   }
 }
 
@@ -204,13 +214,20 @@ export async function wakeRun(orderId: string): Promise<void> {
     await reconcile(db, hc, paths);
     const { state } = orderById(db, orderId);
     if (heldForLead(db, orderId)) return log(`${orderId} waits for the lead`);
+    // Its events stay unsettled, so that the wake after the release handles them.
+    if (ownerHold(db, orderId)) return log(`the owner holds ${orderId}`);
     // Its events stay unsettled, so that the wake after the last merge handles them.
     const waits = waitsFor(db, orderId);
     if (waits.length) return log(`${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`);
     await startQueued(db, hc, paths, orderId);
 
     let said = "";
-    for (let event: Event | undefined; (event = nextEvent(db, orderId)); ) {
+    const idleReason = () => `foreman took no action: ${said}`;
+    // A definition that no longer loads leaves the rule of a factory without a review.
+    const hasReview = () => loadFactory(repo).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
+    // An order that was never handed to the foreman is worked by hand: a queued start is all that a wake does for it.
+    const manual = !orderHistory(db, orderId).firstInput;
+    for (let event: Event | undefined; !manual && !ownerHold(db, orderId) && (event = nextEvent(db, orderId)); ) {
       const order = orderById(db, orderId);
       const landing = order.state !== "merged" && landingDone(db, orderId, event);
       // A merged order has nothing left to decide.
@@ -242,20 +259,26 @@ export async function wakeRun(orderId: string): Promise<void> {
           const review = Boolean(reviewRole(definition));
           const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
           if (refusal) log(`no merge: ${refusal}`);
+          // The owner's hold defers the merge, so the event stays for the wake after the release.
+          if (refusal?.startsWith(HELD)) break;
         }
       }
-      settleEvent(db, event.eventId);
+      const review = await hasReview();
+      const settled = settleUnlessHeld(db, orderId, event.eventId, idleReason(), review);
+      if (settled.held) break;
+      if (settled.blocked) log(idleReason());
     }
-    const reason = `foreman took no action: ${said}`;
-    // A definition that no longer loads leaves the rule of a factory without a review.
-    const review = await loadFactory(repo).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
-    if (blockIfIdle(db, orderId, reason, review)) log(reason);
+    // For a wake that found no event.
+    const review = await hasReview();
+    if (!manual && blockIfIdle(db, orderId, idleReason(), review)) log(idleReason());
     // Whatever blocked it during this wake, the orders that wait for it need the lead.
     if (state === "open" && orderById(db, orderId).state === "blocked") await askLeadAgain(db, paths, repo);
   } catch (error) {
     log((error as Error).message);
     process.exitCode = 1;
   } finally {
+    // Under wake.lock, so that the wake after a release sees the start that this queues.
+    await giveUpStopped(db, hc, paths).catch((error: Error) => log(error.message));
     await hc.close();
     db.close();
     unlock?.();

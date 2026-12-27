@@ -1,19 +1,26 @@
 // `sf release`: the owner overrules the lead (ADR 0037).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { statePaths } from "@sf/journal";
 import {
   addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
   holdOrder, longestQueued, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedStart, releasedOrders,
   releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, unhandledOrders, waitsFor,
 } from "../src/db.ts";
-import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, until } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { reconcile } from "../src/reconcile.ts";
+import {
+  hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, TEST_LIMIT_MS, terminals, until,
+} from "./env.ts";
+import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+// Policy auto, so that the foreman has its merge tool.
+const factory = foremanFactory();
+factory[".factory/factory.yaml"] = factory[".factory/factory.yaml"]!.replace("target: main\n", "target: main\n    policy: auto\n");
+makeRepo(factory);
 const model = await fakeModel(SF_STATE_DIR!, HOME!);
 
 function withDb<T>(run: (db: ReturnType<typeof openDb>) => T): T {
@@ -498,6 +505,243 @@ test("the lead sees the order that a hold lasts until, once, and cannot clear th
   releaseOrder(db, orderId);
   assert.deepEqual(waitsIn(orderId), []);
   db.close();
+});
+
+const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+
+/** A brief whose stub worker does this and reports done. */
+const work = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
+const startOne = (brief: string): Call[] => [["add_task", { role: "implementer", brief }], ["start_attempt", { task: 1 }]];
+const rows = (sql: string, orderId: string) =>
+  withDb((db) => db.prepare(sql).all(orderId).map((row) => ({ ...row }))) as any[];
+const attemptRows = (orderId: string) =>
+  rows("SELECT result, stopped_by, ended_at, run_dir FROM attempts WHERE order_id = ? ORDER BY rowid", orderId);
+const unsettledOf = (orderId: string) => count("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", orderId);
+const queuedOf = (orderId: string) => count("SELECT 1 FROM queued_starts WHERE order_id = ?", orderId);
+const passed = (orderId: string) =>
+  until(
+    () =>
+      count("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'passed'", orderId) === 1 &&
+      unsettledOf(orderId) === 0 &&
+      !waking(orderId),
+    `${orderId} to pass`,
+  );
+
+function hold(orderId: string, slug: string, ...args: string[]) {
+  const result = sf(["hold", orderId, ...args]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${JSON.stringify({ order: orderId, slug, held: true })}\n`);
+  return result;
+}
+
+function textFile(name: string, text: string) {
+  const path = join(root, name);
+  writeFileSync(path, text);
+  return path;
+}
+
+/** What `sf reconcile` does, but only for this project's database. */
+async function reconcileProject() {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    await reconcile(db, hc, statePaths(process.env, "t"));
+  } finally {
+    db.close();
+  }
+}
+
+test("an unstarted held order is started by nothing, and once by its release", options, async () => {
+  model.scripts["hold-unstarted"] = (prompt) =>
+    prompt.includes("a new work order") ? startOne(work("write fixed yes")) : [];
+  const { orderId } = make("hold-unstarted");
+  hold(orderId, "hold-unstarted");
+
+  assert.equal(sf(["wake-run", orderId]).status, 0);
+  assert.equal(sf(["say", orderId, "--text-file", textFile("hold-unstarted.say", "Go.")]).status, 0);
+  await reconcileProject();
+  const brief = textFile("hold-unstarted.brief", "# x\n");
+  const started = sf(["start", "implementer", "--brief", brief, "--order", "hold-unstarted"]);
+  assert.equal(started.status, 1);
+  assert.match(started.stderr, new RegExp(HELD));
+  await until(() => !waking(orderId), "the wakes to end");
+  assert.deepEqual([model.prompts["hold-unstarted"], attemptsOf(orderId), unsettledOf(orderId)], [undefined, 0, 2]);
+
+  release(orderId, "hold-unstarted");
+  await passed(orderId);
+  assert.equal(attemptsOf(orderId), 1);
+});
+
+test("a running attempt is stopped uncounted, keeps its files, and resumes once", options, async () => {
+  const gate = join(root, "hold-running.gate");
+  model.scripts["hold-running"] = (prompt) =>
+    prompt.includes("a new work order") ? startOne(work("write kept yes", `wait ${gate}`, "write fixed yes")) : [];
+  const { orderId } = make("hold-running");
+  assert.equal(sf(["wake", orderId]).status, 0);
+  const kept = join(`${repo}.sf-hold-running`, "kept");
+  try {
+    await until(() => existsSync(kept) && !waking(orderId), "the worker to write its file");
+    hold(orderId, "hold-running");
+    await until(() => attemptRows(orderId)[0].ended_at, "the stop to settle");
+    assert.deepEqual(attemptRows(orderId).map((a) => [a.result, a.stopped_by]), [["stopped", "hold"]]);
+    assert.ok(existsSync(kept));
+  } finally {
+    writeFileSync(gate, "");
+  }
+
+  release(orderId, "hold-running");
+  await passed(orderId);
+  release(orderId, "hold-running");
+  await until(() => !waking(orderId), "the last wake to end");
+  assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["stopped", "reported"]);
+  assert.equal(model.prompts["hold-running"]!.length, 2);
+});
+
+test("a manual order resumes without its old events reaching the foreman", options, async () => {
+  const gate = join(root, "hold-manual.gate");
+  const brief = textFile("hold-manual.brief", `# Work\n\n${work("write kept yes", `wait ${gate}`)}\n`);
+  const run = () => sf(["start", "implementer", "--brief", brief, "--order", "hold-manual"]);
+  const orderId = "t/hold-manual";
+  assert.equal(run().status, 0);
+  try {
+    await until(() => existsSync(join(`${repo}.sf-hold-manual`, "kept")), "the worker to write its file");
+    // As an earlier attempt's end leaves it: an event that no foreman settles.
+    withDb((db) =>
+      db
+        .prepare(
+          "INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('stale', ?, 'attempt_ended', '{}', 'a')",
+        )
+        .run(orderId),
+    );
+    hold(orderId, "hold-manual");
+    await until(() => attemptRows(orderId)[0].ended_at, "the stop to settle");
+  } finally {
+    writeFileSync(gate, "");
+  }
+
+  release(orderId, "hold-manual");
+  await until(() => attemptRows(orderId)[1]?.ended_at && !waking(orderId), "the resumed attempt to end");
+  assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["stopped", "reported"]);
+  assert.equal(model.prompts["hold-manual"], undefined);
+  assert.equal(rowOf(orderId).state, "open");
+});
+
+test("a reconcile recovers the wake that a merge lost, but not past a wait of the lead", options, async () => {
+  const { orderId: target } = make("hold-until-target");
+  const { orderId: led } = make("hold-until-led");
+  const { orderId: free } = make("hold-until-free");
+  const { orderId: waiter } = make("hold-until-waiter");
+  leadWait(waiter, led);
+  hold(free, "hold-until-free", "--until", target);
+  hold(waiter, "hold-until-waiter", "--until", target);
+
+  withDb((db) => setMerged(db, target, "c"));
+  await reconcileProject();
+  await until(() => model.prompts["hold-until-free"] && !waking(free), "the foreman to be asked");
+  assert.equal(woken("hold-until-waiter"), false);
+
+  release(waiter, "hold-until-waiter");
+  await until(() => model.prompts["hold-until-waiter"] && !waking(waiter), "the foreman to be asked");
+});
+
+test("a hold that wins while the foreman starts a task queues it, and it starts once", options, async () => {
+  const { orderId } = make("hold-deciding");
+  model.scripts["hold-deciding"] = (prompt) => {
+    if (!prompt.includes("a new work order")) return [];
+    withDb((db) => holdOrder(db, orderId, "ann"));
+    return startOne(work("write fixed yes"));
+  };
+  assert.equal(sf(["wake", orderId]).status, 0);
+  await until(() => queuedOf(orderId) === 1 && !waking(orderId), "the start to be queued");
+  assert.deepEqual([attemptsOf(orderId), unsettledOf(orderId)], [0, 1]);
+
+  release(orderId, "hold-deciding");
+  await passed(orderId);
+  assert.equal(attemptsOf(orderId), 1);
+  assert.equal(model.prompts["hold-deciding"]!.length, 2);
+});
+
+test("a hold between the claim and the launch leaves no terminal, and release starts the task", options, async () => {
+  model.scripts["hold-claimed"] = (prompt) =>
+    prompt.includes("a new work order") ? startOne(work("write fixed yes")) : [];
+  const { orderId } = make("hold-claimed");
+  // A terminal that holds the name of the worker's, so that the wake waits before it launches.
+  const blocker = await hc.run({ name: "hold-claimed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "600"] }, env: {} });
+  try {
+    assert.equal(sf(["wake", orderId]).status, 0);
+    await until(() => attemptsOf(orderId) === 1, "the claim");
+    assert.match(hold(orderId, "hold-claimed").stderr, /is still being stopped/);
+  } finally {
+    await hc.kill(blocker.address);
+  }
+  await until(() => attemptRows(orderId)[0].ended_at && !waking(orderId), "the wake to give the attempt up");
+  assert.equal(unsettledOf(orderId), 1);
+  assert.equal((await terminals()).filter((t) => t.labels["sf.order"] === "hold-claimed").length, 0);
+
+  release(orderId, "hold-claimed");
+  await passed(orderId);
+  assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["stopped", "reported"]);
+});
+
+test("a hold that wins over a merge decision defers the merge until the release", options, async () => {
+  const { orderId } = make("hold-merging");
+  let held = false;
+  model.scripts["hold-merging"] = (prompt) => {
+    if (prompt.includes("a new work order")) return startOne(work("write fixed yes", "write hold-merged yes"));
+    if (!held) {
+      held = true;
+      withDb((db) => holdOrder(db, orderId, "ann"));
+    }
+    return [["merge", {}]];
+  };
+  assert.equal(sf(["wake", orderId]).status, 0);
+  await until(() => held && !waking(orderId), "the merge decision");
+  assert.deepEqual([rowOf(orderId).state, unsettledOf(orderId)], ["open", 1]);
+  assert.equal(count("SELECT 1 FROM merges WHERE order_id = ?", orderId), 0);
+
+  release(orderId, "hold-merging");
+  await until(() => rowOf(orderId).state === "merged" && !waking(orderId), "the merge");
+  assert.equal(model.prompts["hold-merging"]!.length, 2);
+});
+
+test("a refused hold command changes nothing, and one until a merged order stops nothing", () => {
+  const { orderId, eventId } = make("hold-invalid");
+  const { orderId: merged } = make("hold-invalid-merged");
+  withDb((db) => {
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    claimTask(db, {
+      orderId, n: 1, eventId, starterPid: process.pid, attempts: 2, workers: 100,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    setMerged(db, merged, "c");
+  });
+  const unchanged = () => {
+    assert.equal(withDb((db) => ownerHold(db, orderId)), undefined);
+    assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["running"]);
+  };
+
+  for (const args of [["--until", ""], ["--until="], ["--until", "t/hold-unknown"], ["--until", orderId], ["extra"]]) {
+    assert.equal(sf(["hold", orderId, ...args]).status, 1, args.join(" "));
+    unchanged();
+  }
+  assert.equal(sf(["hold", orderId], { SF_WORKER: "1" }).status, 1);
+  const noop = sf(["hold", orderId, "--until", merged]);
+  assert.equal(noop.stdout, `${JSON.stringify({ order: orderId, slug: "hold-invalid", held: false })}\n`, noop.stderr);
+  unchanged();
+
+  withDb((db) =>
+    db
+      .prepare("INSERT INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, 'a', 'waiting', 'owner')")
+      .run(orderId, process.pid),
+  );
+  const merging = sf(["hold", orderId]);
+  assert.equal(merging.status, 1);
+  assert.match(merging.stderr, /a merge that has not ended/);
+  unchanged();
+  // Neither the merge nor the attempt is real, so nothing may act on them later.
+  withDb((db) => {
+    db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
+    finishAttempt(db, "hold-invalid/implementer/1", true);
+  });
 });
 
 test("a merged, a cancelled and an unknown order cannot be released", () => {
