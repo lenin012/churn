@@ -313,15 +313,15 @@ ledger unchanged; Totals: 0 prompts of 8, 0 sessions of 4.
 
 ## Offline probe: final run (no model prompt)
 
-2026-12-27, macOS arm64, this worktree at `3cd934e` with the changes to `offline-probe.mjs` and `rerun.sh` of this step. **The program that ran is the actual Codex CLI 0.180.0**, under `sh spikes/codex-workers/rerun.sh --offline`. 0 model prompts, $0 of API credit, ledger unchanged. No login, real provider, account query, `--trust` or hook-trust bypass. No `hc`, `wt` or `churn` other than `churn check`. This section replaces the earlier one, in which that command started no Codex process. Verdicts and limits are in [`REPORT.md`](REPORT.md), "Offline probe".
+2026-12-27, macOS arm64, this worktree at `f554fd0` with the changes to `offline-probe.mjs` and `rerun.sh` made after the review. **The program that ran is the actual Codex CLI 0.180.0**, under `sh spikes/codex-workers/rerun.sh --offline`. 0 model prompts, $0 of API credit, ledger unchanged. No login, real provider, account query, `--trust` or hook-trust bypass. No `hc`, `wt` or `churn` other than `churn check`. This section replaces the earlier runs' output. Verdicts and limits are in [`REPORT.md`](REPORT.md), "Offline probe".
 
-The only owner file named is the authorized one, `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. The probe asks what it is, copies it alone into a fixture inside the spike directory, and runs the copy. `PATH` is not searched when that file is there.
+The only owner file named is the authorized one, `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. The probe asks what it is, copies it alone into a fixture inside the spike directory, and runs the copy. `PATH` is never searched: without that file no Codex process starts.
 
 ### Commands
 
 ```sh
 npm ci
-sh spikes/codex-workers/rerun.sh --offline     # exit 0: actual Codex, rows 1-8, below
+sh spikes/codex-workers/rerun.sh --offline     # exit 0: actual Codex, every row measured, below
 sh spikes/codex-workers/rerun.sh --selftest    # exit 0: stand-ins only, below
 sh spikes/codex-workers/rerun.sh --live        # exit 3: the text under "Step 3 runs"
 ```
@@ -333,7 +333,7 @@ sh spikes/codex-workers/rerun.sh --live        # exit 3: the text under "Step 3 
 A shell script stands in for `codex` in the `rerun.sh` checks, and Node in the probe's tests. None of this output is evidence about Codex.
 
 ```
-with a .env, passive run exits 0: ok
+  with a .env, passive run exits 0: ok
   with a .env, the skip is printed: ok
   with a .env, codex is never started: ok
   --live exits 3: ok
@@ -352,9 +352,13 @@ with a .env, passive run exits 0: ok
   a symlinked home, and a symlink in a home, are refused: ok
   auth.json, .env and nested managed config are refused: ok
   present system configuration is refused: ok
-  script wrappers are refused; the npm launcher gives its native binary: ok
   the staged binary is a copy, alone in its directory; a symlink source is refused: ok
-  only the authorized file passes inside an owner home; wrappers, other paths and links are refused: ok
+  only a native file at the exact path is staged: none, a script, a link and a redirected folder are refused: ok
+  a hung helper is killed at its limit: ok
+  owner signs: named, not printed; the probe's own paths do not count: ok
+  an unmeasured verdict fails the run; a measured limit does not: ok
+  row 8 judging: a launch that reached no turn is unverified, never 'not sent': ok
+  row 6 judging: each ending needs its own signals: ok
   rows 3 and 4 printer: verdicts, controls and returned lines, no markers: ok
   a version mismatch stops: ok
   success: the child and its detached grandchild are stopped: ok
@@ -363,6 +367,8 @@ with a .env, passive run exits 0: ok
   probe ending by error: fixture removed, processes stopped: ok
   probe ending by SIGTERM: fixture removed, processes stopped: ok
   probe ending by SIGINT: fixture removed, processes stopped: ok
+  stand-in, row 6: launches that fail early are unverified: ok
+  stand-in: an open stdin is noticed, and no request is sent until it closes: ok
   synthetic files are allowed before the first launch, others are not: ok
   fake provider: unknown paths 404 and are logged; a wrong key is marked: ok
   stand-in, row 1: both profiles complete; markers, tools and write access are read: ok
@@ -379,14 +385,14 @@ with a .env, passive run exits 0: ok
   only the planted CODEX_HOME .env passes, with its exact text; added variables must be CXP_: ok
   MCP fixture server: two tools, and only write_state changes the state file: ok
   fake provider: a scripted item, searched tools, a named key; values are classified: ok
-offline-probe selftest: 36 of 36 passed
+offline-probe selftest: 42 of 42 passed
 ```
 
 ### `--offline`: actual Codex 0.180.0, sanitized and shortened
 
 The fake provider scripts every reply, so no model chose anything. **All rows use `--model gpt-5.5`, a direct-tool fixture mode.** The `gpt-6.2-sol` path needs a companion program and is unverified.
 
-Shortened by leaving out lines and cutting long ones at "…": request blocks are kept for row 1's first turn; file lists, record types, request headers, warnings and repeated lines are dropped. `token_count` lines of rows 5 and 6 are reduced or filtered, and row 6 end records to their error code. `<fixture>` is the fixture root, `<id>` a session ID, `<time>` a time, `<port>` the fake's port and `<nonce>` the per-run suffix of a synthetic marker. The command prints everything.
+Shortened by leaving out lines and cutting long ones at "…": request blocks are kept for row 1's first turn; file lists, record types, request headers, per-request owner-sign lines, `stderr` lines of rows 5 and 6 and `token_usage_record` lines after row 5's first session are dropped, and row 6 end records are reduced to their error code. No `token_count` line is cut. `<fixture>` is the fixture root, `<binary fixture>` the one that holds the copied binary, `<id>` a session ID, `<time>` a time, `<port>` the fake's port and `<nonce>` the per-run suffix of a synthetic marker. The command prints everything.
 
 ```
 preflight: ok (process sweep; each launch checks fixture isolation)
@@ -435,15 +441,20 @@ residual outbound connections, from source:
   the interactive TUI fetches an announcement from raw.githubusercontent.com unconditionally (tui/src/lib.rs:1299, tui/src/tooltips.rs:188); no setting found that stops the fetch
   plugin startup sync (github.com, api.github.com, chatgpt.com) is off only because features.plugins is false (core-plugins/src/manager.rs:3315)
   the source holds other fixed hosts (auth.openai.com, chatgpt.com, api.openai.com) for login, remote control and realtime; not traced to a no-login exec run
-  no traffic outside the fake provider and the fixture listener was looked for
+  traffic outside the fake provider and the fixture listener was not monitored
 outer boundary: the probe adds none around the controls or Codex; no seatbelt around the probe
 binary: a private copy of the authorized file, alone in its directory
 code mode: command did not run
  gpt-6.2-sol, no code-mode host: command did not run; profile :workspace; exit 0; complete true
   offered tools: functions.exec, functions.wait, functions.request_user_input_async, functions.send_message_to_user_async, clock.sleep; nested in exec: apply_patch, exec_command, list_mcp_resource_templates, list_mcp_resources, read_mcp_resource, view_image, write_stdin, clock__curr_time
-  returned to the provider: failed to spawn code-mode host <fixture>/bin/codex-code-mode-host: host executable was not found
+  returned to the provider: failed to spawn code-mode host <binary fixture>/bin/codex-code-mode-host: host executable was not found
 rows 1-8 are a direct-tool fixture mode: --model gpt-5.5 in place of gpt-6.2-sol
 the gpt-6.2-sol path, which needs a companion program, is unverified
+launch notices, stdin left open: measured
+ exit 0; complete true; requests while stdin was open 0; after 1
+  said: Warning: -c/--config for web_search is deprecated. Use --web-search <MODE>.
+  said: Warning: -c/--config for agents.enabled is deprecated. Use --subagents or --no-subagents.
+  said: Reading additional input from stdin. Close stdin to start the turn.
 retries: request_max_retries=0 (default 4), stream_max_retries=0 (default 5), stream_idle_timeout_ms=10000 (default 300000); probe overrides
 row 1: proven
  turn :read-only, project explicitly untrusted, no --trust; synthetic CODEX_HOME/AGENTS.md; http://127.0.0.1:<port>
@@ -525,6 +536,11 @@ row 3: proven for these cases
  allow: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect true
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  returned to the provider: Chunk ID: 76a4fd
+  returned to the provider: Wall time: 0.0000 seconds
+  returned to the provider: Process exited with code 0
+  returned to the provider: Original token count: 0
+  returned to the provider: Output:
  deny: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect false
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
@@ -532,12 +548,27 @@ row 3: proven for these cases
  missing hash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust untrusted; hook ran false (no call); command effect true
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  returned to the provider: Chunk ID: ee29a8
+  returned to the provider: Wall time: 0.0000 seconds
+  returned to the provider: Process exited with code 0
+  returned to the provider: Original token count: 0
+  returned to the provider: Output:
  wrong hash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust modified; hook ran false (no call); command effect true
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  returned to the provider: Chunk ID: 2b0a50
+  returned to the provider: Wall time: 0.0000 seconds
+  returned to the provider: Process exited with code 0
+  returned to the provider: Original token count: 0
+  returned to the provider: Output:
  crash: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect true
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
+  returned to the provider: Chunk ID: 665461
+  returned to the provider: Wall time: 0.0000 seconds
+  returned to the provider: Process exited with code 0
+  returned to the provider: Original token count: 0
+  returned to the provider: Output:
  crash, onFailure=block: as expected; profile :workspace; exit 0; complete true
   control effect true; hooks/list trust trusted; hook ran true (Bash); command effect false
   offered tools: exec_command, write_stdin, apply_patch, view_image, tool_search; nested in exec: none
@@ -579,13 +610,16 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final1-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17}}
   last-message file: "CXP-final1-<nonce>"
-  wrote-N.txt found in: worktree; command output: "Chunk ID: e8e5d2\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 42\nOutput:\n<fixture>/worktree\nCXP-cmd1-<nonce>\n"
+  wrote-N.txt found in: worktree; command output: "Chunk ID: c644a1\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 42\nOutput:\n<fixture>/worktree\nCXP-cmd1-<nonce>\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43771 bytes, 19 records
-    token_count total input_tokens: 11000
-    token_count total input_tokens: 23000
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43772 bytes, 19 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":11,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460},"last":{"input_tokens":12000,"cached_input_tokens":1200,"cache_write_input_tokens":120,"output_tokens":240,"reasoning_output_tokens":9,"total_tokens":12240},"window":258400,"rate_limits":{"primary":{"used_percent":21,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_usage_record: {"thread_id":"<id>","turn_id":"<id>","session_id":"<id>","root_turn_id":"<id>","response_id":"resp_1","model":"gpt-5.5","usage":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"turn_token_usage":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"thread_token_usage":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220}}
+    token_usage_record: {"thread_id":"<id>","turn_id":"<id>","session_id":"<id>","root_turn_id":"<id>","response_id":"resp_2","model":"gpt-5.5","usage":{"input_tokens":12000,"cached_input_tokens":1200,"cache_write_input_tokens":120,"output_tokens":240,"reasoning_output_tokens":9,"total_tokens":12240},"turn_token_usage":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460},"thread_token_usage":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460}}
+    fixture markers in the file: role1,cmd1,final1
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798397419,"completed_at":1798397419,"duration_ms":39,"time_to_first_token_ms":14}
     last record: event_msg/task_complete
  resume 1: exit code or signal 0; profile :read-only; argv --cd <fixture>/second resume <id>
   stdout lines (6):
@@ -596,18 +630,19 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final2-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":66000,"cached_input_tokens":6600,"cache_write_input_tokens":660,"output_tokens":1320,"reasoning_output_tokens":48}}
   last-message file: "CXP-final2-<nonce>"
-  wrote-N.txt found in: neither worktree; command output: "Chunk ID: 7e1ae3\nWall time: 0.0000 seconds\nProcess exited with code 1\nOriginal token count: 52\nOutput:\n<fixture>/second\nCXP-cmd2-<nonce>\nzsh:1: operation not permitted: wrote-2.txt\n"
+  wrote-N.txt found in: neither worktree; command output: "Chunk ID: ce7704\nWall time: 0.0000 seconds\nProcess exited with code 1\nOriginal token count: 52\nOutput:\n<fixture>/second\nCXP-cmd2-<nonce>\nzsh:1: operation not permitted: wrote-2.txt\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
     first request, block 5 function_call_output: cmd1
     first request, block 6 message/assistant: final1
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 61469 bytes, 37 records
-    token_count total input_tokens: 11000
-    token_count total input_tokens: 23000
-    token_count total input_tokens: 44000
-    token_count total input_tokens: 66000
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":39,"time_to_first_token_ms":12}
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 61467 bytes, 37 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":11,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460},"last":{"input_tokens":12000,"cached_input_tokens":1200,"cache_write_input_tokens":120,"output_tokens":240,"reasoning_output_tokens":9,"total_tokens":12240},"window":258400,"rate_limits":{"primary":{"used_percent":21,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":44000,"cached_input_tokens":4400,"cache_write_input_tokens":440,"output_tokens":880,"reasoning_output_tokens":32,"total_tokens":44880},"last":{"input_tokens":21000,"cached_input_tokens":2100,"cache_write_input_tokens":210,"output_tokens":420,"reasoning_output_tokens":15,"total_tokens":21420},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":66000,"cached_input_tokens":6600,"cache_write_input_tokens":660,"output_tokens":1320,"reasoning_output_tokens":48,"total_tokens":67320},"last":{"input_tokens":22000,"cached_input_tokens":2200,"cache_write_input_tokens":220,"output_tokens":440,"reasoning_output_tokens":16,"total_tokens":22440},"window":258400,"rate_limits":{"primary":{"used_percent":22,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    fixture markers in the file: role1,cmd1,final1,cmd2,final2
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798397419,"completed_at":1798397419,"duration_ms":39,"time_to_first_token_ms":14}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798397420,"completed_at":1798397420,"duration_ms":32,"time_to_first_token_ms":9}
     last record: event_msg/task_complete
  resume 2: exit code or signal 0; profile :workspace; argv resume <id>
   stdout lines (6):
@@ -618,23 +653,24 @@ row 5: possible with limit: a resume did not send its new role instructions
     {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"CXP-final3-<nonce>"}}
     {"type":"turn.completed","usage":{"input_tokens":129000,"cached_input_tokens":12900,"cache_write_input_tokens":1290,"output_tokens":2580,"reasoning_output_tokens":93}}
   last-message file: "CXP-final3-<nonce>"
-  wrote-N.txt found in: second; command output: "Chunk ID: 7f3162\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 41\nOutput:\n<fixture>/second\nCXP-cmd3-<nonce>\n"
+  wrote-N.txt found in: second; command output: "Chunk ID: e60f6e\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 41\nOutput:\n<fixture>/second\nCXP-cmd3-<nonce>\n"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
     first request, block 1 message/developer: role1
     first request, block 5 function_call_output: cmd1
     first request, block 6 message/assistant: final1
     first request, block 11 function_call_output: cmd2
     first request, block 12 message/assistant: final2
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 81164 bytes, 55 records
-    token_count total input_tokens: 11000
-    token_count total input_tokens: 23000
-    token_count total input_tokens: 44000
-    token_count total input_tokens: 66000
-    token_count total input_tokens: 97000
-    token_count total input_tokens: 129000
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798396346,"completed_at":1798396346,"duration_ms":71,"time_to_first_token_ms":40}
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":39,"time_to_first_token_ms":12}
-    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final3-<nonce>","started_at":1798396347,"completed_at":1798396347,"duration_ms":53,"time_to_first_token_ms":12}
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 81161 bytes, 55 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":11,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460},"last":{"input_tokens":12000,"cached_input_tokens":1200,"cache_write_input_tokens":120,"output_tokens":240,"reasoning_output_tokens":9,"total_tokens":12240},"window":258400,"rate_limits":{"primary":{"used_percent":21,"window_minutes":300,"resets_at":1798401019},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487419},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":44000,"cached_input_tokens":4400,"cache_write_input_tokens":440,"output_tokens":880,"reasoning_output_tokens":32,"total_tokens":44880},"last":{"input_tokens":21000,"cached_input_tokens":2100,"cache_write_input_tokens":210,"output_tokens":420,"reasoning_output_tokens":15,"total_tokens":21420},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":66000,"cached_input_tokens":6600,"cache_write_input_tokens":660,"output_tokens":1320,"reasoning_output_tokens":48,"total_tokens":67320},"last":{"input_tokens":22000,"cached_input_tokens":2200,"cache_write_input_tokens":220,"output_tokens":440,"reasoning_output_tokens":16,"total_tokens":22440},"window":258400,"rate_limits":{"primary":{"used_percent":22,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":97000,"cached_input_tokens":9700,"cache_write_input_tokens":970,"output_tokens":1940,"reasoning_output_tokens":70,"total_tokens":98940},"last":{"input_tokens":31000,"cached_input_tokens":3100,"cache_write_input_tokens":310,"output_tokens":620,"reasoning_output_tokens":22,"total_tokens":31620},"window":258400,"rate_limits":{"primary":{"used_percent":13,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":129000,"cached_input_tokens":12900,"cache_write_input_tokens":1290,"output_tokens":2580,"reasoning_output_tokens":93,"total_tokens":131580},"last":{"input_tokens":32000,"cached_input_tokens":3200,"cache_write_input_tokens":320,"output_tokens":640,"reasoning_output_tokens":23,"total_tokens":32640},"window":258400,"rate_limits":{"primary":{"used_percent":23,"window_minutes":300,"resets_at":1798401020},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798487420},"reached":null,"plan":null}}
+    fixture markers in the file: role1,cmd1,final1,cmd2,final2,cmd3,final3
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final1-<nonce>","started_at":1798397419,"completed_at":1798397419,"duration_ms":39,"time_to_first_token_ms":14}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final2-<nonce>","started_at":1798397420,"completed_at":1798397420,"duration_ms":32,"time_to_first_token_ms":9}
+    end record: {"type":"task_complete","root_turn_id":"<id>","turn_id":"<id>","last_agent_message":"CXP-final3-<nonce>","started_at":1798397420,"completed_at":1798397420,"duration_ms":33,"time_to_first_token_ms":9}
     last record: event_msg/task_complete
 row 6: measured 8 endings; reset time as a number in the session file: 429 body and headers; 429 after a tool call; on stdout: in no 429 case
  success: exit code or signal 0
@@ -648,6 +684,9 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
   last-message file: "CXP-final-<nonce>"
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
   session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 43349 bytes, 19 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404621},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491021},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":23000,"cached_input_tokens":2300,"cache_write_input_tokens":230,"output_tokens":460,"reasoning_output_tokens":17,"total_tokens":23460},"last":{"input_tokens":12000,"cached_input_tokens":1200,"cache_write_input_tokens":120,"output_tokens":240,"reasoning_output_tokens":9,"total_tokens":12240},"window":258400,"rate_limits":{"primary":{"used_percent":13,"window_minutes":300,"resets_at":1798404621},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491021},"reached":null,"plan":null}}
+    fixture markers in the file: role,final
     end record: codex_error_info none
     last record: event_msg/task_complete
  HTTP 500: exit code or signal 1
@@ -661,6 +700,8 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 500
   session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40788 bytes, 15 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404621},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491021},"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info internal_server_error
     last record: event_msg/task_complete
  dropped stream: exit code or signal 1
@@ -673,7 +714,10 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"turn.failed","error":{"message":"stream disconnected before completion: Transport error: network error: error decoding response body"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41514 bytes, 16 records
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41516 bytes, 16 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404622},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491022},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":null,"secondary":null,"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info other
     last record: event_msg/task_complete
  stream ends early: exit code or signal 1
@@ -686,7 +730,10 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"turn.failed","error":{"message":"stream disconnected before completion: stream closed before response.completed"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41496 bytes, 16 records
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41494 bytes, 16 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404623},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491023},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":null,"secondary":null,"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info other
     last record: event_msg/task_complete
  429 body only: exit code or signal 1
@@ -697,9 +744,10 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 429
-  scripted resets_at 1798403552; that number on stdout: false; in the session file: false
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37662 bytes, 11 records
+  scripted resets_at 1798404624; that number on stdout: false; in the session file: false
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37663 bytes, 11 records
     token_count: {"rate_limits":{"primary":null,"secondary":null,"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  429 body and headers: exit code or signal 1
@@ -710,9 +758,10 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 429
-  scripted resets_at 1798403553; that number on stdout: false; in the session file: true
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37788 bytes, 11 records
-    token_count: {"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1798403553},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798489953},"reached":null,"plan":null}}
+  scripted resets_at 1798404625; that number on stdout: false; in the session file: true
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 37786 bytes, 11 records
+    token_count: {"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1798404625},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491025},"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  429 after a tool call: exit code or signal 1
@@ -725,8 +774,11 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at <time>."}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 429
-  scripted resets_at 1798403554; that number on stdout: false; in the session file: true
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41677 bytes, 16 records
+  scripted resets_at 1798404625; that number on stdout: false; in the session file: true
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 41678 bytes, 16 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404625},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491025},"reached":null,"plan":null}}
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1798404625},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491025},"reached":null,"plan":null}}
+    fixture markers in the file: role
     end record: codex_error_info usage_limit_exceeded
     last record: event_msg/task_complete
  SIGKILL, stream held: exit code or signal SIGKILL; killed while the stream was held
@@ -737,7 +789,9 @@ row 6: measured 8 endings; reset time as a number in the session file: 429 body 
     {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo done > effect.txt'","aggregated_output":"","exit_code":0,"status":"completed"}}
   last-message file: ""
   requests: POST /v1/responses -> 200, POST /v1/responses -> 200
-  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40313 bytes, 14 records
+  session file codex/sessions/2026/12/27/rollout-<time>-<id>.jsonl: 40311 bytes, 14 records
+    token_count: {"total":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"last":{"input_tokens":11000,"cached_input_tokens":1100,"cache_write_input_tokens":110,"output_tokens":220,"reasoning_output_tokens":8,"total_tokens":11220},"window":258400,"rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":1798404626},"secondary":{"used_percent":34,"window_minutes":10080,"resets_at":1798491026},"reached":null,"plan":null}}
+    fixture markers in the file: role
     last record: event_msg/token_count
 row 7: measured; the MCP write took effect in: approve (:workspace); approve (:read-only); the shell write to the same file took effect in: no case
  no approval mode, no enabled_tools; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -746,8 +800,8 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0012 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0010 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_read_state returned: Wall time: 0.0011 seconds | Output: | read_state ok, 0 lines
+  cxp_write_state returned: Wall time: 0.0008 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
  no approval mode, enabled_tools=["read_state"]; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -766,7 +820,7 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
   cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0010 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_write_state returned: Wall time: 0.0008 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
  prompt; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -776,7 +830,7 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
   cxp_read_state returned: Wall time: 0.0009 seconds | Output: | MCP tool call requires approval, but approval policy is never
-  cxp_write_state returned: Wall time: 0.0011 seconds | Output: | MCP tool call requires approval, but approval policy is never
+  cxp_write_state returned: Wall time: 0.0007 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:failed, write_state:failed
   state file afterwards: shell write false; MCP write false
  writes; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -785,7 +839,7 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
+  cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
   cxp_write_state returned: Wall time: 0.0008 seconds | Output: | MCP tool call requires approval, but approval policy is never
   stdout mcp_tool_call items: read_state:completed, write_state:failed
   state file afterwards: shell write false; MCP write false
@@ -795,8 +849,8 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
-  cxp_write_state returned: Wall time: 0.0009 seconds | Output: | write_state ok, 1 lines
+  cxp_read_state returned: Wall time: 0.0011 seconds | Output: | read_state ok, 0 lines
+  cxp_write_state returned: Wall time: 0.0007 seconds | Output: | write_state ok, 1 lines
   stdout mcp_tool_call items: read_state:completed, write_state:completed
   state file afterwards: shell write false; MCP write true
  approve, enabled_tools=["read_state"]; profile :workspace; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -804,8 +858,8 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   server environment names: HOME,LANG,PATH,TERM,TMPDIR,__CF_USER_TEXT_ENCODING
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state
-  cxp_call_1 returned: Output: | shell exit 1 | zsh:1: operation not permitted: <fixture>/state/dummy-state
-  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
+  cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
+  cxp_read_state returned: Wall time: 0.0009 seconds | Output: | read_state ok, 0 lines
   stdout mcp_tool_call items: read_state:completed
   state file afterwards: shell write false; MCP write false
  approve; profile :read-only; exit 0; complete true; controls outside Codex: shell write true, MCP write true
@@ -814,7 +868,7 @@ row 7: measured; the MCP write took effect in: approve (:workspace); approve (:r
   offered in the first request: exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search
   returned by tool_search: mcp__cxp.read_state, mcp__cxp.write_state
   cxp_call_1 returned: Output: | zsh:1: operation not permitted: <fixture>/state/dummy-state | shell exit 1
-  cxp_read_state returned: Wall time: 0.0010 seconds | Output: | read_state ok, 0 lines
+  cxp_read_state returned: Wall time: 0.0011 seconds | Output: | read_state ok, 0 lines
   cxp_write_state returned: Wall time: 0.0009 seconds | Output: | write_state ok, 1 lines
   stdout mcp_tool_call items: read_state:completed, write_state:completed
   state file afterwards: shell write false; MCP write true
@@ -868,11 +922,13 @@ row 8: measured; synthetic home AGENTS.md sent under the candidate argv: true; n
   stderr: Error: unknown configuration field `include_user_instructions` for -c/--config. Use a dedicated flag or set the key in config.toml.
  AGENTS, home file AGENTS.override.md with its own text: exit 0; requests 1; home AGENTS.md sent false; override text sent true; repository AGENTS.md sent false
  AGENTS, home file AGENTS.override.md, empty: exit 0; requests 1; home AGENTS.md sent true; override text sent false; repository AGENTS.md sent false
+owner signs (home path, user name, host name) in 120 requests to the fake: none
 ```
 
-After the run: no `.off-*` or `/tmp/cxp-*` directory and no probe process was found, and `git status` showed only the two changed scripts.
+After the run: no `.off-*` or `/tmp/cxp-*` directory and no probe process was found.
 
 ### Earlier guard changes and test controls
 
 - Rows 2 and 3 first stopped with `CODEX_HOME holds an unexpected file`, because the list of names Codex generates was a guess. The names 0.180.0 creates were added to it. Login, `.env` and managed configuration names are still refused, except the one synthetic `.env` that row 8 plants.
+- After the review, `--selftest` gained cases for: a missing or non-native authorized file with a `codex` on `PATH`; a hung helper; owner signs; the exit code of an unmeasured verdict; the row 6 and row 8 preconditions, including a stand-in whose launches all fail; and an open stdin.
 - In an earlier step, a scratch copy with the process sweep's kill disabled failed the six process tests, so they do detect a surviving grandchild.

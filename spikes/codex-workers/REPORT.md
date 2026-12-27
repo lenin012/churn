@@ -55,22 +55,22 @@ The real binary, run against a fake Responses server on `127.0.0.1:<port>`, with
 
 ```sh
 npm ci
-sh spikes/codex-workers/rerun.sh --offline                 # all of P1-P8; exit 0 on this host
+sh spikes/codex-workers/rerun.sh --offline                 # all of P1-P8; exit 0 only if every row has a result
 node spikes/codex-workers/offline-probe.mjs 7 8            # chosen rows
 ```
 
-The owner authorized one file: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. Where something is at that exact path, the probe takes it and nothing else, and does not search `PATH`. It refuses the path if it is a symlink, goes through a redirected folder, or is not a native binary. It copies the file alone into a fixture and runs the copy, so that Codex finds no programs packed beside it. No other owner file is named by the probe; what the Codex processes themselves open was not traced.
+The owner authorized one file: `$HOME/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex`. The probe takes that exact path and nothing else, and never searches `PATH`. Without the file, for example after an upgrade, or with a symlink, a redirected folder or a non-native file there, it starts no Codex process and exits 1. It copies the file alone into a fixture and runs the copy, so that Codex finds no programs packed beside it. No other owner file is named by the probe; what the Codex processes themselves open was not traced.
 
-Where nothing is at that path, the probe runs the `codex` on `PATH`, in place and with `gpt-6.2-sol`, and refuses one that resolves inside an owner Codex home, a script or a wrapper. That path was tested with fixtures only.
+**What counts as measured.** A row, code mode or the stdin probe that ends `unverified`, `inconclusive` or stopped at a login demand makes the run exit 1. Each P6 ending must show its own signals (the fake's answers, the exit, the last turn event and error text; for the kill, a held stream and `SIGKILL`). Each P8 `AGENTS.md` launch must complete a turn that reached the fake, except the one that expects to be refused, which must be refused for that reason. A measured limit, such as P5's, exits 0.
 
 ### Preflight
 
-- Before anything starts: processes can be listed, so stray children can be stopped; the binary is a plain native file at the exact authorized path.
+- Before anything starts: processes can be listed, so stray children can be stopped; the binary is a plain native file at the exact authorized path. `ps`, `lsof`, `git` and the other synchronous helpers are each killed after 10 s, and a timed-out `lsof` is not read as a partial list.
 - Before every launch: fixture folders are real folders under a private root; the homes were empty before the first launch and hold only planted or Codex-generated names; `HOME` and `CODEX_HOME` are the fixture's own folders; no login, `.env` (except P8's synthetic one) or managed configuration file; no `/etc/codex` or managed preferences on the host; the child's environment is exactly an allowlist, with nothing inherited.
 - Before every turn: `--version` must be `codex-cli 0.180.0`.
 - Each launch gets its own process group and at most 60 s, the probe 15 minutes. Children are swept and fixtures removed on success, error and signals. `SIGKILL` of the probe itself runs no cleanup, and a child that leaves its group before the 100 ms poll sees it, and works outside the fixture, would not be found.
 
-Fixture checks in `--selftest`, with fake files, show that: the authorized path passes; another binary in an owner home, a script there, a symlink at the path and a symlinked folder above it are refused; a launch with another `HOME` or `CODEX_HOME`, a fixture whose home is moved, `OPENAI_API_KEY`, `CODEX_API_KEY` and `auth.json` are refused.
+Fixture checks in `--selftest`, with fake files, show that: a native file at the exact path is staged; no file there (with a native `codex` on `PATH`), a script, a symlink at the path and a symlinked folder above it are refused; a launch with another `HOME` or `CODEX_HOME`, a fixture whose home is moved, `OPENAI_API_KEY`, `CODEX_API_KEY` and `auth.json` are refused.
 
 The binary's SHA-256 was `80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c`.
 
@@ -99,7 +99,11 @@ The full list of `-c` settings, each with its file and line at tag `rust-v0.180.
 - plugin startup sync to `github.com`, `api.github.com` and `chatgpt.com` is off only because `features.plugins=false` (`core-plugins/src/manager.rs:3315`);
 - other fixed hosts (`auth.openai.com`, `chatgpt.com`, `api.openai.com`) for login, remote control and realtime were not traced to a no-login `exec` run.
 
-The fake's log shows only what reached the fake. It cannot show that nothing else was sent, and no traffic was observed outside it and the fixture's own listener.
+The fake's log shows only what reached the fake. It cannot show that nothing else was sent, and traffic outside the fake and the fixture's own listener was not monitored.
+
+### Owner content
+
+The probe looked in the headers and body of every request the fake received for the owner's home path, user name and host name, after removing the paths the probe itself put there (the fixture, the spike's folder and Node, which all sit under the home). It found none of the three in 120 requests (`evidence.md`, last line of the run). The command also prints the result under each request of P1, P2 and code mode; `evidence.md` leaves those lines out. These come from the operating system account; no owner file was read and nothing was printed. **This is a narrow check:** it would not notice other owner text, such as the content of a personal instruction or skill file, a name or an address. It ran with a fixture `HOME`, so it says nothing about what a launch with the personal home sends.
 
 ### Verdicts
 
@@ -107,7 +111,7 @@ The fake's log shows only what reached the fake. It cannot show that nothing els
 
 | Probe | Verdict | Limit |
 |---|---|---|
-| P1 launch, request blocks, tools | **proven** | two profiles, one turn each |
+| P1 launch, request blocks, tools | **proven** | two profiles, one turn each; owner content checked only by the three signs above |
 | P2 `config.toml` unchanged by a launch | **proven for these cases** | six turns, absent or 60-byte file, fixture home |
 | P3 `PreToolUse` hook | **proven for these cases** | shell calls only, matcher `*`; `apply_patch` and others not tried |
 | P4 candidate profiles in a turn | **proven for these cases** | five operations; `/tmp` and `$TMPDIR` writes not measured |
@@ -116,7 +120,7 @@ The fake's log shows only what reached the fake. It cannot show that nothing els
 | P7 MCP server by `-c` | **measured** | stdio only; one dummy file |
 | P8 synthetic `.env` and `AGENTS.md` | **measured** | synthetic files, `env_key` provider |
 
-One recorded run of each case in this final run, under `sh rerun.sh --offline` with the actual binary; rows 1-8 gave the same verdicts as in the earlier steps.
+One recorded run of each case in this final run, under `sh rerun.sh --offline` with the actual binary; rows 1-8 gave the same verdicts as in the runs before the review.
 
 ## 1. Version and launch
 
@@ -157,7 +161,7 @@ Every dedicated flag above is in the installed help of its command (`evidence.md
 
 **The shared background server.** The personal home has one running: its socket `app-server-control/app-server-control.sock` exists, and `ps` showed `codex app-server --listen unix:// ... --managed-daemon` from that home. The interactive program attaches to it unless `--no-daemon`, `--profile` or a non-feature `-c` override is given (`tui/src/daemon_startup.rs:74-135`). A worker that attached would run in a server that does not have its environment, such as `CHURN_WORKER`. An interactive launch must pass `--no-daemon`.
 
-The `codex exec` form of the candidate argv starts, `developer_instructions` reaches a developer block, and the prompt is acted on by a scripted tool call (P1). The interactive form was not run. Offline, `exec` with an open stdin printed `Reading additional input from stdin. Close stdin to start the turn.`, so a launcher must close stdin. `-c web_search` and `-c agents.enabled` printed deprecation warnings.
+The `codex exec` form of the candidate argv starts, `developer_instructions` reaches a developer block, and the prompt is acted on by a scripted tool call (P1). The interactive form was not run. Offline, `exec` with an open stdin printed `Reading additional input from stdin. Close stdin to start the turn.` and had sent no request 3 s later; after stdin was closed, the turn ran. So a launcher must close stdin. `-c web_search` and `-c agents.enabled` printed deprecation warnings that name `--web-search` and `--subagents`/`--no-subagents` instead; those flags were not tried (`evidence.md`, "launch notices").
 
 **Unverified:**
 
@@ -728,10 +732,11 @@ Before a work installation may run Codex:
 - A launch with the personal home, the interactive TUI, compaction, `.zst` session files, the default retry counts, HTTP MCP servers, and the network and `/tmp` settings of row 3.
 - `hc` and `wt` with a Codex process, any factory launch, and behavior that depends on the standalone install layout (the binary ran from a copy).
 - Whether the installed binary was built from the cited tag.
-- Traffic other than what reached the fake and the fixture listener.
+- Traffic other than what reached the fake and the fixture listener: it was not monitored.
+- Owner content in requests, beyond the absence of the home path, user name and host name from fixture-home requests.
 
 The plan's file lists come from reading this repository; no slice was tried.
 
 ## Final run checks
 
-`npm ci`, then: `rerun.sh --offline` exit 0, actual Codex 0.180.0, eight rows; `rerun.sh --selftest` exit 0 (10 checks and 36 of 36, stand-ins only); `rerun.sh --live` exit 3, and a `codex` planted first on `PATH` was not started; then `churn check`. No fixture or probe process was found afterwards, the ledger is unchanged at 0 prompts and 0 sessions, and only files under `spikes/codex-workers/` changed. The passive run was not repeated. Output is in [`evidence.md`](evidence.md). Earlier steps' checks are recorded there too.
+`npm ci`, then: `rerun.sh --offline` exit 0, actual Codex 0.180.0, eight rows; `rerun.sh --selftest` exit 0 (10 checks and 42 of 42, stand-ins only); `rerun.sh --live` exit 3, and a `codex` planted first on `PATH` was not started; then `churn check`. No fixture or probe process was found afterwards, the ledger is unchanged at 0 prompts and 0 sessions, and only files under `spikes/codex-workers/` changed. The passive run was not repeated. Output is in [`evidence.md`](evidence.md). Earlier steps' checks are recorded there too.

@@ -4,8 +4,8 @@
 # loads that file before it reads its arguments, so while it exists no codex program is started and those
 # measurements stay historical (evidence.md). It sends no model prompt and runs no hc or wt command.
 # --offline: offline-probe.mjs, which reads nothing in the personal home. It runs real Codex 0.180.0 in throwaway
-# homes against a fake provider on 127.0.0.1: a private copy of the one owner file the owner authorized, where
-# that exists, and otherwise the codex on PATH.
+# homes against a fake provider on 127.0.0.1: a private copy of the one owner file the owner authorized, and no
+# other binary. Exit 1 if any row is unmeasured.
 # --selftest: the passive run and --live against a fixture HOME and a fake codex, then the offline probe's own
 # tests with Node as the stand-in. No real Codex is started.
 # --live: the live trial. It fails closed: with the personal home its safety conditions cannot be established
