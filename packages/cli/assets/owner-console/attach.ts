@@ -115,8 +115,11 @@ function withheld(binding: Binding, providers: Provider[], model: Model | undefi
   return undefined;
 }
 
-/** A replacement for one built-in provider. Only the route's one can send, and it checks before every request. */
-function guard(binding: Binding, base: Provider, approved: ReturnType<typeof approval>): Provider {
+/**
+ * A replacement for one provider. Only the route's one can send, and it checks before every request. Pi puts
+ * `models.json` on top of it, and sends an API that it does not list past it, to Pi's own: so it lists every API.
+ */
+function guard(binding: Binding, base: Provider, approved: ReturnType<typeof approval>, apis: string[]): Provider {
   const open = approved?.base === base ? approved : undefined;
   const check = (model: Model) => {
     if (!open) throw new Error(`churn console: ${base.id} is not this console's provider`);
@@ -131,17 +134,16 @@ function guard(binding: Binding, base: Provider, approved: ReturnType<typeof app
     auth: open?.auth ?? {},
     getModels: () => (open ? base.getModels() : []),
     getAllModels: () => (open ? base.getAllModels?.() ?? base.getModels() : []),
-    // With models.json on top, Pi uses these to keep a model's requests on this provider.
-    chatApis: base.chatApis,
-    imageApis: base.imageApis,
-    classifierApis: base.classifierApis,
+    chatApis: apis,
+    imageApis: apis,
+    classifierApis: apis,
   };
   for (const method of METHODS) {
     const run = base[method];
-    if (!run && method !== "stream" && method !== "streamSimple") continue;
     provider[method] = (model, ...rest) => {
       check(model);
-      return run!.call(base, model, ...rest);
+      if (!run) throw new Error(`churn console: ${base.id} has no ${method}`);
+      return run.call(base, model, ...rest);
     };
   }
   return provider;
@@ -180,7 +182,7 @@ async function counts(pi: Pi, { churn, repo }: Binding): Promise<string> {
   return `waiting ${floor.waiting.length} · running ${floor.running.length} · asked ${asked.length}`;
 }
 
-export function attach(pi: Pi, builtins: Provider[]): void {
+export function attach(pi: Pi, builtins: Provider[], registered: string[]): void {
   const json = process.env.CHURN_CONSOLE;
   if (json === undefined) return;
   // A throw here makes Pi exit at startup, before it can send anything.
@@ -192,10 +194,48 @@ export function attach(pi: Pi, builtins: Provider[]): void {
     ? builtins
     : [...builtins, { id: ultra, name: "Google AI Ultra plan", auth: {}, getModels: () => [] }];
   const approved = approval(binding, providers);
-  for (const provider of providers) pi.registerProvider(guard(binding, provider, approved));
+  const apis = [...new Set([
+    ...registered,
+    ...providers.flatMap((p) => [...(p.chatApis ?? []), ...(p.imageApis ?? []), ...(p.classifierApis ?? [])]),
+  ])];
+  const guarded = new Set<string>();
+  const register = (provider: Provider) => {
+    guarded.add(provider.id);
+    pi.registerProvider(guard(binding, provider, approved, apis));
+  };
+  for (const provider of providers) register(provider);
+
+  // `models.json` can add a provider of another name, at any time. Every request is for the selected model, so its
+  // provider is replaced too, as soon as the selection is seen.
+  const seal = (model: Model | undefined) => {
+    if (!model || guarded.has(model.provider)) return;
+    register({ id: model.provider, name: model.provider, auth: {}, getModels: () => [] });
+  };
+
+  /** Why no request may leave for the selected model, after making sure that none can. */
+  const refusal = (ctx: Context) => {
+    seal(ctx.model);
+    return withheld(binding, providers, ctx.model);
+  };
+
+  pi.on("model_select", (event: { model: Model }) => seal(event.model));
+  pi.on("session_tree", (_event, ctx) => seal(ctx.model));
+
+  // Compaction, and the summary of a left branch, send without any input.
+  const cancelled = (ctx: Context) => {
+    const why = refusal(ctx);
+    if (why === undefined) return undefined;
+    ctx.ui.notify(`churn: no inference: ${why}`, "warning");
+    return { cancel: true };
+  };
+  pi.on("session_before_compact", (_event, ctx) => cancelled(ctx));
+  pi.on("session_before_tree", (event: { preparation: { userWantsSummary: boolean } }, ctx) => {
+    seal(ctx.model);
+    return event.preparation.userWantsSummary ? cancelled(ctx) : undefined;
+  });
 
   pi.on("input", (_event, ctx) => {
-    const why = withheld(binding, providers, ctx.model);
+    const why = refusal(ctx);
     if (why === undefined) return undefined;
     ctx.ui.notify(`churn: no inference: ${why}`, "warning");
     return { action: "handled" };
@@ -232,6 +272,7 @@ export function attach(pi: Pi, builtins: Provider[]): void {
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    seal(ctx.model);
     if (ctx.mode === "tui") ctx.ui.setWidget("churn", await summary(ctx));
   });
 

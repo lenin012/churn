@@ -159,6 +159,9 @@ test("a console runs in the main checkout, with the account's sign-in and nothin
   }
   assert.deepEqual([seen.env.TERM, seen.env.LC_ALL], ["xterm-256color", "C"]);
   assert.equal(readFileSync(join(signIn, "auth.json"), "utf8"), AUTH);
+  writeFileSync(join(seen.agent, "models.json"), "{}");
+  assert.notEqual(fingerprint(seen.binding, seen.env.PATH), seen.binding.fingerprint);
+  rmSync(join(seen.agent, "models.json"));
 });
 
 test("nested folders and symlinks share a console, and two checkouts of one name do not", { timeout: TEST_LIMIT_MS }, async () => {
@@ -255,6 +258,7 @@ test("without the request guard, no console starts", () => {
 
 const METHODS = ["stream", "streamSimple", "fetchDeferred", "cancelDeferred", "generateImages", "classify"] as const;
 const PERSONAL_URL = "https://codex.example.invalid";
+const APIS = ["openai-completions", "anthropic-messages"];
 
 /** A console bound in throwaway folders, with stand-ins for Pi and its providers that count what is sent. */
 function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
@@ -306,7 +310,7 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
   };
   process.env.CHURN_CONSOLE = JSON.stringify(binding);
   try {
-    attach(pi, builtins);
+    attach(pi, builtins, APIS);
   } finally {
     delete process.env.CHURN_CONSOLE;
   }
@@ -445,7 +449,41 @@ test("foreign and unreadable sessions, and a changed snapshot, are not switched 
 
 test("without a console to bind to, the extension registers nothing", () => {
   const touched = () => assert.fail("the extension registered something");
-  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, []);
+  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, [], []);
+});
+
+test("a provider that models.json adds is replaced by one that refuses, before it can be used", () => {
+  // Pi sends a model past a provider that does not list its API.
+  for (const provider of bound(personal).providers.values()) assert.deepEqual(provider.chatApis, APIS, provider.id);
+  const added = { provider: "added", id: "m", baseUrl: "https://added.invalid" };
+  const events: [string, object][] = [
+    ["model_select", { model: added }],
+    ["session_start", {}],
+    ["session_tree", {}],
+    ["session_before_compact", {}],
+    ["session_before_tree", { preparation: { userWantsSummary: false } }],
+    ["input", {}],
+  ];
+  for (const [event, payload] of events) {
+    const console = bound(personal);
+    console.handlers.get(event)!(payload, console.context(added));
+    const provider = console.providers.get("added")!;
+    assert.deepEqual([provider.chatApis, provider.imageApis, provider.classifierApis], [APIS, APIS, APIS], event);
+    assert.equal(tryAll(console, added), 0, event);
+  }
+});
+
+test("compaction and a branch summary are cancelled when inference is withheld", () => {
+  const console = bound(personal);
+  const compact = () => console.handlers.get("session_before_compact")!({}, console.context(approvedModel));
+  const tree = (userWantsSummary: boolean) =>
+    console.handlers.get("session_before_tree")!({ preparation: { userWantsSummary } }, console.context(approvedModel));
+  assert.equal(compact(), undefined);
+  assert.equal(tree(true), undefined);
+  writeFileSync(join(console.dir, "config.yaml"), "side: work\n");
+  assert.deepEqual(compact(), { cancel: true });
+  assert.deepEqual(tree(true), { cancel: true });
+  assert.equal(tree(false), undefined);
 });
 
 test("the real pi shows the floor and /churn", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {

@@ -27,7 +27,7 @@ export interface Binding {
   snapshot: string;
   /** The checkout's own `factory.yaml`, when it has no project home. */
   factoryFile?: string;
-  /** On a work route, the account's `models.json` and the console's copy. */
+  /** The console's `models.json`, which may not exist, and on a work route the account's before it. */
   models?: string[];
   /** Of everything above that is a file, as it was at launch. */
   fingerprint: string;

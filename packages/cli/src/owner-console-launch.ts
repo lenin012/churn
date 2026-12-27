@@ -182,7 +182,8 @@ export async function ownerConsole(dir = process.cwd(), options: { continue?: bo
     sessions,
     snapshot,
     ...(!home && { factoryFile: join(repo, ".factory/factory.yaml") }),
-    ...(access.models !== undefined && { models: [access.models, join(agent, "models.json")] }),
+    // Also where there is none, so that one that appears later withholds inference.
+    models: [...(access.models === undefined ? [] : [access.models]), join(agent, "models.json")],
   };
   const env = consoleEnvironment(dirname(churn), { ...bound, fingerprint: "" }, access.token);
   env.CHURN_CONSOLE = JSON.stringify({ ...bound, fingerprint: fingerprint(bound, env.PATH) });
