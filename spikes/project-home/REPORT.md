@@ -982,3 +982,189 @@ settles their input events at today's time, after their 2026 `updated_at`.
 ```
 
 </details>
+
+## Answer 4: remote compute
+
+A recommendation, not a decision. **No second machine was available and no `hc`, `wt`, `ssh` or model command was
+run**, so nothing here shows cross-machine behaviour. Read at commit `1aa6b65`. Paths are as in Answer 1; `hc/` is
+`packages/hc/src/`, `contracts/` is `packages/contracts/src/`.
+
+### Recommendation
+
+1. **Change nothing until the [experiment](#the-owners-experiment) has run.**
+2. **If it passes its threshold, keep one state-owning home and add remote gates only:** the home sends the exact
+   commit to one other machine, which runs the declared checks and returns their logs; the home records the proofs
+   and does the fast-forward.
+3. **Do not yet add remote workers. Do not run several `sf` machines on shared state.**
+
+Why remote gates first: the database, the repository's refs, the landing authority and the model sign-ins stay on
+one machine, and only the check run crosses the network. It is not free: it needs a new runner for checks, a clone
+and toolchain on the other machine, and it runs order-written code there.
+
+### The three shapes
+
+| | One home, remote workers | One home, remote gates (**recommended**, conditional) | Several `sf` machines, shared state |
+|---|---|---|---|
+| Clones | one per worker machine, plus its worktrees | one bare or scratch clone on the gate machine | a clone and `.factory/` on each, kept equal |
+| Toolchains | Node, `git`, `claude`, `hc`, `wt`, `sf`, the project's | Node 24.20.0 at `$HOME/.nvm/...` (hard-coded, `.factory/factory.yaml:47-61`), `git`, and here also real `hc` and `wt`, which the tests run (`packages/sf/test/env.ts:1`, `packages/hc/test/hc.test.ts:1`) | all of everything on each |
+| Model sign-ins | on each worker machine | **none** | on each |
+| Other secrets | role secrets and `config.yaml` resolved there (`agents/launch.ts:53-68`) | only what `npm ci` needs for its registry; none for this repository's checks was looked for | everything on each |
+| Exact commit, outward | base commit to the worker: not built | commit to the gate: not built; `git bundle` works [locally](#transfer-check) | every commit between all clones |
+| Results, back | commit(s), transcript, final message, denials, changed lines: all read locally today (`sf/attempt.ts:340-345`) | per check: commit, exit, timed out, log | rows, commits, logs |
+| Database writer | the home only, so a remote wrapper needs a protocol: it writes the database itself today (`sf/attempt.ts:325-333`) | the home only; unchanged | several writers on one SQLite file. "WAL does not work over a network filesystem" (Answer 3) |
+| Landing authority | the home | the home: fast-forward of the proved commit (`sf/merge.ts:283-294`, ADR 0028) | **none single**: each clone has its own `main`, and a fast-forward of one says nothing of the others |
+| New work | large: remote runner, worktrees, transcripts, liveness, stop | smallest: replace the `runCheck` call of a merge (`sf/merge.ts:134`) | largest: replace PIDs, file locks, SQLite and local refs |
+
+`sf` has no push, fetch or clone: `git grep -nE '"(fetch|push|clone)"' -- 'packages/*/src'` found nothing, and
+`git grep -niwE 'ssh|remote|hostname' -- 'packages/*/src'` found nothing. Both "not built" cells rest on that.
+
+### What assumes one machine
+
+| Assumption | Where | With a second machine |
+|---|---|---|
+| Liveness by PID and `/bin/ps` start time | `sf/db.ts:2079-2124`; merges, test line, attempt starters, lead and foreman runs | another machine's live process reads as dead |
+| Dead merges are restarted, lost attempts settled, from that test | `sf/reconcile.ts:30-37`, `:108-167` | inference: on shared state, machine B would restart A's running merge |
+| Locks are SQLite files | `sf/db.ts:1972-1993`; `repoLockPath`, `sf/test-line.ts:12-14`; `wake.lock`, `merge.lock`, `check.lock` | they exclude nothing across machines that do not share the file system |
+| A check is a local process group, signalled by id | `sf/checks.ts` (`runCheck`), `sf/test-line.ts:20-33`, `sf/reconcile.ts:59-67` | killing a local `ssh` client is not shown to end the remote group |
+| The shim holds this machine's Node, `sf` and state paths | `sf/start.ts:74-96` | each machine needs its own |
+| `hc` is asked to run `[<state>/bin/sf, "attempt", <runDir>]` in a local `cwd`; labels hold the state and repository paths | `sf/start.ts:367-390` | all paths must exist on the executing machine |
+| `attempt.json` holds absolute `repo`, `worktree`, `argv` and `transcriptPath` | `sf/start.ts:340-364` | the wrapper and `sf check` read it locally (`sf/check.ts:16`) |
+| The transcript is under this machine's Claude directory, named from the worktree's real path | `agents/claude-code.ts:150-159` | report, usage and resume read that file (`sf/attempt.ts:340`, `sf/session.ts:48-57`) |
+| `proofs.logPath` is a local path | `sf/merge.ts:130-136` | a remote log must be copied home before the proof is recorded |
+
+### `hc` across machines
+
+Only `hc/index.ts`, `contracts/hc.ts` and `spikes/hc-driver/` were used. "Read" means the source says so; the
+spike's tests were **not rerun**, and they are local.
+
+| Interface | What is shown | Across machines |
+|---|---|---|
+| Default transport is the child process `hc connect`, JSON-RPC lines on stdio | read, `hc/index.ts:24` | **unverified** |
+| `createHcDriver({ command, env })` can replace it | read, `hc/index.ts:17-26`. No `sf` call site passes either: all are `createHcDriver()` | **unverified**; an override such as `ssh host hc connect` is a guess, and `sf` could not select it without a change |
+| `HC_SESSION` selects another session | a comment, `hc/index.ts:19`; the `sf` tests set it, `packages/sf/test/env.ts:22` | **unverified** |
+| `terminal.run`, `list`, `get`, `read`, `kill`, `events.subscribe` | used by the driver; exercised by `spikes/hc-driver/test/` and `packages/hc/test/hc.test.ts` | **unverified** |
+| A call is never retried; after `disconnected` the terminal may exist | read, `hc/index.ts:92`, `contracts/hc.ts:45` | link loss **unverified** |
+| A subscription reconnects and starts with a snapshot | read, `hc/index.ts` `subscribe` | **unverified** over a lost link |
+| Terminals outlive the client | a test kills a local client and expects `live` (`spikes/hc-driver/test/hc.test.ts:199-210`) | **unverified** for a dropped `ssh` |
+
+Remote gates as recommended do not need remote `hc` for `sf` itself; only the tests on the gate machine use `hc`.
+
+To resolve them, the owner can run this on a spare machine or scratch account (`owner@B`). None of it was run.
+
+```
+rpc() { (printf '%s\n' "$1"; sleep 5) | ssh -T owner@B 'HC_SESSION=sf-remote-test hc connect'; }
+# 1 transport and session: the list is empty, and `HC_SESSION=sf-remote-other` does not show the terminal of 2
+rpc '{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{"labels":{},"all":true}}'
+# 2 run (the client leaves after 5 s), then 1 again: the terminal should still be live
+rpc '{"jsonrpc":"2.0","id":2,"method":"terminal.run","params":{"name":"sf-remote-test","cwd":"/tmp","labels":{"t":"1"},"argv":["/bin/sleep","600"],"env":{},"no_parent":true,"no_notify":true}}'
+# 3 events: a snapshot, then repeat while cutting the network of B
+rpc '{"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"labels":{"t":"1"}}}'
+# 4 clean up with the address that 2 returned
+rpc '{"jsonrpc":"2.0","id":4,"method":"terminal.kill","params":{"terminal":"<address>"}}'
+# 5 does ending the ssh client end a remote command? Cut with ^C, and again by dropping the network
+ssh -T owner@B 'sleep 600'      # then: ssh owner@B 'pgrep -fl "sleep 600"'
+```
+
+A non-login `ssh` shell may not have `hc` on `PATH`; use its absolute path then.
+
+### Disconnects
+
+"Today" is read from code. "Needed" is a design requirement, not tested behaviour.
+
+| During | Remote workers | Remote gates | Shared state |
+|---|---|---|---|
+| **A worker** | Today, `reconcile` asks one `hc` for the live attempts (`sf/reconcile.ts:114-118`). If that call fails, it throws and settles nothing. If it succeeds without the remote terminal, the attempt is settled lost while the agent may still run (inference). A stop cannot end it (`sf/reconcile.ts:86-93` returns unsettled) and local PID signals miss it. Needed: a remote run id, a heartbeat, "unknown" distinct from "lost", and a fence that rejects a late result | unaffected: workers are local | another machine may settle or restart it (PID test above) |
+| **A check** | `sf check` and the attempt-end checks run where the worktree is; their proofs must reach the home | Needed: a run id; the group and result kept on the gate machine; a proof only from a complete result naming the commit; the turn held until the remote group is confirmed ended, as ADR 0050 does locally. A broken link must not count as a failed check | same as a local check, but no other machine can see or stop it |
+| **A merge** | unaffected if the home runs the gate | Today **any** error thrown in `mergeRun` blocks the order with a "fix" step (`sf/merge.ts:372-377`), so a network drop would. Nothing half-lands: the fast-forward is local and follows all checks (`sf/merge.ts:272-294`). If the merge process dies it is started once more (`sf/db.ts:2297-2312`). Needed: a retry or a distinct "gate unreachable" state, and re-attachment to the run by id | two targets can diverge, and proofs and `merged` rows can name commits another clone lacks |
+
+### Less contention, a shorter gate and more throughput are different
+
+- **Less contention:** the gate machine no longer competes with the workers. It may shorten workers' and gates'
+  times. Fewer workers (`limits.workers: 4`, `.factory/factory.yaml:32-34`) is a way to get some of this with no
+  second machine.
+- **A shorter gate:** the time a merge holds its turn falls, counting transfer and log return.
+- **Higher throughput:** a project's final landings and verifier checks take turns, one at a time
+  (`sf/test-line.ts`, ADR 0050, `sf/merge.ts:319-323`, `sf/check.ts:40-43`). Moving a check does not change that.
+  Landings per hour rise only if the turn gets shorter **and** landings were waiting for turns. A second gate
+  machine does not let two commits of one project be proved at once: each lands on the one before. Two projects
+  have separate lines and could use two machines.
+
+### What the recorded numbers say, and do not
+
+From `spikes/sf-tests/REPORT.md`, "Script output", "Runs (44)" (around line 712) and the four later runs in step 5's
+"Model" (around line 570). They are `duration_ms` of merge `test.log` files, not measurements of this spike.
+
+| Figure | Value | Caveat |
+|---|---|---|
+| Sum of package times, the four newest runs (`a2c9c5e`, `ff4d219`, `5c96a60`, `6432197`) | 312 to 366 s; `ff4d219` had 10 failures | tests only: no `npm ci`, typecheck, rebase or npm start-up |
+| Same test count, different time | 394 tests: `@sf/sf` 209 to 399 s; 387 tests: 322 to 536 s (one run had a cancelled test) | different commits; load not recorded (step 1, finding 5) |
+| Load on that Mac during the step 3 timing runs | 6 to 91 on 12 CPUs (line 244) | from other sessions, not from the merge runs above |
+
+- These are **one Mac and an older tree**: `merge.test.ts` has since been split (`packages/sf/test/merge-2.test.ts`,
+  `merge-3.test.ts`), so do not take 312 to 366 s as today's gate time.
+- Inference only: at about 6 minutes a turn, one project's line could pass at most about 10 landings an hour. It
+  says nothing on whether it ever had that many waiting.
+- No `sf timing --json` records were given, and live state was not read. Nothing here estimates remote speed.
+
+### The owner's experiment
+
+Same commit, same commands, three conditions: **A-idle** (the home, no workers), **A-loaded** (the home at its
+normal four workers), **B** (the other machine, idle). Run 10 of each, rotating the order. At the recorded 6 minutes
+that is about 3 hours of checks; longer under load. These runs stay outside the test line, so they slow real merges
+on A. The `git` round trip was tried locally; the rest was not run.
+
+```
+# on A, once
+T=$(mktemp -d); C=<full commit id on main>
+git clone -q --no-hardlinks <repo> $T/src && git -C $T/src checkout -q --detach $C
+git -C $T/src bundle create $T/c.bundle HEAD
+time scp $T/c.bundle owner@B:sf-exp.bundle                      # transfer, record it
+
+# on A and on B, for each run; F=$HOME/sf-exp.bundle on B, F=$T/c.bundle on A; C as above
+W=$(mktemp -d); git clone -q "$F" $W/r && cd $W/r && git checkout -q --detach "$C"
+git rev-parse HEAD                                              # must equal $C
+export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" SF_STATE_DIR=$W/s SF_CONFIG_DIR=$W/c HC_SESSION=sf-exp
+unset SF_WORKER
+for step in "npm ci" "npm run typecheck" "npm test"; do
+  uptime; /usr/bin/time -p sh -c "$step" > "$W/${step// /-}.log" 2>&1; echo "$step exit=$?"; uptime
+done
+echo "$W"                                                       # then on A, for a B run: time scp 'owner@B:<W>/*.log' .
+```
+
+**Record** for each run: condition, commit, seconds for transfer, install, typecheck, test and log return, exit,
+test/pass/fail/cancelled counts, load before and after, `sysctl -n hw.ncpu`, Node version. In normal use, also
+record how long merges waited: `grep 'after waiting' <order>/merge.log` (`sf/merge.ts:332`), and the "final gate"
+and "handoffs" lines of `sf timing`.
+
+**Recommend remote gates only if all hold** (the thresholds are this report's proposal):
+
+- median B total, with transfer and return, is at most 0.7 × median A-loaded;
+- B passes all 10, or every failure also happens on A;
+- merges do wait for turns, or the gate is a large share of orders' time.
+
+**What would change the recommendation:**
+
+| Result | Then |
+|---|---|
+| A-idle ≈ A-loaded | contention is not the problem; a second machine helps only if it is faster per run |
+| A-loaded ≫ A-idle, but B ≈ A-loaded | B is too slow; try fewer workers |
+| B fast, but merges never wait and the gate is a small share | keep one machine |
+| Gates are fine and worker time or load dominates | look at remote workers, after the `hc` commands above pass; allowance limits (ADR 0059) are not lifted by more machines |
+| Several owners or a home that cannot stay on | reopen multiple machines, as a service that owns the database, not as a shared file |
+
+### Transfer check
+
+In the scratch directory, a clone of this worktree at `1aa6b65` was bundled (`git bundle create c.bundle HEAD`,
+2,141,896 bytes) and cloned again:
+
+```
+want 1aa6b65ee1f40153082a70684079f960e399131c
+got  1aa6b65ee1f40153082a70684079f960e399131c
+```
+
+### Not verified
+
+- Anything across two machines: `ssh`, `hc` over it, disconnects, remote process groups, clock differences.
+- Whether the checks pass on a second machine; what `hc` and `wt` versions they need; any gate or worker speed there.
+- Whether `hc` or `wt` has remote features of its own; their source and help were not read.
+- The inferences marked above, and the experiment's commands other than the local bundle round trip.
