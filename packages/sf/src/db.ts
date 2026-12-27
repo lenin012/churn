@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { AllowanceRejection } from "@sf/contracts";
+import type { AllowanceRejection, Direction } from "@sf/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { FeatureDraft } from "./draft.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -346,9 +346,19 @@ export const migrations = [
      reviewer TEXT NOT NULL,
      verifier TEXT NOT NULL
    );`,
+  // What an attempt used, for `sf timing` (ADR 0064). NULL is unknown; earlier attempts are not backfilled.
+  `ALTER TABLE attempts ADD COLUMN resumed INTEGER;
+   ALTER TABLE attempts ADD COLUMN input_tokens INTEGER;
+   ALTER TABLE attempts ADD COLUMN cache_read_tokens INTEGER;
+   ALTER TABLE attempts ADD COLUMN cache_creation_tokens INTEGER;
+   ALTER TABLE attempts ADD COLUMN output_tokens INTEGER;
+   ALTER TABLE attempts ADD COLUMN refused_calls INTEGER;`,
 ];
 
 export type Db = DatabaseSync;
+
+/** What a reading of an attempt's transcript says it used. */
+export type Usage = Pick<Direction, "tokens" | "refusedCalls">;
 
 const now = () => new Date().toISOString();
 
@@ -751,17 +761,29 @@ const isDropped = (db: Db, attemptId: string) =>
     db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result IN ('lost', 'not_started', 'stopped')").get(attemptId),
   );
 
+/** Without a reading the columns stay NULL. Call inside the transaction that settles the attempt. */
+function setUsage(db: Db, attemptId: string, usage?: Usage) {
+  if (!usage) return;
+  const { tokens, refusedCalls } = usage;
+  db.prepare(
+    `UPDATE attempts SET input_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, output_tokens = ?,
+       refused_calls = ? WHERE attempt_id = ?`,
+  ).run(tokens?.input ?? null, tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
+    refusedCalls, attemptId);
+}
+
 /** Says whether it recorded the result. */
 export function recordResult(
   db: Db,
   attemptId: string,
-  result: { result: string; outcome?: string; summary?: string; changedLines: number; endedAt: string },
+  result: { result: string; outcome?: string; summary?: string; changedLines: number; endedAt: string; usage?: Usage },
 ): boolean {
   return transaction(db, () => {
     if (isDropped(db, attemptId)) return false;
     db.prepare(
       "UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ? WHERE attempt_id = ?",
     ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt, attemptId);
+    setUsage(db, attemptId, result.usage);
     return true;
   });
 }
@@ -875,6 +897,7 @@ export function settleRejected(
     changedLines?: number;
     endedAt: string;
     rejection: AllowanceRejection;
+    usage?: Usage;
   },
 ): { newlyBlocked?: string } | undefined {
   return transaction(db, () => {
@@ -893,6 +916,7 @@ export function settleRejected(
       "UPDATE attempts SET result = ?, summary = ?, changed_lines = ?, ended_at = ?, allowance = ? WHERE attempt_id = ?",
     ).run(ending.result, ending.summary ?? null, ending.changedLines ?? null, ending.endedAt,
       JSON.stringify({ window, resetsAt }), attemptId);
+    setUsage(db, attemptId, ending.usage);
     addAttemptOutbox(db, attemptId, "attempt.ended");
     const other = db
       .prepare(`SELECT 1 FROM attempts WHERE task_id = ? AND (result = 'running' OR ${isPendingStop})`)
@@ -1021,10 +1045,14 @@ export function unfinishedAttempts(
 }
 
 /** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. Says whether it ended it. */
-export function settleLost(db: Db, attemptId: string): boolean {
+export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
   return transaction(db, () => {
     if (!db.prepare(`SELECT 1 FROM attempts WHERE attempt_id = ? AND ${unfinished}`).get(attemptId)) return false;
-    db.prepare("UPDATE attempts SET result = 'lost', ended_at = ? WHERE attempt_id = ? AND result = 'running'").run(now(), attemptId);
+    const { changes } = db
+      .prepare("UPDATE attempts SET result = 'lost', ended_at = ? WHERE attempt_id = ? AND result = 'running'")
+      .run(now(), attemptId);
+    // A result that the wrapper wrote keeps its own numbers.
+    if (changes) setUsage(db, attemptId, usage);
     end(db, attemptId, false);
     return true;
   });
@@ -3162,10 +3190,14 @@ export function timingRecords(db: Db) {
     ),
     attempts: all<{
       attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
-      baseCommit: string | null; headCommit: string | null; sessionId: string | null;
+      baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
+      inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
+      outputTokens: number | null; refusedCalls: number | null;
     }>(
       `SELECT attempt_id AS attemptId, order_id AS orderId, role, result, started_at AS startedAt, ended_at AS endedAt,
-         base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId
+         base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
+         input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
     ),
     gates: all<{ orderId: string; startedAt: string; endedAt: string }>(
@@ -3174,8 +3206,8 @@ export function timingRecords(db: Db) {
   }));
 }
 
-export function setSession(db: Db, attemptId: string, sessionId: string) {
-  db.prepare("UPDATE attempts SET session_id = ? WHERE attempt_id = ?").run(sessionId, attemptId);
+export function setSession(db: Db, attemptId: string, sessionId: string, resumed: boolean) {
+  db.prepare("UPDATE attempts SET session_id = ?, resumed = ? WHERE attempt_id = ?").run(sessionId, Number(resumed), attemptId);
 }
 
 /** The attempt of the order that ran before this one, leaving out those that did not start and those of `skip`. */

@@ -3,11 +3,11 @@ import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
-  settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts,
+  settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import { mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { lostRejection, settleRejection } from "./rejection.ts";
+import { lostReading, settleRejection } from "./rejection.ts";
 import { groupRuns, sweepLines } from "./test-line.ts";
 
 const GROUP_MS = 5_000;
@@ -123,17 +123,21 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
         continue;
       }
     }
+    let usage: Usage | undefined;
     try {
-      if (await lostRejection(runDir)) {
+      const first = await lostReading(runDir);
+      usage = first?.direction;
+      if (first?.rejection) {
         // The agent may outlive its wrapper, and is stopped before what it wrote is taken as final.
         const current = () => unfinishedAttempts(db).find((attempt) => attempt.attemptId === attemptId);
         if (!(await endGroup(current))) continue;
-        const ended = await lostRejection(runDir);
-        if (ended) {
-          const { record, rejection, denied } = ended;
+        const ended = await lostReading(runDir);
+        usage = ended?.direction;
+        if (ended?.rejection) {
+          const { record, rejection, direction } = ended;
           const summary = "The session ended on an API error.";
-          const ending = { result: "lost" as const, summary, denied, endedAt: new Date().toISOString() };
-          const rejected = await settleRejection(db, paths.top, record, runDir, rejection, ending);
+          const ending = { result: "lost" as const, summary, denied: direction!.denied, endedAt: new Date().toISOString() };
+          const rejected = await settleRejection(db, paths.top, record, runDir, rejection, ending, direction);
           if (rejected) {
             freed = true;
             if (rejected.newlyBlocked) blocked.add(rejected.newlyBlocked);
@@ -148,7 +152,7 @@ async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
     }
     const settled = settleUnbegun(db, attemptId);
     if (!settled) {
-      if (settleLost(db, attemptId)) {
+      if (settleLost(db, attemptId, usage)) {
         lost.push(attemptId);
         freed = true;
       }

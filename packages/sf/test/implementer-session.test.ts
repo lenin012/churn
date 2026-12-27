@@ -79,18 +79,40 @@ async function run(role: string, order: string, script: string) {
   };
 }
 
-const step = (file: string, tokens = 1000) =>
+const step = (file: string, tokens: number | string = 1000) =>
   `write ${file} yes\nusage ${tokens}\nsay PLAN-OR-REPORT of ${file}.\\nOUTCOME: done`;
 const plan = "usage 1000\nsay Step 1, then step 2.\\nOUTCOME: done";
 const sessionOf = (id: string) => rows(`SELECT session_id FROM attempts WHERE attempt_id = '${id}'`)[0]!.session_id;
 
+const usageOf = (id: string) =>
+  rows(`SELECT input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, refused_calls, resumed
+    FROM attempts WHERE attempt_id = '${id}'`)[0];
+const used = (
+  input: number | null,
+  read: number | null,
+  creation: number | null,
+  output: number | null,
+  refused: number,
+  resumed: number,
+) => ({
+  input_tokens: input,
+  cache_read_tokens: read,
+  cache_creation_tokens: creation,
+  output_tokens: output,
+  refused_calls: refused,
+  resumed,
+});
+
 test("a second step runs in the session of the first, as a new attempt", options, async () => {
   const planned = await run("planner", "warm", plan);
-  const first = await run("implementer", "warm", step("a"));
+  const work = "deny git push\nusage 100 2000 300 40\nsay Working.\nmore Still working.";
+  const first = await run("implementer", "warm", `write a yes\n${work}\n${step("a", "10 20 30 4").replace("write a yes\n", "")}`);
   assert.equal(first.record.resumes, undefined);
+  assert.deepEqual(usageOf(first.record.id), used(110, 2020, 330, 44, 1, 0));
   assert.notEqual(sessionOf(first.record.id), sessionOf(planned.record.id));
 
-  const second = await run("implementer", "warm", step("b"));
+  const second = await run("implementer", "warm", step("b", "5 6 7 8"));
+  assert.deepEqual(usageOf(second.record.id), used(5, 6, 7, 8, 0, 1));
   assert.equal(second.record.resumes, first.record.id);
   assert.equal(sessionOf(second.record.id), sessionOf(first.record.id));
   assert.equal(second.record.worktree, first.record.worktree);
@@ -108,6 +130,7 @@ test("a second step runs in the session of the first, as a new attempt", options
   const silent = await run("implementer", "warm", "status working\nsleep 1\nwrite c yes");
   assert.equal(silent.record.resumes, second.record.id);
   assert.equal(silent.result.result, "no_report");
+  assert.deepEqual(usageOf(silent.record.id), used(null, null, null, null, 0, 1));
 
   const after = await run("implementer", "warm", step("d"));
   assert.equal(after.record.resumes, undefined);

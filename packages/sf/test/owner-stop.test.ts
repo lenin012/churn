@@ -121,7 +121,8 @@ test("late writes of a stopped attempt change nothing", () => {
   const order = orderById(db, orderId);
 
   const late = () => {
-    assert.equal(recordResult(db, id, { result: "reported", changedLines: 9, endedAt: new Date().toISOString() }), false);
+    const usage = { tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 }, refusedCalls: 5 };
+    assert.equal(recordResult(db, id, { result: "reported", changedLines: 9, endedAt: new Date().toISOString(), usage }), false);
     finishAttempt(db, id, true, undefined, "change");
     setHeadCommit(db, id, "after");
     setPreTurn(db, id, "late");
@@ -407,7 +408,7 @@ test("a file at schema version 21 keeps its attempts and proofs, and takes a sto
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), [
-    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null })),
+    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null })),
     proofs,
   ]);
   assert.deepEqual(rows(db, "PRAGMA foreign_key_check"), []);

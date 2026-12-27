@@ -361,7 +361,7 @@ export async function launchAttempt(
       testLine: role.kind === "verify" || undefined,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    setSession(db, id, session.sessionId);
+    setSession(db, id, session.sessionId, record.resumes !== undefined);
     writeShim(paths.sf);
 
     const request: HcRunRequest = {

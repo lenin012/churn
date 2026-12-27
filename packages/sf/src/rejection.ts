@@ -5,7 +5,7 @@ import { readDirection } from "@sf/agents";
 import type { AllowanceRejection, Direction } from "@sf/contracts";
 import { writeFileAtomic } from "@sf/journal";
 import { recordHold } from "./allowance.ts";
-import { type Db, isStopped, settleRejected } from "./db.ts";
+import { type Db, isStopped, settleRejected, type Usage } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 
 /** The rejection that ended an unreported attempt on Claude Code, if its transcript confirms one. */
@@ -19,10 +19,10 @@ export function confirmedRejection(
 }
 
 /**
- * The confirmed rejection of an attempt whose wrapper is gone, from what it left in its run directory. Returns undefined
- * when that is missing, unreadable or uncertain.
+ * What an attempt whose wrapper is gone left in its run directory, with its rejection if that is confirmed. Returns
+ * undefined when `attempt.json` is unreadable.
  */
-export async function lostRejection(runDir: string) {
+export async function lostReading(runDir: string) {
   let record: AttemptRecord;
   try {
     record = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
@@ -32,8 +32,7 @@ export async function lostRejection(runDir: string) {
   const direction = record.transcriptPath
     ? await readDirection(record.transcriptPath, record.transcriptOffset)
     : undefined;
-  const rejection = confirmedRejection(record, direction, "lost");
-  return rejection && { record, rejection, denied: direction!.denied };
+  return { record, direction, rejection: confirmedRejection(record, direction, "lost") };
 }
 
 /**
@@ -54,11 +53,12 @@ export async function settleRejection(
     changedLines?: number;
     endedAt: string;
   },
+  usage?: Usage,
 ): Promise<{ newlyBlocked?: string } | undefined> {
   if (isStopped(db, id)) return undefined;
   const { window, resetsAt } = rejection;
   recordHold(top, account, { window, model: null, since: new Date().toISOString(), until: resetsAt });
-  const settled = settleRejected(db, id, { ...summary, rejection });
+  const settled = settleRejected(db, id, { ...summary, rejection, usage });
   if (settled) {
     const result = { ...summary, allowance: { window, resetsAt } };
     await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(result, null, 2)}\n`);

@@ -124,3 +124,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `sf onboard` bootstraps a factory from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
 | [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer | proposed |
+| [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |

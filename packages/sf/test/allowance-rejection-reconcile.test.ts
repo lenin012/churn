@@ -16,8 +16,16 @@ import { foremanFactory } from "./foreman-factory.ts";
 
 const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
 const resetsAt = new Date(resetSeconds * 1000).toISOString();
+const usage = { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 };
+const working = `${JSON.stringify({
+  type: "assistant",
+  timestamp: new Date().toISOString(),
+  message: { id: "w", content: [{ type: "text", text: "Working." }], usage },
+})}\n`;
+const counted = { input_tokens: 1, cache_read_tokens: 2, cache_creation_tokens: 3, output_tokens: 4, refused_calls: 0 };
+const countsOf = (attempt: any) => Object.fromEntries(Object.keys(counted).map((column) => [column, attempt[column]]));
 const record = (quota: object) =>
-  `${JSON.stringify({
+  `${working}${JSON.stringify({
     type: "assistant",
     timestamp: new Date().toISOString(),
     isApiErrorMessage: true,
@@ -135,6 +143,7 @@ test("an uncertain ending of a lost wrapper is charged and wakes the foreman", o
     const [attempt] = attemptsOf("unsure");
     assert.equal(attempt.result, "lost");
     assert.equal(attempt.allowance, null);
+    assert.deepEqual(countsOf(attempt), counted);
     assert.deepEqual(queued("unsure"), []);
     assert.deepEqual(holds(), [otherHold]);
   } finally {
@@ -153,6 +162,7 @@ test("reconcile stops the agent of a lost wrapper and settles its rejection once
   const attempts = attemptsOf("limited");
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0].result, "lost");
+  assert.deepEqual(countsOf(attempts[0]), counted);
   assert.deepEqual(JSON.parse(attempts[0].allowance), { window: "session", resetsAt });
   const result = json(runDir, "attempt-result.json");
   assert.equal(result.result, "lost");

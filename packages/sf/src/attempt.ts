@@ -367,14 +367,14 @@ export async function attempt(runDir: string): Promise<void> {
   if (rejection) {
     // `confirmedRejection` has admitted only these results. A failure leaves the attempt running, to be settled again.
     const ending = { ...summary, result: result as "no_report" | "over_minutes" };
-    settled = await settleRejection(db, paths.top, record, runDir, rejection, ending).catch((error: Error) => {
+    settled = await settleRejection(db, paths.top, record, runDir, rejection, ending, direction).catch((error: Error) => {
       console.error(error.message);
       return undefined;
     });
   } else if (notStarted) {
     settled = settleNotStarted(db, record.id, notStarted);
   }
-  if (!(rejection || notStarted ? settled : recordResult(db, record.id, summary))) {
+  if (!(rejection || notStarted ? settled : recordResult(db, record.id, { ...summary, usage: direction }))) {
     // Stopped, or settled without this wrapper, which therefore adds nothing.
     db.close();
     await hc.close();

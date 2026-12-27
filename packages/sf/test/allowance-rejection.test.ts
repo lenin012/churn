@@ -68,6 +68,8 @@ test("an older database takes the allowance column, empty", () => {
 
   const db = openDb(path);
   assert.equal(attempt(db, "a").allowance, null);
+  const added = ["resumed", "input_tokens", "cache_read_tokens", "cache_creation_tokens", "output_tokens", "refused_calls"];
+  for (const column of added) assert.equal(attempt(db, "a")[column], null, column);
   assert.equal(orderHistory(db, "t/o").tasks[0]!.used, 1);
   db.close();
 });
