@@ -6,8 +6,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { statePaths } from "@sf/journal";
 import {
-  addTask, claimAttempt, claimTask, createOrder, type Db, markStopped, migrations, openDb, orderById, orderHistory,
+  addTask, claimAttempt, claimTask, createOrder, type Db, lock, markStopped, migrations, openDb, orderById, orderHistory,
   putBack, recheckClaim, setTerminal, type StartAllowance,
 } from "../src/db.ts";
 import foreman, { type ForemanContext } from "../src/foreman.ts";
@@ -200,7 +201,8 @@ test("at 96% the foreman's start is queued for the allowance, and the order is n
     config: { accounts: {}, allowance: { claude: { slowPercent: 80, holdPercent: 95 } } },
   } as unknown as Factory;
   const allowance = await startAllowances(factory, state, state, ["foreman", "lead", "implementer", "stubbed"]);
-  assert.deepEqual(Object.keys(allowance), ["implementer"]);
+  assert.deepEqual(Object.keys(allowance), ["implementer", "stubbed"]);
+  assert.deepEqual(allowance.stubbed, { key: "none", level: "open", reason: "" });
   assert.deepEqual(Object.keys(allowance.implementer!).sort(), ["key", "level", "reason"]);
   assert.equal(allowance.implementer!.level, "hold");
   assert.ok(allowance.implementer!.reason.includes(`session window, which resets at ${resetsAt}`));
@@ -483,4 +485,58 @@ test("a claim whose starter is lost goes back into the same event at no charge",
   assert.equal((await terminalsOf("lost")).length, 1);
   assert.equal(launches().split("\n").filter((line) => line.startsWith("lost ")).length, 1);
   assert.match(model.prompts.lost!.at(-1)!, /attempts left: 1/);
+});
+
+test("a wake puts back a claim that the allowance no longer admits, without a terminal", options, async () => {
+  usage(96);
+  await handIn("recheck");
+  const before = queuedRow("recheck");
+
+  // Claimed while open by a starter that lives, so only the wake itself can put it back.
+  usage(10);
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  const claim = claimTask(db, {
+    orderId: "t/recheck", n: 1, eventId: before.event_id, starterPid: process.pid, attempts: 2, workers: 3,
+    minutes: { implementer: 5 }, lastRunDir: () => 0, runDir: (id) => join(root, id), fromQueue: true,
+    allowance: { implementer: { ...open, key: before.allowance_key } },
+  });
+  db.close();
+  assert.ok("attemptId" in claim, JSON.stringify(claim));
+  project("UPDATE events SET settled_at = NULL WHERE event_id = ?", before.event_id);
+
+  usage(96);
+  run(["wake-run", "t/recheck"]);
+  const { queued_at, event_id } = queuedRow("recheck");
+  assert.deepEqual([queued_at, event_id], [before.queued_at, before.event_id]);
+  assert.deepEqual(attemptsOf("recheck").map((a) => [a.result, a.event_id]), [["not_started", null]]);
+  assert.deepEqual(await terminalsOf("recheck"), []);
+  assert.equal(orderRow("recheck").state, "open");
+
+  usage(50);
+  run();
+  await settled("recheck");
+  assert.match(model.prompts.recheck!.at(-1)!, /attempts left: 1/);
+});
+
+test("a place that a reconcile frees starts a queued order whose wake lock is held", options, async () => {
+  usage(85);
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  const holder = claimAttempt(db, {
+    factory: "t", repo, slug: "holder", title: "Holder", goal: "Hold.", definitionHash: "h", role: "implementer",
+    checks: [], minutes: 5, lastRunDir: 0, runDir: (id) => join(root, id),
+  });
+  assert.ok("attemptId" in holder);
+  await handIn("locked");
+  await assertQueued("locked");
+
+  // Its terminal is gone, so the reconcile settles it as lost.
+  setTerminal(db, holder.attemptId, "gone");
+  db.close();
+  const unlock = lock(join(statePaths(process.env, "t").order("locked"), "wake.lock"));
+  try {
+    run();
+  } finally {
+    unlock();
+  }
+  await settled("locked");
 });

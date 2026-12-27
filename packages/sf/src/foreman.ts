@@ -22,7 +22,7 @@ export interface ForemanContext {
   review?: string;
   /** The role of the factory's verify stage, the tester-fixer's, if it has one. */
   verify?: string;
-  /** By role, the verdict on the Claude allowance of each worker on Claude, as it was when the run began. */
+  /** By role, the verdict on the Claude allowance of each worker role, as it was when the run began. */
   allowance?: Record<string, StartAllowance>;
 }
 

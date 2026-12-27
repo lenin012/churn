@@ -20,8 +20,8 @@ function reasonOf(verdict: AllowanceVerdict): string {
 }
 
 /**
- * The verdicts of those of `roles` that are workers on Claude; the others have none, and nothing is asked for them. It
- * may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
+ * The verdicts of those of `roles` that are workers. One that is not on Claude is open under the key 'none', and nothing
+ * is asked for it. It may ask the provider, so it is called outside any transaction. A verdict holds nothing secret.
  */
 export async function startAllowances(
   { definition, config }: Factory,
@@ -29,23 +29,25 @@ export async function startAllowances(
   top: string,
   roles: string[],
 ): Promise<Record<string, StartAllowance>> {
-  const claude = workerRoles(definition).filter((role) => roles.includes(role.name) && role.harness.type === "claude-code");
-  if (!claude.length) return {};
+  const workers = workerRoles(definition).filter((role) => roles.includes(role.name));
   const { account } = definition;
   let entry: AccountAllowance | undefined;
-  try {
-    entry = await refreshAllowance(top, config, account, repo);
-  } catch {
-    // The cause is dropped, because it may hold a secret. The cache keeps the holds.
+  if (workers.some((role) => role.harness.type === "claude-code")) {
     try {
-      entry = readAllowance(top, account);
+      entry = await refreshAllowance(top, config, account, repo);
     } catch {
-      entry = undefined;
+      // The cause is dropped, because it may hold a secret. The cache keeps the holds.
+      try {
+        entry = readAllowance(top, account);
+      } catch {
+        entry = undefined;
+      }
     }
   }
   const at = new Date();
   return Object.fromEntries(
-    claude.map((role) => {
+    workers.map((role): [string, StartAllowance] => {
+      if (role.harness.type !== "claude-code") return [role.name, { key: "none", level: "open", reason: "" }];
       const { model } = role.harness;
       const verdict = evaluateAllowance(entry, config.allowance.claude, model, at);
       const key = JSON.stringify(["claude", account, model]);
@@ -75,7 +77,9 @@ export async function eligibleStarts(
   for (const [repo, queued] of Map.groupBy(candidates(), (candidate) => candidate.repo)) {
     try {
       const factory = await loadFactory(repo);
-      const roles = queued.map((candidate) => candidate.role);
+      // With every worker taken, no start needs a verdict, so the provider is not asked.
+      const free = runningFactories(db).length < factory.definition.limits.workers;
+      const roles = free ? queued.map((candidate) => candidate.role) : [];
       repos.set(repo, { factory, allowance: await startAllowances(factory, repo, paths.top, roles) });
     } catch {
       repos.set(repo, undefined);

@@ -105,10 +105,13 @@ export async function cancel(orderId: string): Promise<void> {
   const db = openDb(paths.db);
   try {
     const { slug, stopped, woken, waiting } = cancelOrder(db, orderId);
-    // Before the stops, which may be slow or fail.
-    if (woken.length) await wakeInTurn(db, paths, woken);
     console.log(JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting }));
-    await finishStops(db, paths, stopped);
+    // Together: the wakes may wait for the provider, and the stops may be slow or fail.
+    const results = await Promise.allSettled([
+      woken.length ? wakeInTurn(db, paths, woken) : undefined,
+      finishStops(db, paths, stopped),
+    ]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   } finally {
     db.close();
   }

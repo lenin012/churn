@@ -135,8 +135,8 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       // One that could not be put back must not stay running. One that the owner stopped is left to the stop.
       if (unstartedAttempt(db, event.eventId)?.attemptId === id) setNotStarted(db, id, refusal);
       log(`did not start ${id}: ${refusal}`);
-      // Not this order, whose wake would only be refused again.
-      await wakeQueued(db, paths, { except: [order.orderId], skipLocked: true });
+      // Not this order, whose wake would only be refused again. A locked one too: its wake may be past its own start.
+      await wakeQueued(db, paths, { except: [order.orderId] });
       return;
     }
     const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
@@ -149,7 +149,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     blockOrder(db, order.orderId, reason, repairStep(order.orderId, "the factory, the worktree or the launcher"));
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
-    await wakeQueued(db, paths, { except: [order.orderId], skipLocked: true });
+    await wakeQueued(db, paths, { except: [order.orderId] });
   }
 }
 
@@ -224,7 +224,7 @@ export async function wakeRun(orderId: string): Promise<void> {
     const { repo, slug } = orderById(db, orderId);
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
-    await reconcile(db, hc, paths, { fill: false });
+    const freed = await reconcile(db, hc, paths, { fill: false });
     const { state } = orderById(db, orderId);
     // A held or waiting order keeps its events unsettled, so that the wake after the release or the merge handles them.
     const waits = waitsFor(db, orderId);
@@ -237,7 +237,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           : undefined;
     if (stays === undefined) await startQueued(db, hc, paths, orderId);
     // After the own start, whose place in the queue is its own to take. A wake that failed fills nothing.
-    await wakeQueued(db, paths, { except: [orderId], skipLocked: true });
+    await wakeQueued(db, paths, { except: [orderId], skipLocked: !freed });
     if (stays !== undefined) return log(stays);
 
     let said = "";
@@ -266,7 +266,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           failRun(db, orderId, event.eventId, reason);
           log(reason);
           // A claimed place may be free again, with no attempt end to say so.
-          await wakeQueued(db, paths, { except: [orderId], skipLocked: true });
+          await wakeQueued(db, paths, { except: [orderId] });
           break;
         }
         log(`the foreman says: ${said}`);
