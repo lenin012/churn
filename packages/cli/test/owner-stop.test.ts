@@ -408,11 +408,11 @@ test("a file at schema version 21 keeps its attempts and proofs, and takes a sto
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), [
-    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null })),
-    proofs,
+    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null })),
+    proofs!.map((row) => ({ ...row, home_commit: null })),
   ]);
   assert.deepEqual(rows(db, "PRAGMA foreign_key_check"), []);
-  assert.throws(() => db.exec("INSERT INTO proofs VALUES ('t/o', 'x', 'c', 't/o#1', 'none', 'true', 0, 1, 0, '', '', 'at')"),
+  assert.throws(() => db.exec("INSERT INTO proofs VALUES ('t/o', 'x', 'c', 't/o#1', 'none', 'true', 0, 1, 0, '', '', 'at', NULL)"),
     /FOREIGN KEY/);
   const stop = (by: string | null) =>
     db.prepare("UPDATE attempts SET result = 'stopped', stopped_by = ? WHERE attempt_id = 'b'").run(by);
