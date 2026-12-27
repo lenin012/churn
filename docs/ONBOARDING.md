@@ -101,7 +101,7 @@ git -C "$REPO" tag before-factory
 
    Answer `work`, `personal`, or press Enter to go on without a side. Any other answer is refused, and the end of the input changes nothing. It does not ask when you give `--side` or `--yes`, when the config already has a side, or when nothing is left to do. A side needs its `trees:` entry and `pi` sign-in first (section 1).
 
-   In a script, pass `--yes`, with `--side` unless the config has a side. With neither, onboarding goes on without a side and prints the warning. Do not pipe answers into the command: that is not supported.
+   The side question appears only in a terminal. With other input, such as a pipe or a script, onboarding goes on without a side and prints the warning, unless you give `--side` or the config has a side. Piped input still answers `Proceed? [y/N]`, and `--yes` skips it.
 
    Then you see a summary and `Proceed? [y/N]`. After `y`, it writes a starter `.factory/`, commits only `.factory/` on your local default branch, declares the side if you chose one, registers the factory in your `config.yaml` and hands in a planned work order. At the end it prints the order id, `<id>/adapt-the-factory`. Nothing is pushed.
 

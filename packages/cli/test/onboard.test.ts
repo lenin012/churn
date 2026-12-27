@@ -102,7 +102,7 @@ const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com" };
 // A hand-in starts a detached lead or wake, which would outlive its test and run a pi found beside Node, ahead of the
 // stub. This preload, which they inherit, ends them before they do anything.
 const IDLE = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;
-const cli = (input: string, ...args: string[]) =>
+const withPreload = (preload: string) => (input: string, ...args: string[]) =>
   spawnSync(process.execPath, [MAIN, "onboard", ...args], {
     input,
     encoding: "utf8",
@@ -111,9 +111,12 @@ const cli = (input: string, ...args: string[]) =>
       ...AUTHOR,
       GIT_COMMITTER_NAME: "t",
       GIT_COMMITTER_EMAIL: "t@example.com",
-      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(IDLE)}`,
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(preload)}`,
     },
   });
+const cli = withPreload(IDLE);
+/** The same, with the input marked as a terminal's. */
+const inTerminal = withPreload(`${IDLE} if (process.argv[2] === "onboard") process.stdin.isTTY = true;`);
 
 /** The orders and the intake events of a factory's records. */
 function records(id: string) {
@@ -298,19 +301,32 @@ test("onboarding leaves the refs of origin as they are", async () => {
   assert.equal(run(origin, "for-each-ref"), refs);
 });
 
-test("y at the question onboards", async () => {
+test("y at the question onboards, and piped input is not asked for a side", async () => {
   const dir = makeRepo("asked");
-  const result = cli("\ny\n", dir);
+  const result = cli("y\n", dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Proceed\? \[y\/N\]/);
+  assert.doesNotMatch(result.stdout, /Side of this installation/);
+  assert.match(result.stderr, /No side is declared/);
+  assert.doesNotMatch(configText(), /side:/);
+  await onboarded(dir, "asked");
+});
+
+test("in a terminal, an empty answer goes on without a side", async () => {
+  const dir = makeRepo("noside");
+  const result = inTerminal("\ny\n", dir);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Side of this installation[\s\S]*Proceed\? \[y\/N\]/);
-  await onboarded(dir, "asked");
+  assert.match(result.stderr, /No side is declared/);
+  assert.doesNotMatch(configText(), /side:/);
+  await onboarded(dir, "noside");
 });
 
 test("n, the end of the input, and an unsupported option change nothing", () => {
   const dir = makeRepo("declined");
   const all = () => [dir, process.env.CHURN_CONFIG_DIR!].map(snapshot);
   const before = all();
-  for (const input of ["\nn\n", "\n", "personal", ""]) {
+  for (const input of ["n\n", ""]) {
     const result = cli(input, dir);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Nothing was changed/);
@@ -331,14 +347,28 @@ const ready = (head = "", signIn = true) =>
   `trees: [{ path: '${root}', accounts: [personal] }]\n`;
 const configText = () => readFileSync(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"), "utf8");
 
-for (const [how, id, input, args] of [
-  ["the question", "byasking", "personal\ny\n", []],
-  ["the flag", "byflag", "", ["--side", "personal", "--yes"]],
+test("in a terminal, n and the end of the input at either question change nothing", () => {
+  const dir = makeRepo("unsure");
+  config(ready());
+  const all = () => [dir, process.env.CHURN_CONFIG_DIR!].map(snapshot);
+  const before = all();
+  for (const input of ["", "\n", "\nn\n", "personal\n", "personal\nn\n"]) {
+    const result = inTerminal(input, dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Side of this installation[\s\S]*Nothing was changed/);
+  }
+  assert.deepEqual(all(), before);
+  assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
+});
+
+for (const [how, id, start, input, args] of [
+  ["the question", "byasking", inTerminal, "personal\ny\n", []],
+  ["the flag", "byflag", cli, "", ["--side", "personal", "--yes"]],
 ] as const)
   test(`${how} sets the side once, and keeps the rest of the config`, async () => {
     const dir = makeRepo(id);
     config(ready("# mine\nmaxWorkers: 2 # the cap\n"));
-    const result = cli(input, dir, ...args);
+    const result = start(input, dir, ...args);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(effects(result.stdout).includes("declare this installation's side: personal"), result.stdout);
     assert.doesNotMatch(result.stderr, /No side is declared/);
@@ -347,7 +377,7 @@ for (const [how, id, input, args] of [
     assert.equal(configText().match(/^side: personal$/gm)?.length, 1);
 
     const before = configText();
-    const again = cli("", dir, ...args);
+    const again = start("", dir, ...args);
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /^No changes: /);
     assert.equal(configText(), before);
@@ -356,7 +386,7 @@ for (const [how, id, input, args] of [
 test("a configured side is used without a question", async () => {
   const dir = makeRepo("sided");
   config(ready("side: personal\n"));
-  const result = cli("y\n", dir);
+  const result = inTerminal("y\n", dir);
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /Side of this installation/);
   await onboarded(dir, "sided");
@@ -387,7 +417,8 @@ test("a refused side changes nothing and starts nothing", () => {
   for (const [text, input, args, problem] of cases) {
     config(text);
     const before = all();
-    const result = cli(input, dir, ...args);
+    // The cases without a flag answer the question for the side.
+    const result = (args.length ? cli : inTerminal)(input, dir, ...args);
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, problem);
     assert.deepEqual(all(), before);

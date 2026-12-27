@@ -9,6 +9,7 @@ import { test } from "node:test";
 import type { Role } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
+import { curateRun } from "../src/curate.ts";
 import { runCurator } from "../src/curator-pi.ts";
 import {
   createOrder, createRequest, type Db, finishRequest, holdOrder, once, openDb, orderById,
@@ -202,7 +203,33 @@ async function withStandIn(run: () => Promise<void>) {
   }
 }
 
-test("a wake and a lead run use the account's sign-in", { timeout: TEST_LIMIT_MS }, async () => {
+test("a curator's run uses the account's sign-in, and fails the request without one", { timeout: TEST_LIMIT_MS }, async () => {
+  const curate = async () => {
+    const request = using((db) => createRequest(db, { repo, text: "a request" }));
+    process.env.CHURN_PI = standIn;
+    try {
+      await withStandIn(() => curateRun(request));
+    } finally {
+      delete process.env.CHURN_PI;
+    }
+    return using((db) => ({
+      ...db.prepare("SELECT state, reason FROM requests WHERE request_id = ?").get(request),
+    })) as { state: string; reason: string };
+  };
+
+  sided();
+  // The stand-in runs, and ends without a draft.
+  assert.match((await curate()).reason, /without a draft/);
+  assert.deepEqual(seen().map(({ link }) => link), [join(one, "auth.json")]);
+
+  sided("");
+  const { state, reason } = await curate();
+  assert.equal(state, "failed");
+  assert.match(reason, /account "personal".*piSignInDir/);
+  assert.deepEqual(seen(), []);
+});
+
+test("a wake and a lead run use the account's sign-in",{ timeout: TEST_LIMIT_MS }, async () => {
   // Every other order is held, so that nothing else wakes a foreman.
   using((db) => {
     for (const { order_id } of db.prepare("SELECT order_id FROM orders WHERE repo = ?").all(repo)) {

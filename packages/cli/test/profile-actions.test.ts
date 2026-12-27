@@ -1,8 +1,8 @@
 // Commands that act on an order or request by id, on an installation with a side. No model runs.
-import { CHURN_STATE_DIR, churn, configure, git, makeRepo, repo, root, TEST_LIMIT_MS, until } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, makeRepo, repo, root, TEST_LIMIT_MS, until } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
@@ -20,9 +20,16 @@ git(root, "clone", "-q", repo, copy);
 const file = join(root, "text.md");
 writeFileSync(file, "text\n");
 
+// A synthetic sign-in, which a reply asks for before it is stored.
+const signIn = join(root, "sign-in");
+mkdirSync(signIn);
+writeFileSync(join(signIn, "auth.json"), '{"synthetic":true}');
+
 const sided = (factories = [repo], trees: string[] = [root]) =>
-  configure(
-    `side: personal\nfactories: [${factories.map((path) => `{ path: ${path} }`).join(", ")}]\n` +
+  writeFileSync(
+    join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: personal\naccounts: { personal: { piSignInDir: ${signIn} } }\n` +
+      `factories: [${factories.map((path) => `{ path: ${path} }`).join(", ")}]\n` +
       `trees: [${trees.map((path) => `{ path: ${path}, accounts: [personal] }`).join(", ")}]\n`,
   );
 

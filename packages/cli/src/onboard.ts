@@ -241,8 +241,8 @@ function questions() {
 }
 
 /**
- * Plans, and asks what `--yes` would answer: the side of an installation that declares none, then whether to go on.
- * Gives no plan when there is nothing to do or the owner declines.
+ * Plans, and asks what `--yes` would answer: in a terminal the side of an installation that declares none, then whether
+ * to go on. Gives no plan when there is nothing to do or the owner declines.
  */
 async function agreed(options: Options): Promise<Plan | undefined> {
   const input = questions();
@@ -254,7 +254,8 @@ async function agreed(options: Options): Promise<Plan | undefined> {
       return;
     }
     let chosen = options;
-    if (!options.yes && plan.inputs.side === undefined) {
+    // Piped input answers only whether to go on, and goes on without a side.
+    if (!options.yes && process.stdin.isTTY && plan.inputs.side === undefined) {
       const answer = await input.ask("Side of this installation (work or personal, or empty to go on without one): ");
       if (answer === undefined) return void console.log("Nothing was changed");
       if (answer === "work" || answer === "personal") {
