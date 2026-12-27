@@ -12,6 +12,7 @@ import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
+import { assertAdmitted } from "./admission.ts";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
@@ -122,12 +123,14 @@ export interface Factory {
 
 /** The definition of the repository and the user config, after checking that the account may run there. */
 export async function loadFactory(repo: string): Promise<Factory> {
+  const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
+  // Before the definition: loading it runs `wt`, which may write to the repository's git config.
+  await assertAdmitted(repo, config);
   const loaded = await loadDefinition(directorySource(repo));
   if (!loaded.ok) {
     throw new Error(loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n"));
   }
   const { definition, hash } = loaded;
-  const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
   const assertAccount = (dir: string) => {
     const problem = checkAccount(config, definition.account, dir);
     if (problem) throw new Error(problem.message);
