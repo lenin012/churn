@@ -6,7 +6,7 @@ command ran other than `sf check`, and no `wt` or `hc` command was run.
 
 ## How to rerun
 
-To be filled in when `restore-drill.ts` exists. Until then, the probe of Answer 1 is at the end of that answer.
+To be filled in when `restore-drill.ts` exists. Until then, the probes of Answers 1 and 2 are at the end of each answer.
 
 ## Answer 1: what the factory keeps in a code repository
 
@@ -251,6 +251,354 @@ git(repo, "commit", "-qm", "three");
 const at = await loadDefinition(bare(commitSource(repo, "HEAD")));
 console.log("H factory only on disk: commitSource HEAD ok =", at.ok, at.problems.filter((p) => p.level === "error").map((p) => p.message));
 console.log("  directorySource ok =", (await loadDefinition(bare(directorySource(repo)))).ok);
+```
+
+</details>
+
+## Answer 2: an external home, how it is found, and what protects it
+
+A recommendation, not a decision. No home exists in the code: everything under "change" is unbuilt. Short paths are as
+in Answer 1. Letters A to Q are the second probe, at the end of this answer.
+
+### Recommended layout
+
+One Git repository for each factory, outside the code repository and the state directory. A private remote is optional.
+
+```
+~/factories/<id>/            the project home (the owner chooses the path)
+├── .git/                    declaration history; optional private remote
+├── .factory/                the same tree as today, so names and relative paths do not change
+│   ├── factory.yaml
+│   ├── rules.md             the factory's own guidance
+│   ├── workers/  runners/  stages/  skills/  hooks/
+├── home.yaml                factory id, and the code repository that this home is for
+├── .gitignore               releases/ and backups/
+├── releases/                contents: a later answer
+└── backups/                 contents: a later answer
+```
+
+Records stay in `<state>/projects/<id>/` (`sf/state.ts:69-74`), with the token and databases, which must not reach a
+remote.
+
+**The loader needs no change to read two roots.** A `Source` that serves `.factory/**` from the home and everything else
+from the code repository loaded this factory with the same hash as today (A, B: `14dfb1d2`), from disk and from a home
+commit (C). It must take `defaultBranch` from the code repository only: `def/load.ts:55-60` compares it with
+`merge.target`, and both `directorySource` and `commitSource` report the branch of their own repository
+(`def/sources.ts:55`, `:72`). A home on `main` for a code repository on `trunk` would be judged wrongly (G shows the
+refusal that a mismatched answer gives).
+
+Load it from a recorded, approved home commit, not from the home's files. An uncommitted home edit changed what disk
+loading saw (D) and nothing at the commit (E).
+
+### Discovery
+
+| From | To | How |
+|---|---|---|
+| checkout, subfolder, linked worktree | main checkout | `mainCheckout`, unchanged (`sf/start.ts:68-70`). All three gave the same path (L) |
+| main checkout | home | a `home:` beside `path:` in the owner's `config.yaml`. Change: `def/user-config.ts:31` keeps only `path`, and the user-config schema |
+| inside the home | main checkout | `mainCheckout` returns the home itself (M). Change: a command that finds `home.yaml` there follows it, then checks that `config.yaml` agrees |
+| home | main checkout | `home.yaml`'s back record, used only to check, never to grant |
+
+`config.yaml` is the one authority. Workers are already denied reading and editing it (`agents/claude-code.ts:72-73`).
+A marker in the code repository would be a committed factory file, or an uncommitted one that worktrees lack (C of
+Answer 1). A Git config key in the common directory would move with the checkout, but any process in a worktree of that
+repository can write it (not probed).
+
+| Case | Behaviour to build |
+|---|---|
+| Checkout moved | The new path is not registered (O gives the new path), so it has no home. Refuse, and print the command that links it again. Linked worktrees fail until `git worktree repair` (P, Q). Records and trust are also keyed by the path (Answer 1, rows 83 and 85) |
+| Home moved | The registered `home:` does not exist. Refuse; never fall back to in-repository files |
+| Second clone | It is another main checkout (N). It has no home until linked. One home names one code repository, so linking a clone replaces the link and is the owner's explicit act |
+| Two entries claim one home, or one id | Refuse both. `factoryIdProblem` refuses a second registered id only at registration (`def/user-config.ts:53-61`, `:74-75`), and `loadFactory` does not consult the registry (`sf/start.ts:124-137`). Change: check at every load. Two factories with one id share `projects/<id>` |
+| `home.yaml` names another repository or id | Refuse |
+
+Paths need resolving: `expand` does not follow symlinks (`def/user-config.ts:10`), while `git worktree list` gave the
+real path in the probe. Change: compare real paths, as `def/account.ts:6-13` does.
+
+### Three identities, and what pins them
+
+| Identity | Today | Proposed |
+|---|---|---|
+| Code commit | proofs and `merged_commit` name it | unchanged |
+| Definition identity: `definition_hash`, a hash of the parsed definition with the guidance text (`def/load.ts:13-20`) | written for an order and never read; recomputed at each launch (Answer 1) | keep it, as the identity of what a worker was given |
+| Declaration commit: the home commit | none | stored and pinned as below |
+
+The hash and the declaration commit are not interchangeable. An edit of the code repository's `AGENTS.md` changed the
+hash with the same home commit (F).
+
+- **Order:** intake stores the approved declaration commit beside `definition_hash` (`sf/order.ts:29-43`,
+  `sf/curate.ts:260-277`, `sf/db.ts:546`, `:1261`). Its roles, stages, limits and worker permissions come from that commit.
+- **Attempt:** every wake and launch loads the order's commit, and `attempt.json` records it beside `definition`
+  (`sf/start.ts:340-362`).
+- **Merge:** authority (protected paths, merge policy, account, review requirement, declared checks) comes from the
+  newest approved commit, so a rule that the owner tightens also binds running orders. The merge records that commit
+  with the code commit it landed.
+
+This gives ADR 0024's "the definition that was applied when it was created" to workers, but not to merge authority. The
+owner has to choose that split.
+
+**Proofs must name the declaration commit.** `hasPassingProof` looks a proof up by order, check name and code commit
+(`sf/db.ts:2370-2380`), and the merge skips a check that has one (`sf/merge.ts:106-108`). Today a command cannot change
+without a new code commit or `proveChanged`, which ignores earlier proofs. With declarations elsewhere it can, so a
+pass of the old command would count for the new one: a proof recorded with the command `true` counted for its name and
+commit (K). Change: key merge proofs by the declaration commit or the command too, as `check_passes` already keys by
+command (`sf/db.ts:153-162`, `:838-842`).
+
+### What protects what
+
+| Protection | Current code | Change needed |
+|---|---|---|
+| Protected code paths | `land` loads the main checkout's definition (`sf/merge.ts:213`, `:240`) and matches `protectedPaths` to the branch's changed paths (`:244-251`, `:193-200`). Foreman merges only | Load the approved commit instead. Matching is unchanged; `package.json` is still found (J) |
+| `**/package.json`, lockfile, `tsconfig*.json`, `**/*.pem` | `.factory/factory.yaml:35-43` | Keep all |
+| `.factory/**` in the code repository | same | Keep: a branch that adds such a tree still goes to the owner |
+| Repository `AGENTS.md`, `.ai-memory.toml`, `.config/wt.toml` | same | Keep while they exist |
+| The home's files | n/a | `protectedPaths` cannot cover them: it sees only the code repository's diff. Their guard is that only an owner-approved commit is loaded |
+| Checks proved on the landing commit (ADR 0062, proposed) | `checksAt` reads the pinned target and the rebased head, and `proveChanged` runs a changed set (`sf/merge.ts:253-262`, `:276`, `:148-190`; `sf/checks.ts:100-109`) | The code commits no longer hold checks, so this comparison always finds nothing, or fails for a missing `factory.yaml` (`sf/checks.ts:102-107`). Replace it: `before` is the declarations that last landed for the code target, `after` is the candidate home commit, run on the exact rebased code head |
+| Check selection before a merge | attempts use the copy in `attempt.json`; `pickFiles` reads the merge target from disk (`sf/checks.ts:88-91`) | Read it from the order's pinned commit |
+| Worker edits of the home | Only the worktree is allowed for edits (`agents/claude-code.ts:55`); state and config are denied (`:66-73`) | Add `Edit(<home>/**)` to the denied rules. Reading can stay allowed |
+| Who lands a change of declarations | n/a | Only the owner. The foreman's merge refuses it, as `sf/merge.ts:259-262` does for checks |
+
+**Why a worker cannot loosen rules, and where that stops.** Rules are read from a commit that is recorded in the state
+database, which its branch is not part of. A worker's tool edits are limited to its tree, and the home and state
+directories are denied. This is a tool-permission boundary, not an operating-system one. Checks run a branch's code as
+the owner (`sf/merge.ts:134`, `runCheck` with `process.env`; `sf/checks.ts:208-212`), and the spiker runs with
+`unlisted: auto` (`.factory/workers/spiker/worker.md:9`). Such a process could write the home, the database or
+`config.yaml`. That is equally true of the main checkout's `.factory/` today. A real boundary needs another user or a
+sandbox. How Claude Code enforces these rules was not tested.
+
+### A change of declarations, from intake to landing
+
+1. **Intake.** The request is taken as any other; ADR 0046's wait for "Hand in" holds for external words. The order is
+   marked as changing the home. The curator's reader is rooted at one repository (`sf/reader.ts:57-61`), so it needs
+   the home as a second root.
+2. **Work.** A worktree of the home, on `sf/<slug>`. The worker's edit rule covers only that tree. The code repository
+   is not edited.
+3. **Load check.** The candidate commit must load, with the code target's files for the non-`.factory/` half.
+4. **Review.** The reviewer reads the home diff; `changeId` works on any Git worktree (`sf/review.ts:55-61`).
+5. **Proof.** If checks differ, run the ADR 0062 set on the code target's head with the candidate's commands, and one
+   file for a new or changed `runFiles`. The owner reads the diff first, because the commands run with their rights.
+6. **Owner approval.** `sf merge` by the owner fast-forwards the home and records the new approved commit. No foreman
+   merge and no push.
+
+Today an order has one repository (`sf/start.ts:408`, `wt.ensure(repo, …)` at `:279`), so steps 1, 2 and 6 are the
+largest change. A smaller first version: the owner or driver edits and commits in the home, and one owner command shows
+the diff, runs step 5 and records the commit.
+
+**A change that needs code and declarations together** (a renamed script and the check that runs it) is one commit
+today and two repositories after. The owner's merge must take both: prove the candidate declarations on the candidate
+code head, record the intent, then fast-forward each, and finish on rerun if killed between them, as `setLanding` does
+for one repository (`sf/merge.ts:284-288`).
+
+### A Git repository, or plain files
+
+| | Git repository (recommended) | Plain files |
+|---|---|---|
+| Identity to pin | a commit; `commitSource` already reads it (C, E) | the content hash only; old content must be copied somewhere to be loaded again |
+| Review and approval | a diff, a branch, a fast-forward | a copy and a directory diff, both to be built |
+| History, undo | yes | only from backups |
+| Second copy | optional private remote; pushing stays the owner's act | a file copy |
+| Cost | a second repository to commit in; signing and hooks apply; Git objects a tree-less process can still rewrite | simplest to edit |
+
+A remote publishes guidance, hook commands and server configuration, so secrets must stay in `config.yaml` and the
+environment.
+
+### Where AGENTS.md guidance goes
+
+`guidance` names are repository-relative (`def/guidance.ts:15-26`). With the two-root source, a name under `.factory/`
+comes from the home and any other from the code repository, with no schema change.
+
+| Code repository | `guidance` | Result |
+|---|---|---|
+| has its own `AGENTS.md` | `[AGENTS.md, .factory/rules.md]` | project conventions stay with the project; factory rules (`sf check`, Landing) move to the home |
+| has none | `[.factory/rules.md]` | loads (I). Listing a missing `AGENTS.md` is a load error (H) |
+
+The files are given to the worker in the listed order (`agents/claude-code.ts:118`). That order is not an enforced
+precedence, so `rules.md` should say that it wins over `AGENTS.md`. A worker's own list replaces the default
+(`def/roles.ts:104`, `:133`; spike row B17), so `curator` and `lead` need the same edit. `docs/adr/` stays in the code
+repository. The repository's `AGENTS.md` stays protected.
+
+### Compatibility, precedence, migration
+
+| Registered `home:` | `.factory/` in the main checkout | Result |
+|---|---|---|
+| no | yes | as today |
+| yes | no | the home |
+| yes | yes | refuse, and say which to remove. No silent precedence |
+| no | no | no factory |
+
+Migration costs:
+
+- Copy `.factory/` to the home, split `AGENTS.md`, register, and remove the tree from the code repository.
+- **The removal cannot be an ordinary factory order under today's code:** the merge loads `factory.yaml` from the new
+  commit and fails without it (`sf/checks.ts:102-107`; probe H of Answer 1). The owner commits it, with no order open.
+- Open orders, their pins and proofs: drain them first, rather than convert them.
+- A database migration for the declaration commit on orders, attempts and proofs.
+- `sf onboard` writes and commits the starter in the code repository (`sf/onboard.ts:324-343`). It must create a home
+  instead.
+- `.ai-memory.toml` is not moved by this (Answer 1: a worker's tree needs it).
+- Backups now have two repositories and the state to cover.
+
+### Load sites to change
+
+| Call | Sites |
+|---|---|
+| `directorySource` | `sf/start.ts:125`, `sf/checks.ts:88`, `sf/onboard.ts:330`, `def/user-config.ts:48` (`factoryId`). `sf/onboard-starter.ts:13` reads `sf`'s own assets: no change |
+| `commitSource` | `sf/checks.ts:101` |
+| `loadDefinition` | `sf/start.ts:125`, `sf/checks.ts:88`, `:101`, `sf/onboard.ts:330` |
+| `loadFactory` | `sf/start.ts:409`; `sf/wake.ts:37`, `:103`, `:183`, `:250`, `:281`; `sf/merge.ts:59`, `:82`, `:213`, `:240`, `:335`; `sf/curate.ts:24`, `:260`; `sf/order.ts:29`, `:124`; `sf/main.ts:80`; `sf/move.ts:73`; `sf/roster.ts:20`; `sf/lead-run.ts:19`, `:40`; `sf/worker-allowance.ts:79`; `sf/dashboard-data.ts:120` |
+| through `factoryId` | `sf/onboard-preflight.ts:262`, `:278`; `def/user-config.ts:57`, `:72` |
+
+`loadFactory(repo)` needs the order, or its declaration commit, at the sites that act for an order.
+
+### Spec conformance is a separate question
+
+From `spikes/open-factory-spec/REPORT.md`, at upstream commit `131a6e0`:
+
+- **Tree (row A1, `:215`).** The spec's part is the tree layout, file formats and identity (`SPEC.md:18-72`), and the
+  loader is "partial": it ignores files that match no pattern. So a home that keeps `.factory/` as it is stays where
+  today's tree stands, and `rules.md` is an ignored-pattern file that only our `guidance` reads (B, I). `home.yaml`,
+  `releases/` and `backups/` are outside `.factory/`.
+- **Guidance (row B17, `:289`).** `guidance` is an `x-sf` key, ours. "Inside the repository" is our loader's rule
+  (`def/guidance.ts:19-22`), so reading `.factory/` names from a home changes our meaning of it, not the spec's.
+- **The report does not settle** whether the spec requires the tree to sit in the repository it describes (this
+  factory names one, `.factory/factory.yaml:5-8`), whether two roots conform, or anything about discovery, approval or
+  pinning. It quotes no text of `SPEC.md:18-72`, and nothing in it was run through the loader (`:381-384`). The spec was
+  not re-read for this answer.
+
+### Not verified
+
+- No home, registry field, pin or approval command exists, and no launch or merge was run with two roots. The split
+  source in the probe is the probe's own.
+- The permission rules were not tried against Claude Code. `wt` was not run: its worktrees for a home repository, and
+  its default branch, are unknown. `hooks` and `skills` loaded as part of the definition, but no hook was run.
+- Submodules, bare repositories and case-only path differences were not tried.
+
+### Probe 2
+
+Node 24.20.0, under `env -i` with a scratch `HOME`, `XDG_CONFIG_HOME`, `SF_STATE_DIR`, `SF_CONFIG_DIR` and `TMPDIR`,
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `HC_SESSION=spike-probe`: `node probe2.mjs <this checkout>`.
+Output (`$T` is its temporary directory; an error line that Git wrote to stderr is left out):
+
+```
+A in-repo (this checkout):        {"hash":"14dfb1d2","typecheck":5,"guidance":["AGENTS.md"]}
+B split, disk home + code:        {"hash":"14dfb1d2","typecheck":5,"guidance":["AGENTS.md"]}
+C split, home commit d0:          {"hash":"14dfb1d2","typecheck":5,"guidance":["AGENTS.md"]}
+D uncommitted home edit, disk:    {"hash":"9d2344ac","typecheck":9,"guidance":["AGENTS.md"]}
+E uncommitted home edit, at d0:   {"hash":"14dfb1d2","typecheck":5,"guidance":["AGENTS.md"]}
+F code AGENTS.md edited, at d0:   {"hash":"54b24d90","typecheck":5,"guidance":["AGENTS.md"]}
+G split with target main, source says trunk: ["v0.1 supports only the default branch as the merge target; it is \"trunk\", not \"main\""]
+H repo has no AGENTS.md, still listed: ["AGENTS.md does not exist","AGENTS.md does not exist"]
+I home rules.md only:             {"hash":"fd384578","typecheck":5,"guidance":[".factory/rules.md"]}
+J protected on code branch: ["package.json"]
+K proof of command 'true' counts for name+commit: true
+L from checkout / subfolder / worktree: $T/code $T/code $T/code
+M from inside the home: $T/home
+N from a second clone: $T/clone
+O after move, from new path: $T/moved
+P after move, from old linked worktree: error: fatal: not a git repository: $T/code/.git/worktrees/tree
+Q after `git worktree repair`: $T/moved
+```
+
+<details>
+<summary>probe2.mjs</summary>
+
+```js
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const sf = process.argv[2];
+const from = (path) => import(join(sf, path));
+const { loadDefinition, directorySource, commitSource } = await from("packages/definition/src/index.ts");
+const { protectedChanges } = await from("packages/sf/src/merge.ts");
+const { mainCheckout } = await from("packages/sf/src/start.ts");
+const { openDb, hasPassingProof } = await from("packages/sf/src/db.ts");
+
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "p2-")));
+const git = (at, ...args) =>
+  execFileSync("git", ["-C", at, "-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const init = (at) => { mkdirSync(at, { recursive: true }); git(at, "init", "-q", "-b", "main"); };
+const commit = (at, m) => { git(at, "add", "-A"); git(at, "commit", "-qm", m); return git(at, "rev-parse", "HEAD"); };
+const rel = (p) => p.replaceAll(dir, "$T");
+
+const code = join(dir, "code"), home = join(dir, "home");
+init(code); init(home);
+cpSync(join(sf, ".factory"), join(home, ".factory"), { recursive: true });
+mkdirSync(join(code, "docs/adr"), { recursive: true });
+for (const p of ["AGENTS.md", "docs/adr/README.md"]) cpSync(join(sf, p), join(code, p));
+const d0 = commit(home, "declarations");
+commit(code, "code");
+
+// The home serves .factory/**, the code repository everything else. wt is left out: no defaultBranch.
+const split = (decl, rest) => {
+  const pick = (p) => (p === ".factory" || p.startsWith(".factory/") ? decl : rest);
+  return { list: (p) => pick(p).list(p), read: (p) => pick(p).read(p) };
+};
+const load = async (source) => {
+  const r = await loadDefinition(source);
+  return r.ok ? { hash: r.hash.slice(0, 8), typecheck: r.definition.checks.typecheck.timeoutMinutes, guidance: r.definition.roles.implementer.guidance.map((g) => g.path) }
+    : r.problems.filter((p) => p.level === "error").map((p) => p.message);
+};
+const show = async (label, source) => console.log(label, JSON.stringify(await load(source)));
+const bare = ({ list, read }) => ({ list, read });
+const disk = () => split(directorySource(home), directorySource(code));
+
+await show("A in-repo (this checkout):       ", bare(directorySource(sf)));
+await show("B split, disk home + code:       ", disk());
+await show("C split, home commit d0:         ", split(commitSource(home, d0), directorySource(code)));
+
+const yaml = join(home, ".factory/factory.yaml");
+writeFileSync(yaml, readFileSync(yaml, "utf8").replace("timeoutMinutes: 5\n    test:", "timeoutMinutes: 9\n    test:"));
+await show("D uncommitted home edit, disk:   ", disk());
+await show("E uncommitted home edit, at d0:  ", split(commitSource(home, d0), directorySource(code)));
+git(home, "checkout", "-q", "--", ".");
+
+writeFileSync(join(code, "AGENTS.md"), "changed project rules\n");
+await show("F code AGENTS.md edited, at d0:  ", split(commitSource(home, d0), directorySource(code)));
+git(code, "checkout", "-q", "--", ".");
+
+await show("G split with target main, source says trunk:", { ...disk(), defaultBranch: async () => "trunk" });
+
+git(code, "rm", "-q", "AGENTS.md"); commit(code, "no repo guidance");
+await show("H repo has no AGENTS.md, still listed:", disk());
+writeFileSync(join(home, ".factory/rules.md"), "Factory rules.\n");
+writeFileSync(yaml, readFileSync(yaml, "utf8").replace("guidance: [AGENTS.md]", "guidance: [.factory/rules.md]"));
+for (const w of ["curator", "lead"]) {
+  const f = join(home, `.factory/workers/${w}/worker.md`);
+  writeFileSync(f, readFileSync(f, "utf8").replaceAll("AGENTS.md", ".factory/rules.md"));
+}
+await show("I home rules.md only:            ", disk());
+
+// protected paths look at the code diff only
+git(code, "checkout", "-q", "-b", "sf/x");
+writeFileSync(join(code, "package.json"), "{}\n"); commit(code, "pkg");
+console.log("J protected on code branch:", JSON.stringify(await protectedChanges(code, "main", [".factory/**", "**/package.json"])));
+git(code, "checkout", "-q", "main");
+
+// proofs are looked up without the command
+const db = openDb(join(dir, "state.sqlite"));
+db.exec("PRAGMA foreign_keys = OFF");
+db.prepare("INSERT INTO proofs (order_id,name,commit_sha,task_id,attempt_id,command,exit_code,passed,timed_out,log_path,output_sha256,ran_at) VALUES ('o','test','abc','t','a','true',0,1,0,'/l','h','now')").run();
+console.log("K proof of command 'true' counts for name+commit:", hasPassingProof(db, "o", "test", "abc", "merge"));
+db.close();
+
+// discovery
+mkdirSync(join(code, "sub/deeper"), { recursive: true });
+const tree = join(dir, "tree");
+git(code, "worktree", "add", "-q", "-b", "sf/y", tree);
+const at = (p) => { try { return rel(mainCheckout(p)); } catch (e) { return "error: " + rel(String(e.stderr ?? e.message)).trim(); } };
+console.log("L from checkout / subfolder / worktree:", at(code), at(join(code, "sub/deeper")), at(tree));
+console.log("M from inside the home:", at(join(home, ".factory")));
+const clone = join(dir, "clone");
+git(dir, "clone", "-q", code, clone);
+console.log("N from a second clone:", at(clone));
+const moved = join(dir, "moved");
+renameSync(code, moved);
+console.log("O after move, from new path:", at(moved));
+console.log("P after move, from old linked worktree:", at(tree));
+git(moved, "worktree", "repair", tree);
+console.log("Q after `git worktree repair`:", at(tree));
 ```
 
 </details>
