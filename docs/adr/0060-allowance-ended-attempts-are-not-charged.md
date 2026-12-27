@@ -9,21 +9,35 @@ A worker that reaches the subscription's limit ends as `no_report`, `over_minute
 
 ## Decision
 
-**The allowance ended an attempt only if all of this holds:**
+**The allowance ended a Claude attempt only if all of this holds:**
 
 - the attempt did not report;
-- the last model record of its transcript is an API error whose quota object has `status: "rejected"` and a `resetsAt`;
+- the last model record of its transcript is a final, structured API error whose quota object has `status: "rejected"`, a `resetsAt` and a window below;
 - no model output follows it.
 
-Status 429, `rate_limit` or the message's text is not enough. Anything else is charged as today.
+| Window in the transcript | Stored `window` |
+|---|---|
+| `five_hour` | `session` |
+| `seven_day` | `weekly_all` |
 
-**A confirmed ending** spends no attempt, starts no foreman, and queues the task again. If the wrapper dies, reconcile reaches the same outcome.
+A model-specific or unknown window, or any other missing evidence, is charged as today. Status 429, `rate_limit` or the message's text is not enough.
 
-**It holds new starts.** The hold of [0059](0059-admit-workers-by-subscription-allowance.md) stays until a fresh reading, taken after the reset, is below `holdPercent`. Time alone does not end it.
+**A confirmed ending is stored beside the result.** `attempts.allowance` and the `allowance` field of `attempt-result.json` hold the normalized `{window, resetsAt}`, with `resetsAt` as an ISO 8601 time. `result` keeps its value: `no_report`, `over_minutes` or `lost`. The counts of used attempts skip an attempt with `allowance`.
 
-**The work stays.** Unfinished changes remain uncommitted in the worktree: nothing is stashed, reset or committed. The wrapper ends a waiting Claude session as it does today.
+**It holds new starts.** The hold of [0059](0059-admit-workers-by-subscription-allowance.md) is recorded for the rejection's window before the attempt is settled, so a cached reading cannot restart the task. It stays until a fresh reading, taken after the reset, is below `holdPercent`. Time alone does not end it.
 
-**An owner's stop comes first.** An attempt the owner stopped stays `stopped`, keeps its cause and resumes only as [0056](0056-owner-holds-and-uncounted-stops.md) says, even if its transcript shows a rejection.
+**It starts no foreman.** The transaction that settles the attempt inserts its end event already settled.
+
+- A retry that the foreman's order is eligible for is queued under that event, and starts as any queued start of [0059](0059-admit-workers-by-subscription-allowance.md) does.
+- A direct attempt is recorded only.
+
+**The third one blocks.** The third confirmed ending of one task since the owner's last input is still not charged, but queues no retry: it blocks the order, and the block names what the owner can do about it. This guards against a wrong classification.
+
+**A dead wrapper reaches the same outcome.** Reconcile first stops the orphaned attempt's agent process group, found by identity as in [0056](0056-owner-holds-and-uncounted-stops.md), and only then reads the transcript and settles the attempt.
+
+**The work stays.** Unfinished changes remain uncommitted in the worktree: nothing is stashed, reset or committed. The next worker's brief says that they are the unfinished work of the attempt that the allowance ended. The wrapper ends a waiting Claude session as it does today.
+
+**An owner's stop comes first.** An attempt the owner stopped stays `stopped`, keeps its cause and resumes only as [0056](0056-owner-holds-and-uncounted-stops.md) says, even if its transcript shows a rejection. An owner's hold on the order also holds its queued retry.
 
 This changes, for a confirmed ending only:
 
@@ -35,11 +49,11 @@ This changes, for a confirmed ending only:
 ## Consequences
 
 - A limit reached in the middle of work costs the order no attempt and no foreman run.
+- A limit on one model's window is still charged.
+- A task whose limit is really reached three times blocks, and waits for the owner.
 - The transcript's format is undocumented. If it changes, the attempt is charged as today.
 - The evidence is `five_hour` records from outside the factory. None was compared with a real throttle, so a throttle could be taken for exhaustion.
 - The next attempt starts in a worktree with unfinished changes.
-- Open risk: nothing bounds how often one task can end this way. The spike proposes blocking after three such endings; that is not decided.
-
 ## Alternatives considered
 
 - **Charge it as today.** It needs no transcript reading. It lost because the task did not fail, and three such endings use up its attempts.
