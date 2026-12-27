@@ -4,44 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Onboarding</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/dashboard.css">
 <style>
-  :root {
-    --floor: #e6eaed;
-    --panel: #f6f7f8;
-    --ink: #17212b;
-    --muted: #586571;
-    --rule: #c3ccd4;
-    --go: #1f8a8c;
-    --display: "DIN Condensed", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
-    --text: "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
-    --mono: ui-monospace, "SF Mono", Menlo, monospace;
-    color-scheme: light dark;
-  }
+  :root { --go: #1f8a8c; }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --floor: #161d24;
-      --panel: #1f2831;
-      --ink: #e9edf0;
-      --muted: #9aa7b2;
-      --rule: #36434f;
-      --go: #43b5b7;
-    }
+    :root { --go: #43b5b7; }
   }
 
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--floor); color: var(--ink); font: 16px/1.55 var(--text); }
-  .nav { max-width: 1120px; margin: 0 auto; padding: 28px 28px 0; display: flex; gap: 24px; }
-  .nav a { font: 700 22px/1 var(--display); letter-spacing: 0.05em; text-transform: uppercase; text-decoration: none; color: var(--muted); padding-bottom: 6px; border-bottom: 3px solid transparent; }
-  .nav a:hover { color: var(--ink); }
-  .nav a[aria-current] { color: var(--ink); border-color: var(--ink); }
-  main { max-width: 1120px; margin: 0 auto; padding: 36px 28px 96px; }
-  h1, h2, h3, .no { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
-  h1 { font-size: clamp(52px, 9vw, 104px); letter-spacing: 0.005em; }
+  body { line-height: 1.55; }
+  .no { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
   .tagline { font: 700 clamp(24px, 3.4vw, 36px)/1.05 var(--display); color: var(--muted); margin: 6px 0 0; }
-  code { font: 0.92em var(--mono); background: color-mix(in srgb, var(--ink) 9%, transparent); padding: 1px 4px; border-radius: 3px; overflow-wrap: anywhere; }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
-  :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
-  a { color: inherit; text-underline-offset: 3px; }
   a.item { text-decoration-style: dotted; }
 
   .lede { max-width: 66ch; margin-top: 22px; }
@@ -106,9 +80,8 @@
   td:first-child { min-width: 13ch; max-width: 34ch; }
   th:last-child, td:last-child { padding-right: 0; }
 
-  .notice { margin-top: 40px; padding: 20px 22px; background: var(--panel); border-left: 4px solid var(--ink); max-width: 70ch; }
   .notice pre { margin: 10px 0 0; font: 14px var(--mono); white-space: pre-wrap; }
-  footer { margin-top: 72px; color: var(--muted); font-size: 14px; max-width: 70ch; }
+  .notice pre + p { margin-top: 10px; }
 
   @media (max-width: 880px) {
     .nav { padding: 20px 18px 0; }
@@ -130,31 +103,22 @@
 </head>
 <body>
 <nav class="nav" aria-label="Pages">
-  <a href="../roadmap/">Roadmap</a>
-  <a href="./" aria-current="page">Onboarding</a>
+  <a href="/">Floor</a>
+  <a href="/projects/sf/roadmap/">Roadmap</a>
+  <a href="/onboarding/" aria-current="page">Onboarding</a>
 </nav>
 <main id="app">
   <h1>Onboarding</h1>
 </main>
 
+<script src="/assets/dashboard.js"></script>
 <script>
-const SOURCE = "../ONBOARDING.md";
+const FILES = "/projects/sf/files/";
+const SOURCE = `${FILES}docs/ONBOARDING.md`;
+const ROADMAP = "/projects/sf/roadmap/";
 const STORE = "sf.onboarding.done";
 const app = document.getElementById("app");
 const scrolling = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
-
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) {
-    if (value === false || value == null) continue;
-    if (name === "class") node.className = value;
-    else if (name === "text") node.textContent = value;
-    else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
-    else node.setAttribute(name, value === true ? "" : value);
-  }
-  node.append(...children.filter((child) => child != null));
-  return node;
-}
 
 // --- The guide's Markdown, as blocks. Only what ONBOARDING.md uses: headings, paragraphs, lists with nested blocks,
 // tables and fenced code. ---
@@ -244,13 +208,14 @@ function outline(markdown) {
 
 /** `items` are the ids of the roadmap's items: a code span that names one links to it. */
 function draw(guide, items) {
-  const docs = new URL("../", location.href);
+  const docs = new URL(`${FILES}docs/`, location.href);
 
   function link(label, href) {
     if (/^https?:/.test(href)) return el("a", { href, target: "_blank", rel: "noopener" }, ...inline(label));
     const url = new URL(href, docs);
     // The server gives out docs/ and spikes/ only; a link to anything else would be dead here.
-    if (!/^\/(docs|spikes)\//.test(url.pathname)) return el("span", {}, ...inline(label));
+    const served = url.origin === location.origin && ["docs/", "spikes/"].some((dir) => url.pathname.startsWith(FILES + dir));
+    if (!served) return el("span", {}, ...inline(label));
     return el("a", { href: url.pathname + url.hash }, ...inline(label));
   }
 
@@ -263,7 +228,7 @@ function draw(guide, items) {
       if (m.index > last) out.push(text.slice(last, m.index));
       if (m[1] !== undefined) {
         const code = el("code", { text: m[1] });
-        out.push(items.has(m[1]) ? el("a", { class: "item", href: `../roadmap/#${m[1]}`, title: "Open on the roadmap" }, code) : code);
+        out.push(items.has(m[1]) ? el("a", { class: "item", href: `${ROADMAP}#${m[1]}`, title: "Open on the roadmap" }, code) : code);
       } else if (m[2] !== undefined) out.push(el("strong", {}, ...inline(m[2])));
       else out.push(link(m[3], m[4]));
     }
@@ -367,13 +332,13 @@ const text = (path) => fetch(path, { cache: "no-store" }).then((response) => {
 Promise.all([
   text(SOURCE),
   // Without the roadmap the guide still reads; its item names are then plain.
-  text("../roadmap/roadmap.json").then((json) => new Set(JSON.parse(json).items.map((item) => item.id))).catch(() => new Set()),
+  text(`${ROADMAP}roadmap.json`).then((json) => new Set(JSON.parse(json).items.map((item) => item.id))).catch(() => new Set()),
 ])
   .then(([markdown, items]) => draw(outline(markdown), items))
   .catch((error) => {
     app.append(el("div", { class: "notice" },
-      el("p", { text: "This page reads docs/ONBOARDING.md, and that did not load. A browser will not read it from a file opened directly, so run this from the repository root and open the page from there." }),
-      el("pre", { text: "npm run roadmap\nopen http://127.0.0.1:4173/docs/onboarding/" }),
+      el("p", { text: "This page reads docs/ONBOARDING.md, and that did not load. Run sf dashboard and open the page from there." }),
+      el("pre", { text: "sf dashboard" }),
       el("p", { text: String(error.message ?? error) })));
   });
 </script>
