@@ -284,13 +284,14 @@
     },
     {
       "id": "usage-allowance",
+      "sources": [{ "label": "Spike report", "path": "../../spikes/usage-allowance/REPORT.md" }],
       "title": "The floor slows and pauses as a subscription's allowance runs out",
       "stage": "next",
       "theme": "floor",
       "kind": "feature",
       "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
-      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop.",
-      "waitsFor": ["feature-line"]
+      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted.",
+      "waitsFor": ["hold-order"]
     },
     {
       "id": "hold-order",
