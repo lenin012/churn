@@ -172,6 +172,16 @@ Common causes:
 - **`pi` is not signed in.** Sign in to `pi`, then reply.
 - **Every worker is busy.** The factory runs only a few workers at once. Wait for one to finish, then reply.
 
+## Work on this repository
+
+To change software-factories itself, run these from the top folder of your copy:
+
+- `npm run typecheck` checks the types of every package.
+- `npm test` runs the tests of every package.
+- `npm test -w @sf/wt` runs the tests of one package, here `wt`.
+
+Results are never reused: each run does the work again. [AGENTS.md](AGENTS.md) has the rules for this repository.
+
 ## Learn more
 
 - [docs/ONBOARDING.md](docs/ONBOARDING.md): the full onboarding guide, with options, refusals, steering and removal.

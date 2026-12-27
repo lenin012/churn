@@ -4,7 +4,7 @@ A local runtime for software factories. It reads a repository's `.factory/` (Ope
 
 ## Stack
 
-TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Node runs the `.ts` files directly, so there is no build step. Tests use `node:test`.
+TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Turborepo runs the root scripts over the workspaces, uncached ([ADR 0066](docs/adr/0066-run-workspace-tasks-with-turborepo.md)). Node runs the `.ts` files directly, so there is still no build step. Tests use `node:test`.
 
 ## Layout
 
@@ -32,6 +32,8 @@ npm run typecheck   # all packages
 npm test            # all packages
 npm test -w @sf/wt  # one package
 ```
+
+`npm run typecheck` and `npm test` run every package through Turborepo, one at a time. `npm test -w @sf/wt` runs the package's own script directly.
 
 A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
