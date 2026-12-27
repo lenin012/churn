@@ -69,7 +69,7 @@ factories:
 
 ## Give a repository its factory
 
-`churn onboard` puts a starter factory in a new project home, and hands in a first work order that adapts it. That order returns a patch (a file of changes) for you to apply to the home. Your repository is not written to. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#before-you-start).
+`churn onboard` puts a starter factory in a new project home, and hands in a first work order that adapts it. That order returns a patch (a file of changes) to the home for you to review and approve. Your repository is not written to. Before you start, read what the repository must be like in the [onboarding guide](docs/ONBOARDING.md#before-you-start).
 
 1. Set up your terminal. `CHURN_HOME` is your copy of Churn, and `REPO` is the repository you are setting up. Change both paths.
    ```sh
@@ -83,23 +83,15 @@ factories:
    churn onboard "$REPO"
    ```
    You should see a summary, which names the project home, and the question `Proceed? [y/N]`. Type `y`. At the end it prints the order id, `<id>/adapt-the-factory`. If it refuses, for example because Claude Code does not trust the repository, do what it prints.
-3. Wait for the patch. You can watch the order on the [dashboard](#watch-the-work), which shows a question of it under **Needs you**. When the order is done, the roster shows its `homePatch`, with the path of the patch and the command that applies it.
+3. Wait for the patch. You can watch the order on the [dashboard](#watch-the-work), which shows a question of it under **Needs you**. When the order is done, its patch shows under **Needs you** too, and in the roster as `homePatch`.
    ```sh
    churn roster --json
    ```
-4. Read the patch file. The [onboarding guide](docs/ONBOARDING.md#onboard-the-repository) says what to check. Then run the command that `homePatch` shows, of this form:
-   ```sh
-   git -C '<home>' apply --index '<patch>'
-   ```
-5. Commit it in the home. Put the path of the home in place of `<home>`.
-   ```sh
-   git -C '<home>' commit -m "adapt the factory"
-   ```
-6. Approve that commit.
+4. Approve the patch.
    ```sh
    churn home approve "$REPO"
    ```
-   It shows the diff and asks. Then it runs the new checks on your default branch. You should see `approved` and the commit. A failed check approves nothing: fix the home, commit, and run it again.
+   It shows the diff and the changed checks, then asks one question. The [onboarding guide](docs/ONBOARDING.md#onboard-the-repository) says what to check before you answer. After `y`, it applies and commits the patch in the home, runs the checks on your default branch, and approves the commit. You should see `approved` and the commit. After a failed check the commit stays unapproved: fix the cause and run the same command again. To change the patch first, follow the manual route in the [guide](docs/ONBOARDING.md#onboard-the-repository).
 
 herdr-app's **New work order** works after the first worker or driver session starts, because that creates the installed `churn` command that herdr-app uses.
 

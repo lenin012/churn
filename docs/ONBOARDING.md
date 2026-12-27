@@ -4,7 +4,7 @@ This guide adds a factory to a repository other than this one. The factory lives
 
 ## 1. Set up a project home
 
-The path is: run `churn onboard`, wait for the patch, apply it, commit it in the home, approve that commit, then hand in work.
+The path is: run `churn onboard`, wait for the patch, approve the patch, then hand in work.
 
 A home is a folder, by default `~/.config/churn/homes/<id>`, with `.factory/` in it. Your `config.yaml` names it and the commit of it that you approved:
 
@@ -198,27 +198,27 @@ git -C "$REPO" tag before-factory
    ```sh
    churn say <id>/adapt-the-factory --text-file <file>
    ```
-   When the order is done, `churn roster --json` shows its `homePatch`, with the path of the patch and the command that applies it.
-3. **Apply the patch.** Read the patch file first. Check these:
+   When the order is done, the dashboard lists its patch under **Needs you**, with the command of the next step, and `churn roster --json` shows its `homePatch`.
+3. **Approve the patch.**
+   ```sh
+   churn home approve "$REPO"
+   ```
+   It shows the patch's diff and the checks that it changes, then asks one question. Before you answer, check these:
    - The check commands. They run in your environment, with your rights.
    - The evidence for each choice, in the implementer's summary.
    - The protected paths.
    - The id, account, target, merge policy, roles and blueprint are unchanged.
 
-   Then run the printed command, of this form:
+   After `y`, it applies the patch, commits it in the home, runs the checks on your default branch, in a temporary worktree beside the checkout, and approves the commit. After a failed check the commit stays in the home and is not approved: fix the cause and run the same command again.
+
+   To change the patch first, do the steps yourself. `homePatch` shows the command that applies it. Edit the files after it, then commit and approve:
    ```sh
    git -C '<home>' apply --index '<patch>'
-   ```
-4. **Commit in the home.**
-   ```sh
-   git -C ~/.config/churn/homes/<id> commit -m "adapt the factory"
-   ```
-5. **Approve the commit.**
-   ```sh
+   git -C '<home>' add -A
+   git -C '<home>' commit -m "adapt the factory"
    churn home approve "$REPO"
    ```
-   It shows the diff from the approved commit and asks. Because the checks changed, it runs every one of them on your default branch, in a temporary worktree beside the checkout, before it approves. A failed check approves nothing: fix the home, commit and run it again.
-6. **Hand in work.** Open **New work order** in herdr-app, or write what you want in a file and send it to the curator:
+4. **Hand in work.** Open **New work order** in herdr-app, or write what you want in a file and send it to the curator:
    ```sh
    churn curate new --repo "$REPO" --text-file <file>
    ```
@@ -239,7 +239,7 @@ git -C "$REPO" log --oneline -3
 ## 3. Change the factory later
 
 1. Edit the files in the home, and commit them there.
-2. Run `churn home approve "$REPO"`. Without `--commit` it takes the home's newest commit. With `--yes`, give `--commit` the full SHA that you reviewed.
+2. Run `churn home approve "$REPO"`. Without `--commit` it takes the home's newest commit. When the home is clean and at the approved commit, it offers a finished patch instead. With `--yes`, give `--commit` the full SHA that you reviewed; a patch cannot be approved with `--yes`.
 
 Open orders keep the commit that they were made with for their foreman and workers. Their merge uses the newly approved one: its checks, protected paths, policy and account.
 

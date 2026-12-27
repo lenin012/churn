@@ -173,6 +173,8 @@ test("--yes onboards a repository once, and writes nothing into it", async () =>
   assert.equal(first.status, 0, first.stderr);
   assert.ok(first.stdout.includes(`Project home: ${homeDir("full")}\n`), first.stdout);
   assert.match(first.stdout, /Nothing is pushed\.[\s\S]*full\/adapt-the-factory\nWatch it with `churn roster --json`/);
+  const approval = `review and approve its patch with \`churn home approve '${dir}'\``;
+  assert.ok(first.stdout.indexOf(approval) > first.stdout.indexOf("full/adapt-the-factory\n"), first.stdout);
   assert.deepEqual(snapshot(dir), checkout);
   await onboarded(dir, "full");
   const stable = () => [snapshot(process.env.CHURN_CONFIG_DIR!), records("full")];
@@ -182,6 +184,14 @@ test("--yes onboards a repository once, and writes nothing into it", async () =>
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /^No changes: full\/adapt-the-factory\n/);
   assert.deepEqual(stable(), before);
+});
+
+test("the approval command quotes a path with a space and an apostrophe", () => {
+  const dir = makeRepo("the owner's repo");
+  const result = cli("", dir, "--id", "quoted", "--yes");
+  assert.equal(result.status, 0, result.stderr);
+  const command = `churn home approve '${dir.replace("'", `'\\''`)}'`;
+  assert.ok(result.stdout.includes(`\`${command}\``), result.stdout);
 });
 
 test("--home puts the home where it is told", async () => {

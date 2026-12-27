@@ -18,12 +18,14 @@ import { type OnboardInputs, onboardPreflight } from "./onboard-preflight.ts";
 import { renderStarter, type StarterModels } from "./onboard-starter.ts";
 import { order } from "./order.ts";
 import { assertPi, piSignIn, workPiModels, workProblem } from "./pi.ts";
-import { homeOf, sourceFor } from "./project-home.ts";
+import { approveCommand, homeOf, sourceFor } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
 
 const SLUG = "adapt-the-factory";
 const TITLE = "Adapt the factory to this repository";
-const WATCH = "Watch it with `churn roster --json`";
+const watch = (repo: string) =>
+  `Watch it with \`churn roster --json\`
+When the order is done, review and approve its patch with \`${approveCommand(repo)}\``;
 
 export type Inspection =
   | ({
@@ -253,7 +255,7 @@ async function agreed(options: Options): Promise<Plan | undefined> {
     let plan = await planOf(options);
     const { create, commit, declare, register, handIn } = plan;
     if (!create && !commit && !declare && !register && !handIn) {
-      console.log(`No changes: ${plan.orderId}\n${WATCH}`);
+      console.log(`No changes: ${plan.orderId}\n${watch(plan.inputs.repo)}`);
       return;
     }
     let chosen = options;
@@ -416,7 +418,7 @@ export async function onboard(options: Options): Promise<void> {
   } finally {
     unlock();
   }
-  console.log(`${plan.orderId}\n${WATCH}`);
+  console.log(`${plan.orderId}\n${watch(plan.inputs.repo)}`);
 }
 
 export async function inspect(options: Omit<Options, "yes">): Promise<Inspection> {
