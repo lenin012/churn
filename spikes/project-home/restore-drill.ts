@@ -443,6 +443,29 @@ async function activity() {
   }
 }
 
+/** The proposed guard: one connection holds the write lock while another copies, so that no row changes meanwhile. */
+async function quietWindow() {
+  const dir = join(root, "quiet");
+  const path = join(dir, "sf.sqlite");
+  const holder = openDb(path);
+  createOrder(holder, { factory: "t", repo: dir, slug: "w", title: "w", goal: "g", direct: false, definitionHash: "" });
+  holder.exec("BEGIN IMMEDIATE");
+  const reader = new DatabaseSync(path, { readOnly: true });
+  await backup(reader, join(dir, "copy.sqlite"), { rate: 1_000_000 });
+  reader.close();
+  const busy = (error: any) => error.errcode === 5;
+  const writer = new DatabaseSync(path, { timeout: 100 });
+  assert.throws(() => writer.exec("INSERT INTO outbox (name, data, at) VALUES ('x', '{}', 'now')"), busy);
+  // Every `sf` command opens its database this way, after its 5 s busy timeout.
+  assert.throws(() => openDb(path), busy);
+  holder.exec("ROLLBACK");
+  writer.exec("INSERT INTO outbox (name, data, at) VALUES ('x', '{}', 'now')");
+  writer.close();
+  holder.close();
+  healthy(join(dir, "copy.sqlite"));
+  console.log("quiet window: backup() under a held write lock ok; a write and openDb got SQLITE_BUSY until release");
+}
+
 /** Whether `VACUUM INTO` keeps the rowids that the factory orders by, when there are gaps. */
 function rowids() {
   const db = new DatabaseSync(join(root, "rowids.sqlite"));
@@ -509,6 +532,12 @@ async function drill() {
     console.log(`  ${t.id} ${t.state} floor ${t.floorMinutes} handoff ${t.handoffMinutes} changedLines ${t.changedLines}`);
   }
 
+  const bare = placeOf(join(root, "no-transcripts"));
+  restore(saved, bare);
+  rmSync(bare.claude, { recursive: true });
+  assert.deepEqual(differences(before, capture(bare), elapsed()), []);
+  console.log("restore without transcripts: roster and timing equal");
+
   const grown = structuredClone(after);
   grown.timing.timings.find((t: any) => t.state === "blocked").floorMinutes += 10;
   assert.ok(differences(before, grown, elapsed()).length, "a floor time grown by 10 min was accepted");
@@ -552,6 +581,7 @@ async function drill() {
 
   rowids();
   await activity();
+  await quietWindow();
   const calls = existsSync(stubLog) ? readFileSync(stubLog, "utf8") : "";
   assert.equal(calls, "", `stubs were called:\n${calls}`);
   console.log("stub calls (hc, wt, pi, claude, ai-memory): 0");

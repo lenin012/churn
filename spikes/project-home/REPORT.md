@@ -614,14 +614,207 @@ console.log("Q after `git worktree repair`:", at(tree));
 
 </details>
 
-## Answer 3: a restore drill
+## Answer 3: what to back up, one backup command, one restore path
+
+A proposal, not a decision. **Neither command exists** (`sf`'s usage lists none, `sf/main.ts:26-50`), and there is no
+pause (`grep -rniw "pause\|paused" packages/*/src` matched only two comments in `contracts/src/work.ts`). The
+[restore drill](#evidence-the-restore-drill) below is a synthetic test of the data steps, not of these commands. Short
+paths are as in Answer 1; `journal/` is `packages/journal/src/`. `<project>` is `<state>/projects/<id>/`.
+
+### Inventory
+
+**Include** goes into the archive. **Recreate** is made again by `sf`, a tool or the owner. **Exclude** is lost.
+
+| Item | Archive | Why | Writer, reader |
+|---|---|---|---|
+| `.factory/`, `AGENTS.md`, guidance, `.ai-memory.toml` | include: committed in the code bundle, and the main checkout's working copy of `.factory/`, guidance and `.ai-memory.toml` as files | `sf` loads the disk, not a commit (Answer 1) | owner, orders; `def/sources.ts:44-58`, `sf/start.ts:125` |
+| Project home of Answer 2, if adopted | include as a second bundle | approved declaration commits would be pinned by rows | unbuilt |
+| `<project>/sf.sqlite` | include, as one online snapshot | orders, attempts, events, proofs, requests, merges, outbox, keys, schema version | `sf/db.ts:1`, `:382-401` |
+| Shared `<state>/sf.sqlite` | exclude. **Refuse the backup while it holds records of this repository**; run `sf move-state` first | it also holds other repositories' rows; new records still go there if it has old ones | `sf/state.ts:92-96`, `sf/move.ts:80-95` |
+| `<project>/orders/` | include | run directories (`attempt.json`, briefs, results, check logs), foreman sessions, `wake.log`, merge logs | `sf/start.ts:340-363`, `sf/attempt.ts:385`, `sf/checks.ts:226-227`, `sf/pi.ts:109-113`, `sf/detach.ts:28`, `docs/ONBOARDING.md:165`; read by `sf/wake.ts`, `sf/session.ts:43`, `sf/memory.ts:20`, `sf/check.ts:16` |
+| `<project>/requests/` | include | curator sessions, run output, `curate.log` | `sf/curator-pi.ts:36-66`, `sf/detach.ts:32-33` |
+| `<project>/lead/` | include | run output and `lead.log`; history only, the lead runs with `--no-session` | `sf/lead-pi.ts:48-70`, `sf/detach.ts:38` |
+| `<state>/allowance.json` | exclude | a cache for all projects; missing reads as empty, and the next probe fills it. A current hold is lost until then | `sf/allowance.ts:172-196`, `:47-60` |
+| `*.lock` (`wake`, `merge`, `curate`, `check`, `lead/<key>`, `merge/<key>`, `allowance`, `onboard`) | recreate | SQLite files used only as locks, created on use | `sf/db.ts:1972-1993` |
+| `*.tmp` | exclude | unfinished writes | `journal/files.ts:10-15`, `sf/allowance.ts:191` |
+| `<state>/bin/sf` | recreate | generated at each start, and holds this machine's Node, `sf` and state paths | `sf/start.ts:74-96`, `:365` |
+| `<state>/pi-agent/`, `pi-cwd/` | exclude, recreate | `auth.json` is a link to the owner's `pi` sign-in | `sf/pi.ts:48-57`, `sf/lead-pi.ts:68-70` |
+| `<state>/token`, `daemon.*`, `definitions/` | exclude | named only by deny rules; no writer found in `packages/*/src`. The owner's state was not read | `agents/claude-code.ts:66-70` |
+| `config.yaml` | include **a redacted copy, never applied**: this repository's entry, account and `trees` rules, the names of secrets and of environment variables. No `command` argv and no `env` value | secrets are `{env: name}` or `{command: argv}`, so the file normally holds names, not values; `accounts.*.env` and an argv can hold a literal value | `def/user-config.ts:19-38`, `agents/launch.ts:7-21`, `:64-66` |
+| Secret values, Claude and `pi` sign-ins | exclude; the owner signs in again | never in a factory file by design. Logs, transcripts and `mcp.json` in a run directory can still hold one, so **treat the archive as sensitive** (mode 0700, encrypt off the machine) | `agents/claude-code.ts:100-103`, `sf/start.ts:352-355` (secret names only) |
+| Folder trust in `.claude.json` | recreate: the owner accepts it again | keyed by the checkout's real path | `agents/claude-code.ts:191-199`, `sf/start.ts:151-154` |
+| Claude transcripts | exclude | only the next step's resume and the reading of an unended attempt need them. Without one a step starts cold. A restore at a new path starts cold anyway. The pointers (`attempts.session_id`, `transcriptPath`) stay in the included files | `sf/session.ts:40-60`, `sf/rejection.ts:25-34`; drill line "restore without transcripts" |
+| ai-memory data | exclude; its owner backs it up | one server for the machine, which `sf` only writes pages to | `sf/memory.ts:28-52`, `docs/adr/0029-workers-get-project-memory-from-ai-memory.md:23` |
+| Unpushed commits, `sf/*`, `sf-feature/*`, tags | include: `git bundle create --all` | local only; the factory never needs a push. Commits reachable from no ref are not in the bundle (only `sf timing`'s line counts were seen to depend on commits) | `sf/start.ts:269-279`, `sf/timing.ts:42-52`; drill control "missing-landed-commits" |
+| Worktrees | recreate; the branch is in the bundle | `wt` makes one at the next start | `sf/start.ts:279`, `wt/index.ts:126` |
+| Uncommitted, untracked and ignored files (main checkout and worktrees, such as `.env`) | **exclude**. The backup lists the dirty worktrees and their files | a worker's unfinished edits can be large and secret | Answer 1 rows 87-88 |
+| Git config, hooks, `info/exclude`, remotes, reflogs, older stashes | exclude; the owner sets them again | not carried by a bundle (Git behaviour, not tried) | Answer 1 rows 91-93 |
+| Node, `hc`, `wt`, `pi`, `claude`, `git`, `ai-memory`, the `sf` checkout | recreate; the manifest records versions | machine-local programs | `.nvmrc` (24.20.0), `sf/onboard-preflight.ts:96-99` |
+
+### The one command, and the archive
+
+```
+sf backup <destination> [--repo <path>]
+```
+
+It writes a new directory `<destination>/<factory id>-<UTC time>/`, fails if it exists, and renames it into place only
+after the manifest is written, so that a partial backup has no final name.
+
+```
+manifest.json
+db/sf.sqlite            the online snapshot
+state/{orders,requests,lead}/
+code.bundle             git bundle create --all
+declarations/           working copy of .factory/, guidance, .ai-memory.toml
+home.bundle             only with a project home
+config.redacted.yaml
+```
+
+| Manifest field | Content |
+|---|---|
+| `format`, `createdAt`, `factoryId` | archive format 1 |
+| `schemaVersion` | the database's (33 at this commit, `migrations.length`) |
+| `sf` | commit and dirty flag of the `sf` checkout. `package.json` says `0.0.0`, which identifies nothing |
+| `tools` | `--version` of Node, `git`, `hc`, `wt`, `pi`, `claude`, `ai-memory` (flags not checked) |
+| `paths` | state root, project directory, repository; restore rewrites these |
+| `code`, `home` | `HEAD`, the default branch and every ref with its commit |
+| `dirtyWorktrees` | path, branch and `git status --porcelain` of each |
+| `secrets` | names only |
+| `missing` | files that a row names and that are absent or have another hash |
+| `files` | path, bytes, SHA-256 of every file |
+
+Checksums find damage, not tampering. `git bundle verify` checks each bundle.
+
+### Why an online snapshot, and no database on synced storage
+
+- `openDb` puts each database in WAL mode (`sf/db.ts:404-417`), so committed rows can be in `sf.sqlite-wal` and not yet
+  in `sf.sqlite`. In the drill a copy of the main file alone kept 1 of 7 orders and 0 of 8 attempts, and passed
+  `integrity_check`.
+- SQLite: "If a database file is separated from its WAL file, then transactions that were previously committed to the
+  database might be lost, or the database file might become corrupted" ([wal.html](https://sqlite.org/wal.html)).
+  Copying database, `-wal` and `-shm` one after another takes them at three moments.
+- The [backup API](https://sqlite.org/backup.html) (`backup()` of `node:sqlite`) and `VACUUM INTO` give one consistent
+  file of a live database. Prefer `backup()`: "The VACUUM command may change the ROWIDs" of tables without an explicit
+  integer key ([lang_vacuum.html](https://sqlite.org/lang_vacuum.html)), and the factory orders events and attempts by
+  rowid. In the drill's one case they were kept.
+- Never keep the live database in a synced or network folder. "WAL does not work over a network filesystem"
+  (wal.html), and SQLite says locking and sync there vary and a database can be corrupted
+  ([useovernet.html](https://sqlite.org/useovernet.html)). A sync client that copies the three files separately is the
+  case above (an inference; no sync client was tried). Copy **finished archives** to such storage.
+
+### Consistency while the factory is active: hold it still
+
+"Database first, files second" passed the synthetic activity test, where each file is complete before its row commits
+and never changes afterwards. **Current `sf` does not keep that order**, so the test does not show that a backup of a
+busy factory is consistent:
+
+| Window (from the code, none reproduced) | Effect on a copy taken then |
+|---|---|
+| the attempt's row is claimed (`sf/start.ts:448`) before `attempt.json` is written (`:363`) | a row whose run directory is incomplete |
+| `recordResult` (`sf/attempt.ts:377`) before `attempt-result.json` (`:385`) | an ended attempt without its result |
+| a check log is truncated and rewritten in place (`sf/checks.ts:227`), then its row updated (`sf/db.ts:814-826`) | the old hash with a partial log |
+| `sf move-state` moves folders inside a transaction (`sf/move.ts:50-75`) | files in neither place |
+
+So the proposed `sf backup` takes no snapshot of a factory at work:
+
+1. Take the project database's write lock (`BEGIN IMMEDIATE`) and keep it until the manifest is written.
+2. Under it, **refuse and name the reason** if any of these holds: an unended attempt (`unfinishedAttempts`,
+   `sf/db.ts:1031`) or a pending stop; a row in `merges` or `test_line`; a live foreman run, curator or lead; a held
+   `wake.lock`, `merge.lock`, `curate.lock`, `check.lock` or lead lock (`locked`, `sf/db.ts:1985`); records of this
+   repository in the shared database. `moveRefusal` (`sf/db.ts:3063`) already tests most of this for `move-state`.
+   Queued starts, unsettled events, blocked and held orders are fine: they are durable work, not running work.
+3. `backup()` from a second, read-only connection; then copy the files and make the bundles.
+
+Each window above starts with a row write or happens inside a running attempt or merge, so steps 1 and 2 close it. The
+drill's quiet-window line shows the mechanism: `backup()` worked under the held lock, while another connection's write
+and `openDb` got `SQLITE_BUSY`. What it does not show, and what a build has to settle:
+
+- Step 2's refusals were not implemented or tested.
+- Every `sf` command that opens this database fails after its 5 s timeout while the backup runs. A detached wake that
+  starts then fails too, and waits for a later `sf` command. A wait-and-retry, or a `backup` flag that commands honour,
+  would be kinder.
+- `wake.log`, `curate.log` and `lead.log` are append-only and may gain lines. Allowance writes are outside the archive.
+- A plain `git` command by the owner or another tool is not stopped; record the refs before and after the bundle and
+  fail if they differ.
+- A row left by an earlier kill may name a file that never existed. List it in `missing` and continue.
+
+### What the first `sf roster` of a restored copy would do
+
+`sf roster` and `sf reconcile` reconcile every database and also wake unhandled orders (`sf/main.ts:53-68`,
+`:205-210`); `sf start` and each wake reconcile too (`sf/start.ts:419`, `sf/wake.ts:231`). A restored database holds
+process ids and terminals of another place:
+
+| Stored state | What reconcile does in the copy |
+|---|---|
+| attempt with a terminal | `hc.list` filters by `sf.state`, the **new** project path, so it finds nothing: the attempt is settled lost and the foreman woken (`sf/reconcile.ts:108-116`, `:150-160`, `:50`). The old one may still be running |
+| attempt without a terminal, `starter_pid` | `alive()` is `kill(pid, 0)` and counts `EPERM` as alive (`sf/db.ts:2079-2086`). A reused id looks like the old starter and leaves the attempt stuck; a free id puts it back or settles it |
+| curator request, lead run | the same `alive()` test: a free id fails the request (`sf/curate.ts:41-47`, at curator commands) or drops the lead's waits (`sf/reconcile.ts:29-32`); a reused id looks running |
+| `merges` row | start times differ, so the merge counts as dead and is **started again**: a real merge into the restored default branch (`sf/db.ts:2166`, `:2297-2315`, `sf/reconcile.ts:35-37`) |
+| `test_line` ticket | swept; a process group is killed only if its leader's start time matches (`sf/test-line.ts:28-52`, `sf/db.ts:2118-2124`) |
+| queued starts, released orders, unsettled events | workers are started and the foreman woken, which spends allowance (`sf/reconcile.ts:48-51`) |
+
+The backup's refusals keep the first five out of an archive made by `sf backup`. The last row is in every archive, and
+a hand copy can hold all of them.
+
+**Therefore restore into a paused state.** Proposed: a `paused` row, added by a migration, which `reconcile`, `start`,
+wakes, merges, curator and lead runs refuse to act on; only the dashboard, `timing` and a paused-safe roster read. A row
+rather than a marker file, so that an older `sf` refuses the newer schema (`sf/db.ts:397`) instead of ignoring the
+pause. `sf hold` is per order and does not stop reconcile from settling.
+
+**And fence the old home before resuming.** Two state directories have their own locks and database, so nothing stops
+both from running workers, merging and spending the same subscription. On the old machine, if it can still be reached:
+pause it, stop its `hc` terminals and detached `sf` processes, and remove the repository from its `config.yaml`.
+`sf restore` cannot do this remotely or prove it was done, so resuming should require the owner to say the old home is
+stopped or gone. A lost machine needs its sessions revoked (not verified how, for either provider).
+
+### The one restore path
+
+```
+sf restore <archive> --repo <new checkout path>     # restores, paused
+sf restore --resume --repo <new checkout path>      # after the checks and the owner's steps
+```
+
+1. Verify the manifest's checksums and the bundles. Refuse a `schemaVersion` newer than this `sf`; an older one is
+   migrated by `openDb` (`sf/db.ts:390-401`; not tried).
+2. Refuse if the checkout path or `<project>` already exists. Never merge into a live factory.
+3. Clone from `code.bundle`, fetching every ref; restore the default branch. Lay the saved declarations over it and show
+   the difference, without committing.
+4. Copy `state/`, then `db/sf.sqlite`. Set `paused` **before anything else opens the database**.
+5. Rewrite the old paths: the columns `orders.repo`, `requests.repo`, `features.repo`, `test_line.repo`,
+   `attempts.run_dir`, `proofs.log_path`, `check_passes.log_path`, `events.payload`, `outbox.data`, and `attempt.json`.
+   Leave briefs and logs as written. Scan for any other use of the old root and report it.
+6. Run `PRAGMA integrity_check` and `foreign_key_check`, check each ref and each row's file, and stop.
+7. The owner: installs Node, `git`, `hc`, `wt`, `pi` and `claude` at the recorded versions and the `sf` checkout; adds
+   the repository, accounts, trees and secrets to `config.yaml` from `config.redacted.yaml`; signs in to `claude` and
+   `pi`; accepts folder trust; restores Git config, hooks, `.env` and ai-memory from their own sources; runs `npm ci`.
+8. Compare `sf timing --json`, which only reads (`sf/timing.ts:218`), and the dashboard with expectations. Not
+   `sf roster`, which reconciles today.
+9. Read what is queued, held and unsettled; stop the old home; `sf restore --resume`.
+
+### What a restore loses
+
+- Every attempt that ran after the backup point, and its terminal. (The backup refuses while one runs.)
+- Uncommitted, untracked and ignored files, in the main checkout and in every worktree, including a worker's edits left
+  by a stopped or lost attempt. `dirtyWorktrees` names them; it does not hold them.
+- **Everything after the backup point:** commits not pushed elsewhere, merges, orders, replies, decisions, logs,
+  allowance holds and memory pages. A branch pushed after the backup is ahead of the restored records.
+- Claude sessions: the next step starts cold.
+- Git config, hooks, reflogs, secrets, sign-ins and trust, until the owner restores them.
+
+**Recommendation (not adopted):** build `sf backup` with the refusals and the held write lock, and `sf restore` with the
+pause, as one change; without the pause, a restore is not safe to run `sf roster` on. Schedule, retention and where
+archives go are not decided here.
+
+### Evidence: the restore drill
 
 A seeded factory was backed up while a database connection was open, restored at another path with the original renamed
-away, and gave the same `sf roster --json` and `sf timing --json`. This shows that **restore works for this fixture**.
-It shows nothing about speed or size: every timestamp is synthetic, the run directories are small, and both places are
-on one machine, one disk and one user. No backup command exists in the product; the procedure is the script's own.
+away, and gave the same `sf roster --json` and `sf timing --json`. This shows that **restoring the data works for this
+synthetic fixture**. It does not test the proposed commands, speed or size: every timestamp is synthetic, the run
+directories are small, and both places are on one machine, one disk and one user. The script's backup differs from the
+proposal: it copies all of state, config and transcripts, takes no write lock first, redacts nothing, and its manifest
+holds only the old root. It does not pause.
 
-### Method
+#### Method
 
 | Step | What the script does |
 |---|---|
@@ -630,8 +823,10 @@ on one machine, one disk and one user. No backup command exists in the product; 
 | No wake | Before `sf roster`, which reconciles: no unsettled event on an open order, no queued start, merge, test-line ticket, foreman run, running attempt, running request or unfinished attempt. The busy order of `timing.test.ts` is left out |
 | Backup | With the seeding connection open and a WAL of 630392 bytes (`wal_autocheckpoint = 0`): first the database with `node:sqlite` `backup()`, then state, config and transcripts, without `sf.sqlite*`, `*.lock` and `*.tmp`, then `git bundle create --all`, and a manifest with A's root |
 | Restore (place B) | A is renamed first. Fetch every ref of the bundle into a new repository, copy the files, rename transcript folders, rewrite the paths below |
+| Without transcripts | A second restore with the transcript folder removed gives the same `roster` and `timing` |
+| Quiet window | In a separate database: `backup()` while another connection holds `BEGIN IMMEDIATE`; a write and `openDb` must fail |
 
-### What was rewritten, and how it was compared
+#### What was rewritten, and how it was compared
 
 Rewritten, A's root to B's root:
 
@@ -657,10 +852,10 @@ merged nor cancelled, `floorMinutes` and `handoffMinutes` may grow by at most th
 Also checked: every database row with its rowid equal after the same path normalization; the ref list equal; a clean
 `git status`; 41 files equal (history byte for byte); `PRAGMA integrity_check` `ok`; `PRAGMA foreign_key_check` empty.
 
-### Output
+#### Output
 
-`node spikes/project-home/restore-drill.ts`, Node 26.14.0. It passed twice in a row, and once under Node 24.20.0 (the
-`.nvmrc` major) with the same lines apart from the elapsed floor minutes and the commit counts of the activity test. No
+`node spikes/project-home/restore-drill.ts`, Node 26.14.0. It passed under it and under Node 24.20.0 (the `.nvmrc`
+major), with the same lines apart from the elapsed floor minutes and the commit counts of the activity test. No
 `restore-drill-*` directory was left in `TMPDIR`.
 
 ```
@@ -670,9 +865,10 @@ restore: roster and timing equal, 66 rows equal, 3 refs equal, 41 files equal, i
 history files that still name the old root: 24
   req merged floor 40 handoff 23 changedLines 11
   t/solo merged floor 8 handoff 2 changedLines 7
-  t/blocked blocked floor 518262.2 handoff 518260.2 changedLines null
+  t/blocked blocked floor 518266.1 handoff 518264.1 changedLines null
   t/cancelled cancelled floor 3 handoff 2 changedLines null
-  t/open open floor 518257.2 handoff 518256.2 changedLines null
+  t/open open floor 518261.1 handoff 518260.1 changedLines null
+restore without transcripts: roster and timing equal
 rowids with a gap: source 2,3, after VACUUM INTO 2,3
 stub calls (hc, wt, pi, claude, ai-memory): 0
 PASS
@@ -680,7 +876,7 @@ PASS
 
 `test_line` has no rows in the fixture, so its rewrite ran on nothing.
 
-### Failing controls
+#### Failing controls
 
 Each row but the first restores the same backup again, damages that copy and compares with "before".
 
@@ -703,43 +899,33 @@ its integrity_check is ok all the same
 The amount lost depends on the last checkpoint; the drill forces one after the first order. So `integrity_check` cannot
 show that a backup is complete.
 
-### Backup during activity
+#### Backup during activity, and under a held write lock
 
 A second process wrote a log file (temporary name, then rename) and then committed one transaction with a row in
 `gate_runs`, one in `check_passes` naming that log with its hash, and one in `outbox`, pausing between the inserts. The
 parent took 20 snapshots, alternately `VACUUM INTO` and `backup()`, and copied the logs after each.
 
 ```
-activity: 20 snapshots (20 to 81 commits), 0 half transactions, 0 missing or changed referenced files
-control, files first then database: 10 of 95 referenced files missing
+activity: 20 snapshots (20 to 82 commits), 0 half transactions, 0 missing or changed referenced files
+control, files first then database: 10 of 96 referenced files missing
 control, one row of a transaction deleted: detected
+quiet window: backup() under a held write lock ok; a write and openDb got SQLITE_BUSY until release
 ```
 
-So **database first, files second** was consistent here. It relies on all of this:
+So **database first, files second** was consistent **for this synthetic writer only**, which keeps both of these:
 
 1. A file is complete before the transaction that names it commits.
 2. A file that a row names is not rewritten, moved or removed while the backup runs.
-3. The copy skips temporary names, which can vanish in mid-copy.
 
-The factory does not hold 1 and 2 everywhere. From the code; none of these windows was reproduced:
+`sf` keeps neither everywhere, which is why the proposal above holds the factory still
+([consistency](#consistency-while-the-factory-is-active-hold-it-still)). The quiet-window line is a separate small case:
+one database with one order, no files. A backup with `backup()`'s default rate under steady writes was not tried. In
+Node 26.14.0, `backup()` refused `rate: -1` (`must be a positive integer`), so the script passes a large rate to copy in
+one step.
 
-| Where | Order today | Effect on a backup taken then |
-|---|---|---|
-| start of an attempt | the row is claimed (`sf/start.ts:448`) before `attempt.json` is written (`:363`) | a row whose run directory is not complete yet |
-| end of an attempt | `recordResult` (`sf/attempt.ts:377`) before `attempt-result.json` (`:385`) | an ended attempt, perhaps without its result file |
-| a check run again on the same commit | the log is truncated and rewritten (`sf/checks.ts:227`), then the row updated (`sf/db.ts:814-826`) | the old hash with a new or partial log |
-| `sf move-state` | folders are moved inside the database transaction (`sf/move.ts`, `moveRecords`) | files in neither or the new place |
+#### Not verified
 
-**Recommendation (not adopted):** take the database first with `backup()`, then the files; take a backup when no attempt,
-merge or move is at work, or accept these windows and have restore report them. Verify a backup by restoring it and
-comparing, not by `integrity_check` alone. Prefer `backup()` to `VACUUM INTO`: SQLite documents that `VACUUM` may
-renumber implicit rowids, by which the factory orders events and attempts. In the one case tried here they were kept;
-the documentation was not read for this answer. In Node 26.14.0, `backup()` refused `rate: -1`
-(`must be a positive integer`), so the script passes a large rate to copy in one step, so that writes cannot restart it.
-A backup with the default rate under steady writes was not tried.
-
-### Not verified
-
+- Git was not tried on stashes, detached worktree heads or remotes in a bundle.
 - No restore onto another machine, user or filesystem. No resumed Claude session, and no launch, merge, wake, lead or
   dashboard in B; the stubs forbid them. Trust in `.claude.json` is keyed by the path and is not restored.
 - Linked worktrees and their uncommitted work are not backed up or recreated, and `attempt.json` in B names worktrees
@@ -751,9 +937,12 @@ A backup with the default rate under steady writes was not tried.
   and whether to rewrite or allow it is open.
 - Schema migration on restore, a corrupt or partial backup, and retention were not tried. The home repository of
   Answer 2 does not exist, so it was not part of the drill.
-- The script is 576 lines, above the roughly 400 asked for.
+- No part of `sf backup`, `sf restore` or the pause exists. No refusal, redaction, checksum or first-reconcile
+  behaviour was run; those claims are from the code. The SQLite quotes are from pages fetched with `curl` on
+  2026-12-27.
+- The script is 606 lines, above the roughly 400 asked for.
 
-### The JSON, before and after
+#### The JSON, before and after
 
 From one run with `--json`, roots already normalized. The synthetic orders show `unreadReply: true` because the seed
 settles their input events at today's time, after their 2026 `updated_at`.
