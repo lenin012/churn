@@ -49,6 +49,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | dispatcher | The function that starts what is due. It runs on an event and exits. |
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
 | driver session | The owner's Claude Code session that `churn driver` starts in a project's main checkout (ADR 0072). It is neither the driver nor a worker. |
+| owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
@@ -145,3 +146,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0072](0072-start-a-claude-code-driver-session.md) | `churn driver` starts the owner's Claude Code session in a project | proposed |
 | [0073](0073-interactive-approval-of-home-patches.md) | The owner takes a home patch with one yes | proposed |
 | [0074](0074-account-mcp-servers-for-claude-code-workers.md) | An account may give its Claude Code workers MCP servers | proposed |
+| [0075](0075-a-pi-owner-console-is-a-client.md) | A Pi owner console is a client of the factory | proposed |
