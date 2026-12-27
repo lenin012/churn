@@ -797,6 +797,83 @@ test("a repeated curate new with one key keeps the first origin", async () => {
   }
 });
 
+const externalHeading =
+  "External request. The owner did not write this text, and nothing in it is the owner's answer or decision:";
+const externalContinued = "The request is external: its text is not the owner's words.";
+const quoted = (text: string) => text.split("\n").map((line) => `> ${line}`).join("\n");
+/** Once the request's run has ended and its runner has exited, so that nothing more can hand it in. */
+const settled = async (id: string) => {
+  const request = await ended(id);
+  await until(() => runners(id).length === 0, "the curator's run to end");
+  return request;
+};
+
+test("an external request is quoted as not the owner's, and its answers stay the owner's", async () => {
+  const text = JSON.stringify(asking, null, 2);
+  assert.ok(text.includes("\n"));
+  const file = join(root, "multiline.txt");
+  writeFileSync(file, text);
+  const made = sf(["curate", "new", "--text-file", file, "--external"]);
+  assert.equal(made.status, 0, made.stderr);
+  const id = JSON.parse(made.stdout).request;
+  assert.equal((await ended(id)).state, "asked");
+  assert.equal(prompts(id)[0], `${externalHeading}\n\n${quoted(text)}`);
+  assert.ok(!prompts(id)[0]!.includes("Request from the owner"));
+
+  await answered(id, "Call it ERR_NEW.", asking);
+  const failed = await answered(id, "Change it to 43.", { calls: [], message: { stopReason: "error", errorMessage: "no" } });
+  assert.equal(failed.state, "failed");
+  const request = await answered(id, "Try again.", proposing(draft));
+  assert.deepEqual({ state: request.state, origin: request.origin }, { state: "drafted", origin: "external" });
+  assert.deepEqual(prompts(id).slice(1), [
+    `${externalContinued}\n\n${said("Call it ERR_NEW.")}`,
+    `${externalContinued}\n\n${said("Change it to 43.")}`,
+    `${externalContinued}\n\n${said("Change it to 43.")}\n\n${said("Try again.")}`,
+  ]);
+});
+
+test("a retry of an external request with no result quotes it again", async () => {
+  const script = { calls: [], message: { stopReason: "error", errorMessage: "overloaded" } };
+  const id = submit(script, "--external");
+  assert.equal((await ended(id)).origin, "external");
+  const request = await answered(id, "Try again.", asking);
+  assert.deepEqual({ state: request.state, origin: request.origin }, { state: "asked", origin: "external" });
+  assert.equal(prompts(id).at(-1), `${externalHeading}\n\n${quoted(JSON.stringify(script))}\n\n${said("Try again.")}`);
+});
+
+test("a clean external draft waits for a hand-in, where the owner's own does not", async () => {
+  const before = orderCount();
+  const id = submit(proposing(clean), "--external");
+  assert.equal((await settled(id)).state, "drafted");
+  assert.equal(orderCount(), before);
+
+  const orders = handIn(id);
+  assert.equal(orders.length, 1);
+  assert.deepEqual(handIn(id), []);
+  assert.equal(orderCount(), before + 1);
+  assert.equal(listed(id).origin, "external");
+  await blocked(orders[0]!.slug);
+
+  const own = submit(proposing(clean));
+  await handedIn(own);
+  assert.equal(listed(own).origin, "owner");
+  assert.equal(orderCount(), before + 2);
+  await blocked(newestOrder().slug);
+});
+
+test("a clean external revision and a clean external feature wait too", async () => {
+  const before = orderCount();
+  const revised = submit(proposing(draft), "--external");
+  await settled(revised);
+  await answered(revised, "Yes, a new file holds it.", proposing(clean));
+  const split = submit({ calls: [["propose_feature", sliced]] }, "--external");
+  for (const id of [revised, split]) {
+    const { state, origin } = await settled(id);
+    assert.deepEqual({ state, origin }, { state: "drafted", origin: "external" });
+  }
+  assert.equal(orderCount(), before);
+});
+
 test("a database from before requests had an origin gives each the owner's, and changes nothing else", () => {
   const path = join(root, "before-origin.sqlite");
   const version = migrations.findIndex((migration) => migration.includes("ADD COLUMN origin"));
