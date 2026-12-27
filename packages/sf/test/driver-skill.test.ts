@@ -1,18 +1,51 @@
-// The sf-driver skill's wait helper, installed on its own and run against a fake `sf` on a virtual clock.
+// The sf-driver skill: what it documents, checked against `sf` itself, and its wait helper, installed on its own and
+// run against a fake `sf` on a virtual clock.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { blockOrder, createOrder, openDb } from "../src/db.ts";
-import { cli, git, makeRepo, PROJECT_STATE_DIR, repo, root } from "./env.ts";
+import {
+  addForemanRun, addMerge, addTask, blockOrder, claimTask, createOrder, createRequest, type Db, failRequest,
+  finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure, recordResult,
+  rosterRows, setLanding, setLeadWaits, setMerged,
+} from "../src/db.ts";
+import { roster as shownRoster } from "../src/roster.ts";
+import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, sf, SF_STATE_DIR, until } from "./env.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
-makeRepo(foremanFactory());
+makeRepo({
+  ...foremanFactory(),
+  ".factory/workers/curator/worker.md": `---
+description: The curator of the test factory.
+harness:
+  type: pi
+  model: fake/fake
+---
+You are the curator of the test factory.
+`,
+});
+// The foreman of a woken order. With no script it takes no action, so no worker starts.
+await fakeModel(SF_STATE_DIR!, HOME!);
+
+const skillDir = fileURLToPath(new URL("../../../skills/sf-driver", import.meta.url));
+const skill = readFileSync(join(skillDir, "SKILL.md"), "utf8");
+
+/** The markdown tables of the skill, each as its header and its rows of cells. */
+const tables = [...skill.matchAll(/(?:^\|.*\n)+/gm)].map(([block]) => {
+  const [header, , ...rows] = block.trim().split("\n").map((line) => line.split("|").slice(1, -1).map((c) => c.trim()));
+  return { header: header!, rows };
+});
+const settings: Record<string, number> = Object.fromEntries(
+  tables.find((table) => table.header[0] === "Setting")!.rows.map(([name, value]) => [name, Number(value)]),
+);
+const setting = (name: string) => settings[`SF_DRIVER_${name}_SECONDS`]!;
+const polls = (name: string) => setting(name) / setting("POLL");
 
 const installed = join(root, "installed", "sf-driver");
-cpSync(fileURLToPath(new URL("../../../skills/sf-driver", import.meta.url)), installed, { recursive: true });
+cpSync(skillDir, installed, { recursive: true });
 const helper = join(installed, "wait.mjs");
 
 const script = (dir: string, text: string) => {
@@ -163,7 +196,7 @@ test("an order idle for the default grace is reported, and what is not this proj
     curate: [curate(request("r1", "handed_in"), request("r2", "handed_in", [draft("a guess")]))],
   });
   assert.deepEqual(lines, [{ reason: "idle", key: "idle:quiet:u1", order: "quiet", mergeable: true }]);
-  assert.deepEqual(delays, times(4));
+  assert.deepEqual(delays, times(polls("IDLE_GRACE"), setting("POLL") * 1000));
 });
 
 test("an order that waits for something is not idle", () => {
@@ -205,10 +238,18 @@ test("a handled key is not printed again, and a new one for the same order is", 
 });
 
 test("by default a heartbeat ends the wait at 30 minutes, and an attempt is long at 30 minutes", () => {
+  const source = readFileSync(helper, "utf8");
+  const defaults = [...source.matchAll(/seconds\("(\w+)", (\d+)\)/g)].map(([, name, value]) => [name, Number(value)]);
+  assert.deepEqual(settings, Object.fromEntries(defaults));
+  assert.deepEqual(["POLL", "LONG_ATTEMPT", "IDLE_GRACE", "HEARTBEAT"].map(setting), [15, 1800, 60, 1800]);
+  const ms = setting("POLL") * 1000;
   const quiet = reported();
-  assert.deepEqual([quiet.lines, quiet.delays], [[heartbeat], times(120)]);
+  assert.deepEqual([quiet.lines, quiet.delays], [[heartbeat], times(polls("HEARTBEAT"), ms)]);
   const long = reported({ roster: [roster(order("o", { tasks: running(T0) }))] });
-  assert.deepEqual([long.lines.map((line) => line.reason), long.delays], [["long-attempt"], times(120)]);
+  assert.deepEqual(
+    [long.lines.map((line) => line.reason), long.delays],
+    [["long-attempt"], times(polls("LONG_ATTEMPT"), ms)],
+  );
 });
 
 test("each duration can be set", () => {
@@ -282,4 +323,293 @@ test("the helper reads a blocked order from the real sf", () => {
   const { key, ...line } = JSON.parse(stdout);
   assert.deepEqual(line, { reason: "blocked", order: orderId, ownerAction: { kind: "reply" } });
   assert.ok(key.startsWith(`blocked:${orderId}:`), key);
+});
+
+/** The lines of the skill's `sh` blocks, and the code spans outside them. */
+const commands = [...skill.matchAll(/```sh\n([\s\S]*?)```/g)].flatMap(([, block]) => block!.trim().split("\n"));
+const spans = [...skill.replace(/```sh\n[\s\S]*?```/g, "").matchAll(/`([^`\n]+)`/g)].map(([, span]) => span!);
+const sfLines = commands.filter((line) => line.startsWith("sf "));
+const words = (command: string) => command.match(/"[^"]*"|<[^>]*>|\S+/g)!;
+
+/** Each line of `sf --help`: its command words, the number of its arguments, and its options and whether they take a value. */
+function usageForms() {
+  const { status, stdout, stderr } = sf(["--help"]);
+  assert.equal(status, 0, stderr);
+  return stdout.split("\n").filter((line) => line.startsWith("  sf ")).map((line) => {
+    const parts = line.trim().slice(3).match(/\[[^\]]*\]|<[^>]*>|\S+/g)!;
+    const start = parts.findIndex((part) => !/^[a-z][a-z-]*$/.test(part));
+    const names = start < 0 ? parts : parts.slice(0, start);
+    const options = new Map<string, { value: boolean; required: boolean }>();
+    let positionals = 0;
+    for (let i = names.length; i < parts.length; i++) {
+      const optional = parts[i]!.startsWith("[");
+      const [flag, value] = parts[i]!.replace(/^\[|\]$/g, "").split(" ");
+      if (!flag!.startsWith("--")) {
+        if (!optional) positionals++;
+        continue;
+      }
+      const separate = !optional && parts[i + 1]?.startsWith("<");
+      if (separate) i++;
+      options.set(flag!, { value: separate || (optional && value !== undefined), required: !optional });
+    }
+    return { names, positionals, options };
+  });
+}
+
+test("the skill is named after its directory, and documents commands as sf takes them", () => {
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(skill)![1]!;
+  assert.equal(/^name: (.+)$/m.exec(front)![1], basename(skillDir));
+  assert.match(front, /^description: \S/m);
+
+  const forms = usageForms();
+  const formOf = (parts: string[]) => {
+    const form = forms.find((form) => form.names.every((name, i) => parts[i + 1] === name));
+    assert.ok(form, `sf has no command ${parts.join(" ")}`);
+    return form;
+  };
+  const documented = new Set<string>();
+  for (const line of sfLines) {
+    const parts = words(line);
+    const form = formOf(parts);
+    documented.add(form.names.join(" "));
+    const given: string[] = [];
+    let positionals = 0;
+    for (let i = form.names.length + 1; i < parts.length; i++) {
+      if (!parts[i]!.startsWith("--")) {
+        positionals++;
+        continue;
+      }
+      const option = form.options.get(parts[i]!);
+      assert.ok(option, `${line}: no option ${parts[i]}`);
+      given.push(parts[i]!);
+      if (option.value) assert.ok(parts[++i] && !parts[i]!.startsWith("--"), `${line}: an option lacks its value`);
+    }
+    assert.equal(positionals, form.positionals, line);
+    for (const [flag, { required }] of form.options) assert.ok(!required || given.includes(flag), `${line}: lacks ${flag}`);
+  }
+  for (const span of spans.filter((span) => span.startsWith("sf "))) {
+    const parts = words(span);
+    const { options } = formOf(parts);
+    for (const flag of parts.filter((part) => part.startsWith("--"))) assert.ok(options.has(flag), span);
+  }
+  const flags = new Set(forms.flatMap((form) => [...form.options.keys()]));
+  for (const [flag] of skill.matchAll(/--[a-z][a-z-]*/g)) assert.ok(flags.has(flag), `no command has ${flag}`);
+  const required = [
+    "curate new", "curate answer", "curate hand-in", "curate list", "roster", "outbox", "say", "merge", "hold", "release",
+    "cancel", "retire-task", "wake", "reconcile", "factories",
+  ];
+  assert.deepEqual(required.filter((name) => !documented.has(name)), []);
+});
+
+test("sf takes each documented command line", () => {
+  const file = join(root, "words.txt");
+  writeFileSync(file, "words");
+  const values: Record<string, string> = {
+    "<order id>": "t/missing", "<other order id>": "t/other", "<request id>": "missing", "<task number>": "1",
+    "<file>": file, "<path>": repo, "<key>": "dispatch", "<seq>": "0", '"<reason>"': "because",
+  };
+  for (const line of sfLines) {
+    const args = words(line).slice(1).map((word) => values[word] ?? word);
+    assert.ok(!args.some((arg) => arg.includes("<")), `${line}: an unknown placeholder`);
+    // A request that is made gets a curator that fails at once.
+    const { signal, stderr } = sf(args, { SF_PI: "/usr/bin/false" });
+    assert.equal(signal, null, line);
+    assert.doesNotMatch(stderr, /^usage:|Unknown option|Unexpected argument|argument missing|argument is ambiguous/m, line);
+  }
+});
+
+const printed = (args: string[], env: Record<string, string> = {}) => {
+  const { status, stdout, stderr } = sf(args, env);
+  assert.equal(status, 0, stderr);
+  return JSON.parse(stdout);
+};
+
+/** A roster of seeded rows, which together have each state that the roster's documented fields tell apart. */
+function rosterSample() {
+  const db = openDb(join(root, "roster.sqlite"));
+  const make = (slug: string, dependsOn: string[] = [], of = "/repo") =>
+    createOrder(db, { factory: "t", repo: of, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn });
+  const passed = (orderId: string) => {
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    db.prepare("UPDATE tasks SET state = 'passed' WHERE order_id = ?").run(orderId);
+  };
+  const claim = ({ orderId, eventId }: { orderId: string; eventId: string }) => {
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    const claimed = claimTask(db, {
+      orderId, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 100,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    assert.ok("attemptId" in claimed, JSON.stringify(claimed));
+    return claimed.attemptId;
+  };
+  make("other", [], "/other");
+  claim(make("running"));
+  const reported = claim(make("reported"));
+  const endedAt = new Date().toISOString();
+  recordResult(db, reported, { result: "reported", outcome: "done", summary: "s", changedLines: 1, endedAt });
+  const target = make("target").orderId;
+  make("required", [target]);
+  const lead = make("lead").orderId;
+  setLeadWaits(db, "/repo", [{ order: lead, waitsFor: [target], reason: "same files" }]);
+  holdOrder(db, make("held").orderId, "ann");
+  holdOrder(db, make("held-until").orderId, "ann", target);
+  const protect = make("protected").orderId;
+  blockOrder(db, protect, "stuck", { action: { kind: "merge", protectedPaths: ["p"] } });
+  const merging = make("merging").orderId;
+  passed(merging);
+  // A merge of this process is not shown, and one of a dead process is not under way.
+  assert.equal(addMerge(db, merging, "owner", () => process.ppid), undefined);
+  recordMergeFailure(db, make("failed").orderId, { cause: "conflict" } as any, 2);
+  addForemanRun(db, make("foreman").orderId);
+  setMerged(db, make("merged").orderId, "1234567890");
+
+  const request = createRequest(db, { repo: "/repo", text: "a feature" });
+  finishRequest(db, request, { kind: "feature", feature: {} } as any);
+  const slice = (id: string) =>
+    ({ id, title: id, slug: id, goal: "g", after: [], kind: "feat", need: "n", files: [] });
+  const landing = { title: "Land", slug: "land", goal: "g", brief: "b", role: "tester", checks: [], files: [] };
+  const [first] = handIn(db, request, { id: "t", hash: "h" }, () => [slice("s1"), slice("s2")], () =>
+    ({ title: "F", target: "sf-feature/f", brief: { need: "n" } as any, landing }));
+  setLanding(db, first!.orderId, "abcdef1234");
+  setMerged(db, first!.orderId, "abcdef1234");
+
+  const sample = JSON.parse(JSON.stringify(shownRoster(rosterRows(db))));
+  db.close();
+  return sample;
+}
+
+const draftOrder = {
+  title: "One order", kind: "fix", need: "n", evidence: [], outcome: [], acceptance: [],
+  scope: { change: ["a"], add: [], leave: [] }, decisions: { follows: [], needs_adr: null },
+  assumptions: [{ field: "scope.add", kind: "internal", text: "a guess" }], decided: [],
+};
+
+const projectDb = <T>(use: (db: Db) => T) => {
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    return use(db);
+  } finally {
+    db.close();
+  }
+};
+
+/** Until the order is blocked and no wake of it is left, so that none writes into a removed directory. */
+const blocked = (orderId: string) =>
+  until(
+    () =>
+      projectDb((db) => db.prepare("SELECT state FROM orders WHERE order_id = ?").get(orderId)!.state === "blocked") &&
+      spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status !== 0,
+    `${orderId} to be blocked`,
+  );
+
+/** What each command with a table of fields prints, by the command in the table's header. */
+async function samples(): Promise<Record<string, object[]>> {
+  configure(`factories:\n  - path: ${repo}\n`);
+  const file = join(root, "sample.txt");
+  writeFileSync(file, "words");
+  const made = projectDb((db) => {
+    const request = (end: (id: string) => void) => {
+      const id = createRequest(db, { repo, text: "t" });
+      end(id);
+      return id;
+    };
+    const questions = [{ field: "name", question: "Which?", options: ["a"], default: "a", blocks: true }];
+    request((id) => finishRequest(db, id, { kind: "questions", questions } as any));
+    request((id) => finishRequest(db, id, { kind: "feature", feature: { assumptions: ["a guess"] } } as any));
+    request((id) => failRequest(db, id, "overloaded"));
+    const drafted = request((id) => finishRequest(db, id, { kind: "order", order: draftOrder } as any));
+
+    const order = (slug: string, dependsOn: string[] = []) => createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", dependsOn,
+    });
+    // An attempt, for the events that name their order.
+    const worked = order("worked");
+    addTask(db, worked.orderId, { role: "implementer", brief: "b", checks: [] });
+    const claimed = claimTask(db, {
+      orderId: worked.orderId, n: 1, eventId: worked.eventId, starterPid: process.pid, attempts: 1, workers: 100,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    assert.ok("attemptId" in claimed, JSON.stringify(claimed));
+    finishAttempt(db, claimed.attemptId, true);
+    blockOrder(db, worked.orderId, "stuck");
+
+    // Cancelling `ended` leaves `dependent` waiting, and lets `woken` go on.
+    const ended = order("ended").orderId;
+    const open = order("open").orderId;
+    blockOrder(db, open, "stuck");
+    const dependent = order("dependent", [ended, open]).orderId;
+    const woken = order("woken").orderId;
+    setLeadWaits(db, repo, [{ order: woken, waitsFor: [ended], reason: "same files" }]);
+    return { drafted, ended, open, dependent, woken };
+  });
+
+  const curateNew = printed(["curate", "new", "--text-file", file, "--key", "sample"], { SF_PI: "/usr/bin/false" });
+  const handedIn = printed(["curate", "hand-in", made.drafted]);
+  await blocked(handedIn.orders[0].order);
+  const hold = printed(["hold", made.dependent, "--until", made.open]);
+  const wake = printed(["wake", made.dependent]);
+  await until(() => spawnSync("pgrep", ["-f", `main.ts wake-run ${made.dependent}$`]).status !== 0, "the wake to end");
+  const cancel = printed(["cancel", made.ended]);
+  await blocked(made.woken);
+
+  const helped = (responses: Responses, options?: Parameters<typeof run>[1]) => reported(responses, options).lines;
+  const waited = [
+    ...helped({ roster: [roster(order("o", { state: "blocked" }))], curate: [curate(request("r", "asked"))] }),
+    ...helped({}, { env: short }),
+  ];
+  return {
+    "sf factories --json": [printed(["factories", "--json"])],
+    "sf curate new": [curateNew],
+    "sf curate list --json": [printed(["curate", "list", "--json"])],
+    "sf curate hand-in": [handedIn],
+    "sf roster --json": [rosterSample()],
+    "sf hold": [hold],
+    "sf cancel": [cancel],
+    "sf wake": [wake],
+    "sf outbox --json": [printed(["outbox", "--json", "--after", "0", "--repo", repo])],
+    "node ~/.claude/skills/sf-driver/wait.mjs": waited,
+  };
+}
+
+/** The values at a documented path, with `undefined` where an object lacks it. */
+function at(value: any, [segment, ...rest]: string[]): unknown[] {
+  if (segment === undefined) return [value];
+  const name = segment.replace("[]", "");
+  if (value === null || typeof value !== "object" || !(name in value)) return [undefined];
+  const next = value[name];
+  if (!segment.endsWith("[]")) return at(next, rest);
+  return Array.isArray(next) ? next.flatMap((item) => at(item, rest)) : [undefined];
+}
+
+test("each documented field is printed, and is null or absent where the skill says so", async () => {
+  const printedBy = await samples();
+  const paths: string[] = [];
+  for (const { header, rows } of tables) {
+    const command = /^Field of `(.+)`$/.exec(header[0]!)?.[1];
+    if (!command) continue;
+    const sample = printedBy[command];
+    assert.ok(sample, `no sample of ${command}`);
+    for (const [path, meaning] of rows) {
+      paths.push(path!);
+      const found = sample.flatMap((output) => at(output, path!.split(".")));
+      const what = `${command}: ${path}`;
+      assert.ok(found.some((value) => value !== undefined), `${what} is never printed`);
+      if (meaning!.includes("`null`")) {
+        assert.ok(found.includes(null), `${what} is never null`);
+        assert.ok(found.some((value) => value !== undefined && value !== null), `${what} is always null`);
+      }
+      if (meaning!.includes("May be absent")) assert.ok(found.includes(undefined), `${what} is never absent`);
+    }
+  }
+  const references = spans.filter((span) =>
+    /^[a-z]\w*(\[\])?(\.\w+(\[\])?)+$|^[a-z]+[A-Z]\w*$/.test(span) && !/\.(mjs|md|ts|js|json|yaml|sqlite)$/.test(span));
+  assert.ok(references.length);
+  const unresolved = references.filter((span) => !paths.some((path) => path === span || path.endsWith(`.${span}`)));
+  assert.deepEqual(unresolved, []);
+});
+
+test("the skill explains each kind of owner action", () => {
+  // The compiler asks for every kind here.
+  const kinds: Record<OwnerAction["kind"], true> = { reply: true, release: true, fix: true, merge: true };
+  for (const kind of Object.keys(kinds)) assert.match(skill, new RegExp(`If it is \`${kind}\``));
 });
