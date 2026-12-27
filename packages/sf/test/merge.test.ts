@@ -102,8 +102,9 @@ test("a branch whose head is an unresolved conflict is not merged", options, asy
 
 test("sf merge refuses an order that is not ready", options, async () => {
   refused("absent", /no work order t\/absent/);
-  const { terminal } = started("implementer", "busy", "sleep 30");
+  const { terminal } = started("implementer", "busy", "status working\nsleep 30");
   refused("busy", /task 1 is running/);
+  await until(async () => (await hc.get(terminal))!.status?.state === "working", "the agent's status");
   await hc.kill(terminal);
   await finished(terminal);
   assert.equal(sf(["reconcile"]).status, 0);
