@@ -12,6 +12,7 @@ import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { leadRun } from "./lead-run.ts";
 import { approve, migrate, relink } from "./home.ts";
@@ -54,6 +55,7 @@ const usage = `usage:
   churn reconcile
   churn move-state [--repo <path>]
   churn roster --json
+  churn driver [<repo>] [-- <claude args...>]
   churn driver-floor --repo <repo> --json
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
@@ -156,7 +158,11 @@ async function main() {
     console.log(usage);
     return;
   }
+  // What follows the `--` of `churn driver` is claude's, and the parser would mix it with the positionals.
+  const argv = process.argv.slice(2);
+  const cut = only === "driver" ? argv.indexOf("--") : -1;
   const { values, positionals } = parseArgs({
+    args: cut < 0 ? argv : argv.slice(0, cut),
     allowPositionals: true,
     options: {
       brief: { type: "string" },
@@ -286,7 +292,9 @@ async function main() {
   } else if (command === "roster" && values.json) {
     await reconciled(true);
     await warnHomes(await warnRefused());
-  } else if (command === "driver-floor" && !first && values.repo && values.json && Object.keys(values).length === 2) {
+  } else if (command === "driver" && !second && !Object.keys(values).length) {
+    await driver(first, cut < 0 ? [] : argv.slice(cut + 1));
+  } else if (command === "driver-floor" &&!first && values.repo && values.json && Object.keys(values).length === 2) {
     await driverFloor(values.repo);
   } else if (command === "dashboard" && !first &&Object.keys(values).every((name) => name === "port")) {
     await dashboard(values.port);

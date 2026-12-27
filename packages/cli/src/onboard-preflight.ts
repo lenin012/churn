@@ -250,6 +250,17 @@ async function defaultBranch(
   );
 }
 
+/** The default branch as `onboard` finds it, or nothing where Git does not say. */
+export async function knownDefaultBranch(repo: string, limitMs = 20_000): Promise<string | undefined> {
+  const options = { repo };
+  try {
+    return await defaultBranch(options, repo, await remotes(options, repo, limitMs), undefined, limitMs);
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    return undefined;
+  }
+}
+
 async function userConfig(options: Options) {
   const dir = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
   const path = join(dir, "config.yaml");
