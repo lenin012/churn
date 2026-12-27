@@ -3,7 +3,22 @@
 Scope: evidence for deciding whether a factory's files, releases and backups can live in a project home outside the
 code repository. This report recommends and adopts nothing. No model was called and no API credit was spent. Besides
 `sf check`, the only `sf` commands run were the `sf roster` and `sf timing` of Answer 3's drill, against its own temporary
-state. No `wt` or `hc` command was run. Answer 5 ran no `sf` command from an archive or an install.
+state. No `wt` or `hc` command was run. Answer 5 ran no `sf` command from an archive or an install. The answers are followed by [Answer 6](#answer-6-build-sequence-draft-decision-and-what-is-not-proven):
+the build sequence, a draft decision and what was not proven.
+
+## Summary
+
+Nothing here is adopted, built or decided.
+
+| Question | Recommendation |
+|---|---|
+| 1. What is in the code repository | The factory reads `.factory/` and guidance from the main checkout's disk; only a merge's check comparison needs them committed. Replace that comparison before moving them |
+| 2. External home | A **project home**: a Git repository for each factory, outside the code repository and the state directory, found through the owner's `config.yaml`, loaded from an owner-approved commit |
+| 3. Backup and restore | One `sf backup` that holds the factory still, and one `sf restore` that restores **paused**, built together |
+| 4. Remote compute | Run the owner's experiment first. If it passes, one main machine keeps state and landing and sends only **remote gates** out |
+| 5. Releases | Self-host on a tagged release installed outside the checkout, with a drain and a recovery point at each upgrade. Only a writable database open can migrate; a read-only open requires the exact schema |
+| 5. Work and personal | Two installations on separate machines (or OS users), a `/` tree as admission guard, only signed release artifacts crossing to work, and compute that belongs to one side |
+| 6. Sequence | Admission guard (configuration only), backup and paused restore, releases, project home, then remote gates if the experiment passes. Release-based operation comes **before** the project home |
 
 ## How to rerun
 
@@ -763,10 +778,10 @@ wakes, merges, curator and lead runs refuse to act on; only the dashboard, `timi
 rather than a marker file, so that an older `sf` refuses the newer schema (`sf/db.ts:397`) instead of ignoring the
 pause. `sf hold` is per order and does not stop reconcile from settling.
 
-**And fence the old home before resuming.** Two state directories have their own locks and database, so nothing stops
+**And fence the old installation before resuming.** Two state directories have their own locks and database, so nothing stops
 both from running workers, merging and spending the same subscription. On the old machine, if it can still be reached:
 pause it, stop its `hc` terminals and detached `sf` processes, and remove the repository from its `config.yaml`.
-`sf restore` cannot do this remotely or prove it was done, so resuming should require the owner to say the old home is
+`sf restore` cannot do this remotely or prove it was done, so resuming should require the owner to say the old installation is
 stopped or gone. A lost machine needs its sessions revoked (not verified how, for either provider).
 
 ### The one restore path
@@ -791,7 +806,7 @@ sf restore --resume --repo <new checkout path>      # after the checks and the o
    `pi`; accepts folder trust; restores Git config, hooks, `.env` and ai-memory from their own sources; runs `npm ci`.
 8. Compare `sf timing --json`, which only reads (`sf/timing.ts:218`), and the dashboard with expectations. Not
    `sf roster`, which reconciles today.
-9. Read what is queued, held and unsettled; stop the old home; `sf restore --resume`.
+9. Read what is queued, held and unsettled; stop the old installation; `sf restore --resume`.
 
 ### What a restore loses
 
@@ -942,7 +957,8 @@ one step.
 - No part of `sf backup`, `sf restore` or the pause exists. No refusal, redaction, checksum or first-reconcile
   behaviour was run; those claims are from the code. The SQLite quotes are from pages fetched with `curl` on
   2026-12-27.
-- The script is 606 lines, above the roughly 400 asked for.
+- The script, which by now also holds the `schema` and `admission` modes, is 844 lines, above the roughly 400 asked
+  for.
 
 #### The JSON, before and after
 
@@ -988,14 +1004,14 @@ settles their input events at today's time, after their 2026 `updated_at`.
 ## Answer 4: remote compute
 
 A recommendation, not a decision. **No second machine was available and no `hc`, `wt`, `ssh` or model command was
-run**, so nothing here shows cross-machine behaviour. Read at commit `1aa6b65`. Paths are as in Answer 1; `hc/` is
+run**, so nothing here shows cross-machine behaviour. Read at commit `1aa6b65`. In this answer the **main machine** is the one that holds state and lands; it is not Answer 2's project home. Paths are as in Answer 1; `hc/` is
 `packages/hc/src/`, `contracts/` is `packages/contracts/src/`.
 
 ### Recommendation
 
 1. **Change nothing until the [experiment](#the-owners-experiment) has run.**
-2. **If it passes its threshold, keep one state-owning home and add remote gates only:** the home sends the exact
-   commit to one other machine, which runs the declared checks and returns their logs; the home records the proofs
+2. **If it passes its threshold, keep one state-owning main machine and add remote gates only:** the main machine sends the exact
+   commit to one other machine, which runs the declared checks and returns their logs; the main machine records the proofs
    and does the fast-forward.
 3. **Do not yet add remote workers. Do not run several `sf` machines on shared state.**
 
@@ -1005,7 +1021,7 @@ and toolchain on the other machine, and it runs order-written code there.
 
 ### The three shapes
 
-| | One home, remote workers | One home, remote gates (**recommended**, conditional) | Several `sf` machines, shared state |
+| | One main machine, remote workers | One main machine, remote gates (**recommended**, conditional) | Several `sf` machines, shared state |
 |---|---|---|---|
 | Clones | one per worker machine, plus its worktrees | one bare or scratch clone on the gate machine | a clone and `.factory/` on each, kept equal |
 | Toolchains | Node, `git`, `claude`, `hc`, `wt`, `sf`, the project's | Node 24.20.0 at `$HOME/.nvm/...` (hard-coded, `.factory/factory.yaml:47-61`), `git`, and here also real `hc` and `wt`, which the tests run (`packages/sf/test/env.ts:1`, `packages/hc/test/hc.test.ts:1`) | all of everything on each |
@@ -1013,8 +1029,8 @@ and toolchain on the other machine, and it runs order-written code there.
 | Other secrets | role secrets and `config.yaml` resolved there (`agents/launch.ts:53-68`) | only what `npm ci` needs for its registry; none for this repository's checks was looked for | everything on each |
 | Exact commit, outward | base commit to the worker: not built | commit to the gate: not built; `git bundle` works [locally](#transfer-check) | every commit between all clones |
 | Results, back | commit(s), transcript, final message, denials, changed lines: all read locally today (`sf/attempt.ts:340-345`) | per check: commit, exit, timed out, log | rows, commits, logs |
-| Database writer | the home only, so a remote wrapper needs a protocol: it writes the database itself today (`sf/attempt.ts:325-333`) | the home only; unchanged | several writers on one SQLite file. "WAL does not work over a network filesystem" (Answer 3) |
-| Landing authority | the home | the home: fast-forward of the proved commit (`sf/merge.ts:283-294`, ADR 0028) | **none single**: each clone has its own `main`, and a fast-forward of one says nothing of the others |
+| Database writer | the main machine only, so a remote wrapper needs a protocol: it writes the database itself today (`sf/attempt.ts:325-333`) | the main machine only; unchanged | several writers on one SQLite file. "WAL does not work over a network filesystem" (Answer 3) |
+| Landing authority | the main machine | the main machine: fast-forward of the proved commit (`sf/merge.ts:283-294`, ADR 0028) | **none single**: each clone has its own `main`, and a fast-forward of one says nothing of the others |
 | New work | large: remote runner, worktrees, transcripts, liveness, stop | smallest: replace the `runCheck` call of a merge (`sf/merge.ts:134`) | largest: replace PIDs, file locks, SQLite and local refs |
 
 `sf` has no push, fetch or clone: `git grep -nE '"(fetch|push|clone)"' -- 'packages/*/src'` found nothing, and
@@ -1076,8 +1092,8 @@ A non-login `ssh` shell may not have `hc` on `PATH`; use its absolute path then.
 | During | Remote workers | Remote gates | Shared state |
 |---|---|---|---|
 | **A worker** | Today, `reconcile` asks one `hc` for the live attempts (`sf/reconcile.ts:114-118`). If that call fails, it throws and settles nothing. If it succeeds without the remote terminal, the attempt is settled lost while the agent may still run (inference). A stop cannot end it (`sf/reconcile.ts:86-93` returns unsettled) and local PID signals miss it. Needed: a remote run id, a heartbeat, "unknown" distinct from "lost", and a fence that rejects a late result | unaffected: workers are local | another machine may settle or restart it (PID test above) |
-| **A check** | `sf check` and the attempt-end checks run where the worktree is; their proofs must reach the home | Needed: a run id; the group and result kept on the gate machine; a proof only from a complete result naming the commit; the turn held until the remote group is confirmed ended, as ADR 0050 does locally. A broken link must not count as a failed check | same as a local check, but no other machine can see or stop it |
-| **A merge** | unaffected if the home runs the gate | Today **any** error thrown in `mergeRun` blocks the order with a "fix" step (`sf/merge.ts:372-377`), so a network drop would. Nothing half-lands: the fast-forward is local and follows all checks (`sf/merge.ts:272-294`). If the merge process dies it is started once more (`sf/db.ts:2297-2312`). Needed: a retry or a distinct "gate unreachable" state, and re-attachment to the run by id | two targets can diverge, and proofs and `merged` rows can name commits another clone lacks |
+| **A check** | `sf check` and the attempt-end checks run where the worktree is; their proofs must reach the main machine | Needed: a run id; the group and result kept on the gate machine; a proof only from a complete result naming the commit; the turn held until the remote group is confirmed ended, as ADR 0050 does locally. A broken link must not count as a failed check | same as a local check, but no other machine can see or stop it |
+| **A merge** | unaffected if the main machine runs the gate | Today **any** error thrown in `mergeRun` blocks the order with a "fix" step (`sf/merge.ts:372-377`), so a network drop would. Nothing half-lands: the fast-forward is local and follows all checks (`sf/merge.ts:272-294`). If the merge process dies it is started once more (`sf/db.ts:2297-2312`). Needed: a retry or a distinct "gate unreachable" state, and re-attachment to the run by id | two targets can diverge, and proofs and `merged` rows can name commits another clone lacks |
 
 ### Less contention, a shorter gate and more throughput are different
 
@@ -1110,7 +1126,7 @@ From `spikes/sf-tests/REPORT.md`, "Script output", "Runs (44)" (around line 712)
 
 ### The owner's experiment
 
-Same commit, same commands, three conditions: **A-idle** (the home, no workers), **A-loaded** (the home at its
+Same commit, same commands, three conditions: **A-idle** (the main machine, no workers), **A-loaded** (the main machine at its
 normal four workers), **B** (the other machine, idle). Run 10 of each, rotating the order. At the recorded 6 minutes
 that is about 3 hours of checks; longer under load. These runs stay outside the test line, so they slow real merges
 on A. The `git` round trip was tried locally; the rest was not run.
@@ -1152,7 +1168,7 @@ and "handoffs" lines of `sf timing`.
 | A-loaded ≫ A-idle, but B ≈ A-loaded | B is too slow; try fewer workers |
 | B fast, but merges never wait and the gate is a small share | keep one machine |
 | Gates are fine and worker time or load dominates | look at remote workers, after the `hc` commands above pass; allowance limits (ADR 0059) are not lifted by more machines |
-| Several owners or a home that cannot stay on | reopen multiple machines, as a service that owns the database, not as a shared file |
+| Several owners or a main machine that cannot stay on | reopen multiple machines, as a service that owns the database, not as a shared file |
 
 ### Transfer check
 
@@ -1234,7 +1250,7 @@ database, "run `sf reconcile` with this sf first", cannot work.
 
 | Risk | Basis |
 |---|---|
-| **Any command from new code upgrades at once.** Looking up an order opens databases for writing (`sf/state.ts:58-67`, `:104-111`); `roster` and `reconcile` open all of them. No step drains work or saves a recovery point | code |
+| **Any new-code command that opens a database for writing upgrades it at once.** Looking up an order does (`sf/state.ts:58-67`, `:104-111`); `roster` and `reconcile` open all of them. A read-only open never migrates: it requires the exact schema. No step drains work or saves a recovery point | code |
 | **An attempt that ends after an upgrade cannot record its result.** The wrapper keeps its old code and opens the database again at the end (`sf/attempt.ts:364`), where old code refuses a newer one. Its report is then not recorded or committed by it; a later reconcile would settle it as lost (`sf/reconcile.ts:108-160`) | refusal observed (simulated); the rest inferred from code |
 | **A merge or wake that was running keeps writing with old SQL.** `merge-run` holds one connection through the whole gate (`sf/merge.ts:311-386`), `wake-run` through the foreman run (`sf/wake.ts:224-308`), `sf check` through the checks (`sf/check.ts:28-72`) | accepted write observed (simulated, additive column). A migration that drops or changes a column was not tried |
 | Mixed versions across one handover: an old process writes `attempt.json` and the shim, a new wrapper reads them; an old `wake-run` loads a new `foreman.ts` that may upgrade the database under it | table above; inferred |
@@ -1557,3 +1573,147 @@ work policy allows running a tool authored on the personal side.
 - Where Claude Code and `pi` keep credentials besides the files the code names; what a second OS user shares with the
   first (ports, keychain, `hc`).
 - The release transfer and approval, which depend on the employer's rules.
+
+## Answer 6: build sequence, draft decision and what is not proven
+
+A recommendation, not adopted. An **installation** is one copy of the `sf` code with its own user configuration and
+state. A **side** is work or personal (Answer 5).
+
+### The sequence
+
+Each step is usable by itself. "Verify" says how the owner would check it once built; only step 0's functions have
+been run.
+
+| Step | What the owner can then do | Depends on | How to verify |
+|---|---|---|---|
+| 0. Guard each side (configuration, no code) | A repository of the other side, placed outside the side's trees, is refused | a machine or OS user for each side; a parent folder of the repositories as the tree, with `/` allowing nothing | `node spikes/project-home/restore-drill.ts admission` shows the rule. On each installation, `sf order` on a throwaway repository outside the tree must refuse (not run here) |
+| 1. `sf backup`, the pause and `sf restore` | Recover a factory, or move it, without old records starting work by themselves | `sf move-state` for records still in the shared database; a migration for `paused` | Extend the drill to the real commands: busy factory refused; restore elsewhere with equal `sf timing --json`; `sf reconcile` in a paused copy starts and merges nothing; a changed file fails its checksum |
+| 2. Releases: tag, archive, install, `sf upgrade` | Land changes to `sf` without changing the running factory; choose when to upgrade; go back | step 1's pause and recovery point; a guard that each write checks | Smoke test an installed archive under a scratch `HOME`; upgrade from the previous release; an upgrade with a running attempt refused; an old connection's write refused; restore the recovery point |
+| 3. Project home, then `sf onboard` without a committed factory file | Onboard a repository and leave its history and tree unchanged; change declarations by an owner command that shows the diff and proves changed checks | steps 1 and 2 (see below); a decision on pinning and on what replaces the `checksAt` comparison; the home bundle in backups | On a scratch repository `git log` is unchanged, `git status` is clean and `git ls-files .factory` is empty; an uncommitted home edit changes nothing; a changed command needs a new proof; a moved checkout is refused; backup and restore carry the home |
+| 4. One extra machine: remote gates, only if Answer 4's experiment passes | Run a project's final gate away from the workers | the experiment (no code; it can run at any time); step 2, so that the main machine runs a fixed release while merge code changes | The experiment's thresholds; a cut link neither records a proof nor frees the turn while the remote group may run; a proof names the exact commit sent |
+
+In step 3, the first usable slice is the smaller one of Answer 2: the owner or driver commits in the home, and one owner
+command approves it. Homes as ordinary work orders come later.
+
+**Without a committed factory file, project memory needs another opt-in.** A new worktree lacks an uncommitted
+`.ai-memory.toml` (Answer 1, probe C), so worker capture would be off (from that file's comment, not verified). No
+replacement is designed here.
+
+### Where the work and personal parts go
+
+| Part | Step | What it is |
+|---|---|---|
+| Installation boundary | 0 | two installations, on two machines or OS users |
+| Admission guards | 0 by configuration; in code with step 3, which reworks onboarding | require the `/` tree and a registered repository. Naming the `pi` sign-in in the account matters only if one OS user serves both sides, which is not recommended |
+| Work-only backups | 1 | each installation writes to its own side's storage and drills its restore there |
+| Work-side releases and updates | 2 | signed `RELEASE.json`, a key pinned once, older versions refused, installed by whom the employer allows |
+| Exclusive compute attachment | 4 | the machine's address is in one side's user configuration, with that side's SSH key only |
+
+### Release-based operation comes before the project home
+
+Not a technical dependency: a home can be built while self-hosting on `main`. It is recommended because the home needs
+migrations on orders, attempts and proofs and changes most load sites, over several landings. On `main`, each landing
+is in use at the next invocation, a migration runs under running attempts, and a bad landing can stop the factory that
+would repair it (Answer 5). The cost is that the project home arrives later.
+
+### ADRs
+
+Status is from `docs/adr/README.md`. By its rule, an accepted ADR's decision changes only through a new ADR; a proposed
+one can still be revised.
+
+| ADR | Status | Step 1 (backup) | Step 2 (releases) | Step 3 (home, onboarding) | Step 4 (remote gates) |
+|---|---|---|---|---|---|
+| 0004 spec tree | accepted | | | kept: same tree, one code repository. Whether the spec allows the tree outside it is open | |
+| 0022 account and trees | accepted | | | step 0 uses it unchanged. A `pi` sign-in in the account, or refusing outside all trees by default, needs a new ADR | |
+| 0023 merge target | accepted | | | target rule kept for the code repository; the home needs its own landing rule | |
+| 0024 declarations and pins | accepted | | | **superseded in part** by a new ADR: declarations are no longer in `<repo>/.factory/`, and orders pin a home commit. Its labels rule stands. Its `sf apply` pinning is not what the code does today | |
+| 0028 proved commit | accepted | | | kept; a new ADR adds where required checks come from, and a change that lands in both repositories | kept: the proof still names the commit |
+| 0035 per-project state | accepted | relied on: the backup is one project's directory | each database upgrades separately | kept: records stay under `<state>/projects/<id>/`; the home is per project | kept |
+| 0046 outside words | accepted | | | unchanged, also for changes of declarations | |
+| 0050 test line | proposed | | | | revise or extend: the turn lasts until the remote process group has ended |
+| 0061 starter onboarding | proposed | | | revise or supersede: it writes and commits `.factory/` in the code repository | |
+| 0062 changed checks | proposed | | | revise or supersede: the code commit no longer holds declarations | the remote run must prove the same set |
+
+New ADRs would be needed for the archive format with the paused state (step 1), the release format and upgrade rule
+(step 2), external declarations (step 3) and remote gates (step 4). Step 3 also changes the `factory` and `definition`
+rows of the vocabulary, and "a rule lives in the repository" under `memory`.
+
+**Protected paths and state.** `protectedPaths` keeps guarding the code repository. It cannot cover a home, whose guard
+is owner-only approval and a deny rule for workers (Answer 2), a permission rule and not a sandbox. State, the token and
+databases stay out of the home and any remote.
+
+### Draft of the first decision
+
+**Unadopted.** A draft for the owner, not a file under `docs/adr/`. It is step 1; step 0 is configuration that ADR 0022
+already allows.
+
+```markdown
+# NNNN: A factory is backed up held still and restored paused
+
+- Status: proposed (a spike's draft, not adopted)
+- Date: 2026-12-27
+
+## Context
+
+A factory's records exist on one disk. No `sf` command backs them up or restores them. A copy of `sf.sqlite` alone can
+open cleanly and hold almost nothing, since committed rows can be in the WAL, and `sf` does not write its files in an
+order that makes a copy of a busy factory consistent. A restored database names processes, merges and queued work of
+another place, and `sf roster`, `reconcile`, `start` or a wake acts on them
+(`spikes/project-home/REPORT.md`, Answer 3).
+
+## Decision
+
+`sf backup <destination>` must hold the project database's write lock while it copies, and must refuse while an
+attempt, merge, wake, foreman, curator or lead runs, or while the shared database holds records of the repository.
+
+The archive holds an online snapshot of the database, the project's order, request and lead folders, a bundle of the
+code repository with every ref, the working copy of the factory files, a redacted copy of the user configuration, and a
+manifest with the schema version, tool versions and the checksum of every file. It must not include sign-ins or secret
+values from configuration.
+
+`sf restore` must write only to a new checkout path and a project directory that does not exist, and must set the
+project paused before anything else opens the database. While paused, `sf` must not reconcile, start, wake, merge, or
+run the curator or lead. Only the owner resumes it, after stating that the old installation is stopped or gone.
+
+## Consequences
+
+A finished archive restores a factory's records on another path. Costs: a backup waits for a quiet factory, and other
+commands on the project fail or wait while it runs. Uncommitted and ignored files, sessions' transcripts, Git
+configuration and everything after the backup are lost. Logs and run directories can hold secrets, so an archive is
+sensitive. The pause is a new stored value, which an older `sf` refuses as a newer schema. The CLI cannot prove the old
+installation is stopped.
+
+## Alternatives considered
+
+- **Copy the state directory by hand.** It takes database, WAL and files at different moments, and its restore acts at
+  once.
+- **Back up a busy factory, database first.** Consistent only if every named file is complete and unchanged, which `sf`
+  does not ensure.
+- **Keep the live database in synced storage.** SQLite's WAL does not work over a network file system, and a sync client
+  copies its files separately.
+- **A marker file for the pause.** An older `sf` would ignore it.
+```
+
+### What is not proven
+
+| From | Not proven |
+|---|---|
+| All | No launch, merge, wake or onboarding ran end to end; no `hc`, `wt`, `pi`, `claude` or `ai-memory` behaviour was observed; the owner's state was not used. An earlier attempt of this spike accidentally read the owner's global Git configuration and looked up a shell function; no output of either is used here |
+| Answer 1 | Rows without a probe letter are from reading code; `wt` hook sources and worktree paths; what a tree without `.ai-memory.toml` does; what Claude Code loads by itself |
+| Answer 2 | No home, pin or approval exists; no run with two roots; the deny rules against Claude Code; spec conformance of a tree outside its repository; submodules, bare repositories, case-only paths |
+| Answer 3 | No `sf backup`, `sf restore` or pause; no refusal, redaction, checksum or first-reconcile behaviour; no other machine, user or file system; migration on restore; a corrupt archive; retention; the home in a backup |
+| Answer 4 | Everything across two machines; whether checks pass there; any speed; whether merges wait for turns often enough to matter |
+| Answer 5, releases | No real release, install or upgrade; migrations on real data; a destructive migration under an old connection; the mixed-version consequences |
+| Answer 5, work and personal | No second user or machine; where credentials live besides the named files; the employer's rules for installing and reporting |
+| Answer 6 | The sequence, dependencies and verification steps are judgment from the answers above; nothing sized or built |
+
+No `sf backup`, `sf restore`, `sf upgrade` or pause command exists:
+`grep -rnE 'sf (backup|restore|upgrade|pause)|"(backup|restore|upgrade|pause)"' packages/*/src` printed nothing (exit 1).
+
+### Final rerun
+
+All three modes printed `PASS` under Node 24.20.0 and 26.14.0, each run under `env -i` with a scratch `HOME`,
+`SF_STATE_DIR`, `SF_CONFIG_DIR`, `TMPDIR` and a test `HC_SESSION`. `schema` and `admission` printed the lines quoted in
+Answer 5. The default mode matched Answer 3's apart from the elapsed floor minutes and the activity test's counts
+(20 to 76 or 78 commits; 11 of 92 or 93 files missing in its control). No temporary directory was left. API credit
+spent: zero.
