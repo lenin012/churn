@@ -188,7 +188,19 @@ cat <<EOF
      {"name":"typecheck","passed":true,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:16:00Z","logPath":"$dir/failed-check.txt"},
      {"name":"test","passed":false,"timedOut":false,"commit":"98ad7cc","ranAt":"2026-12-23T11:17:00Z","logPath":"$dir/failed-check.txt"},
      {"name":"slow","passed":false,"timedOut":true,"commit":"98ad7cc","ranAt":"2026-12-23T11:18:00Z","logPath":"$dir/no-such.log"}]}]}]},
-{"repo":"/tmp/demo/other","name":"other","running":0,"orders":[
+{"repo":"/tmp/demo/other","name":"other","running":1,"orders":[
+ {"order":"sf/held-manual","slug":"held-manual","title":"Held by hand","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"$start","until":null},"branch":"sf/held-manual","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"waiting",
+    "attempts":[{"attempt":"held-manual/implementer/1","terminal":"t16","result":"stopped","stoppedBy":"hold","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T10:00:00Z","endedAt":"2026-12-22T10:05:00Z","headCommit":null}],
+    "proofs":[]}]},
+ {"order":"sf/held-blocked","slug":"held-blocked","title":"Blocked and held until another merges","state":"blocked","mergeable":false,"mergedCommit":null,"reason":"the tests fail twice in a row. \`sf release sf/held-blocked\`","ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"2026-12-22T11:00:00Z","until":"sf/ready-one"},"branch":"sf/held-blocked","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"failed","attempts":[],"proofs":[]}]},
+ {"order":"sf/held-unsatisfied","slug":"held-unsatisfied","title":"Held until a cancelled order","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"$start","until":"sf/cancelled-one"},"branch":"sf/held-unsatisfied","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
+ {"order":"sf/held-stopping","slug":"held-stopping","title":"Held, its attempt still stopping","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"ownerAction":{"kind":"release"},"hold":{"by":"owner","at":"$start","until":null},"branch":"sf/held-stopping","updatedAt":"$start",
+  "tasks":[{"n":1,"role":"implementer","state":"running",
+    "attempts":[{"attempt":"held-stopping/implementer/1","terminal":"t17","result":"stopped","stoppedBy":"hold","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"$start","endedAt":null,"headCommit":null}],
+    "proofs":[]}]},
  {"order":"sf/ready-one","slug":"ready-one","title":"An order ready to merge","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/ready-one","updatedAt":"$start","foreman":{"askedAt":"$minute"},
   "tasks":[{"n":1,"role":"implementer","state":"passed","attempts":[],"proofs":[]}]},
  {"order":"sf/conflict-gap","slug":"conflict-gap","title":"A conflict, no fix yet","state":"open","mergeable":true,"mergedCommit":null,"reason":null,"branch":"sf/conflict-gap","updatedAt":"2026-12-21T10:00:00Z","mergeFailure":{"cause":"conflict","at":"2026-12-21T10:00:00Z"},
@@ -230,7 +242,8 @@ cat <<EOF
  {"order":"sf/merged-three","slug":"merged-three","title":"Also merged last week","state":"merged","mergeable":false,"mergedCommit":"c72b815","reason":null,"branch":"sf/merged-three","updatedAt":"2026-12-17T09:00:00Z","tasks":[]},
  {"order":"sf/cancelled-one","slug":"cancelled-one","title":"A cancelled order","state":"cancelled","mergeable":false,"mergedCommit":null,"reason":null,"branch":"sf/cancelled-one","updatedAt":"$start",
   "tasks":[{"n":1,"role":"implementer","state":"failed",
-    "attempts":[{"attempt":"cancelled-one/implementer/1","terminal":null,"result":"not_started","outcome":null,"summary":"wt: branch already exists","changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:00:00Z","endedAt":null,"headCommit":null}],
+    "attempts":[{"attempt":"cancelled-one/implementer/1","terminal":null,"result":"not_started","outcome":null,"summary":"wt: branch already exists","changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:00:00Z","endedAt":null,"headCommit":null},
+     {"attempt":"cancelled-one/implementer/2","terminal":"t18","result":"stopped","stoppedBy":"cancel","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:10:00Z","endedAt":"2026-12-22T08:20:00Z","headCommit":null}],
     "proofs":[]}]}]}
 ]}
 EOF

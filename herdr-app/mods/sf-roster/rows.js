@@ -12,7 +12,9 @@ const RESULT_COLOR = {
   over_diff: "blocked",
   lost: "blocked",
   not_started: "blocked",
+  stopped: "muted",
 };
+const STOP_LINE = { hold: "owner hold", cancel: "cancelled" };
 
 const two = (n) => String(n).padStart(2, "0");
 
@@ -38,11 +40,26 @@ const secondsSince =(iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso
 // Place 1 has the turn, and the roster does not always say what it runs.
 const placeLine = (place) => (place > 1 ? `Waiting in line, place ${place}` : "Place 1 in the test line");
 
-function ended(iso) {
-  if (!iso) return "";
+// The time of day, with the date when it is not today.
+function stamp(iso) {
   const d = new Date(iso);
   const day = d.toDateString() === new Date().toDateString() ? "" : `${d.getMonth() + 1}/${d.getDate()} `;
-  return `ended ${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+  return `${day}${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+const ended = (iso) => (iso ? `ended ${stamp(iso)}` : "");
+
+// The lines of the owner's hold. `orders` are those of the held order's repository.
+function holdLines({ order, hold }, orders) {
+  const target = hold.until && orders.find((o) => o.order === hold.until);
+  const until = hold.until ? ` · until ${target?.title || target?.slug || hold.until}` : "";
+  const release = `\`sf release ${order}\``;
+  return [
+    `By ${hold.by} · ${stamp(hold.at)}${until}`,
+    target?.state === "cancelled"
+      ? `That order is cancelled, so the hold is unsatisfied. Run ${release}`
+      : `To release it, run ${release}`,
+  ];
 }
 
 export function button(id, label, color, t, action) {
@@ -98,7 +115,7 @@ function attemptRow(view, a, repo, t) {
       else view.toggle(key, () => (a.summary ?? "(no summary)").split("\n"), cx);
     })
     .child(div().w(100).text_color(t[RESULT_COLOR[a.result]] ?? t.muted).child(a.result))
-    .child(div().w(100).truncate().text_color(t.foreground).child(a.outcome ?? ""))
+    .child(div().w(100).truncate().text_color(t.foreground).child((a.stoppedBy ? STOP_LINE[a.stoppedBy] : a.outcome) ?? ""))
     .child(div().flex_1().text_color(running && minutes > a.minutes ? t.blocked : t.muted).child(time));
   const summary = !running && view.expanded.get(key);
   if (!summary) return row;
@@ -110,7 +127,11 @@ function taskRows(view, task, repo, order, t) {
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const logs = task.proofs.map((p) => view.expanded.get(`${p.logPath} ${p.ranAt}`)).filter(Boolean);
   // The roster has no field for checks: the task still runs after its newest attempt has ended.
-  const checking = task.state === "running" && !!attempts.length && attempts[0].result !== "running";
+  const ran = task.state === "running" && !!attempts.length && attempts[0].result !== "running";
+  // A stopped attempt's task stays running until its processes are gone.
+  const stopping = ran && attempts[0].result === "stopped";
+  const state = stopping ? "Stopping" : ran ? "Running checks" : task.state;
+  const stateColor = stopping ? t.muted : (t[TASK_COLOR[task.state]] ?? t.muted);
   return v_flex()
     .gap(2)
     .child(
@@ -119,7 +140,7 @@ function taskRows(view, task, repo, order, t) {
         .gap(10)
         .px(8)
         .child(div().text_color(t.foreground).child(task.role))
-        .child(div().text_color(t[TASK_COLOR[task.state]] ?? t.muted).child(checking ? "Running checks" : task.state))
+        .child(div().text_color(stateColor).child(state))
         .children(task.proofs.map((proof) => proofMark(view, proof, id, t))),
     )
     .children(logs.map((lines) => block(lines, t, true)))
@@ -164,11 +185,14 @@ export function orderRow(view, order, repo, t) {
   const doing = merge?.doing === "checking" ? "Running checks" : (place ?? "Waiting in line");
   const mergeLine = merge ? `${doing} · ${secondsSince(merge.askedAt)} s` : place;
   const failure = !merge && order.mergeFailure;
-  const blocked = order.state === "blocked";
+  const held = !!order.hold;
+  // A held block is not one to act on until it is released.
+  const blocked = order.state === "blocked" && !held;
+  const lines = held ? holdLines(order, view.repos?.find((r) => r.repo === repo)?.orders ?? []) : [];
   const ownerMerge = blocked && order.ownerAction?.kind === "merge";
   const protectedPaths = ownerMerge ? order.ownerAction.protectedPaths : [];
   const mergeButton =
-    order.mergeable && !awaitingFix(order)
+    !held && order.mergeable && !awaitingFix(order)
       ? button(`merge-${key}`, "Merge", t.done, t, (_e, cx) => view.merge(order, key, cx))
       : null;
   const replyButton = button(`reply-${repo}-${order.order}`, "Reply", blocked && !ownerMerge ? color : t.dim, t, () => view.reply(order));
@@ -181,9 +205,14 @@ export function orderRow(view, order, repo, t) {
         .px(8)
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).font_medium().child(order.title || order.slug))
         .child(div().text_color(t.dim).child(order.branch))
-        .when(!open, (el) => el.child(div().text_color(color).child(order.state)))
+        .when(held, (el) => el.child(div().text_color(t.muted).child("Held")))
+        .when(!held && !open, (el) => el.child(div().text_color(color).child(order.state)))
         .when(order.state === "merged" && !!order.mergedCommit, (el) => el.child(div().text_color(t.dim).child(order.mergedCommit)))
         .children(buttons.filter(Boolean)),
+    )
+    .when(held, (el) => el.child(v_flex().px(8).text_color(t.muted).children(lines.map((line) => div().child(line)))))
+    .when(held && order.state === "blocked" && !!order.reason, (el) =>
+      el.child(div().px(8).text_color(t.muted).child(`Blocked: ${order.reason}`)),
     )
     .when(blocked && !!order.reason, (el) => el.child(div().px(8).text_color(color).child(order.reason)))
     .when(!!protectedPaths.length, (el) =>

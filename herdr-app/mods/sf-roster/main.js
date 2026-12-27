@@ -136,7 +136,10 @@ export default class FactoryRoster extends View {
 
   announce(repos) {
     const blocked = new Map(
-      repos.flatMap((repo) => repo.orders.filter((o) => o.state === "blocked").map((o) => [`${repo.repo} ${o.order}`, o])),
+      // A held order waits for the owner already, by their own choice.
+      repos.flatMap((repo) =>
+        repo.orders.filter((o) => o.state === "blocked" && !o.hold).map((o) => [`${repo.repo} ${o.order}`, o]),
+      ),
     );
     if (this.blocked) {
       for (const [key, order] of blocked) {
