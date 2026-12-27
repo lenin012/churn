@@ -18,7 +18,7 @@ Churn reads the factory from that commit, never from the home's working files. A
 
 ### Before you start
 
-Finish the machine setup in the README's [Set up (once)](../README.md#set-up-once). Then sign in to `claude` and `pi`. Onboarding does not check the `claude` sign-in. It checks for a `pi` sign-in only on an installation with a side (below).
+Finish the machine setup in the README's [Set up (once)](../README.md#set-up-once). On a personal installation, then sign in to `claude` and `pi`. A work installation signs in to neither: it uses the [model gateway](#work-installations-the-model-gateway). Onboarding does not check the `claude` sign-in. On a personal side it checks for a `pi` sign-in, and on a work side it checks the gateway settings (both below).
 
 Pick a repository that meets all of these:
 
@@ -51,13 +51,65 @@ The same applies to your checkout of Churn if it runs its own factory.
 
 ### The `pi` sign-in
 
-The foreman, curator and lead run on `pi`. With a side, they use the sign-in in the account's `piSignInDir`, and no run starts without one. To sign in there:
+This applies to personal installations. The foreman, curator and lead run on `pi`. With `side: personal`, they use the sign-in in the account's `piSignInDir`, and no run starts without one. To sign in there:
 
 ```sh
 PI_CODING_AGENT_DIR=~/.pi/churn-personal pi
 ```
 
 Then type `/login`, and `/exit` when you are done. **Check which login the folder holds.** Churn cannot tell: it sees only that the folder has a non-empty `auth.json`, so a work folder can hold a personal login. The same is true of the Claude sign-in that the account uses.
+
+### Work installations: the model gateway
+
+With `side: work`, Claude Code and `pi` start models only through the account's gateway ([ADR 0071](adr/0071-work-installations-use-the-model-gateway.md), proposed). There is no fallback to a subscription or a sign-in. An example, in which every address, model and command is made up:
+
+```yaml
+side: work
+accounts:
+  work:
+    env:
+      ANTHROPIC_BASE_URL: https://gateway.example
+    secretEnv:
+      ANTHROPIC_AUTH_TOKEN: work-gateway
+    piSignInDir: ~/.pi/churn-work
+    piModels:
+      default: anthropic/example-model
+      # curator, foreman and lead may each name another.
+secrets:
+  work-gateway:
+    command: [example-vault, read, work-gateway-token]
+trees:
+  - path: ~/work
+    accounts: [work]
+```
+
+And `~/.pi/churn-work/models.json`:
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "baseUrl": "https://gateway.example",
+      "api": "anthropic-messages",
+      "apiKey": "$ANTHROPIC_AUTH_TOKEN",
+      "authHeader": true,
+      "models": [{ "id": "example-model" }]
+    }
+  }
+}
+```
+
+- **The address** is an `http` or `https` URL in `env`, with no user, password, query or fragment. `baseUrl` must be the same address, written the same way; a trailing slash does not matter.
+- **The token** comes from the secret that `secretEnv.ANTHROPIC_AUTH_TOKEN` names, or else `ANTHROPIC_API_KEY`. The other one is never tried. Either way the agent gets it as `ANTHROPIC_AUTH_TOKEN`. A command has one minute, and its output is not shown.
+- **`models.json` must be plain JSON**, without comments or trailing commas, and so must a `settings.json` beside it.
+- **Nothing else in these two files may set the route or a credential.** In the `anthropic` entry and in `settings.json`, a setting whose name holds `url`, `key`, `secret`, `header`, `auth`, `proxy`, `endpoint` or `command` is refused unless it is `true` or `false`. The exceptions are a `baseUrl` with the gateway's address, and the provider's `apiKey` that names `ANTHROPIC_AUTH_TOKEN`. Any `api` in the entry must be `anthropic-messages`.
+- **Every `pi` model is an `anthropic/<id>`.** Onboarding writes `piModels` into the starter's curator, foreman and lead. A home that is registered already keeps the models of its own `worker.md` files.
+- **Claude workers keep their model names**, such as `sonnet` and `opus`. The gateway must serve them, which Churn does not check.
+- **No `auth.json` is needed or read.** Each `pi` run gets a new directory with links to `models.json` and `settings.json` only.
+
+Which of `api`, `apiKey` and `authHeader` the real `pi` needs is not proved yet; the example has all three.
+
+`churn reconcile` and the dashboard name each account of a work installation that is not ready.
 
 ### What a side changes for workers
 
@@ -112,7 +164,7 @@ git -C "$REPO" tag before-factory
    Side of this installation (work or personal, or empty to go on without one):
    ```
 
-   Answer `work`, `personal`, or press Enter to go on without a side. Any other answer is refused, and the end of the input changes nothing. It does not ask when you give `--side` or `--yes`, when the config already has a side, or when nothing is left to do. A side needs its `trees:` entry and `pi` sign-in first.
+   Answer `work`, `personal`, or press Enter to go on without a side. Any other answer is refused, and the end of the input changes nothing. It does not ask when you give `--side` or `--yes`, when the config already has a side, or when nothing is left to do. A side needs its `trees:` entry first, and its `pi` sign-in or, for work, its gateway settings.
 
    The side question appears only in a terminal. With other input, such as a pipe or a script, onboarding goes on without a side and prints the warning, unless you give `--side` or the config has a side. Piped input still answers `Proceed? [y/N]`, and `--yes` skips it.
 
@@ -240,6 +292,26 @@ Onboarding refuses these about a side before it writes anything:
 | `account "<name>" has no pi sign-in: …` | Set `piSignInDir` for the account, and sign in there (section 1). |
 | `account "<name>" has no usable pi sign-in in its piSignInDir: …` | Sign in there with the command that it prints. |
 
+On a work installation, these refuse too. Onboarding says them before it writes anything, and a worker, a `pi` run or the intake of work says them later. `<path>` is your `config.yaml`, and `<key>` is `accounts.<name>`.
+
+| Refusal | Remedy |
+|---|---|
+| `account "<name>" has no model gateway: set <key>.env.ANTHROPIC_BASE_URL to its http(s) address in <path>` | Set the address. |
+| `account "<name>" takes the gateway address from a secret: remove <key>.secretEnv.ANTHROPIC_BASE_URL in <path>` | Put the address in `env`. |
+| `account "<name>" holds a plain credential: move <key>.env.<variable> to <key>.secretEnv in <path>` | Declare it under `secrets:`, and name it in `secretEnv`. |
+| `account "<name>" bypasses the model gateway: remove <key>.<env or secretEnv>.<variable> in <path>` | Remove `CLAUDE_CODE_OAUTH_TOKEN` or the `CLAUDE_CODE_USE_` variable. |
+| `account "<name>" has no gateway token: map <key>.secretEnv.ANTHROPIC_AUTH_TOKEN to a secret in <path>` | Add the line. |
+| `account "<name>" names a gateway token that is not declared: add secrets.<secret> in <path>` | Declare the secret. |
+| `account "<name>" got no gateway token from secret "<secret>": check secrets.<secret> in <path>` | Run the secret's command yourself, or set its variable. |
+| `role secret "<secret>" would override the model gateway of account "<name>": remove it from the role` | Remove it from the role's secrets. |
+| `account "<name>" names no pi models: set <key>.piModels.default to an anthropic/<model> in <path>` | Set it. Only onboarding without a registered home, and the warnings, ask for it. |
+| `account "<name>" has no pi configuration: set piSignInDir for it in config.yaml to a directory that holds models.json` | Set it, and write `models.json` there. |
+| `account "<name>": <file> cannot be read` or `… is not valid JSON` | Repair the file. It must be plain JSON. |
+| `account "<name>": <file> has no providers.anthropic object` | Add it, as in section 1. |
+| `account "<name>": <file> must set providers.anthropic.baseUrl to the address in <key>.env.ANTHROPIC_BASE_URL` | Make the two the same. |
+| `account "<name>": <file> overrides the gateway's route or credential: remove <setting>` | Remove that setting. |
+| `role "<role>" runs model "<model>", which does not go through the gateway of account "<name>": …` | Name an `anthropic/<model>` where the message says, in `piModels` or the role's `worker.md`. No other provider in `models.json` may list that whole string. |
+
 With a side, other commands on a repository refuse in one line. `churn roster`, `churn reconcile`, `churn timing` and the dashboard name each refused repository that is registered or has unfinished work, and the remedy.
 
 | Refusal | Remedy |
@@ -305,6 +377,8 @@ A review sends findings back at most twice. The third request for changes since 
 A Claude Code session can also hand in your requests, watch the floor and bring you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
 ## 9. The subscription's allowance
+
+**A work installation has no allowance.** Its workers use the gateway, so there is no usage probe, verdict or hold, and the two numbers below do nothing. A limit of the gateway is an ordinary failure, and it counts against the attempts. The rest of this section is about personal and unsided installations.
 
 Every Claude worker of every project spends the same subscription. The factory reads the usage meter before it starts a worker and writes the reading to `~/.local/state/churn/allowance.json`.
 

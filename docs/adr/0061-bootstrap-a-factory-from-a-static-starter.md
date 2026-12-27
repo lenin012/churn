@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2026-12-27
 - Supersedes: nothing. It adds a one-time exception, at bootstrap only, to how a commit is approved ([0070](0070-home-approval-and-landing-proofs.md), proposed).
-- Related: [0069](0069-project-homes-pin-declarations.md) (project homes), [0070](0070-home-approval-and-landing-proofs.md) (approval and the patch-only order), [0062](0062-prove-check-changes-from-the-landing-commit.md) (changed checks).
+- Related: [0069](0069-project-homes-pin-declarations.md) (project homes), [0070](0070-home-approval-and-landing-proofs.md) (approval and the patch-only order), [0062](0062-prove-check-changes-from-the-landing-commit.md) (changed checks), [0071](0071-work-installations-use-the-model-gateway.md) (the models of a work starter, proposed).
 
 ## Context
 

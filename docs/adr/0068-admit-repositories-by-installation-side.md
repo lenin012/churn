@@ -4,6 +4,7 @@
 - Date: 2026-12-27
 - Supersedes: nothing; it replaces parts of [0022](0022-launch-sets-the-login-and-marks-the-worker.md), and the rest stays.
 - Related: [0044](0044-a-key-makes-a-command-run-once.md), [0061](0061-bootstrap-a-factory-from-a-static-starter.md)
+- Changed in part by: [0071](0071-work-installations-use-the-model-gateway.md) (proposed)
 
 ## Context
 

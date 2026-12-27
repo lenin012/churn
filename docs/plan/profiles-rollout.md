@@ -10,7 +10,7 @@ Each of these catches a mistake, such as a repository cloned on the wrong side.
 |---|---|
 | Registration | Only a main checkout listed under `factories:` runs. |
 | Trees | The repository's account must be allowed by a `trees:` entry. Everything outside all trees is denied. |
-| `pi` sign-in | The foreman, curator and lead use the sign-in in the account's `piSignInDir`, and none starts without one. |
+| `pi` sign-in | On a personal side the foreman, curator and lead use the sign-in in the account's `piSignInDir`, and none starts without one. On a work side they, and Claude workers, use only the [model gateway](../ONBOARDING.md#work-installations-the-model-gateway). |
 | Worker environment | A worker does not inherit `GH_TOKEN`, `SSH_AUTH_SOCK` or `PI_CODING_AGENT_DIR`, unless its account sets them. |
 | Session pin | The factory's `churn` command keeps the factory's `hc` session, also without a side. |
 
@@ -33,14 +33,15 @@ Run the two sides on **separate machines**, or else as **separate OS users**, as
 
 Do it in this order, because `side` refuses whatever is not ready.
 
-1. **Add the trees and `piSignInDir`.** Each tree holds the parent folder of its repositories. Sign in to each folder, and check which login it holds.
+1. **Add the trees and `piSignInDir`.** Each tree holds the parent folder of its repositories. On a personal installation, sign in to each folder, and check which login it holds.
 2. **Check the registrations.** `churn factories --json` lists them. Every repository with open work, including Churn's own checkout if it runs a factory, needs a `factories:` entry with the path of its main checkout.
-3. **Set the side.** Add `side:` to `config.yaml`, or give `--side` when you next onboard. Then run `churn reconcile`, which names each repository that is refused, with the remedy.
+3. **For a work installation, set up the [gateway](../ONBOARDING.md#work-installations-the-model-gateway):** the address, the token's secret, `models.json` and `piModels`. It applies as soon as the side is `work`. A registered factory's `pi` roles must name `anthropic/<model>` in their `worker.md`.
+4. **Set the side.** Add `side:` to `config.yaml`, or give `--side` when you next onboard. Then run `churn reconcile`, which names each repository that is refused, with the remedy.
 
-A refused order cannot be held or cancelled, so finish or cancel the work of a repository that is leaving this side before step 3.
+A refused order cannot be held or cancelled, so finish or cancel the work of a repository that is leaving this side before step 4.
 
 ## Not covered
 
 - **Checks at a merge** run with your whole environment, whatever the side.
 - **A different clone placed at a registered path** is admitted, as is any registered copy inside a tree.
-- **Model routing, releases, memory separation and proof of identity** are not part of this.
+- **Releases, memory separation and proof of identity** are not part of this.
