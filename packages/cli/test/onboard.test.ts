@@ -6,6 +6,7 @@ import { realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
@@ -40,13 +41,18 @@ script(join(bin, "wt"), 'if [ "$1" = --version ]; then echo 1.0.0; else echo "${
 
 const CONFIG = "accounts: { personal: {} }\n";
 const config = (text: string) => write(process.env.CHURN_CONFIG_DIR!, "config.yaml", text);
+const configText = () => readFileSync(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"), "utf8");
+const homeDir = (id: string) => join(process.env.CHURN_CONFIG_DIR!, "homes", id);
 const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
 beforeEach(() => {
   rmSync(process.env.CHURN_STATE_DIR!, { recursive: true, force: true });
+  rmSync(join(process.env.CHURN_CONFIG_DIR!, "homes"), { recursive: true, force: true });
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
   config(CONFIG);
 });
 const run = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+const head = (dir: string) => run(dir, "rev-parse", "HEAD").trim();
 
 function makeRepo(name: string, trust = true) {
   const dir = join(root, name);
@@ -63,8 +69,8 @@ async function passed(repo: string) {
   return result;
 }
 const todo = async (repo: string) => {
-  const { write, commit, register, handIn } = await passed(repo);
-  return [write, commit, register, handIn];
+  const { create, commit, register, handIn } = await passed(repo);
+  return [create, commit, register, handIn];
 };
 const writeAll = (dir: string, files: Record<string, string>) => {
   for (const [file, text] of Object.entries(files)) write(dir, file, text);
@@ -80,8 +86,8 @@ function snapshot(dir: string): string[] {
   });
 }
 
-/** A refusal, which must change nothing in the repository, the config or the state. */
-async function refused(repo: string, problem: RegExp, options: { id?: string; account?: string } = {}) {
+/** A refusal, which must change nothing in the repository, the config with its homes, or the state. */
+async function refused(repo: string, problem: RegExp, options: { id?: string; account?: string; home?: string } = {}) {
   const all = () => [repo, process.env.CHURN_CONFIG_DIR!, process.env.CHURN_STATE_DIR!].map(snapshot);
   const before = all();
   const result = await inspect({ repo, ...options });
@@ -89,6 +95,7 @@ async function refused(repo: string, problem: RegExp, options: { id?: string; ac
   assert.match(result.problem, problem);
   assert.ok(result.next.includes(`churn onboard '${repo}'`), result.next);
   assert.deepEqual(all(), before);
+  return result;
 }
 
 function addOrder(project: string | undefined, factory: string, repo: string) {
@@ -128,49 +135,93 @@ function records(id: string) {
   return { orders, intake };
 }
 
-/** One scoped commit, one registration, and the one planned order with the fixed title and goal. */
-async function onboarded(dir: string, id: string, registered = dir) {
-  const files = Object.keys(await renderStarter({ id, account: "personal", owner: "local", name: id, target: "main" }));
-  assert.equal(run(dir, "rev-list", "--count", "HEAD").trim(), "2");
-  assert.deepEqual(run(dir, "diff-tree", "-r", "--name-only", "--no-commit-id", "HEAD").trim().split("\n"), files.sort());
+const starterFiles = async (id: string) =>
+  renderStarter({ id, account: "personal", owner: "local", name: id, target: "main" });
+
+/** A checkout that was not written to, a home of one approved commit, one registration, and the one order. */
+async function onboarded(dir: string, id: string, registered = dir, home = homeDir(id)) {
+  assert.equal(run(dir, "rev-list", "--count", "--all").trim(), "1");
   assert.equal(run(dir, "status", "--porcelain"), "");
+  assert.equal(run(dir, "ls-files", ".factory"), "");
+  assert.ok(!existsSync(join(dir, ".factory")));
+
+  const commit = head(home);
+  assert.equal(run(home, "rev-list", "--count", "--all").trim(), "1");
+  const files = Object.keys(await starterFiles(id)).sort();
+  assert.deepEqual(run(home, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n"), files);
+  assert.equal(run(home, "status", "--porcelain"), "");
+  assert.equal(run(home, "rev-parse", `refs/churn/approved/${commit}`).trim(), commit);
   const { factories } = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
-  assert.deepEqual(factories, [{ path: registered }]);
+  assert.deepEqual(factories, [{ path: registered, home: { path: home, commit } }]);
+
   const orderId = `${id}/adapt-the-factory`;
   const goal = await adaptationGoal();
   assert.deepEqual(records(id), {
     orders: [{ order_id: orderId, title: "Adapt the factory to this repository", goal }],
     intake: [{ order_id: orderId, payload: JSON.stringify({ text: goal, direct: false }) }],
   });
+  const db = new DatabaseSync(statePaths(process.env, id).db, { readOnly: true });
+  const patches = db.prepare("SELECT order_id, base_commit FROM home_patches").all().map((row) => ({ ...row }));
+  db.close();
+  assert.deepEqual(patches, [{ order_id: orderId, base_commit: commit }]);
 }
 
-test("--yes onboards a repository once, and then there is nothing to change", async () => {
+test("--yes onboards a repository once, and writes nothing into it", async () => {
   const dir = makeRepo("full");
+  const checkout = snapshot(dir);
   const first = cli("", dir, "--yes");
   assert.equal(first.status, 0, first.stderr);
+  assert.ok(first.stdout.includes(`Project home: ${homeDir("full")}\n`), first.stdout);
   assert.match(first.stdout, /Nothing is pushed\.[\s\S]*full\/adapt-the-factory\nWatch it with `churn roster --json`/);
+  assert.deepEqual(snapshot(dir), checkout);
   await onboarded(dir, "full");
-  const stable = () => [run(dir, "rev-parse", "HEAD"), snapshot(process.env.CHURN_CONFIG_DIR!), records("full")];
+  const stable = () => [snapshot(process.env.CHURN_CONFIG_DIR!), records("full")];
   const before = stable();
 
   const again = cli("", dir);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /^No changes: full\/adapt-the-factory\n/);
   assert.deepEqual(stable(), before);
-  await onboarded(dir, "full");
 });
 
-const WRITE = "write the starter in .factory/";
-const COMMIT = "commit .factory/ on main";
-const REGISTER = "register the factory";
+test("--home puts the home where it is told", async () => {
+  const dir = makeRepo("chosen");
+  const home = join(root, "chosen-home");
+  const result = cli("", dir, "--home", home, "--yes");
+  assert.equal(result.status, 0, result.stderr);
+  await onboarded(dir, "chosen", dir, home);
+});
+
+test("changes in the checkout neither stop the onboarding nor are touched", () => {
+  const dir = makeRepo("busy");
+  write(dir, "new.txt", "new\n");
+  write(dir, "staged.txt", "staged\n");
+  run(dir, "add", "staged.txt");
+  const checkout = snapshot(dir);
+  const result = cli("", dir, "--yes");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(snapshot(dir), checkout);
+});
+
+const CREATE = "create the project home with the starter";
+const COMMIT = "commit the starter in the project home";
+const REGISTER = "register the factory with its project home";
 const HAND_IN = 'hand in the order "Adapt the factory to this repository"';
 const effects = (stdout: string) => stdout.split("\n").filter((line) => line.startsWith("  - ")).map((line) => line.slice(4));
-const commits = (dir: string) => run(dir, "rev-list", "--count", "HEAD").trim();
 
-async function starter(dir: string, step: "untracked" | "staged" | "committed") {
-  writeAll(dir, (await passed(dir)).files);
-  if (step !== "untracked") run(dir, "add", ".factory");
-  if (step === "committed") run(dir, "commit", "-q", "-m", "starter");
+type Step = "empty" | "written" | "initialized" | "staged" | "committed";
+
+/** Leaves the home as a run that was stopped after this step would. */
+async function starter(dir: string, id: string, step: Step) {
+  const home = homeDir(id);
+  mkdirSync(home, { recursive: true });
+  if (step === "empty") return home;
+  writeAll(home, (await passed(dir)).files);
+  if (step === "written") return home;
+  execFileSync("git", ["init", "-q", "-b", "main", home]);
+  if (step !== "initialized") run(home, "add", ".factory");
+  if (step === "committed") run(home, "commit", "-q", "-m", "starter");
+  return home;
 }
 
 /** Runs again and expects only `missing` to be done. */
@@ -181,43 +232,53 @@ function resumed(dir: string, id: string, missing: string[]) {
   assert.ok(result.stdout.includes(`\n${id}/adapt-the-factory\n`), result.stdout);
 }
 
-for (const [step, id] of [["untracked", "loose"], ["staged", "staged"], ["committed", "kept"]] as const)
-  test(`an exact ${step} starter is resumed`, async () => {
+for (const [step, id, missing] of [
+  ["empty", "hollow", [CREATE, COMMIT]],
+  ["written", "loose", [COMMIT]],
+  ["initialized", "bare", [COMMIT]],
+  ["staged", "staged", [COMMIT]],
+  ["committed", "kept", []],
+] as const)
+  test(`a run stopped with the home ${step} is resumed`, async () => {
     const dir = makeRepo(id);
-    await starter(dir, step);
-    resumed(dir, id, [...(step === "committed" ? [] : [COMMIT]), REGISTER, HAND_IN]);
+    await starter(dir, id, step);
+    resumed(dir, id, [...missing, REGISTER, HAND_IN]);
     await onboarded(dir, id);
   });
 
-for (const [how, id] of [["its path", "listed"], ["a symbolic link", "linked"]] as const)
-  test(`a repository registered by ${how} only has its order handed in`, async () => {
-    const dir = makeRepo(id);
-    await starter(dir, "committed");
-    let registered = dir;
-    if (id === "linked") symlinkSync(dir, (registered = join(root, "linked-alias")));
-    config(`${CONFIG}factories: [{ path: '${registered}' }]\n`);
-    const before = snapshot(process.env.CHURN_CONFIG_DIR!);
-    resumed(dir, id, [HAND_IN]);
-    assert.deepEqual(snapshot(process.env.CHURN_CONFIG_DIR!), before);
-    await onboarded(dir, id, registered);
-  });
+test("a run stopped after the registration only hands in the order", async () => {
+  const dir = makeRepo("listed");
+  const home = await starter(dir, "listed", "committed");
+  config(`${CONFIG}factories: [{ path: '${dir}', home: { path: '${home}', commit: '${head(home)}' } }]\n`);
+  const before = configText();
+  resumed(dir, "listed", [HAND_IN]);
+  assert.equal(configText(), before);
+  await onboarded(dir, "listed");
+});
 
-test("an order that exists only has its registration done", async () => {
+test("an entry without a home gets one, and keeps its path", async () => {
+  const dir = makeRepo("linked");
+  const alias = join(root, "linked-alias");
+  symlinkSync(dir, alias);
+  config(`${CONFIG}factories: [{ path: '${alias}' }]\n`);
+  resumed(dir, "linked", [CREATE, COMMIT, REGISTER, HAND_IN]);
+  await onboarded(dir, "linked", alias);
+});
+
+test("an order that exists only has the registration done", async () => {
   const dir = makeRepo("ordered");
-  await starter(dir, "committed");
+  await starter(dir, "ordered", "committed");
   addOrder("ordered", "ordered", dir);
   const before = records("ordered");
   resumed(dir, "ordered", [REGISTER]);
   assert.deepEqual(records("ordered"), before);
-  assert.deepEqual((await loadUserConfig(process.env.CHURN_CONFIG_DIR!)).factories, [{ path: dir }]);
-  assert.equal(commits(dir), "2");
 });
 
 // The records are made here, so that no process that an onboarding started is writing beside these runs.
 test("a complete onboarding changes no file", async () => {
   const dir = makeRepo("complete");
-  await starter(dir, "committed");
-  config(`${CONFIG}factories: [{ path: '${dir}' }]\n`);
+  const home = await starter(dir, "complete", "committed");
+  config(`${CONFIG}factories: [{ path: '${dir}', home: { path: '${home}', commit: '${head(home)}' } }]\n`);
   addOrder("complete", "complete", dir);
   const all = () => [dir, process.env.CHURN_CONFIG_DIR!, process.env.CHURN_STATE_DIR!, process.env.HOME!].map(snapshot);
   const before = all();
@@ -231,51 +292,57 @@ test("a complete onboarding changes no file", async () => {
 
 /** A run that fails before it registers or hands in anything. */
 function stopped(dir: string, problem: RegExp) {
-  const before = snapshot(process.env.CHURN_CONFIG_DIR!);
+  const before = configText();
   const result = cli("", dir, "--yes");
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, problem);
-  assert.deepEqual(snapshot(process.env.CHURN_CONFIG_DIR!), before);
-  assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
+  assert.equal(configText(), before);
 }
 
-const preCommit = (dir: string, body: string) => {
-  mkdirSync(join(dir, ".git/hooks"), { recursive: true });
-  script(join(dir, ".git/hooks/pre-commit"), body);
-};
+/** A global Git config, whose hooks and signing the commit of the home runs under. */
+function globalConfig(text: string) {
+  write(root, "gitconfig", text);
+  process.env.GIT_CONFIG_GLOBAL = join(root, "gitconfig");
+}
+
+function preCommit(body: string) {
+  const hooks = join(root, "hooks");
+  mkdirSync(hooks, { recursive: true });
+  script(join(hooks, "pre-commit"), body);
+  globalConfig(`[core]\n\thooksPath = ${hooks}\n`);
+}
 
 test("a failing pre-commit hook stops the onboarding, and runs again once repaired", async () => {
   const dir = makeRepo("hooked");
-  preCommit(dir, "echo hook-says-no >&2\nexit 1");
+  preCommit("echo hook-says-no >&2\nexit 1");
   stopped(dir, /could not commit the starter:\n[\s\S]*hook-says-no[\s\S]*then run `churn onboard/);
-  assert.equal(commits(dir), "1");
+  assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
 
   const marker = join(root, "hook-ran");
-  preCommit(dir, `echo ran >> '${marker}'`);
+  preCommit(`echo ran >> '${marker}'`);
   resumed(dir, "hooked", [COMMIT, REGISTER, HAND_IN]);
   assert.equal(readFileSync(marker, "utf8"), "ran\n");
   await onboarded(dir, "hooked");
 });
 
-test("a hook that adds to the commit is reported, and nothing follows", () => {
+test("a hook that adds to the commit is reported, and the home is refused from then on", async () => {
   const dir = makeRepo("dirtied");
-  preCommit(dir, "echo extra > extra.txt\ngit add extra.txt");
-  stopped(dir, /did not leave exactly the starter on main/);
-  assert.equal(commits(dir), "2");
-  assert.match(run(dir, "ls-tree", "--name-only", "HEAD"), /^extra\.txt$/m);
+  preCommit("echo extra > extra.txt\ngit add extra.txt");
+  stopped(dir, /did not leave exactly the starter[\s\S]*extra\.txt/);
+  assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
+  await refused(dir, /extra\.txt is not a file of the starter/);
 });
 
 test("signing that fails stops the commit", () => {
   const dir = makeRepo("unsigned");
   const signer = join(root, "no-signer");
   script(signer, "echo no-signing-key >&2\nexit 1");
-  run(dir, "config", "commit.gpgsign", "true");
-  run(dir, "config", "gpg.program", signer);
+  globalConfig(`[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${signer}\n`);
   stopped(dir, /could not commit the starter:\n[\s\S]*failed to sign the data/);
-  assert.equal(commits(dir), "1");
+  assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
 });
 
-test("a definition that does not load is reported and not committed", () => {
+test("a definition that does not load is reported and not registered", () => {
   const dir = makeRepo("unloaded");
   process.env.SFOB_BRANCH = "other";
   try {
@@ -283,11 +350,10 @@ test("a definition that does not load is reported and not committed", () => {
   } finally {
     delete process.env.SFOB_BRANCH;
   }
-  assert.equal(commits(dir), "1");
-  assert.equal(run(dir, "diff", "--cached", "--name-only"), "");
+  assert.ok(!existsSync(statePaths(process.env, "unloaded").db));
 });
 
-test("onboarding leaves the refs of origin as they are", async () => {
+test("onboarding leaves the refs of origin as they are", () => {
   const dir = makeRepo("pushed");
   const origin = join(root, "origin.git");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
@@ -297,7 +363,6 @@ test("onboarding leaves the refs of origin as they are", async () => {
   const refs = run(origin, "for-each-ref");
   const result = cli("", dir, "--yes");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(commits(dir), "2");
   assert.equal(run(origin, "for-each-ref"), refs);
 });
 
@@ -305,7 +370,7 @@ test("y at the question onboards, and piped input is not asked for a side", asyn
   const dir = makeRepo("asked");
   const result = cli("y\n", dir);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Proceed\? \[y\/N\]/);
+  assert.equal(result.stdout.match(/Proceed\? \[y\/N\]/g)?.length, 1);
   assert.doesNotMatch(result.stdout, /Side of this installation/);
   assert.match(result.stderr, /No side is declared/);
   assert.doesNotMatch(configText(), /side:/);
@@ -342,10 +407,9 @@ const SIGN_IN = join(root, "signin");
 write(SIGN_IN, "auth.json", "{}\n");
 
 /** A config that is ready for a side: a sign-in for pi, and a tree over every repository. */
-const ready = (head = "", signIn = true) =>
-  `${head}accounts: { personal: {${signIn ? ` piSignInDir: '${SIGN_IN}' ` : ""}} }\n` +
+const ready = (first = "", signIn = true) =>
+  `${first}accounts: { personal: {${signIn ? ` piSignInDir: '${SIGN_IN}' ` : ""}} }\n` +
   `trees: [{ path: '${root}', accounts: [personal] }]\n`;
-const configText = () => readFileSync(join(process.env.CHURN_CONFIG_DIR!, "config.yaml"), "utf8");
 
 test("in a terminal, n and the end of the input at either question change nothing", () => {
   const dir = makeRepo("unsure");
@@ -395,7 +459,7 @@ test("a configured side is used without a question", async () => {
   assert.equal(configText(), before);
 });
 
-test("--yes without a side goes on, with the warning", async () => {
+test("--yes without a side goes on, with the warning", () => {
   const dir = makeRepo("unsided");
   const result = cli("", dir, "--yes");
   assert.equal(result.status, 0, result.stderr);
@@ -442,70 +506,83 @@ test("no order is handed in before the registration is in the config", async () 
 
 test("each step is reported until it is done, and nothing is written", async () => {
   const dir = makeRepo("steps");
-  const before = snapshot(dir);
+  const all = () => [dir, process.env.CHURN_CONFIG_DIR!].map(snapshot);
+  const before = all();
   const plan = await passed(dir);
   assert.deepEqual(await todo(dir), [true, true, true, true]);
   assert.equal(plan.orderId, "steps/adapt-the-factory");
-  assert.equal(plan.head, run(dir, "rev-parse", "HEAD").trim());
-  assert.deepEqual(snapshot(dir), before);
+  assert.equal(plan.inputs.home, homeDir("steps"));
+  assert.deepEqual(all(), before);
   assert.ok(!existsSync(process.env.CHURN_STATE_DIR!));
 
-  writeAll(dir, plan.files);
+  const home = await starter(dir, "steps", "written");
   assert.deepEqual(await todo(dir), [false, true, true, true]);
-  run(dir, "add", ".factory");
+  execFileSync("git", ["init", "-q", "-b", "main", home]);
+  run(home, "add", ".factory");
   assert.deepEqual(await todo(dir), [false, true, true, true]);
-  run(dir, "commit", "-q", "-m", "starter");
+  run(home, "commit", "-q", "-m", "starter");
   assert.deepEqual(await todo(dir), [false, false, true, true]);
 
   const alias = join(root, "steps-alias");
   symlinkSync(dir, alias);
-  config(`${CONFIG}factories: [{ path: '${alias}' }]\n`);
+  config(`${CONFIG}factories: [{ path: '${alias}', home: { path: '${home}', commit: '${head(home)}' } }]\n`);
   addOrder("steps", "steps", dir);
   const state = snapshot(process.env.CHURN_STATE_DIR!);
   assert.deepEqual(await todo(dir), [false, false, false, false]);
   assert.deepEqual(snapshot(process.env.CHURN_STATE_DIR!), state);
 });
 
-test("dirt, and a .factory that is not exactly the starter, are refused", async () => {
+test("an unregistered home that is not exactly the starter is refused by name", async () => {
   const dir = makeRepo("differs");
   const { files } = await passed(dir);
+  const home = homeDir("differs");
   const file = ".factory/factory.yaml";
-  const path = join(dir, file);
+  const path = join(home, file);
   const cases: [RegExp, () => unknown][] = [
-    [/\?\? new\.txt/, () => write(dir, "new.txt", "new\n")],
-    [/A {2}new\.txt/, () => (write(dir, "new.txt", "new\n"), run(dir, "add", "new.txt"))],
-    [/factory\.yaml differs/, () => write(dir, file, "other\n")],
+    [/new\.txt is not a file of the starter/, () => write(home, "new.txt", "new\n")],
+    [/factory\.yaml differs/, () => write(home, file, "other\n")],
     [/factory\.yaml is missing/, () => rmSync(path)],
     [/factory\.yaml is a symbolic link/, () => (rmSync(path), symlinkSync(join(root, "nowhere"), path))],
-    [/extra\.md is not a file of the starter/, () => write(dir, ".factory/extra.md", "extra\n")],
-    [/empty is an empty folder/, () => mkdirSync(join(dir, ".factory/empty"))],
+    [/extra\.md is not a file of the starter/, () => write(home, ".factory/extra.md", "extra\n")],
+    [/empty is an empty folder/, () => mkdirSync(join(home, ".factory/empty"))],
+    [/is not a folder/, () => (rmSync(home, { recursive: true }), writeFileSync(home, "x"))],
+    [
+      /more commits than the one of the starter/,
+      () => {
+        execFileSync("git", ["init", "-q", "-b", "main", home]);
+        run(home, "add", ".");
+        run(home, "commit", "-q", "-m", "starter");
+        run(home, "commit", "-q", "--allow-empty", "-m", "another");
+      },
+    ],
+    [
+      /the commit does not hold .*factory\.yaml as the starter has it/,
+      () => {
+        execFileSync("git", ["init", "-q", "-b", "main", home]);
+        write(home, file, "other\n");
+        run(home, "add", ".");
+        run(home, "commit", "-q", "-m", "starter");
+        write(home, file, files[file]!);
+      },
+    ],
   ];
   for (const [problem, change] of cases) {
-    writeAll(dir, files);
+    rmSync(home, { recursive: true, force: true });
+    writeAll(home, files);
     change();
     await refused(dir, problem);
-    run(dir, "reset", "-q");
-    run(dir, "clean", "-q", "-f", "-d");
   }
 });
 
-test("a committed starter that is gone or changed in the index, and an ignored one, are refused", async () => {
-  const dir = makeRepo("tracked");
-  const { files } = await passed(dir);
-  write(dir, ".git/info/exclude", ".factory/\n");
-  await refused(dir, /ignores/);
-  writeAll(dir, files);
-  await refused(dir, /ignores/);
-
-  run(dir, "add", "-f", ".factory");
-  run(dir, "commit", "-q", "-m", "starter");
-  write(dir, ".factory/factory.yaml", "other\n");
-  run(dir, "add", "-u");
-  writeAll(dir, files);
-  await refused(dir, /has changes/);
-  run(dir, "reset", "-q");
-  rmSync(join(dir, ".factory"), { recursive: true });
-  await refused(dir, / D \.factory/);
+test("a factory in the checkout is pointed to the migration", async () => {
+  const dir = makeRepo("legacy");
+  write(dir, ".factory/factory.yaml", "x-churn:\n  id: legacy\n");
+  const before = snapshot(dir);
+  const result = cli("", dir, "--yes");
+  assert.equal(result.status, 1, result.stdout);
+  assert.ok(result.stderr.includes(`churn home migrate '${dir}'`), result.stderr);
+  assert.deepEqual(snapshot(dir), before);
+  assert.ok(!existsSync(homeDir("legacy")));
 });
 
 test("preflight refusals pass through: used id, account and trust", async () => {
@@ -521,6 +598,9 @@ test("preflight refusals pass through: used id, account and trust", async () => 
   await refused(dir, /may not run in/, { account: "b" });
   config(CONFIG);
   await refused(makeRepo("untrusted", false), /not trusted/);
+  const inside = join(dir, "home");
+  const { next } = await refused(dir, /lie inside one another/, { home: inside });
+  assert.ok(next.includes("--home <path>"), next);
 });
 
 test("another repository's order is refused by its exact id, or by its slug where the new order goes", async () => {

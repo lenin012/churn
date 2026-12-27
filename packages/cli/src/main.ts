@@ -37,7 +37,7 @@ const usage = `usage:
   churn wake <order id>
   churn merge <order id>
   churn factories --json
-  churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--yes]
+  churn onboard <repo> [--id <id>] [--account <name>] [--side <work|personal>] [--home <path>] [--yes]
   churn home approve [<repo>] [--commit <rev>] [--yes]
   churn home migrate <repo> [--home <path>] [--yes]
   churn home relink <repo> [--from <old checkout>] [--home <new home>] [--yes]
@@ -171,7 +171,7 @@ async function main() {
   }
   if (values.key === "") throw new Error(usage);
   if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
-  const ofOnboard = ["id", "account", "side", "yes"];
+  const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
   const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
   const limited = [...ofOnboard, "commit", "home", "from"];
@@ -217,7 +217,7 @@ async function main() {
   } else if (command === "factories" && values.json) {
     await factories();
   } else if (command === "onboard" && first && !second && Object.keys(values).every((name) => ofOnboard.includes(name))) {
-    await onboard({ repo: first, id: values.id, account: values.account, side, yes: values.yes });
+    await onboard({ repo: first, id: values.id, account: values.account, side, home: values.home, yes: values.yes });
   } else if (
     command === "home" && first === "approve" && positionals.length <= 3 &&
     Object.keys(values).every((name) => ofHome.includes(name))

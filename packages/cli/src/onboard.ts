@@ -1,13 +1,15 @@
 // `churn onboard` (ADR 0061): `inspect` says what is still to do and writes nothing; `onboard` does it.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Side } from "@churn/contracts";
-import { declareSide, directorySource, loadDefinition, loadUserConfig, registerFactory } from "@churn/definition";
+import type { Side, UserConfig } from "@churn/contracts";
+import { declareSide, homeSource, loadDefinition, loadUserConfig, registerHome } from "@churn/definition";
 import { statePaths } from "@churn/journal";
 import { refusalLine, refusedRepos } from "./admission.ts";
 import { lock, migrations } from "./db.ts";
@@ -15,6 +17,7 @@ import { type OnboardInputs, onboardPreflight } from "./onboard-preflight.ts";
 import { renderStarter } from "./onboard-starter.ts";
 import { order } from "./order.ts";
 import { piSignIn } from "./pi.ts";
+import { homeOf } from "./project-home.ts";
 import { mainCheckout } from "./start.ts";
 
 const SLUG = "adapt-the-factory";
@@ -25,11 +28,10 @@ export type Inspection =
   | ({
       ok: true;
       inputs: OnboardInputs;
-      /** The starter's files by their path from the repository root. */
+      /** The starter's files by their path in the project home. */
       files: Record<string, string>;
-      head: string;
       orderId: string;
-    } & Record<"write" | "commit" | "declare" | "register" | "handIn", boolean>) // What is still to do.
+    } & Record<"create" | "commit" | "declare" | "register" | "handIn", boolean>) // What is still to do.
   | { ok: false; problem: string; next: string };
 
 class Refusal extends Error {
@@ -56,70 +58,54 @@ const git = (repo: string, args: string[], input = "") =>
 
 const records = (text: string) => text.split("\0").filter(Boolean);
 
-/** Whether `.factory` is on disk. If it is, it must be the starter and nothing else: no link is followed. */
-function onDisk(repo: string, files: Record<string, string>): boolean {
-  if (!lstatSync(join(repo, ".factory"), { throwIfNoEntry: false })) return false;
+/**
+ * What an unregistered home has of the starter. It may be missing or empty, or hold exactly the starter, with no commit or
+ * with the one commit of it; anything else is refused. No link is followed.
+ */
+function homeState(home: string, files: Record<string, string>): { present: boolean; committed: boolean } {
+  const refuse = (wrong: string[]) =>
+    new Refusal(
+      `${home} is not the starter:\n${wrong.join("\n")}`,
+      `Save what you want to keep and move ${quoted(home)} away, or give another with --home`,
+    );
+  const stat = lstatSync(home, { throwIfNoEntry: false });
+  if (!stat) return { present: false, committed: false };
+  if (!stat.isDirectory()) throw refuse([`${home} is not a folder`]);
+  const names = readdirSync(home);
+  if (!names.length) return { present: false, committed: false };
+
   const found = new Set<string>();
   const wrong: string[] = [];
   const walk = (path: string) => {
-    const full = join(repo, path);
-    const stat = lstatSync(full);
-    if (stat.isDirectory()) {
-      const names = readdirSync(full).sort();
-      if (!names.length) wrong.push(`${path} is an empty folder`);
-      for (const name of names) walk(`${path}/${name}`);
+    const full = join(home, path);
+    const entry = lstatSync(full);
+    if (entry.isDirectory()) {
+      const inside = readdirSync(full).sort();
+      if (!inside.length) wrong.push(`${path} is an empty folder`);
+      for (const name of inside) walk(`${path}/${name}`);
       return;
     }
     found.add(path);
-    if (!stat.isFile()) wrong.push(`${path} is ${stat.isSymbolicLink() ? "a symbolic link" : "not a normal file"}`);
+    if (!entry.isFile()) wrong.push(`${path} is ${entry.isSymbolicLink() ? "a symbolic link" : "not a normal file"}`);
     else if (!Object.hasOwn(files, path)) wrong.push(`${path} is not a file of the starter`);
     else if (!readFileSync(full).equals(Buffer.from(files[path]!))) wrong.push(`${path} differs from the starter`);
   };
-  walk(".factory");
+  const repository = lstatSync(join(home, ".git"), { throwIfNoEntry: false })?.isDirectory() ?? false;
+  for (const name of names.sort()) if (name !== ".git" || !repository) walk(name);
   wrong.push(...Object.keys(files).filter((file) => !found.has(file)).map((file) => `${file} is missing`));
-  if (wrong.length)
-    throw new Refusal(
-      `${join(repo, ".factory")} is not the starter:\n${wrong.join("\n")}`,
-      `Save what you want to keep, move ${quoted(join(repo, ".factory"))} out of the repository`,
-    );
-  return true;
-}
+  if (wrong.length) throw refuse(wrong);
 
-/**
- * Whether HEAD has the starter. Any change is refused, but for the starter's files that the bootstrap commit is still to
- * take, so what HEAD tracks is what `onDisk` compared.
- */
-function committed(repo: string, files: Record<string, string>, present: boolean): boolean {
-  const tracked = records(git(repo, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD", "--", ".factory"]));
-  const changed = records(
-    git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none"]),
-  ).filter(
-    (entry) => tracked.length || !(["??", "A "].includes(entry.slice(0, 2)) && Object.hasOwn(files, entry.slice(3))),
+  const commits = repository ? git(home, ["rev-list", "--all", "--parents"]).split("\n").filter(Boolean) : [];
+  if (!commits.length) return { present: true, committed: false };
+  // One line of one word: a single commit, with no parent.
+  if (commits.length > 1 || commits[0] !== git(home, ["rev-parse", "HEAD"]).trim())
+    throw refuse(["it has more commits than the one of the starter"]);
+  const tracked = records(git(home, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"]));
+  const committed = [...new Set([...tracked, ...Object.keys(files)])].filter(
+    (file) => !tracked.includes(file) || git(home, ["cat-file", "blob", `HEAD:${file}`]) !== files[file],
   );
-  if (changed.length)
-    throw new Refusal(
-      `${repo} has changes:\n${changed.join("\n")}`,
-      `Commit or remove them (see \`git -C ${quoted(repo)} status\`)`,
-    );
-  if (tracked.length && (!present || Object.keys(files).some((file) => !tracked.includes(file))))
-    throw new Refusal(`HEAD of ${repo} has only part of the starter in .factory`, "Commit or remove all of .factory");
-  return tracked.length > 0;
-}
-
-/** An ignored starter file could not be committed. */
-function checkIgnored(repo: string, files: Record<string, string>) {
-  let ignored: string[];
-  try {
-    // `-z` works only with `--stdin`.
-    ignored = records(git(repo, ["check-ignore", "-z", "--stdin"], Object.keys(files).join("\0")));
-  } catch (error) {
-    if ((error as { status?: number }).status === 1) return;
-    throw error;
-  }
-  throw new Refusal(
-    `Git ignores files of the starter in ${repo}:\n${ignored.join("\n")}`,
-    `Remove the rule that ignores them (\`git -C ${quoted(repo)} check-ignore -v ${quoted(ignored[0]!)}\` names it)`,
-  );
+  if (committed.length) throw refuse(committed.map((file) => `the commit does not hold ${file} as the starter has it`));
+  return { present: true, committed: true };
 }
 
 type Row = { id: string; repo: string; slug: string };
@@ -188,8 +174,23 @@ interface Options {
   id?: string;
   account?: string;
   side?: Side;
+  home?: string;
   yes?: boolean;
 }
+
+/** The command to run again, with these options. */
+const again = ({ repo, id, account, side, home }: Options) =>
+  [
+    "churn onboard",
+    quoted(repo),
+    ...(id === undefined ? [] : ["--id", quoted(id)]),
+    ...(account === undefined ? [] : ["--account", quoted(account)]),
+    ...(side === undefined ? [] : ["--side", quoted(side)]),
+    ...(home === undefined ? [] : ["--home", quoted(resolve(home))]),
+  ].join(" ");
+
+/** The plan without the changes in the checkout, which onboarding leaves alone. */
+const comparable = (plan: Plan) => JSON.stringify({ ...plan, inputs: { ...plan.inputs, staged: [], dirty: [] } });
 
 type Plan = Extract<Inspection, { ok: true }>;
 
@@ -199,17 +200,18 @@ async function planOf(options: Options): Promise<Plan> {
   return found;
 }
 
-function summary({ inputs, write, commit, declare, register, handIn }: Plan) {
-  const { repo, target, id, account, side, repository, advisories } = inputs;
+function summary({ inputs, create, commit, declare, register, handIn }: Plan) {
+  const { repo, target, id, account, side, repository, home, advisories } = inputs;
   const effects = [
-    write && "write the starter in .factory/",
-    commit && `commit .factory/ on ${target}`,
+    create && "create the project home with the starter",
+    commit && "commit the starter in the project home",
     declare && `declare this installation's side: ${side}`,
-    register && "register the factory",
+    register && "register the factory with its project home",
     handIn && `hand in the order "${TITLE}"`,
   ].filter(Boolean);
   return [
-    `Checkout: ${repo}`,
+    `Checkout: ${repo}, which is not written to`,
+    `Project home: ${home}`,
     `Branch: ${target}`,
     `Id: ${id}`,
     `Account: ${account}`,
@@ -248,8 +250,8 @@ async function agreed(options: Options): Promise<Plan | undefined> {
   const input = questions();
   try {
     let plan = await planOf(options);
-    const { write, commit, declare, register, handIn } = plan;
-    if (!write && !commit && !declare && !register && !handIn) {
+    const { create, commit, declare, register, handIn } = plan;
+    if (!create && !commit && !declare && !register && !handIn) {
       console.log(`No changes: ${plan.orderId}\n${WATCH}`);
       return;
     }
@@ -268,7 +270,7 @@ async function agreed(options: Options): Promise<Plan | undefined> {
       const answer = await input.ask("Proceed? [y/N] ");
       if (!["y", "yes"].includes(answer?.toLowerCase() ?? "")) return void console.log("Nothing was changed");
       const { repo, id, account, side } = plan.inputs;
-      if (JSON.stringify(await planOf({ repo, id, account, side })) !== JSON.stringify(plan))
+      if (comparable(await planOf({ repo, id, account, side, home: chosen.home })) !== comparable(plan))
         throw new Error("The repository or the factory's records changed since the summary. Nothing was changed; run it again");
     }
     return plan;
@@ -326,66 +328,80 @@ function commitGit(repo: string, args: string[]): Promise<void> {
   });
 }
 
-/** Commits the starter, and stops if a hook made the commit anything else than that on the default branch. */
-async function commitStarter({ inputs, files, head }: Plan, retry: string) {
-  const { repo, target, id, account, side } = inputs;
+/** Made beside its place and renamed into it, so that a killed run leaves no part of a home. */
+function createHome(home: string, files: Record<string, string>) {
+  mkdirSync(dirname(home), { recursive: true });
+  const made = mkdtempSync(join(dirname(home), ".new-home-"));
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(made, file)), { recursive: true });
+    writeFileSync(join(made, file), text);
+  }
+  git(made, ["init", "-q", "-b", "main"]);
+  renameSync(made, home);
+}
+
+/** Commits the starter in the home, and stops if a hook made the commit anything else than that. */
+async function commitStarter(home: string, files: Record<string, string>, retry: string) {
   const paths = Object.keys(files).sort();
+  // Nothing of the owner's Git setup leaves a file out or rewrites one.
+  const exact = ["-c", "core.autocrlf=false"];
   try {
-    await commitGit(repo, ["add", "--", ...paths]);
-    await commitGit(repo, ["commit", "-m", "chore: add the factory starter", "--", ...paths]);
+    // A copy of the starter made by hand may have no repository.
+    if (!existsSync(join(home, ".git"))) await commitGit(home, ["init", "-q", "-b", "main"]);
+    await commitGit(home, [...exact, "add", "-f", "--", ...paths]);
+    await commitGit(home, [...exact, "commit", "-m", "chore: add the factory starter", "--", ...paths]);
   } catch (error) {
     throw new Error(`Git could not commit the starter:\n${(error as Error).message}\nFix that, then run \`${retry}\``);
   }
-  const read = (...args: string[]) => git(repo, args).trim();
-  const commit = read("rev-parse", "HEAD");
-  const changed = records(git(repo, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, commit])).sort();
-  const after = await inspect({ repo, id, account, side });
-  if (
-    read("rev-parse", "--abbrev-ref", "HEAD") !== target ||
-    read("rev-list", "--parents", "-n", "1", commit) !== `${commit} ${head}` ||
-    changed.join("\0") !== paths.join("\0") ||
-    !after.ok ||
-    after.write ||
-    after.commit
-  )
-    throw new Error(
-      `The commit ${commit} did not leave exactly the starter on ${target}. ` +
-        "Nothing was registered or handed in, and the commit was not reset: look at it and at the hooks of the repository",
-    );
+  let wrong: string;
+  try {
+    if (homeState(home, files).committed) return;
+    wrong = "there is no commit";
+  } catch (error) {
+    wrong = (error as Error).message;
+  }
+  throw new Error(
+    `The commit in ${home} did not leave exactly the starter: ${wrong}\n` +
+      "Nothing was registered or handed in, and the commit was not reset: look at it and at your Git hooks",
+  );
 }
+
+/** Registers the one commit of the home as the approved one, if it loads. */
+async function register(repo: string, home: string) {
+  const commit = git(home, ["rev-parse", "HEAD"]).trim();
+  const loaded = await loadDefinition(homeSource(repo, home, commit));
+  for (const problem of loaded.problems)
+    console.error(`${problem.level}: .factory/${problem.file}${problem.path}: ${problem.message}`);
+  if (!loaded.ok) throw new Error("The factory definition does not load");
+  git(home, ["update-ref", `refs/churn/approved/${commit}`, commit]);
+  const configDir = process.env.CHURN_CONFIG_DIR!;
+  const entry = entryOf(await loadUserConfig(configDir), repo);
+  await registerHome(configDir, entry?.path ?? repo, { path: home, commit });
+}
+
+/** The checkout's entry in the config, which may name it by another path. */
+const entryOf = (config: UserConfig, repo: string) =>
+  config.factories.find(({ path }) => existsSync(path) && realpathSync.native(path) === repo);
 
 export async function onboard(options: Options): Promise<void> {
   const plan = await agreed(options);
   if (!plan) return;
-  const { repo, id, account, side } = plan.inputs;
-  const resolved = { repo, id, account, side };
+  const { repo, id, account, side, home } = plan.inputs;
+  const resolved = { repo, id, account, side, home: options.home };
 
-  if (plan.write) {
-    for (const [file, text] of Object.entries(plan.files)) {
-      mkdirSync(dirname(join(repo, file)), { recursive: true });
-      writeFileSync(join(repo, file), text, { flag: "wx" });
-    }
-  }
-  const loaded = await loadDefinition(directorySource(repo));
-  for (const problem of loaded.problems)
-    console.error(`${problem.level}: .factory/${problem.file}${problem.path}: ${problem.message}`);
-  if (!loaded.ok) throw new Error("The factory definition does not load");
-
-  const retry = ["churn onboard", quoted(repo), "--id", quoted(id), "--account", quoted(account)]
-    .concat(side === undefined ? [] : ["--side", quoted(side)])
-    .join(" ");
-  if (plan.commit) await commitStarter(plan, retry);
+  if (plan.create) createHome(home, plan.files);
+  if (plan.commit) await commitStarter(home, plan.files, again(resolved));
 
   // One onboarding at a time declares the side, registers and hands in.
   const unlock = lock(join(statePaths(process.env).top, "onboard.lock"));
   try {
-    const { declare, register } = await planOf(resolved);
-    if (declare) await declareSide(process.env.CHURN_CONFIG_DIR!, side!);
-    if (register) await registerFactory(process.env.CHURN_CONFIG_DIR!, repo);
+    const todo = await planOf(resolved);
+    if (todo.declare) await declareSide(process.env.CHURN_CONFIG_DIR!, side!);
+    if (todo.register) await register(repo, home);
     // Looked up again right before intake, which would give a taken slug a suffix.
     if ((await planOf(resolved)).handIn) {
-      const goalFile = fileURLToPath(new URL("../assets/adapt-factory.md", import.meta.url));
-      await order({ title: TITLE, goalFile, repo, slug: SLUG, direct: false });
+      const goalFile = fileURLToPath(new URL("../assets/adapt-home.md", import.meta.url));
+      await order({ title: TITLE, goalFile, repo, slug: SLUG, direct: false, homePatch: true });
       if ((await planOf(resolved)).handIn) throw new Error(`The order ${plan.orderId} is not in the factory's records`);
     }
   } finally {
@@ -398,16 +414,13 @@ export async function inspect(options: Omit<Options, "yes">): Promise<Inspection
   const preflight = await onboardPreflight(options);
   if (!preflight.ok) return preflight;
   const { inputs } = preflight;
-  const { repo, id, account, side, repository, target } = inputs;
+  const { repo, id, account, side, repository, target, home } = inputs;
   try {
     const files = await renderStarter({ id, account, ...repository, target });
-    const present = onDisk(repo, files);
-    const isCommitted = committed(repo, files, present);
-    if (!isCommitted) checkIgnored(repo, files);
-    const head = git(repo, ["rev-parse", "HEAD"]).trim();
-
     const config = await loadUserConfig(resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn")));
-    const register = !config.factories.some(({ path }) => existsSync(path) && realpathSync.native(path) === repo);
+    // A registered home is the owner's, and may have moved on from the starter.
+    const registered = homeOf(config, repo) !== undefined;
+    const state = registered ? { present: true, committed: true } : homeState(home, files);
     const orderId = `${id}/${SLUG}`;
     const handIn = toHandIn(mainCheckout(repo), id, orderId);
     // As the config will be once the side is declared.
@@ -427,20 +440,16 @@ export async function inspect(options: Omit<Options, "yes">): Promise<Inspection
       ok: true,
       inputs: { ...inputs, advisories },
       files,
-      head,
       orderId,
-      write: !present,
-      commit: !isCommitted,
+      create: !state.present,
+      commit: !state.committed,
       declare,
-      register,
+      register: !registered,
       handIn,
     };
   } catch (error) {
     const action = error instanceof Refusal ? error.action : "Fix what stopped the inspection";
-    const command = ["churn onboard", quoted(resolve(options.repo))];
-    if (options.id !== undefined) command.push("--id", quoted(options.id));
-    if (options.account !== undefined) command.push("--account", quoted(options.account));
-    if (options.side !== undefined) command.push("--side", quoted(options.side));
-    return { ok: false, problem: (error as Error).message, next: `${action}, then run \`${command.join(" ")}\`` };
+    const command = again({ ...options, repo: resolve(options.repo) });
+    return { ok: false, problem: (error as Error).message, next: `${action}, then run \`${command}\`` };
   }
 }
