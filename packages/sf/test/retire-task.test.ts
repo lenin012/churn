@@ -61,7 +61,8 @@ blueprint:
           x-sf: { outcomes: [approve] }
 `,
   ".factory/workers/foreman/worker.md": foremanWorker,
-  ".factory/workers/implementer/worker.md": worker("implement"),
+  // Not "implement", whose attempts prove only the typecheck.
+  ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/reviewer/worker.md": worker("review"),
 });
 const model = await fakeModel(SF_STATE_DIR, HOME);

@@ -634,10 +634,14 @@ export function settleStopped(db: Db, attemptId: string): boolean {
   });
 }
 
-/** Keeps the process group that runs for the attempt, and when its leader started, so that a stop can end it. */
+/**
+ * Keeps the process group that runs for the attempt, and when its leader started, so that a stop can end it. A late
+ * wrapper of an attempt that was settled without it changes nothing.
+ */
 export function setAttemptGroup(db: Db, attemptId: string, group: number) {
-  db.prepare("UPDATE attempts SET group_pid = ?, group_started = ? WHERE attempt_id = ?")
-    .run(group, startTime(group) ?? null, attemptId);
+  db.prepare(
+    "UPDATE attempts SET group_pid = ?, group_started = ? WHERE attempt_id = ? AND result NOT IN ('lost', 'not_started')",
+  ).run(group, startTime(group) ?? null, attemptId);
 }
 
 /**

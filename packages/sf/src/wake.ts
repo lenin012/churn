@@ -72,12 +72,12 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
 const failedCheck = (what: string, logPath: string, maxChars: number) =>
   `## ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
 
-/** Whether the event ended a landing order's work with every task passed, which leaves nothing to decide. */
+/** Whether the event ended a landing order's work with every task passed or retired, which leaves nothing to decide. */
 const landingDone = (db: Db, orderId: string, { kind, payload }: Event) =>
   kind === "attempt_ended" &&
   payload.outcome === "done" &&
   isLanding(db, orderId) &&
-  orderHistory(db, orderId).tasks.every((task) => task.state === "passed");
+  orderHistory(db, orderId).tasks.every((task) => task.state === "passed" || task.retired);
 
 /** The terminal of an earlier attempt may still be closing, and holds the plain or the suffixed name. */
 async function freeName(hc: HcDriver, order: string, role: string, state: string) {

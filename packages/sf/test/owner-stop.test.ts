@@ -23,7 +23,9 @@ const checkGroup = join(root, "check-group");
 const files = foremanFactory();
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(
   "  checks:\n",
-  `  checks:\n    waits: { run: "echo $$ > ${checkGroup}; while test ! -e ${root}/release; do sleep 0.1; done" }\n`,
+  // A function, because "$$" in a replacement string stands for one "$".
+  () =>
+    `  checks:\n    waits: { required: false, run: "echo $$ > ${checkGroup}; while test ! -e ${root}/release; do sleep 0.1; done" }\n`,
 );
 makeRepo(files);
 const factory = await loadFactory(repo);
@@ -167,6 +169,7 @@ test("an attempt that ended cannot be stopped", () => {
 test("a retry gets the failed checks of the attempt before a stopped one", () => {
   const { db, started } = setup("previous");
   const first = started("first", 2);
+  recordResult(db, first, { result: "reported", outcome: "done", changedLines: 1, endedAt: new Date().toISOString() });
   recordProof(db, first, { ...proof, commit: "c", passed: false, exitCode: 1 });
   finishAttempt(db, first, false);
   const stopped = started("second", 2);

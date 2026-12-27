@@ -357,7 +357,9 @@ for (const [name, calls] of [
       return [...calls];
     };
 
-    assert.equal(sf(["wake-run", orderId]).status, 0);
+    // Not `wake-run`: `sf` waits for it, and this process must answer for the model meanwhile.
+    assert.equal(sf(["wake", orderId]).status, 0);
+    await until(() => model.prompts[slug] && !waking(orderId), "the wake to end");
     assert.equal(stateOf(orderId), "cancelled");
     for (const table of ["tasks", "attempts", "queued_starts"] as const) assert.deepEqual(of(table, orderId), [], table);
     assert.deepEqual(unsettled(orderId), []);
