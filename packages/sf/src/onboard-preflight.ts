@@ -1,11 +1,12 @@
 // What `sf onboard` reads before its first write (ADR 0061). Nothing here writes, and no model or network is used.
 import { execFile } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { createClaudeCodeAdapter } from "@sf/agents";
 import type { FactoryDefinition, FactoryId, UserConfig } from "@sf/contracts";
-import { factoryId, factoryIdProblem, loadUserConfig } from "@sf/definition";
+import { checkAccount, factoryId, factoryIdProblem, loadUserConfig } from "@sf/definition";
 
 export interface OnboardInputs {
   /** The main checkout, whichever folder of the repository was given. */
@@ -15,6 +16,10 @@ export interface OnboardInputs {
   /** The default branch, which the main checkout is on. */
   target: string;
   id: FactoryId;
+  /** A name in the user config. */
+  account: string;
+  /** What may stall the commit; none of it refuses. */
+  advisories: string[];
   staged: string[];
   dirty: string[];
 }
@@ -236,19 +241,21 @@ async function defaultBranch(
   );
 }
 
-const ID = /^[a-z][a-z0-9]{0,7}$/;
-
-/** The id given, else the one the checkout declares, else one made from the name; no other factory may have it. */
-async function chooseId(options: Options, repo: string, name: string, limitMs: number): Promise<FactoryId> {
+async function userConfig(options: Options) {
   const dir = resolve(process.env.SF_CONFIG_DIR || join(homedir(), ".config/software-factories"));
-  let config: UserConfig;
+  const path = join(dir, "config.yaml");
   try {
-    config = await loadUserConfig(dir);
+    return { path, config: await loadUserConfig(dir) };
   } catch (error) {
-    const path = join(dir, "config.yaml");
     const { message } = error as Error;
     throw new Refusal(message.startsWith(path) ? message : `${path}: ${message}`, `Fix ${quoted(path)}, then run \`${retry(options)}\``);
   }
+}
+
+const ID = /^[a-z][a-z0-9]{0,7}$/;
+
+/** The id given, else the one the checkout declares, else one made from the name; no other factory may have it. */
+async function chooseId(options: Options, config: UserConfig, repo: string, name: string): Promise<FactoryId> {
   const id =
     options.id ??
     // A factory.yaml that cannot be read declares no id.
@@ -271,6 +278,73 @@ async function chooseId(options: Options, repo: string, name: string, limitMs: n
   const problem = await factoryIdProblem({ ...config, factories: others }, repo, id);
   if (problem) throw new Refusal(problem.message, another("<another id>"));
   return id;
+}
+
+/** The account given, else the only one that may run in the checkout. No secret is read. */
+function chooseAccount(options: Options, { path, config }: { path: string; config: UserConfig }, repo: string) {
+  const eligible = Object.keys(config.accounts)
+    .filter((name) => !checkAccount(config, name, repo))
+    .sort();
+  const problem = options.account === undefined ? undefined : checkAccount(config, options.account, repo);
+  if (options.account !== undefined && !problem) return options.account;
+  if (options.account === undefined && eligible.length === 1) return eligible[0]!;
+
+  const next = eligible.length
+    ? eligible.map((account) => `Run \`${retry(options, { account })}\``).join("\n")
+    : `Add an account under \`accounts:\` (for example \`personal: {}\`) in ${quoted(path)}, or allow one in a matching \`trees:\` entry, then run \`${retry(options)}\``;
+  const message =
+    problem?.message ??
+    (eligible.length
+      ? `More than one account may run in ${repo}: ${eligible.join(", ")}`
+      : `No account in ${path} may run in ${repo}`);
+  throw new Refusal(message, next);
+}
+
+/** A worker cannot answer the trust dialog, so the owner does it first, on the account's own config folder. */
+async function checkTrust(options: Options, config: UserConfig, name: string, repo: string) {
+  const account = config.accounts[name]!;
+  if ((await createClaudeCodeAdapter().isTrusted(repo, account)) === true) return;
+  // Of the account's variables only this one moves the trust file; the others may hold credentials.
+  const dir = account.env.CLAUDE_CONFIG_DIR;
+  const env = dir ? `CLAUDE_CONFIG_DIR=${quoted(dir)} ` : process.env.CLAUDE_CONFIG_DIR === undefined ? "" : "env -u CLAUDE_CONFIG_DIR ";
+  throw new Refusal(
+    `${repo} is not trusted by Claude Code for the account ${name}, or its trust file is missing or unreadable`,
+    `Run \`cd ${quoted(repo)} && ${env}claude\`, accept the trust dialog, exit, then run \`${retry(options)}\``,
+  );
+}
+
+/** What may stall the commit. Neither signing nor a hook is run or turned off, and a failed look says nothing. */
+async function commitAdvisories(repo: string, limitMs: number) {
+  const look = async (args: string[]) => {
+    try {
+      return (await git(["-C", repo, ...args], limitMs)).replace(/\n$/, "");
+    } catch (error) {
+      if (!(error instanceof CommandFailure)) throw error;
+      return "";
+    }
+  };
+  const advisories = [];
+  if ((await look(["config", "--type=bool", "--get", "commit.gpgsign"])) === "true")
+    advisories.push("commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit");
+
+  const dir = await look(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+  const executable = (name: string) => {
+    try {
+      accessSync(join(dir, name), constants.X_OK);
+      return statSync(join(dir, name)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  let names: string[] = [];
+  try {
+    if (dir) names = readdirSync(dir);
+  } catch {
+    // No hooks folder.
+  }
+  const hooks = names.filter((name) => !name.endsWith(".sample") && executable(name)).sort();
+  if (hooks.length) advisories.push(`Slow or interactive hooks may stall commits; ${dir} holds: ${hooks.join(", ")}`);
+  return advisories;
 }
 
 /** Changes are reported, not refused: a later step compares them with the starter. */
@@ -297,10 +371,14 @@ export async function onboardPreflight(options: Options): Promise<Preflight> {
         `Run \`git -C ${quoted(repo)} switch ${quoted(target)} && ${retry(options)}\``,
       );
     const { repository } = found;
-    const id = await chooseId(options, repo, repository.name, limitMs);
+    const user = await userConfig(options);
+    const id = await chooseId(options, user.config, repo, repository.name);
+    const account = chooseAccount(options, user, repo);
+    await checkTrust(options, user.config, account, repo);
+    const advisories = await commitAdvisories(repo, limitMs);
     return {
       ok: true,
-      inputs: { repo, folder: basename(repo), repository, target, id, ...(await changes(options, repo, limitMs)) },
+      inputs: { repo, folder: basename(repo), repository, target, id, account, advisories, ...(await changes(options, repo, limitMs)) },
     };
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;

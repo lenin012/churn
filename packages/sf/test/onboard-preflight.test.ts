@@ -1,7 +1,20 @@
 // The real git in throwaway repositories. The other tools are stubs, and `./env.ts` is left out: it runs the real hc.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -38,6 +51,18 @@ mkdirSync(process.env.HOME!);
 stub("git", `exec '${git}' "$@"`);
 for (const tool of ["claude", "pi", "hc", "wt"]) stub(tool);
 
+const DEFAULT_CONFIG = "accounts: { personal: {} }\n";
+write(process.env.SF_CONFIG_DIR!, "config.yaml", DEFAULT_CONFIG);
+
+const trustFile = join(process.env.HOME!, ".claude.json");
+const trusted: Record<string, { hasTrustDialogAccepted: boolean }> = {};
+
+function trust(dir: string, file = trustFile) {
+  trusted[dir] = { hasTrustDialogAccepted: true };
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ projects: trusted }));
+}
+
 function run(dir: string, ...args: string[]) {
   return execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
 }
@@ -45,6 +70,7 @@ function run(dir: string, ...args: string[]) {
 function init(name: string, ...args: string[]) {
   const dir = join(root, name);
   execFileSync("git", ["init", "-q", "-b", "main", ...args, dir]);
+  trust(dir);
   return dir;
 }
 
@@ -78,6 +104,8 @@ test("a clean checkout passes, and each tool is asked for its version", async ()
       repository: { owner: "local", name: "clean" },
       target: "main",
       id: "clean",
+      account: "personal",
+      advisories: [],
       staged: [],
       dirty: [],
     },
@@ -260,7 +288,7 @@ async function withConfig(text: string, body: () => Promise<void>) {
   try {
     await body();
   } finally {
-    rmSync(process.env.SF_CONFIG_DIR!, { recursive: true });
+    write(process.env.SF_CONFIG_DIR!, "config.yaml", DEFAULT_CONFIG);
   }
 }
 
@@ -296,7 +324,7 @@ test("a checkout registered under a symlink resumes with its own id", async () =
   const alias = join(root, "alias");
   symlinkSync(dir, alias);
   for (const path of [dir, alias]) {
-    const text = `factories: [{ path: '${path}' }]\n`;
+    const text = `${DEFAULT_CONFIG}factories: [{ path: '${path}' }]\n`;
     await withConfig(text, async () => {
       assert.equal((await passed({ repo: alias })).id, "mine");
       assert.equal(readFileSync(join(process.env.SF_CONFIG_DIR!, "config.yaml"), "utf8"), text);
@@ -313,6 +341,169 @@ test("an invalid config.yaml is refused with its path", async () => {
       assert.ok(next.includes(`Fix '${path}'`), next);
     });
   }
+});
+
+const runs = (dir: string, ...accounts: string[]) => accounts.map((account) => `Run \`sf onboard '${dir}' --account '${account}'\``).join("\n");
+
+test("the sole eligible account is chosen, and several are listed with their retries", async () => {
+  await withConfig("accounts: { work: {} }\n", async () => {
+    assert.equal((await passed({ repo: clean })).account, "work");
+  });
+  await withConfig("accounts: { work: {}, personal: {} }\n", async () => {
+    const { problem, next } = await refused({ repo: clean });
+    assert.match(problem, /More than one account.*personal, work/);
+    assert.equal(next, runs(clean, "personal", "work"));
+    assert.equal((await passed({ repo: clean, account: "work" })).account, "work");
+  });
+});
+
+test("with no eligible account, the refusal says how to add or allow one", async () => {
+  const path = join(process.env.SF_CONFIG_DIR!, "config.yaml");
+  for (const text of ["", `accounts: { personal: {} }\ntrees: [{ path: '${root}', accounts: [other] }]\n`]) {
+    await withConfig(text, async () => {
+      const { problem, next } = await refused({ repo: clean });
+      assert.ok(problem.includes(path), problem);
+      for (const part of [path, "`accounts:`", "personal: {}", "`trees:`", `sf onboard '${clean}'`])
+        assert.ok(next.includes(part), next);
+    });
+  }
+});
+
+test("a given account must be known and allowed by the trees", async () => {
+  await withConfig(`accounts: { a: {}, b: {} }\ntrees: [{ path: '${root}', accounts: [a] }]\n`, async () => {
+    assert.equal((await passed({ repo: clean })).account, "a");
+    assert.equal((await passed({ repo: clean, account: "a" })).account, "a");
+    for (const [account, expected] of [["nobody", /is not in the user config/], ["b", /may not run in/]] as const) {
+      const { problem, next } = await refused({ repo: clean, account });
+      assert.match(problem, expected);
+      assert.equal(next, runs(clean, "a"));
+    }
+  });
+});
+
+test("an untrusted checkout and a missing or unreadable trust file are refused", async () => {
+  const dir = makeRepo("it's new");
+  const quoted = `'${root}/it'\\''s new'`;
+  const next = `Run \`cd ${quoted} && claude\`, accept the trust dialog, exit, then run \`sf onboard ${quoted} --id 'new' --account 'personal'\``;
+  const saved = readFileSync(trustFile, "utf8");
+  try {
+    for (const text of ['{"projects":{}}', "not json", undefined]) {
+      if (text === undefined) rmSync(trustFile);
+      else writeFileSync(trustFile, text);
+      const result = await refused({ repo: dir, id: "new", account: "personal" });
+      assert.match(result.problem, /not trusted/);
+      assert.equal(result.next, next);
+    }
+  } finally {
+    writeFileSync(trustFile, saved);
+  }
+  assert.equal((await passed({ repo: dir, id: "new" })).account, "personal");
+});
+
+test("an account's config folder holds its own trust, and no credential is shown", async () => {
+  const dir = makeRepo("elsewhere");
+  const folder = join(root, "claude work");
+  const config = `accounts: { work: { env: { CLAUDE_CONFIG_DIR: '${folder}', ANTHROPIC_API_KEY: s3cret } } }\n`;
+  await withConfig(config, async () => {
+    const result = await refused({ repo: dir });
+    assert.ok(result.next.startsWith(`Run \`cd '${dir}' && CLAUDE_CONFIG_DIR='${folder}' claude\`,`), result.next);
+    assert.ok(!JSON.stringify(result).includes("s3cret"));
+    trust(dir, join(folder, ".claude.json"));
+    assert.equal((await passed({ repo: dir })).account, "work");
+  });
+});
+
+test("an inherited config folder that the account does not set is dropped from the command", async () => {
+  const dir = makeRepo("inherited");
+  delete trusted[dir];
+  trust(clean);
+  process.env.CLAUDE_CONFIG_DIR = join(root, "shell-claude");
+  try {
+    const { next } = await refused({ repo: dir });
+    assert.ok(next.startsWith(`Run \`cd '${dir}' && env -u CLAUDE_CONFIG_DIR claude\`,`), next);
+  } finally {
+    delete process.env.CLAUDE_CONFIG_DIR;
+  }
+});
+
+function hook(dir: string, name: string, mode = 0o755) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), `#!/bin/sh\n: > '${join(root, "hook-ran")}'\n`, { mode });
+}
+
+test("signing and executable hooks are advised, not refused", async () => {
+  const dir = makeRepo("advised");
+  run(dir, "config", "commit.gpgsign", "yes");
+  const hooks = join(dir, ".git/hooks");
+  hook(hooks, "pre-commit");
+  hook(hooks, "commit-msg");
+  hook(hooks, "pre-push.sample");
+  hook(hooks, "post-commit", 0o644);
+  const signing = "commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit";
+  const stall = (folder: string, names: string) => `Slow or interactive hooks may stall commits; ${folder} holds: ${names}`;
+  assert.deepEqual((await passed({ repo: dir })).advisories, [signing, stall(hooks, "commit-msg, pre-commit")]);
+
+  run(dir, "config", "commit.gpgsign", "false");
+  run(dir, "config", "core.hooksPath", "my-hooks");
+  hook(join(dir, "my-hooks"), "prepare-commit-msg");
+  assert.deepEqual((await passed({ repo: dir })).advisories, [stall(join(dir, "my-hooks"), "prepare-commit-msg")]);
+  assert.ok(!existsSync(join(root, "hook-ran")));
+});
+
+/** Every entry under `dir`, `.git` included, with its contents. */
+function snapshot(dir: string): [path: string, contents: string][] {
+  return readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return [[path, "folder"] as [string, string], ...snapshot(path)];
+      return [[path, entry.isSymbolicLink() ? readlinkSync(path) : readFileSync(path).toString("base64")] as [string, string]];
+    });
+}
+
+test("success and refusal write nothing, read no secret and ask no model", async () => {
+  const dir = makeRepo("untouched");
+  run(dir, "config", "commit.gpgsign", "true");
+  hook(join(dir, ".git/hooks"), "pre-commit");
+  // An index refresh would follow from the new mtime.
+  utimesSync(join(dir, "modified.txt"), new Date(0), new Date(0));
+  const marker = join(root, "secret-ran");
+  const config = [
+    "accounts: { personal: { secretEnv: { TOKEN: token } } }",
+    `secrets: { token: { command: [/usr/bin/touch, '${marker}'] } }`,
+    "",
+  ].join("\n");
+  const logs = ["claude", "pi", "hc", "wt"].map((tool) => join(root, `${tool}.log`));
+  for (const log of logs) rmSync(log, { force: true });
+
+  await withConfig(config, async () => {
+    const all = () => [dir, process.env.HOME!, process.env.SF_CONFIG_DIR!].map(snapshot);
+    const before = all();
+    const expected = {
+      ok: true,
+      inputs: {
+        repo: dir,
+        folder: "untouched",
+        repository: { owner: "local", name: "untouched" },
+        target: "main",
+        id: "untouche",
+        account: "personal",
+        advisories: [
+          "commit.gpgsign is true: signing can prompt or stall within the commit's 2-minute limit",
+          `Slow or interactive hooks may stall commits; ${join(dir, ".git/hooks")} holds: pre-commit`,
+        ],
+        staged: [],
+        dirty: [],
+      },
+    };
+    assert.deepEqual(await onboardPreflight({ repo: dir }), expected);
+    assert.deepEqual(await onboardPreflight({ repo: dir }), expected);
+    await refused({ repo: dir, account: "nobody" });
+    assert.deepEqual(all(), before);
+  });
+  assert.ok(!existsSync(process.env.SF_STATE_DIR!));
+  assert.ok(!existsSync(marker));
+  for (const log of logs) assert.match(readFileSync(log, "utf8"), /^(--version\n)+$/);
 });
 
 test("every missing tool is reported at once, in order", async () => {
