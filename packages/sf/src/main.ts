@@ -15,9 +15,9 @@ import { onboard } from "./onboard.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { rm } from "./rm.ts";
-import { addAllowanceHolds, roster } from "./roster.ts";
+import { rosterOf } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
-import { dbDirs, firstOfEach } from "./state.ts";
+import { dbDirs } from "./state.ts";
 import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 
@@ -60,11 +60,7 @@ async function reconciled(print: boolean) {
         db.close();
       }
     }
-    if (print) {
-      const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
-      await addAllowanceHolds(shown, statePaths(process.env).top);
-      console.log(JSON.stringify(roster(shown)));
-    }
+    if (print) console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top)));
   } finally {
     await hc.close();
   }

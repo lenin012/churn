@@ -4,7 +4,7 @@ import { openDbForReading, timingRecords } from "./db.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 
-type Records = ReturnType<typeof timingRecords>;
+export type Records = ReturnType<typeof timingRecords>;
 type Orders = Records["orders"];
 type Attempts = Records["attempts"];
 type Interval = [start: number, end: number];
@@ -86,8 +86,14 @@ function cacheReadShare(tokens: ReturnType<typeof usageOf>["tokens"]): number | 
   return all ? Math.round((tokens!.cacheRead / all) * 1000) / 1000 : null;
 }
 
+/** The orders of each feature together, and each standalone order alone, keyed by the feature's or order's id. */
+export const timingGroups = (orders: Orders) => Map.groupBy(orders, (order) => order.featureId ?? order.orderId);
+
+/** The order whose merge lands the group: the one that lands a feature, or else the only order. */
+export const finalLanding = (group: Orders) => (group[0]!.featureId ? group.find((order) => order.landing) : group[0]);
+
 /** One feature, its slices and landing order counted together, or one standalone work order. */
-function measure(orders: Orders, records: Records, now: number) {
+export function measure(orders: Orders, records: Records, now: number) {
   const [first] = orders;
   const ids = new Set(orders.map((order) => order.orderId));
   const states = new Set(orders.map((order) => order.state));
@@ -127,7 +133,7 @@ function measure(orders: Orders, records: Records, now: number) {
   const gates = records.gates.filter((gate) => ids.has(gate.orderId)).map((gate): Interval =>
     [Date.parse(gate.startedAt), Date.parse(gate.endedAt)]);
   const busy = [...workers, ...gates].map(([from, to]): Interval => [Math.max(from, started), Math.min(to, ended)]);
-  const landing = first!.featureId ? orders.find((order) => order.landing) : first;
+  const landing = finalLanding(orders);
 
   return {
     id: first!.featureId ?? first!.orderId,
@@ -213,7 +219,7 @@ export function timing(id: string | undefined, json = false): void {
     try {
       const records = timingRecords(db);
       const orders = records.orders.filter((order) => repo === undefined || order.repo === repo);
-      return [...Map.groupBy(orders, (order) => order.featureId ?? order.orderId)]
+      return [...timingGroups(orders)]
         .filter(([key, group]) => id === undefined || key === id || group.some((order) => order.orderId === id))
         .map(([, group]) => measure(group, records, now));
     } finally {

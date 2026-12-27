@@ -3,6 +3,7 @@ import type { AccountAllowance, AllowanceWindow } from "@sf/contracts";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";
+import { firstOfEach } from "./state.ts";
 import { workerRoles } from "./worker-allowance.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
@@ -53,6 +54,13 @@ function readingOf(entry: AccountAllowance | undefined, window: AllowanceWindow[
   const since = entry?.holds.find(same)?.since;
   if (!row || (since && Date.parse(reading!.readAt) < Date.parse(since))) return { usedPercent: null, readAt: null };
   return { usedPercent: row.usedPercent, readAt: reading!.readAt };
+}
+
+/** The roster of the rows of every database, with the allowance holds that the cache under `top` shows. */
+export async function rosterOf(rows: ReturnType<typeof rosterRows>, top: string) {
+  const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
+  await addAllowanceHolds(shown, top);
+  return roster(shown);
 }
 
 /** The shape that herdr-app's roster mod reads. `rows` are those of every database. */

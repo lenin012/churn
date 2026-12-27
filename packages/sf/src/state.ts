@@ -2,7 +2,9 @@
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { type StatePaths, statePaths } from "@sf/journal";
-import { type Db, hasOrder, hasRecords, hasRequest, openDb } from "./db.ts";
+import {
+  type Db, hasOrder, hasRecords, hasRequest, migrations, openDb, openDbForReading, readSnapshot, SchemaMismatch,
+} from "./db.ts";
 
 /** The top directory first, then each project's. */
 export function stateDirs(): StatePaths[] {
@@ -15,6 +17,32 @@ export function stateDirs(): StatePaths[] {
 /** Those of `stateDirs` that have a database. `openDb` would create a missing one. */
 export function dbDirs(): StatePaths[] {
   return stateDirs().filter((paths) => existsSync(paths.db));
+}
+
+export interface Unread {
+  path: string;
+  kind: "older" | "newer" | "unreadable";
+  message: string;
+}
+
+/** `read` on a snapshot of each database, writing nothing. One that cannot be read is named, and the others still are. */
+export function readDbs<T>(read: (db: Db) => T): { found: T[]; unread: Unread[] } {
+  const found: T[] = [];
+  const unread: Unread[] = [];
+  for (const { db: path } of dbDirs()) {
+    try {
+      const db = openDbForReading(path);
+      try {
+        found.push(readSnapshot(db, () => read(db)));
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      const kind = !(error instanceof SchemaMismatch) ? "unreadable" : error.version < migrations.length ? "older" : "newer";
+      unread.push({ path, kind, message: (error as Error).message });
+    }
+  }
+  return { found, unread };
 }
 
 /**

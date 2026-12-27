@@ -3158,13 +3158,45 @@ export function recordGateRun(db: Db, orderId: string, name: string, commit: str
     orderId, name, commit, startedAt, now());
 }
 
+/** A database of another schema version than this sf reads. */
+export class SchemaMismatch extends Error {
+  version: number;
+
+  constructor(path: string, version: number) {
+    super(`${path} has schema version ${version}, not ${migrations.length}; run \`sf reconcile\` with this sf first`);
+    this.version = version;
+  }
+}
+
 /** For a report, which must write nothing, so also no upgrade of the schema. */
 export function openDbForReading(path: string): Db {
   const db = new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
-  const version = Number(db.prepare("SELECT version FROM schema_version").get()?.version ?? 0);
-  if (version === migrations.length) return db;
-  db.close();
-  throw new Error(`${path} has schema version ${version}, not ${migrations.length}; run \`sf reconcile\` with this sf first`);
+  try {
+    const version = Number(db.prepare("SELECT version FROM schema_version").get()?.version ?? 0);
+    if (version !== migrations.length) throw new SchemaMismatch(path, version);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/**
+ * Runs `run` against one state of the database, without the write lock. `transaction` only runs its body inside an open
+ * transaction, so the functions that use it see that state too.
+ */
+export function readSnapshot<T>(db: Db, run: () => T): T {
+  db.exec("BEGIN");
+  try {
+    return run();
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+}
+
+/** The repositories that have a work order or a request. */
+export function recordRepos(db: Db): string[] {
+  return db.prepare("SELECT repo FROM orders UNION SELECT repo FROM requests").all().map((row) => row.repo as string);
 }
 
 /** What `sf timing` reads: every work order with the feature it belongs to, its attempts, and its merges' checks. */

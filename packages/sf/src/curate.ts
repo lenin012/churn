@@ -37,12 +37,13 @@ function startRun(paths: StatePaths, db: Db, requestId: string) {
   if (pid !== undefined) setRunner(db, requestId, pid);
 }
 
+/** Whether the request's run was killed. */
+export const isKilled = ({ state, runnerPid }: RequestRow) => state === "running" && !alive(runnerPid);
+
 /** There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested. */
 function failKilled(db: Db) {
-  for (const { requestId, state, runnerPid } of requestRows(db)) {
-    if (state === "running" && !alive(runnerPid)) {
-      failRequest(db, requestId, "the curator's run ended without a result", runnerPid);
-    }
+  for (const row of requestRows(db)) {
+    if (isKilled(row)) failRequest(db, row.requestId, "the curator's run ended without a result", row.runnerPid);
   }
 }
 
@@ -292,6 +293,16 @@ export async function curateHandIn(requestId: string): Promise<void> {
   console.log(JSON.stringify({ request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) }));
 }
 
+/** What `sf curate list` shows of the rows of every database. */
+export function requestList(found: RequestRow[]) {
+  const rows = firstOfEach(found, (request) => request.requestId);
+  // Stable, so that requests of one database made in the same millisecond keep its order.
+  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return rows.map(({ requestId, repo, text, state, origin, reason, createdAt, updatedAt, entries }) => (
+    { request: requestId, repo, name: basename(repo), text, state, origin, reason, createdAt, updatedAt, entries }
+  ));
+}
+
 export function curateList(): void {
   const found = dbDirs().flatMap((paths) => {
     const db = openDb(paths.db);
@@ -300,11 +311,5 @@ export function curateList(): void {
     db.close();
     return found;
   });
-  const rows = firstOfEach(found, (request) => request.requestId);
-  // Stable, so that requests of one database made in the same millisecond keep its order.
-  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const requests = rows.map(({ requestId, repo, text, state, origin, reason, createdAt, updatedAt, entries }) => (
-    { request: requestId, repo, name: basename(repo), text, state, origin, reason, createdAt, updatedAt, entries }
-  ));
-  console.log(JSON.stringify({ requests }));
+  console.log(JSON.stringify({ requests: requestList(found) }));
 }
