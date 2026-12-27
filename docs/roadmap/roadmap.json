@@ -659,9 +659,10 @@
       "stage": "running",
       "theme": "desk",
       "kind": "feature",
-      "summary": "The local dashboard shows only this repository's roadmap and its onboarding guide. It becomes the place to watch every project's floor: what needs the owner, the line with its stations, what landed and what it cost, and what is next.",
-      "detail": "Decided by the owner on 27 Dec after a trial of a herdr-app layout built around the line: the herdr window stays for the driver, and the floor is watched on the dashboard. Read-only at first; the owner acts through the driver.",
-      "sources": [{ "label": "Dashboard", "path": "index.html" }]
+      "summary": "`sf dashboard` serves a read-only local page for every factory on this machine: what needs the owner, the line with its stations, what landed and what it cost, the allowance, and what is next. The owner has yet to look at it in a browser.",
+      "detail": "Decided by the owner on 27 Dec after a trial of a herdr-app layout built around the line: the herdr window stays for the driver, and the floor is watched on the dashboard. The first version landed the same day as one work order in 31.5 minutes (2,253 changed lines): `sf dashboard [--port <n>]` on 127.0.0.1:4173, GET only, with the roadmap of each project and the onboarding guide moved in, and `npm run roadmap` retired. It reads the databases without a write lock and changes nothing; the owner acts through the driver or `sf`. No test proves how the pages look: narrow width, light and dark are the owner's to check. Next: what the owner wants changed after using it.",
+      "progress": { "done": 1, "of": 2 },
+      "sources": [{ "label": "ADR 0065", "path": "../adr/0065-a-read-only-local-dashboard.md" }]
     },
     {
       "id": "bun-install",
