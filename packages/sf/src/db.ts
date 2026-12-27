@@ -1585,6 +1585,90 @@ export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boo
   });
 }
 
+/**
+ * Cancels a standalone order and stops its attempts; the caller ends what runs for them, and wakes `woken`. A refusal
+ * changes nothing. `waiting` holds every cause that still keeps an order waiting that waited for this one.
+ */
+export function cancelOrder(
+  db: Db,
+  orderId: string,
+): {
+  slug: string;
+  stopped: string[];
+  woken: { orderId: string; slug: string }[];
+  waiting: { order: string; why: string; next: string | null }[];
+} {
+  return transaction(db, () => {
+    const { slug, state } = orderById(db, orderId);
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    // A dead merge too, because a reconcile starts it again.
+    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
+      throw new Error(`work order ${orderId} has a merge that has not ended`);
+    }
+    if (featureOf(db, orderId)) throw new Error(`work order ${orderId} is a slice of a feature`);
+    if (isLanding(db, orderId)) throw new Error(`work order ${orderId} lands a feature`);
+
+    const affected = db
+      .prepare(
+        `SELECT order_id AS orderId, slug, state FROM orders WHERE ${isUnfinished}
+         AND (order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?1)
+           OR order_id IN (SELECT order_id FROM holds WHERE until = ?1 AND released_at IS NULL))
+         ORDER BY rowid`,
+      )
+      .all(orderId)
+      .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, state: row.state as Order["state"] }));
+
+    const running = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${unfinished}`).all(orderId);
+    for (const { attempt_id } of running) markStopped(db, attempt_id as string, "cancel");
+    const stopped = db
+      .prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop} ORDER BY rowid`)
+      .all(orderId)
+      .map((row) => row.attempt_id as string);
+
+    const at = now();
+    db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
+    db.prepare("DELETE FROM holds WHERE order_id = ?").run(orderId);
+    db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(orderId);
+    db.prepare("DELETE FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL").run(orderId);
+    db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+      .run(at, orderId);
+
+    const woken: { orderId: string; slug: string }[] = [];
+    const waiting: { order: string; why: string; next: string | null }[] = [];
+    for (const order of affected) {
+      const waits = waitsFor(db, order.orderId);
+      const hold = ownerHold(db, order.orderId);
+      const leadRun = heldForLead(db, order.orderId);
+      if (!waits.length && !hold && !leadRun) {
+        if (order.state !== "open") continue;
+        // The roster counts how long the foreman has been deciding from this, which must not include the wait.
+        db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, order.orderId);
+        woken.push({ orderId: order.orderId, slug: order.slug });
+        continue;
+      }
+      const wait = (why: string, next: string | null = null) => waiting.push({ order: order.orderId, why, next });
+      for (const dependency of waits) {
+        if (dependency.state !== "cancelled") {
+          wait(`it waits for ${dependency.order}, which is ${dependency.state}`);
+          continue;
+        }
+        const inFeature = featureOf(db, order.orderId) || isLanding(db, order.orderId);
+        wait(
+          `it requires ${dependency.order}, which is cancelled: \`sf release\` does not lift this, and the work needs ` +
+            `a replacement or replanning${inFeature ? "" : "; you can cancel it and hand in the replanned work"}`,
+        );
+      }
+      if (hold) {
+        const until = hold.until === null ? "" : ` until ${hold.until} merges`;
+        const never = hold.until === orderId ? ", which is cancelled and will never merge" : "";
+        wait(`the owner holds it${until}${never}`, `sf release ${order.orderId}`);
+      }
+      if (leadRun && !waits.length && !hold) wait("it waits for a run of the lead");
+    }
+    return { slug, stopped, woken, waiting };
+  });
+}
+
 /** The work order of an attempt, if the owner has ever handed it to the foreman. */
 export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug: string } | undefined {
   const row = db
