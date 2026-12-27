@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { gatewayToken, replaceProcess } from "@churn/agents";
 import type { UserConfig } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { type Binding, fingerprint, type Route } from "../assets/owner-console/binding.ts";
+import { type Binding, extensionFiles, fingerprint, type Route } from "../assets/owner-console/binding.ts";
 import { configDir } from "./admission.ts";
 import { assertInCheckout, driverProject } from "./driver-project.ts";
 import { agentDir, assertPiRoute, piEnvironment, piSignIn, workPiModels } from "./pi.ts";
@@ -111,9 +111,7 @@ function prepareAgentDir(folder: string, { route, auth, models }: Access): strin
 
 /** A copy of the extension in a folder named by its content, so that a change to Churn leaves an open console's alone. */
 function snapshotExtension(folder: string): string {
-  const files = readdirSync(assetsDir).filter((name) => name.endsWith(".ts")).sort()
-    .map((name) => [name, readFileSync(join(assetsDir, name), "utf8")] as const);
-  const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16);
+  const { files, hash } = extensionFiles(assetsDir);
   const dir = privateDir(join(folder, "snapshot", hash));
   for (const [name, text] of files) writeFileSync(join(dir, name), text, { mode: 0o600 });
   return dir;

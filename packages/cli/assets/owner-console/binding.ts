@@ -33,6 +33,13 @@ export interface Binding {
   fingerprint: string;
 }
 
+/** The extension's files in a folder, and the name that the launcher gives a copy of them. */
+export function extensionFiles(dir: string) {
+  const files = readdirSync(dir).filter((name) => name.endsWith(".ts")).sort()
+    .map((name) => [name, readFileSync(join(dir, name), "utf8")] as const);
+  return { files, hash: createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16) };
+}
+
 /** The `churn` that a command would run, or nothing. */
 function firstChurn(path: string): string | undefined {
   return path.split(delimiter).map((dir) => join(dir || ".", "churn")).find((file) => {

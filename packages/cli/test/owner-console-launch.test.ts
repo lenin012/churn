@@ -1,6 +1,6 @@
 // `churn console` in an hc terminal. A stand-in takes the place of pi, and records what it was started with.
 import {
-  CHURN_CONFIG_DIR, CHURN_STATE_DIR, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS,
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until,
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,7 +11,9 @@ import {
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import type { Role } from "@churn/contracts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
+import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
+import { type Binding, extensionFiles, fingerprint } from "../assets/owner-console/binding.ts";
+import { withoutPi } from "./fake.ts";
 import type { ForemanContext } from "../src/foreman.ts";
 import { assertGuardBuilt, assertOwnSessions, consoleFolder } from "../src/owner-console-launch.ts";
 import { piArgs } from "../src/pi.ts";
@@ -249,6 +251,239 @@ test("without the request guard, no console starts", () => {
   assert.throws(() => assertGuardBuilt(assets), /no request guard/);
   writeFileSync(join(assets, "attach.ts"), "");
   assertGuardBuilt(assets);
+});
+
+const METHODS = ["stream", "streamSimple", "fetchDeferred", "cancelDeferred", "generateImages", "classify"] as const;
+const PERSONAL_URL = "https://codex.example.invalid";
+
+/** A console bound in throwaway folders, with stand-ins for Pi and its providers that count what is sent. */
+function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
+  const dir = mkdtempSync(join(root, "bound-"));
+  const sessions = join(dir, "sessions");
+  const draft = join(dir, "draft");
+  for (const folder of [sessions, draft]) mkdirSync(folder);
+  writeFileSync(join(draft, "extension.ts"), "// one\n");
+  const snapshot = join(dir, extensionFiles(draft).hash);
+  mkdirSync(snapshot);
+  writeFileSync(join(snapshot, "extension.ts"), "// one\n");
+  writeFileSync(join(dir, "config.yaml"), "side: personal\n");
+  writeFileSync(join(dir, "churn"), "#!/bin/sh\n");
+  const parts: Omit<Binding, "fingerprint"> = {
+    repo, factory: "t", account: "personal", side: "personal", route,
+    config: dir, state: dir, churn: join(dir, "churn"), sessions, snapshot,
+  };
+  const binding: Binding = { ...parts, fingerprint: fingerprint(parts) };
+
+  const sent: string[] = [];
+  const stand = (id: string, baseUrl: string, auth: Provider["auth"]): Provider => ({
+    id,
+    name: id,
+    auth,
+    getModels: () => [{ provider: id, id: "gpt-test", baseUrl }, { provider: id, id: "other", baseUrl }],
+    ...Object.fromEntries(METHODS.map((method) => [method, () => {
+      sent.push(`${id}.${method}`);
+      if (outage) throw outage;
+      return "sent";
+    }])),
+  });
+  const key: Provider["auth"]["apiKey"] = { name: "key", resolve: async (input) => input.credential ?? "from the environment" };
+  const builtins = [
+    stand("openai-codex", PERSONAL_URL, {
+      apiKey: key,
+      oauth: { isSubscription: true, refresh: () => Promise.reject(new Error("refresh failed")) } as { isSubscription: boolean },
+    }),
+    stand("anthropic", "https://api.anthropic.com", { apiKey: key, oauth: { isSubscription: true } }),
+  ];
+
+  const providers = new Map<string, Provider>();
+  const handlers = new Map<string, (event: any, ctx: Context) => any>();
+  const commands: string[] = [];
+  const pi: Pi = {
+    registerProvider: (provider) => void providers.set(provider.id, provider),
+    registerCommand: (name) => void commands.push(name),
+    on: (event, handler) => void handlers.set(event, handler),
+    exec: async () => ({ code: 0, stderr: "", stdout: JSON.stringify({ repo, waiting: [], running: [], requests: [] }) }),
+  };
+  process.env.CHURN_CONSOLE = JSON.stringify(binding);
+  try {
+    attach(pi, builtins);
+  } finally {
+    delete process.env.CHURN_CONSOLE;
+  }
+
+  const shown: string[] = [];
+  const context = (model?: Model): Context => ({
+    mode: "tui",
+    model,
+    ui: {
+      notify: (message) => void shown.push(message),
+      setWidget: (_key, lines) => void shown.push(...lines),
+      select: async () => "Close",
+    },
+  });
+  const session = join(sessions, "s.jsonl");
+  writeFileSync(session, `${JSON.stringify({ type: "session", id: "s", cwd: sessionCwd ?? repo })}\n`);
+  return { binding, dir, sessions, session, sent, providers, handlers, commands, shown, context };
+}
+
+const personal = { kind: "personal", model: "openai-codex/gpt-test" } as const;
+const approvedModel = { provider: "openai-codex", id: "gpt-test", baseUrl: PERSONAL_URL };
+
+/** Calls every request method of the registered provider of `model`, and counts what got through. */
+function tryAll(console: ReturnType<typeof bound>, model: Model) {
+  const provider = console.providers.get(model.provider)!;
+  for (const method of METHODS) {
+    try {
+      provider[method]?.(model);
+    } catch (error) {
+      assert.match((error as Error).message, /^churn console:/);
+    }
+  }
+  return console.sent.splice(0).length;
+}
+
+test("an approved request reaches the base once, and no other provider", () => {
+  const console = bound(personal);
+  assert.equal(console.providers.get("openai-codex")!.stream!(approvedModel), "sent");
+  assert.deepEqual(console.sent, ["openai-codex.stream"]);
+  assert.deepEqual([...console.providers.keys()], ["openai-codex", "anthropic", "google-ai-ultra"]);
+});
+
+test("every request method sends nothing for another provider, model or address", () => {
+  const console = bound(personal);
+  assert.equal(tryAll(console, approvedModel), METHODS.length);
+  assert.equal(tryAll(console, { ...approvedModel, id: "other" }), 0);
+  assert.equal(tryAll(console, { ...approvedModel, baseUrl: "https://elsewhere.invalid" }), 0);
+  assert.equal(tryAll(console, { provider: "anthropic", id: "gpt-test", baseUrl: "https://api.anthropic.com" }), 0);
+  assert.equal(tryAll(console, { provider: "google-ai-ultra", id: "gpt-test" }), 0);
+  assert.deepEqual(console.providers.get("anthropic")!.getModels(), []);
+});
+
+test("a changed config or shim, and no route, send nothing", () => {
+  for (const change of ["config.yaml", "churn"]) {
+    const console = bound(personal);
+    appendFileSync(join(console.dir, change), "# changed\n");
+    assert.equal(tryAll(console, approvedModel), 0, change);
+    assert.deepEqual(console.handlers.get("input")!({}, console.context(approvedModel)), { action: "handled" });
+  }
+  const none = bound({ kind: "none", reason: "no side is declared" });
+  assert.equal(tryAll(none, approvedModel), 0);
+  assert.deepEqual(none.handlers.get("input")!({}, none.context()), { action: "handled" });
+  assert.deepEqual(none.shown, ["churn: no inference: no side is declared"]);
+});
+
+test("a personal console resolves no API key, and a failed refresh sends nothing", async () => {
+  const console = bound(personal);
+  const provider = console.providers.get("openai-codex")!;
+  // The order of pi-ai's `resolveProviderAuth`: a stored credential owns the provider, and a request follows only
+  // when the method of its type resolves it.
+  const send = async (stored: { type: "api_key" } | { type: "oauth"; expired: boolean }) => {
+    const oauth = provider.auth.oauth as { refresh(): Promise<void> } | undefined;
+    if (stored.type === "api_key" ? !provider.auth.apiKey : !oauth) return;
+    if (stored.type === "oauth" && stored.expired) await oauth!.refresh();
+    provider.stream!(approvedModel);
+  };
+  await send({ type: "api_key" });
+  await assert.rejects(send({ type: "oauth", expired: true }), /refresh failed/);
+  assert.deepEqual(console.sent, []);
+  await send({ type: "oauth", expired: false });
+  assert.deepEqual(console.sent, ["openai-codex.stream"]);
+});
+
+test("a work console resolves only the gateway's token, for the bound models at the gateway", async () => {
+  const console = bound({
+    kind: "work", model: "anthropic/gpt-test", models: ["anthropic/gpt-test"], baseUrl: GATEWAY,
+  });
+  const { auth } = console.providers.get("anthropic")!;
+  assert.equal(auth.oauth, undefined);
+  const resolve = (token?: string, key?: string) =>
+    auth.apiKey!.resolve({ ctx: { env: async () => token }, credential: key === undefined ? undefined : { key } });
+  assert.equal(await resolve(undefined, "stored"), undefined);
+  assert.equal(await resolve("sesame", "stored"), "from the environment");
+  const model = { provider: "anthropic", id: "gpt-test", baseUrl: `${GATEWAY}/` };
+  assert.equal(tryAll(console, model), METHODS.length);
+  assert.equal(tryAll(console, { ...model, baseUrl: "https://api.anthropic.com" }), 0);
+  assert.equal(tryAll(console, approvedModel), 0);
+});
+
+test("a gateway outage is an error, and no other provider is called", () => {
+  const console = bound(personal, undefined, new Error("ECONNREFUSED"));
+  assert.throws(() => console.providers.get("openai-codex")!.stream!(approvedModel), /ECONNREFUSED/);
+  assert.deepEqual(console.sent, ["openai-codex.stream"]);
+});
+
+test("opening shows the floor and makes no provider call", async () => {
+  const console = bound(personal);
+  await console.handlers.get("session_start")!({}, console.context(approvedModel));
+  assert.ok(console.shown.includes("waiting 0 · running 0 · asked 0"), console.shown.join("\n"));
+  assert.ok(console.shown.includes("model: openai-codex/gpt-test"));
+  assert.deepEqual(console.commands, ["churn"]);
+  assert.deepEqual(console.sent, []);
+});
+
+test("foreign and unreadable sessions, and a changed snapshot, are not switched to", () => {
+  const console = bound(personal);
+  const to = (event: object) => console.handlers.get("session_before_switch")!(event, console.context());
+  assert.equal(to({ reason: "resume", targetSessionFile: console.session }), undefined);
+  assert.equal(to({ reason: "new" }), undefined);
+  const outside = join(console.dir, "outside.jsonl");
+  writeFileSync(outside, readFileSync(console.session));
+  const broken = join(console.sessions, "broken.jsonl");
+  writeFileSync(broken, "not json\n");
+  const foreign = bound(personal, same);
+  assert.deepEqual(
+    foreign.handlers.get("session_before_switch")!({ reason: "resume", targetSessionFile: foreign.session }, foreign.context()),
+    { cancel: true },
+  );
+  for (const file of [outside, broken, join(console.sessions, "missing.jsonl")]) {
+    assert.deepEqual(to({ reason: "resume", targetSessionFile: file }), { cancel: true }, file);
+  }
+  writeFileSync(join(console.binding.snapshot, "extension.ts"), "// two\n");
+  assert.deepEqual(to({ reason: "new" }), { cancel: true });
+  assert.deepEqual(console.handlers.get("session_before_fork")!({}, console.context()), { cancel: true });
+});
+
+test("without a console to bind to, the extension registers nothing", () => {
+  const touched = () => assert.fail("the extension registered something");
+  attach({ registerProvider: touched, registerCommand: touched, on: touched, exec: touched }, []);
+});
+
+test("the real pi shows the floor and /churn", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {
+  t.diagnostic(`pi ${spawnSync("pi", ["--version"], { encoding: "utf8" }).stdout.trim()}`);
+  configure("personal");
+  rmSync(join(signIn, "auth.json"));
+  const { CHURN_PI: _, ...env } = environment;
+  const { address } = await hc.run({
+    name: "real-console",
+    cwd: repo,
+    labels: {},
+    command: { argv: [process.execPath, cli, "console"] },
+    env,
+  });
+  const screen = async (text: string) => {
+    let last = "";
+    try {
+      await until(async () => (last = await hc.read(address, 200)).includes(text), text);
+    } finally {
+      t.diagnostic(last);
+    }
+  };
+  try {
+    await screen("waiting 0 · running 0 · asked 0");
+    await hc.keys(address, [..."/churn", "enter"]);
+    await screen("Refresh");
+    await screen("Close");
+    await hc.keys(address, ["escape"]);
+    await hc.keys(address, [..."hello", "enter"]);
+    await screen("churn: no inference");
+    const sessions = join(consoleFolder(CHURN_STATE_DIR!, repo), "sessions");
+    for (const name of readdirSync(sessions, { recursive: true, encoding: "utf8" })) {
+      if (name.endsWith(".jsonl")) assert.doesNotMatch(readFileSync(join(sessions, name), "utf8"), /"role":"assistant"/);
+    }
+  } finally {
+    await hc.kill(address);
+    writeFileSync(join(signIn, "auth.json"), AUTH);
+  }
 });
 
 test("a role's arguments are what they were", () => {
