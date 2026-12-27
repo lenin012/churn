@@ -35,7 +35,11 @@
     color: var(--ink);
     font: 16px/1.5 var(--text);
   }
-  main { max-width: 1120px; margin: 0 auto; padding: 56px 28px 96px; }
+  .nav { max-width: 1120px; margin: 0 auto; padding: 28px 28px 0; display: flex; gap: 24px; }
+  .nav a { font: 700 22px/1 var(--display); letter-spacing: 0.05em; text-transform: uppercase; text-decoration: none; color: var(--muted); padding-bottom: 6px; border-bottom: 3px solid transparent; }
+  .nav a:hover { color: var(--ink); }
+  .nav a[aria-current] { color: var(--ink); border-color: var(--ink); }
+  main { max-width: 1120px; margin: 0 auto; padding: 36px 28px 96px; }
   h1, h2, .count { font-family: var(--display); font-weight: 700; line-height: 0.95; margin: 0; }
   h1 { font-size: clamp(52px, 9vw, 104px); letter-spacing: 0.005em; }
   .intro { max-width: 62ch; margin: 18px 0 0; font-size: 18px; color: var(--muted); }
@@ -123,7 +127,8 @@
   footer { margin-top: 72px; color: var(--muted); font-size: 14px; max-width: 70ch; }
 
   @media (max-width: 640px) {
-    main { padding: 32px 18px 72px; }
+    .nav { padding: 20px 18px 0; }
+    main { padding: 28px 18px 72px; }
     .row-head { grid-template-columns: 22px minmax(0, 1fr); }
     .meta { grid-column: 2; flex-direction: row; align-items: center; gap: 10px; padding-top: 8px; }
     .body-inner { padding-left: 32px; }
@@ -135,6 +140,10 @@
 </style>
 </head>
 <body>
+<nav class="nav" aria-label="Pages">
+  <a href="./" aria-current="page">Roadmap</a>
+  <a href="../onboarding/">Onboarding</a>
+</nav>
 <main id="app">
   <h1 id="title">Roadmap</h1>
 </main>
