@@ -644,6 +644,16 @@
     },
 
     {
+      "id": "own-line-view",
+      "title": "Our own terminal view of the line, in place of herdr-app mods",
+      "stage": "evaluate",
+      "theme": "desk",
+      "kind": "evaluation",
+      "summary": "The floor runs on `hc` and `sf`; herdr-app only draws what `sf roster --json` gives. Find out whether a terminal program of ours, such as `sf line`, should replace the factory mods.",
+      "detail": "For: it runs in any terminal (`hc attach`, a Herdr pane, ssh), it is TypeScript in `packages/sf` that the factory can build and test, and it has none of the mod limits (a mod in a hidden block never starts, one block cannot be restyled, shipped mods are replaced at every start, a worker can only run `herdr-app check`). Against: no native toasts, Dock badge or sounds, no mouse-first cards or composer form, and some window must still draw the terminals. The owner chose on 27 Dec to try the herdr-app `factory-line` layout first and revisit this after using it. The state function that turns orders and requests into line rows (`herdr-app/mods/sf-carbon-desk/line.js`) carries over. A change needs an ADR that supersedes the interface part of ADR 0025.",
+      "sources": [{ "label": "ADR 0025", "path": "../adr/0025-no-daemon-tables-events-herdr-app.md" }]
+    },
+    {
       "id": "bun-install",
       "title": "`bun install` in place of `npm ci`",
       "stage": "evaluate",
