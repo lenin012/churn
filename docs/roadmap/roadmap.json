@@ -665,6 +665,16 @@
       "sources": [{ "label": "ADR 0065", "path": "../adr/0065-a-read-only-local-dashboard.md" }]
     },
     {
+      "id": "project-home",
+      "title": "A project home outside the repository, with backups and more machines",
+      "stage": "evaluate",
+      "theme": "setup",
+      "kind": "evaluation",
+      "summary": "A work repository cannot carry `.factory/`. Keep each project's declarations and state in a home outside any code repository, back it up, and let other machines take work from it.",
+      "detail": "Asked by the owner on 27 Dec. Sent to the curator the same day as a spike with six questions: what the factory keeps in a repository today, a layout for the home and how `sf` finds it, what replaces the protected-path rule, a backup and a restore drill, one home machine with compute machines against shared state, and a build plan with the ADRs it changes. The driver's starting view: the declarations become a git repository of their own, the SQLite state stays on one home machine and is backed up as a consistent copy, and other machines only run workers or the gate through `hc`. `profiles` is likely to become part of this.",
+      "needsOwner": true
+    },
+    {
       "id": "bun-install",
       "title": "`bun install` in place of `npm ci`",
       "stage": "evaluate",
