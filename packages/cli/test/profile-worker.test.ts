@@ -1,6 +1,6 @@
 // What a worker and the installed command get on an installation with a side. No model runs.
 import {
-  CHURN_CONFIG_DIR, churn, git, json, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS,
+  CHURN_CONFIG_DIR, churn, git, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, worker,
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,7 +30,7 @@ const sided = ({ factories = [repo], tree = root, account = "personal" } = {}) =
   );
 
 /** A claimed attempt with its `attempt.json`, as `churn start` leaves them. */
-function claimed(slug: string): string {
+function claimed(slug: string, overrides: { harness?: string; argv?: string[] } = {}): string {
   const db = openDb(statePaths(process.env, "t").db);
   const attempt = claimAttempt(db, {
     factory: "t", repo, slug, title: slug, goal: "g", definitionHash: "h", role: "implementer", checks: [],
@@ -47,6 +47,7 @@ function claimed(slug: string): string {
     account: "personal", secrets: ["S"],
     argv: [process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(agentRan)}, "")`],
     env: {}, startedAt: new Date().toISOString(),
+    ...overrides,
   }));
   return runDir;
 }
@@ -152,4 +153,84 @@ printf '\\n[GNUPG:] SIG_CREATED ' >&2
   execFileSync("git", ["-C", dir, "commit", "-q", "--allow-empty", "-m", "signed"], { env });
   assert.equal(readFileSync(seen, "utf8"), `${home}|${gnupg}|/dev/synthetic`);
   assert.match(git(dir, "cat-file", "commit", "HEAD"), /gpgsig -----BEGIN PGP SIGNATURE-----/);
+});
+
+const GATEWAY = "https://gateway.example.invalid";
+
+/** A work installation; without `address` the account has no gateway. */
+const atWork = ({ address = true, token = "echo sesame" } = {}) =>
+  writeFileSync(
+    join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: work\nfactories: [{ path: ${repo} }]\ntrees: [{ path: ${root}, accounts: [personal] }]\n` +
+      `accounts: { personal: { ${address ? `env: { ANTHROPIC_BASE_URL: "${GATEWAY}" }, ` : ""}` +
+      `secretEnv: { ANTHROPIC_AUTH_TOKEN: G } } }\n` +
+      `secrets: { G: { command: [/bin/sh, -c, "${token}"] }, S: { command: [/bin/sh, -c, "touch ${secretRan}; echo value"] } }\n`,
+  );
+
+const seenByAgent = join(root, "agent-saw");
+const claudeAttempt = (slug: string) =>
+  claimed(slug, {
+    harness: "claude-code",
+    argv: [
+      process.execPath, "-e",
+      `require("fs").writeFileSync(${JSON.stringify(seenByAgent)}, JSON.stringify(Object.fromEntries(` +
+        `Object.entries(process.env).filter(([name]) => name.startsWith("ANTHROPIC_")))))`,
+    ],
+  });
+
+const callers = { ANTHROPIC_BASE_URL: "https://caller.example.invalid", ANTHROPIC_API_KEY: "caller-key", ANTHROPIC_MODEL: "m" };
+
+test("a work Claude worker sees only the configured gateway", { timeout: TEST_LIMIT_MS }, () => {
+  atWork();
+  const result = churn(["attempt", claudeAttempt("gateway")], callers);
+  assert.ok(existsSync(seenByAgent), result.stderr);
+  assert.deepEqual(json(root, "agent-saw"), { ANTHROPIC_BASE_URL: GATEWAY, ANTHROPIC_AUTH_TOKEN: "sesame" });
+});
+
+test("a work Claude worker without its gateway does not start", { timeout: TEST_LIMIT_MS }, () => {
+  for (const [slug, config, line] of [
+    ["no-gateway", { address: false }, /^account "personal" has no model gateway: .*config\.yaml$/],
+    ["no-token", { token: "exit 1" }, /^account "personal" got no gateway token .*config\.yaml$/],
+  ] as const) {
+    atWork();
+    rmSync(seenByAgent, { force: true });
+    rmSync(secretRan, { force: true });
+    const runDir = claudeAttempt(slug);
+    atWork(config);
+    const result = churn(["attempt", runDir], callers);
+    assert.notEqual(result.status, 0, slug);
+    assert.equal(result.stderr.split("\n").filter((text) => line.test(text)).length, 1, result.stderr);
+    assert.equal(json(runDir, "attempt-result.json").result, "not_started", slug);
+    assert.ok(!existsSync(seenByAgent), slug);
+    // A missing address is found before any secret is read.
+    if (slug === "no-gateway") assert.ok(!existsSync(secretRan));
+  }
+});
+
+test("`churn start` refuses a work Claude worker without its gateway", { timeout: TEST_LIMIT_MS }, () => {
+  const role = join(repo, ".factory/workers/implementer/worker.md");
+  const before = readFileSync(role, "utf8");
+  const trust = join(HOME, ".claude.json");
+  const trusted = readFileSync(trust, "utf8");
+  const brief = join(root, "brief.md");
+  writeFileSync(brief, "# Work\n");
+  const refused = () => {
+    const result = churn(["start", "implementer", "--brief", brief, "--order", "refused"]);
+    assert.notEqual(result.status, 0);
+    return result.stderr;
+  };
+  try {
+    writeFileSync(role, worker("custom", "harness:\n  type: claude-code\n  model: sonnet\n"));
+    atWork({ address: false });
+    assert.match(refused(), /account "personal" has no model gateway: .*config\.yaml/);
+    // With the gateway, the next refusal is the trust dialog's, which does not print its address.
+    atWork();
+    writeFileSync(trust, JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: false } } }));
+    const message = refused();
+    assert.match(message, /is not trusted/);
+    assert.ok(!message.includes("gateway.example"), message);
+  } finally {
+    writeFileSync(role, before);
+    writeFileSync(trust, trusted);
+  }
 });

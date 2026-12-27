@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "@churn/contracts";
-import { checkEnvironment, launchEnvironment } from "../src/index.ts";
+import { checkEnvironment, gatewayAddress, gatewayProblem, gatewayToken, launchEnvironment } from "../src/index.ts";
 
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
 
@@ -95,6 +95,117 @@ test("with a side, the driver's credentials and session stay the factory's", () 
   assert.deepEqual([set.HC_SESSION, set.GH_TOKEN], ["factory", "own"]);
   assert.ok(!("HC_SESSION" in launchEnvironment(replacing, secret, driver, { dir })));
   assert.equal(checkEnvironment(replacing, secret, inherited).HC_SESSION, "factory");
+});
+
+const GATEWAY = "https://gateway.example.invalid/anthropic";
+const command = (script: string) => ({ command: ["/bin/sh", "-c", script] });
+
+/** A work installation whose account "work" reaches a gateway, changed by `account` and `secrets`. */
+function gateway(account: Partial<UserConfig["accounts"][string]> = {}, secrets: UserConfig["secrets"] = {}) {
+  const dir = realpathSync(tmpdir());
+  const config: UserConfig = {
+    side: "work",
+    factories: [],
+    accounts: {
+      work: {
+        env: { ANTHROPIC_BASE_URL: GATEWAY },
+        secretEnv: { ANTHROPIC_AUTH_TOKEN: "gateway" },
+        ...account,
+      },
+    },
+    trees: [{ path: dir, accounts: ["work"] }],
+    secrets: { gateway: command("echo sesame"), ...secrets },
+    maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+  };
+  const launched = (options: { secrets?: string[]; harness?: string } = {}) =>
+    launchEnvironment(config, { account: "work", secrets: [], ...options }, { ANTHROPIC_API_KEY: "old-key" }, { dir });
+  return { config, launched };
+}
+
+/** The message of what `run` throws, after checking that it quotes nothing of the gateway. */
+function refusal(run: () => unknown): string {
+  let message = "";
+  assert.throws(run, (error: Error) => {
+    message = error.message;
+    return error.cause === undefined;
+  });
+  assert.doesNotMatch(message, /gateway\.example|sesame|echo|\/bin\/sh|sk-plain/);
+  return message;
+}
+
+test("a work account without a usable gateway is refused before any secret is read", () => {
+  const ran = join(realpathSync(mkdtempSync(join(tmpdir(), "churn-gateway-"))), "ran");
+  const secrets = { gateway: command(`touch ${ran}; echo sesame`) };
+  const token = { ANTHROPIC_AUTH_TOKEN: "gateway" };
+  const at = (address: string) => ({ env: { ANTHROPIC_BASE_URL: address } });
+  const also = (env: Record<string, string>) => ({ env: { ANTHROPIC_BASE_URL: GATEWAY, ...env } });
+  const cases: [Partial<UserConfig["accounts"][string]>, RegExp][] = [
+    [{ env: {} }, /env\.ANTHROPIC_BASE_URL/],
+    [at("  "), /env\.ANTHROPIC_BASE_URL/],
+    [at("ftp://gateway.example.invalid"), /env\.ANTHROPIC_BASE_URL/],
+    [at("https://user@gateway.example.invalid"), /env\.ANTHROPIC_BASE_URL/],
+    [at("https://:sesame@gateway.example.invalid"), /env\.ANTHROPIC_BASE_URL/],
+    [at(`${GATEWAY}?key=sesame`), /env\.ANTHROPIC_BASE_URL/],
+    [at(`${GATEWAY}#part`), /env\.ANTHROPIC_BASE_URL/],
+    [{ secretEnv: { ...token, ANTHROPIC_BASE_URL: "gateway" } }, /secretEnv\.ANTHROPIC_BASE_URL/],
+    [also({ ANTHROPIC_AUTH_TOKEN: "sk-plain" }), /env\.ANTHROPIC_AUTH_TOKEN/],
+    [also({ ANTHROPIC_API_KEY: "sk-plain" }), /env\.ANTHROPIC_API_KEY/],
+    [also({ CLAUDE_CODE_OAUTH_TOKEN: "sk-plain" }), /env\.CLAUDE_CODE_OAUTH_TOKEN/],
+    [also({ CLAUDE_CODE_USE_BEDROCK: "1" }), /env\.CLAUDE_CODE_USE_BEDROCK/],
+    [{ secretEnv: { ...token, CLAUDE_CODE_OAUTH_TOKEN: "gateway" } }, /secretEnv\.CLAUDE_CODE_OAUTH_TOKEN/],
+    [{ secretEnv: { ...token, CLAUDE_CODE_USE_VERTEX: "gateway" } }, /secretEnv\.CLAUDE_CODE_USE_VERTEX/],
+    [{ secretEnv: {} }, /secretEnv\.ANTHROPIC_AUTH_TOKEN/],
+    [{ secretEnv: { ANTHROPIC_AUTH_TOKEN: "absent" } }, /secrets\.absent/],
+  ];
+  const before = process.env.CHURN_CONFIG_DIR;
+  process.env.CHURN_CONFIG_DIR = "/test/config";
+  try {
+    for (const [account, setting] of cases) {
+      const { config, launched } = gateway(account, secrets);
+      const message = refusal(() => launched());
+      assert.equal(message, gatewayProblem(config, "work"));
+      assert.match(message, /^account "work" .*\/test\/config\/config\.yaml$/);
+      assert.match(message, setting);
+    }
+  } finally {
+    if (before === undefined) delete process.env.CHURN_CONFIG_DIR;
+    else process.env.CHURN_CONFIG_DIR = before;
+  }
+  assert.ok(!existsSync(ran));
+});
+
+test("a work Claude worker gets the gateway's address and token", () => {
+  const ours = (env: NodeJS.ProcessEnv) =>
+    Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("ANTHROPIC_")));
+  const expected = { ANTHROPIC_BASE_URL: GATEWAY, ANTHROPIC_AUTH_TOKEN: "sesame" };
+  // The API key's command would fail, and it is not run.
+  const both = gateway({ secretEnv: { ANTHROPIC_API_KEY: "bad", ANTHROPIC_AUTH_TOKEN: "gateway" } }, { bad: command("exit 1") });
+  assert.deepEqual(ours(both.launched()), expected);
+  assert.deepEqual(ours(both.launched({ harness: "claude-code" })), expected);
+  const keyOnly = gateway({ secretEnv: { ANTHROPIC_API_KEY: "gateway" } });
+  assert.deepEqual(ours(keyOnly.launched()), expected);
+  assert.equal(gatewayToken(keyOnly.config, "work"), "sesame");
+  const slashed = gateway({ env: { ANTHROPIC_BASE_URL: `${GATEWAY}//` } });
+  assert.equal(gatewayAddress(slashed.config, "work"), GATEWAY);
+});
+
+test("a work gateway token that cannot be read has no fallback", () => {
+  const secretEnv = { ANTHROPIC_AUTH_TOKEN: "gateway", ANTHROPIC_API_KEY: "spare" };
+  const spare = command("echo spare");
+  for (const script of ["echo sesame >&2; exit 1", "echo '  '", "true"]) {
+    const { launched } = gateway({ secretEnv }, { gateway: command(script), spare });
+    assert.match(refusal(() => launched()), /^account "work" .*secret "gateway".*config\.yaml$/);
+  }
+  const slow = gateway({}, { gateway: command("sleep 5; echo sesame") });
+  assert.match(refusal(() => gatewayToken(slow.config, "work", 100)), /secret "gateway"/);
+});
+
+test("a role secret cannot override the gateway, and only work Claude is gated", () => {
+  const { launched } = gateway({}, { ANTHROPIC_BASE_URL: command("echo elsewhere") });
+  assert.match(refusal(() => launched({ secrets: ["ANTHROPIC_BASE_URL"] })), /role secret "ANTHROPIC_BASE_URL"/);
+  const bare = gateway({ env: {}, secretEnv: {} });
+  assert.equal(bare.launched({ harness: "stub" }).ANTHROPIC_AUTH_TOKEN, undefined);
 });
 
 test("starts nothing when it may not", () => {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync,readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, stubAdapter } from "@churn/agents";
+import { createClaudeCodeAdapter, gatewayProblem, stubAdapter } from "@churn/agents";
 import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
@@ -172,9 +172,18 @@ async function trustedAdapter({ definition, config }: Factory, roleName: string,
   if (role.kind === "lead") throw new Error(`"${roleName}" is the lead: it is never started as a worker.`);
   if (role.kind === "driver") throw new Error(`"${roleName}" is the driver: it is never started as a worker.`);
   const account = config.accounts[definition.account]!;
+  const work = config.side === "work";
+  if (work && role.harness.type === "claude-code") {
+    const problem = gatewayProblem(config, definition.account);
+    if (problem) throw new Error(problem);
+  }
   const adapter = [createClaudeCodeAdapter(), stubAdapter].find((a) => a.harness === role.harness.type)!;
   if ((await adapter.isTrusted(repo, account)) === false) {
-    const env = Object.entries(account.env).map(([name, value]) => `${name}=${quoted(value)} `).join("");
+    // On a work installation the other values are not printed: one of them is the gateway's address.
+    const env = Object.entries(account.env)
+      .filter(([name]) => !work || name === "CLAUDE_CONFIG_DIR")
+      .map(([name, value]) => `${name}=${quoted(value)} `)
+      .join("");
     throw new Error(`${repo} is not trusted. Run \`cd ${quoted(repo)} && ${env}claude\`, accept the trust dialog, and start again.`);
   }
   return { role, account, adapter };

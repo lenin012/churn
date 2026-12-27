@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import type { UserConfig } from "@churn/contracts";
 import { checkAccount } from "@churn/definition";
@@ -35,10 +36,71 @@ function executable(program: string, path = ""): string {
   return found;
 }
 
-type LaunchOptions = { account: string; secrets: string[] };
+type LaunchOptions = { account: string; secrets: string[]; harness?: string };
 
 /** Variables of the model and its harness, which only the account may set. */
 const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
+
+/** The gateway's credential, in the order in which it is chosen. */
+const GATEWAY_TOKENS = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] as const;
+
+const userConfigPath = () =>
+  join(resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn")), "config.yaml");
+
+const gatewaySecret = ({ secretEnv }: UserConfig["accounts"][string]) =>
+  secretEnv[GATEWAY_TOKENS.find((variable) => Object.hasOwn(secretEnv, variable)) ?? ""];
+
+/**
+ * Why the account has no usable model gateway, as one line that holds no URL and no value. Runs no secret command.
+ */
+export function gatewayProblem(config: UserConfig, account: string): string | undefined {
+  const { env, secretEnv } = config.accounts[account]!;
+  const path = userConfigPath();
+  const problem = (what: string) => `account "${account}" ${what} in ${path}`;
+  const key = `accounts.${account}`;
+  const address = env.ANTHROPIC_BASE_URL?.trim() ?? "";
+  const url = URL.canParse(address) ? new URL(address) : undefined;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(address)) {
+    return problem(`has no model gateway: set ${key}.env.ANTHROPIC_BASE_URL to its http(s) address`);
+  }
+  if (Object.hasOwn(secretEnv, "ANTHROPIC_BASE_URL")) {
+    return problem(`takes the gateway address from a secret: remove ${key}.secretEnv.ANTHROPIC_BASE_URL`);
+  }
+  const plain = GATEWAY_TOKENS.find((variable) => Object.hasOwn(env, variable));
+  if (plain) return problem(`holds a plain credential: move ${key}.env.${plain} to ${key}.secretEnv`);
+  for (const [setting, variables] of [["env", env], ["secretEnv", secretEnv]] as const) {
+    const bypass = Object.keys(variables).find((name) => /^CLAUDE_CODE_(OAUTH_TOKEN$|USE_)/.test(name));
+    if (bypass) return problem(`bypasses the model gateway: remove ${key}.${setting}.${bypass}`);
+  }
+  const secret = gatewaySecret(config.accounts[account]!);
+  if (secret === undefined) {
+    return problem(`has no gateway token: map ${key}.secretEnv.ANTHROPIC_AUTH_TOKEN to a secret`);
+  }
+  if (!Object.hasOwn(config.secrets, secret)) {
+    return problem(`names a gateway token that is not declared: add secrets.${secret}`);
+  }
+  return undefined;
+}
+
+/** The gateway's address without trailing slashes, for an account without a `gatewayProblem`. */
+export function gatewayAddress(config: UserConfig, account: string): string {
+  return new URL(config.accounts[account]!.env.ANTHROPIC_BASE_URL!.trim()).href.replace(/\/+$/, "");
+}
+
+/** The gateway's token. The other variable is never tried, and the error keeps nothing of the cause. */
+export function gatewayToken(config: UserConfig, account: string, limitMs = 60_000): string {
+  const name = gatewaySecret(config.accounts[account]!)!;
+  let token = "";
+  try {
+    token = secretValue(config, name, limitMs);
+  } catch {
+    // The cause may quote the command or what it printed.
+  }
+  if (!token.trim()) {
+    throw new Error(`account "${account}" got no gateway token from secret "${name}": check secrets.${name} in ${userConfigPath()}`);
+  }
+  return token;
+}
 
 /** The driver's credentials, which on an installation with a side no worker inherits (ADR 0068). */
 const DRIVER_VARIABLES = ["GH_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR"];
@@ -71,13 +133,26 @@ export function launchEnvironment(
   const problem = checkAccount(config, options.account, dir);
   if (problem) throw new Error(problem.message);
   const account = config.accounts[options.account]!;
+  // On a work installation, Claude reaches a model only through the account's gateway.
+  const gated = config.side === "work" && (options.harness ?? "claude-code") === "claude-code";
+  if (gated) {
+    const missing = gatewayProblem(config, options.account);
+    if (missing) throw new Error(missing);
+    const override = options.secrets.find((name) => AGENT_VARIABLES.test(name));
+    if (override !== undefined) {
+      throw new Error(`role secret "${override}" would override the model gateway of account "${options.account}": remove it from the role`);
+    }
+  }
 
   const dropped = driverVariables(config);
   const env = Object.fromEntries(
     Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !dropped.includes(name)),
   );
   Object.assign(env, account.env);
-  for (const [variable, name] of Object.entries(account.secretEnv)) env[variable] = secretValue(config, name, secretLimitMs);
+  for (const [variable, name] of Object.entries(account.secretEnv)) {
+    if (gated && (GATEWAY_TOKENS as readonly string[]).includes(variable)) continue;
+    env[variable] = secretValue(config, name, secretLimitMs);
+  }
   for (const name of options.secrets) env[name] = secretValue(config, name, secretLimitMs);
   if (config.side !== undefined) {
     // Neither an account nor a secret moves a worker to another session.
@@ -85,6 +160,7 @@ export function launchEnvironment(
     else env.HC_SESSION = inherited.HC_SESSION;
   }
   env.CHURN_WORKER = "1";
+  if (gated) env.ANTHROPIC_AUTH_TOKEN = gatewayToken(config, options.account, secretLimitMs);
   return env;
 }
 
