@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { ReservedOutcome } from "@sf/contracts";
+import type { ReservedOutcome } from "@churn/contracts";
 import { writeFileAtomic } from "./files.ts";
 
 /** The outcomes of any attempt that names none of its own. */

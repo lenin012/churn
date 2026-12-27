@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { AllowanceHold } from "@sf/contracts";
+import type { AllowanceHold } from "@churn/contracts";
 import { confirmedRejection } from "../src/rejection.ts";
 import type { AttemptRecord } from "../src/start.ts";
 import {

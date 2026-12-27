@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { runCurator } from "../src/curator-pi.ts";
 import { loadFactory } from "../src/start.ts";
 import { cli, HOME, makeRepo, repo, SF_STATE_DIR } from "./env.ts";

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LaunchRequest, Role } from "@sf/contracts";
+import type { LaunchRequest, Role } from "@churn/contracts";
 import { createClaudeCodeAdapter } from "../src/index.ts";
 
 export const sessionId = "11111111-2222-4333-8444-555555555555";

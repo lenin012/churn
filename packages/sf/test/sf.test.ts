@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { directorySource, loadDefinition } from "@sf/definition";
+import { directorySource, loadDefinition } from "@churn/definition";
 import {
   agentRunning, configure, finished, git, hc, json, makeRepo, processes, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf, start, started,
   terminals, until, worker,

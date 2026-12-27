@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { HcError, type HcEvent } from "@sf/contracts";
+import { HcError, type HcEvent } from "@churn/contracts";
 import { createHcDriver } from "../src/index.ts";
 
 function fake(t: TestContext, script: unknown[][] = [], env?: NodeJS.ProcessEnv) {

@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { HookSource } from "@sf/contracts";
+import type { HookSource } from "@churn/contracts";
 import type { Document } from "./documents.ts";
 import { normalizeText } from "./parse.ts";
 import { pointer, schemaProblems } from "./schemas.ts";

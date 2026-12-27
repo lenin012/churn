@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readClaudeUsage } from "@sf/agents";
+import { readClaudeUsage } from "@churn/agents";
 import type {
   AccountAllowance,
   AllowanceFile,
@@ -11,8 +11,8 @@ import type {
   AllowanceVerdict,
   AllowanceWindow,
   UserConfig,
-} from "@sf/contracts";
-import { checkAccount } from "@sf/definition";
+} from "@churn/contracts";
+import { checkAccount } from "@churn/definition";
 import { lock } from "./db.ts";
 
 const FRESH_MS = 5 * 60_000;

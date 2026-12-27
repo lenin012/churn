@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { Role } from "@sf/contracts";
+import type { Role } from "@churn/contracts";
 import type { Document } from "./documents.ts";
 import { normalizeText } from "./parse.ts";
 import { pointer } from "./schemas.ts";

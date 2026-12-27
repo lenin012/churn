@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { isKilled, requestList } from "../src/curate.ts";
 import {
   claimAttempt, createOrder, createRequest, type Db, finishRequest, migrations, openDb, openDbForReading, readSnapshot,

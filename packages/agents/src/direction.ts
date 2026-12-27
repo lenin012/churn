@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { AllowanceRejection, Direction, TokenCounts } from "@sf/contracts";
+import type { AllowanceRejection, Direction, TokenCounts } from "@churn/contracts";
 
 const summaryKeys = ["command", "file_path", "pattern", "query", "url", "subject", "description"];
 

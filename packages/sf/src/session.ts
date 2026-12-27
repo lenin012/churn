@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readDirection } from "@sf/agents";
-import type { FactoryDefinition, Role } from "@sf/contracts";
+import { readDirection } from "@churn/agents";
+import type { FactoryDefinition, Role } from "@churn/contracts";
 import { type Db, featureOf, isLanding, oneOrderFeature, previousAttempt } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 

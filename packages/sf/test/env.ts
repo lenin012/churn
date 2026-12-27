@@ -8,8 +8,8 @@ import { delimiter, dirname, join } from "node:path";
 import { after } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { HcTerminal } from "@sf/contracts";
-import { createHcDriver } from "@sf/hc";
+import type { HcTerminal } from "@churn/contracts";
+import { createHcDriver } from "@churn/hc";
 
 export const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 

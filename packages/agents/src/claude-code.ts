@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Account, AgentAdapter, LaunchMessage, LaunchRequest, McpServer, Role } from "@sf/contracts";
+import type { Account, AgentAdapter, LaunchMessage, LaunchRequest, McpServer, Role } from "@churn/contracts";
 import { readDirection } from "./direction.ts";
 
 /** ADR 0019: no role can lift these. */

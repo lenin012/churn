@@ -1,7 +1,7 @@
 // `sf curate`: a request from the owner, and the curator's run on it (ADR 0032).
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { type StatePaths, statePaths } from "@sf/journal";
+import { type StatePaths, statePaths } from "@churn/journal";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,

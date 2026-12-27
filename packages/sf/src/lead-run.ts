@@ -1,7 +1,7 @@
 // `sf lead-run`: the lead orders the new work orders of a repository before they start (ADR 0038).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import type { StatePaths } from "@sf/journal";
+import type { StatePaths } from "@churn/journal";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";

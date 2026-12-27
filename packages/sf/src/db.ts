@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { AllowanceRejection, Direction } from "@sf/contracts";
+import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { FeatureDraft } from "./draft.ts";
 import { TOO_LARGE } from "./review.ts";

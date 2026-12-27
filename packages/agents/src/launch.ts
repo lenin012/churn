@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import type { UserConfig } from "@sf/contracts";
-import { checkAccount } from "@sf/definition";
+import type { UserConfig } from "@churn/contracts";
+import { checkAccount } from "@churn/definition";
 
 function secretValue(config: UserConfig, name: string, limitMs?: number): string {
   const secret = Object.hasOwn(config.secrets, name) ? config.secrets[name]! : undefined;

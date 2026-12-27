@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { UserConfig } from "@sf/contracts";
+import type { UserConfig } from "@churn/contracts";
 import { readClaudeUsage } from "../src/index.ts";
 
 const limit = (kind: string, percent: unknown = 17, extra: object = {}) => ({ kind, percent, resets_at: "2027-01-01T14:00:00+00:00", ...extra });

@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import type { Problem, UserConfig } from "@sf/contracts";
+import type { Problem, UserConfig } from "@churn/contracts";
 
 /** The path with symlinks resolved and the case as stored; unchanged when it does not exist. */
 function real(path: string): string {

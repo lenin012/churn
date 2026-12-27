@@ -30,10 +30,10 @@ Run from the repository root.
 npm ci              # install; a new worktree has no node_modules
 npm run typecheck   # all packages
 npm test            # all packages
-npm test -w @sf/wt  # one package
+npm test -w @churn/wt  # one package
 ```
 
-`npm run typecheck` and `npm test` run every package through Turborepo, one at a time. `npm test -w @sf/wt` runs the package's own script directly.
+`npm run typecheck` and `npm test` run every package through Turborepo, one at a time. `npm test -w @churn/wt` runs the package's own script directly.
 
 A factory worker runs the typecheck and the tests only with `sf check` (ADR 0048). It runs `sf check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 

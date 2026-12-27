@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { AccountAllowance, AllowanceHold, AllowanceWindow, UserConfig } from "@sf/contracts";
+import type { AccountAllowance, AllowanceHold, AllowanceWindow, UserConfig } from "@churn/contracts";
 import { applyReading, evaluateAllowance, readAllowance, recordHold, refreshAllowance } from "../src/allowance.ts";
 
 const NOW = new Date("2026-12-26T12:00:00.000Z");

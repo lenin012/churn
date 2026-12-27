@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { StatePaths } from "@sf/journal";
+import type { StatePaths } from "@churn/journal";
 import {
   type Db, groupState, joinLine, lineRepos, lineTickets, lock, removeTicket, runnerLives, setTicketGroup, type Ticket,
 } from "./db.ts";

@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import {
   addReviewedTask, addTask, blockIfIdle, blockOrder, claimTask, createOrder, createRequest, type Db, finishAttempt,
   holdOrder, mergeRefusal, openDb, orderById, orderHistory, queuedStart, recordProof, recordTables, releaseOrder,

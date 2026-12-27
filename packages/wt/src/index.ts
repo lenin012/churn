@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { WtError, type Unresolved, type Worktree, type WtDriver } from "@sf/contracts";
+import { WtError, type Unresolved, type Worktree, type WtDriver } from "@churn/contracts";
 
 const COMMIT_LIMIT_MS = 120_000;
 const KILL_GRACE_MS = 1_000;

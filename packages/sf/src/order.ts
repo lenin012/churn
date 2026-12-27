@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { loadUserConfig } from "@sf/definition";
-import { createHcDriver } from "@sf/hc";
-import { type StatePaths, statePaths } from "@sf/journal";
+import { loadUserConfig } from "@churn/definition";
+import { createHcDriver } from "@churn/hc";
+import { type StatePaths, statePaths } from "@churn/journal";
 import {
   addInput, cancelOrder, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb, orderById, ownerHold,
   pendingStops, queuedCandidates, releaseOrder, retireTask,

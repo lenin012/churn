@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { AllowanceHold } from "@sf/contracts";
+import type { AllowanceHold } from "@churn/contracts";
 import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, SF_CONFIG_DIR, SF_STATE_DIR, sf, terminals,
   TEST_LIMIT_MS, until, worker,

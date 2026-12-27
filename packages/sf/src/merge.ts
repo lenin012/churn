@@ -2,9 +2,9 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { CheckSpec } from "@sf/contracts";
-import type { StatePaths } from "@sf/journal";
-import { wtDriver } from "@sf/wt";
+import type { CheckSpec } from "@churn/contracts";
+import type { StatePaths } from "@churn/journal";
+import { wtDriver } from "@churn/wt";
 import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,

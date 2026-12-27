@@ -3,9 +3,9 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { HcDriver, HcTerminal } from "@sf/contracts";
-import { createHcDriver } from "@sf/hc";
-import { lastRunDir, type StatePaths } from "@sf/journal";
+import type { HcDriver, HcTerminal } from "@churn/contracts";
+import { createHcDriver } from "@churn/hc";
+import { lastRunDir, type StatePaths } from "@churn/journal";
 import { excerpt } from "./check-log.ts";
 import {
   addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,

@@ -4,9 +4,9 @@ import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createClaudeCodeAdapter } from "@sf/agents";
-import type { FactoryDefinition, FactoryId, UserConfig } from "@sf/contracts";
-import { checkAccount, factoryId, factoryIdProblem, loadUserConfig } from "@sf/definition";
+import { createClaudeCodeAdapter } from "@churn/agents";
+import type { FactoryDefinition, FactoryId, UserConfig } from "@churn/contracts";
+import { checkAccount, factoryId, factoryIdProblem, loadUserConfig } from "@churn/definition";
 
 export interface OnboardInputs {
   /** The main checkout, whichever folder of the repository was given. */

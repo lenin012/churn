@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { DefinitionHash, FactoryDefinition, LoadResult, Problem } from "@sf/contracts";
+import type { DefinitionHash, FactoryDefinition, LoadResult, Problem } from "@churn/contracts";
 import { buildSuites, checkInactive, toChecks } from "./benchmarks.ts";
 import { buildBlueprint } from "./blueprint.ts";
 import { readDocuments } from "./documents.ts";

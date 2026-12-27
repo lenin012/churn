@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { type Check, runCheck } from "../src/checks.ts";
 import {
   alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, rosterRows,
@@ -175,7 +175,7 @@ function runner(dir: string, order: { repo: string; orderId: string }, body: str
     import { runCheck } from ${src("checks.ts")};
     import { openDb } from ${src("db.ts")};
     import { takeTurn } from ${src("test-line.ts")};
-    import { statePaths } from "@sf/journal";
+    import { statePaths } from "@churn/journal";
     const paths = statePaths({ SF_STATE_DIR: ${JSON.stringify(dir)} });
     const db = openDb(paths.db);
     const turn = await takeTurn(db, paths, ${JSON.stringify(order)});

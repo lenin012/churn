@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { wtDriver } from "@sf/wt";
+import { wtDriver } from "@churn/wt";
 import {
   addMerge, blockOrder, createOrder, createRequest, type Db, once, openDb, recordMergeFailure,
 } from "../src/db.ts";

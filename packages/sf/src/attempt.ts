@@ -3,12 +3,12 @@ import { once } from "node:events";
 import { lstatSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, launchEnvironment, readDirection } from "@sf/agents";
-import { loadUserConfig } from "@sf/definition";
-import type { HcDriver, HcTerminal } from "@sf/contracts";
-import { createHcDriver } from "@sf/hc";
-import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
-import { wtDriver } from "@sf/wt";
+import { checkEnvironment, launchEnvironment, readDirection } from "@churn/agents";
+import { loadUserConfig } from "@churn/definition";
+import type { HcDriver, HcTerminal } from "@churn/contracts";
+import { createHcDriver } from "@churn/hc";
+import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
+import { wtDriver } from "@churn/wt";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
   type Db, findPass, finishAttempt, foremanOrder, isStopped, lock, openDb, orderTitle, recordProof, recordResult,

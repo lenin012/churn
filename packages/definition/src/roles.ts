@@ -1,4 +1,4 @@
-import type { HookSource, McpServer, Permissions, Role, SkillRef } from "@sf/contracts";
+import type { HookSource, McpServer, Permissions, Role, SkillRef } from "@churn/contracts";
 import type { Document } from "./documents.ts";
 import { normalizeText, parseFile } from "./parse.ts";
 import { pointer } from "./schemas.ts";

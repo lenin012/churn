@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import type { Problem } from "@sf/contracts";
+import type { Problem } from "@churn/contracts";
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 const directory = new URL("../schemas/", import.meta.url);

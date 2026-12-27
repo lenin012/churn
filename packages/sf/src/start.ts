@@ -3,15 +3,15 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, stubAdapter } from "@sf/agents";
+import { createClaudeCodeAdapter, stubAdapter } from "@churn/agents";
 import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
-} from "@sf/contracts";
-import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@sf/definition";
-import { createHcDriver } from "@sf/hc";
-import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@sf/journal";
-import { wtDriver } from "@sf/wt";
+} from "@churn/contracts";
+import { checkAccount, directorySource, loadDefinition, loadUserConfig } from "@churn/definition";
+import { createHcDriver } from "@churn/hc";
+import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
+import { wtDriver } from "@churn/wt";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,

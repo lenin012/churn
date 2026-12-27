@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
   holdOrder, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedCandidates, queuedStart, releasedOrders,

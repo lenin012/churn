@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { AccountAllowance, AllowanceWindow } from "@sf/contracts";
+import type { AccountAllowance, AllowanceWindow } from "@churn/contracts";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";

@@ -4,7 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import {
   addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,

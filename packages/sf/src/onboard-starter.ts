@@ -1,6 +1,6 @@
 // The `.factory/` that onboarding gives a repository that has none.
 import { fileURLToPath } from "node:url";
-import { directorySource } from "@sf/definition";
+import { directorySource } from "@churn/definition";
 
 export interface StarterMetadata {
   id: string;

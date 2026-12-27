@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StatePaths } from "@sf/journal";
+import type { StatePaths } from "@churn/journal";
 import { type Db, type MergeFailure, mergeRecord, type Order, orderHistory } from "./db.ts";
 
 const KEPT_LINES = 30;

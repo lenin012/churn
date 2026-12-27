@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { HcDriver } from "@sf/contracts";
-import type { StatePaths } from "@sf/journal";
+import type { HcDriver } from "@churn/contracts";
+import type { StatePaths } from "@churn/journal";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
   settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts, type Usage,

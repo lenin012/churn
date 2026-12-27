@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { UserConfig } from "@sf/contracts";
+import type { UserConfig } from "@churn/contracts";
 import {
   checkAccount,
   directorySource,

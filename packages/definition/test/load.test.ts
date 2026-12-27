@@ -350,7 +350,7 @@ test("warns about unlisted root guidance, an @ import, and a pre-merge hook", as
 test("an @ inside code or a commented hook does not warn", async () => {
   const result = await load({
     ...replace(example, planner, "x-sf:\n", "x-sf:\n  guidance: [AGENTS.md]\n"),
-    "AGENTS.md": "Use `@sf/contracts`.\n```\n@a/b.md\n```\nMail a@b.com.\n",
+    "AGENTS.md": "Use `@churn/contracts`.\n```\n@a/b.md\n```\nMail a@b.com.\n",
     ".config/wt.toml": '# pre-merge = "no"\n[post-start]\ndeps = "npm ci"\n',
   });
   assert.deepEqual(result.problems, []);

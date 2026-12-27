@@ -8,9 +8,9 @@ import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import type { CheckSpec } from "@sf/contracts";
-import { commitSource, directorySource, loadDefinition } from "@sf/definition";
-import { writeFileAtomic } from "@sf/journal";
+import type { CheckSpec } from "@churn/contracts";
+import { commitSource, directorySource, loadDefinition } from "@churn/definition";
+import { writeFileAtomic } from "@churn/journal";
 import { alive, type Db, fileProof, findPass, recordPass } from "./db.ts";
 import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
 

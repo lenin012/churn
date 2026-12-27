@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { createOrder, migrations, openDb } from "../src/db.ts";
 
 const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));

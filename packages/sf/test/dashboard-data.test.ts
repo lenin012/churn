@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { findProjects, ownRepo, readFloor, repoFile } from "../src/dashboard-data.ts";
 import {
   anchorOf, lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,

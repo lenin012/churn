@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentAdapter } from "@sf/contracts";
+import type { AgentAdapter } from "@churn/contracts";
 
 const script = fileURLToPath(new URL("./stub-agent.ts", import.meta.url));
 

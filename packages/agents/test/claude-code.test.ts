@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Role } from "@sf/contracts";
-import { directorySource, loadDefinition } from "@sf/definition";
+import type { Role } from "@churn/contracts";
+import { directorySource, loadDefinition } from "@churn/definition";
 import { sandbox, sessionId } from "./helpers.ts";
 
 const loaded = await loadDefinition(
@@ -50,7 +50,7 @@ const checkForms = [
   "sf check typecheck", "sf check install", "sf check unit", "sf check test", `sf check test ${testFile}`,
 ];
 const testCommands = [
-  "npm test", `npm test ${testFile}`, "npm test -w @sf/journal", "npm run test --workspaces", "node --test",
+  "npm test", `npm test ${testFile}`, "npm test -w @churn/journal", "npm run test --workspaces", "node --test",
   `node --test ${testFile}`, `node --import tsx --test ${testFile}`,
 ];
 

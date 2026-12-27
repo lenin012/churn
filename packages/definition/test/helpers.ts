@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import type { FactoryDefinition, LoadResult } from "@sf/contracts";
+import type { FactoryDefinition, LoadResult } from "@churn/contracts";
 import { directorySource, loadDefinition, type Source } from "../src/index.ts";
 
 export const exampleRepo = fileURLToPath(new URL("fixtures/example", import.meta.url));

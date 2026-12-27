@@ -1,6 +1,6 @@
 // The pi extension of the lead: its only tool (ADR 0037). `lead-pi.ts` loads it, with what it needs in SF_LEAD.
 import { writeFileSync } from "node:fs";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import { openDb, queueDigest, setLeadWaits } from "./db.ts";
 
 export interface LeadContext {

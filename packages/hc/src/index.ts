@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HcError, type HcDriver, type HcEvent, type HcTerminal } from "@sf/contracts";
+import { HcError, type HcDriver, type HcEvent, type HcTerminal } from "@churn/contracts";
 
 const RESTART_MS = 250;
 const KILL_POLL_MS = 50;

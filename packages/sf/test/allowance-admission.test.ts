@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { statePaths } from "@sf/journal";
+import { statePaths } from "@churn/journal";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, lock, markStopped, migrations, openDb, orderById, orderHistory,
   putBack, recheckClaim, setTerminal, type StartAllowance,

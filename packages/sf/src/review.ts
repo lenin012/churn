@@ -1,7 +1,7 @@
 // A review attempt reads a work order's whole change and changes nothing (ADR 0049).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import type { FactoryDefinition } from "@sf/contracts";
+import type { FactoryDefinition } from "@churn/contracts";
 import type { FeatureBrief } from "./db.ts";
 
 /** The outcomes that complete a review. */

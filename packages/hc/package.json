@@ -1,5 +1,5 @@
 {
-  "name": "@sf/hc",
+  "name": "@churn/hc",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -11,6 +11,6 @@
     "test": "node --import tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "@sf/contracts": "0.0.0"
+    "@churn/contracts": "0.0.0"
   }
 }

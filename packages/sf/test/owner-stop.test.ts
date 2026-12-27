@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { HcDriver, HcRunRequest, HcTerminal } from "@sf/contracts";
+import type { HcDriver, HcRunRequest, HcTerminal } from "@churn/contracts";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, findPass, finishAttempt, isStopped, latestReview,
   markStopped, migrations, openDb, orderById, orderHistory, pendingStops, recordPass, recordProof, recordResult,

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { AllowanceWindow, UserConfig } from "@sf/contracts";
-import { checkAccount } from "@sf/definition";
+import type { AllowanceWindow, UserConfig } from "@churn/contracts";
+import { checkAccount } from "@churn/definition";
 import { launchEnvironment } from "./launch.ts";
 
 const ARGS = [

@@ -1,7 +1,7 @@
 // Which state directory holds what: the top one, or a project's under `<top>/projects/` (ADR 0035).
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { type StatePaths, statePaths } from "@sf/journal";
+import { type StatePaths, statePaths } from "@churn/journal";
 import {
   type Db, hasOrder, hasRecords, hasRequest, migrations, openDb, openDbForReading, readSnapshot, SchemaMismatch,
 } from "./db.ts";

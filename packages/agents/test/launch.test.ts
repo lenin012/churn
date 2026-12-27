@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { UserConfig } from "@sf/contracts";
+import type { UserConfig } from "@churn/contracts";
 import { checkEnvironment } from "../src/index.ts";
 
 const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));

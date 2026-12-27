@@ -1,4 +1,4 @@
-import type { BenchSuite, BenchTask, CheckSpec, Role, Stage } from "@sf/contracts";
+import type { BenchSuite, BenchTask, CheckSpec, Role, Stage } from "@churn/contracts";
 import type { Document } from "./documents.ts";
 import { toHarness, type Report } from "./roles.ts";
 import { pointer } from "./schemas.ts";

@@ -1,9 +1,9 @@
 // An attempt that the Claude allowance ended (ADR 0060): how it is told apart, and how it is settled.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readDirection } from "@sf/agents";
-import type { AllowanceRejection, Direction } from "@sf/contracts";
-import { writeFileAtomic } from "@sf/journal";
+import { readDirection } from "@churn/agents";
+import type { AllowanceRejection, Direction } from "@churn/contracts";
+import { writeFileAtomic } from "@churn/journal";
 import { recordHold } from "./allowance.ts";
 import { type Db, isStopped, settleRejected, type Usage } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";

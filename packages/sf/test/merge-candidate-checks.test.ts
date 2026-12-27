@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { CheckSpec } from "@sf/contracts";
+import type { CheckSpec } from "@churn/contracts";
 import { logName } from "../src/checks.ts";
 import { addMerge, fileProof, newestAttempt, recordProof } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";

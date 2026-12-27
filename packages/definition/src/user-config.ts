@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
-import type { FactoryId, Problem, UserConfig } from "@sf/contracts";
+import type { FactoryId, Problem, UserConfig } from "@churn/contracts";
 import { extensionKey } from "./documents.ts";
 import { directorySource } from "./sources.ts";
 import { parseFile, parseYaml } from "./parse.ts";

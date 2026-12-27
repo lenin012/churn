@@ -151,19 +151,19 @@
         <text x="288" y="156" fill="#6e7681">&gt; npm test --workspaces --if-present</text>
 
         <text x="288" y="188" fill="#3fb950">✔</text>
-        <text x="306" y="188" fill="#c9d1d9">@sf/definition — validates .factory/ schema and definition hash</text>
+        <text x="306" y="188" fill="#c9d1d9">@churn/definition — validates .factory/ schema and definition hash</text>
         <text x="844" y="188" fill="#6e7681">(61.4ms)</text>
 
         <text x="288" y="212" fill="#3fb950">✔</text>
-        <text x="306" y="212" fill="#c9d1d9">@sf/wt — commits, rebases, and fast-forwards proved branches</text>
+        <text x="306" y="212" fill="#c9d1d9">@churn/wt — commits, rebases, and fast-forwards proved branches</text>
         <text x="844" y="212" fill="#6e7681">(294.1ms)</text>
 
         <text x="288" y="236" fill="#3fb950">✔</text>
-        <text x="306" y="236" fill="#c9d1d9">@sf/agents — renders isolated role launches without user leaks</text>
+        <text x="306" y="236" fill="#c9d1d9">@churn/agents — renders isolated role launches without user leaks</text>
         <text x="844" y="236" fill="#6e7681">(108.7ms)</text>
 
         <text x="288" y="260" fill="#3fb950">✔</text>
-        <text x="306" y="260" fill="#c9d1d9">@sf/sf — intake, foreman wake, proof checks, and merge rules</text>
+        <text x="306" y="260" fill="#c9d1d9">@churn/sf — intake, foreman wake, proof checks, and merge rules</text>
         <text x="844" y="260" fill="#6e7681">(812.3ms)</text>
 
         <text x="288" y="294" fill="#58a6ff">ℹ tests 89</text>

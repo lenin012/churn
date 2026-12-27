@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { Edge, Gate, Role, Stage } from "@sf/contracts";
+import type { Edge, Gate, Role, Stage } from "@churn/contracts";
 import { normalizeText } from "./parse.ts";
 import type { Report } from "./roles.ts";
 import { pointer } from "./schemas.ts";

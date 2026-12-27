@@ -29,7 +29,7 @@ const env = {
   npm_config_update_notifier: "false",
 };
 const tests = { alpha: ["alpha one"], beta: ["beta one", "beta two"] };
-const names = ["@sf/alpha", "@sf/beta"];
+const names = ["@churn/alpha", "@churn/beta"];
 
 function write(path: string, text: string): void {
   mkdirSync(dirname(join(repo, path)), { recursive: true });
@@ -45,9 +45,9 @@ for (const [key, entry] of Object.entries<{ link?: boolean }>(lock.packages)) {
   if (key.startsWith("packages/") || entry.link) delete lock.packages[key];
 }
 for (const [name, titles] of Object.entries(tests)) {
-  const manifest = { name: `@sf/${name}`, version: "0.0.0" };
+  const manifest = { name: `@churn/${name}`, version: "0.0.0" };
   lock.packages[`packages/${name}`] = manifest;
-  lock.packages[`node_modules/@sf/${name}`] = { resolved: `packages/${name}`, link: true };
+  lock.packages[`node_modules/@churn/${name}`] = { resolved: `packages/${name}`, link: true };
   write(`packages/${name}/package.json`, JSON.stringify({ ...manifest, scripts: { test: 'node --test "test/**/*.test.mjs"' } }));
   const cases = titles.map((title) =>
     title === "alpha one"
@@ -58,7 +58,7 @@ for (const [name, titles] of Object.entries(tests)) {
     'import { appendFileSync } from "node:fs";',
     'import { test } from "node:test";',
     "const { SF_STATE_DIR, SF_CONFIG_DIR, HC_SESSION } = process.env;",
-    `appendFileSync(process.env.RUNS, JSON.stringify({ name: "@sf/${name}", SF_STATE_DIR, SF_CONFIG_DIR, HC_SESSION }) + "\\n");`,
+    `appendFileSync(process.env.RUNS, JSON.stringify({ name: "@churn/${name}", SF_STATE_DIR, SF_CONFIG_DIR, HC_SESSION }) + "\\n");`,
     ...cases,
     "",
   ].join("\n"));
@@ -98,7 +98,7 @@ function runTests(extra: Record<string, string> = {}) {
 function sections(log: string): { name: string; lines: string[] }[] {
   const found: { name: string; lines: string[] }[] = [];
   for (const line of log.split("\n")) {
-    const header = line.match(/^> (@sf\/[\w-]+)@\S+ test$/);
+    const header = line.match(/^> (@churn\/[\w-]+)@\S+ test$/);
     if (header) found.push({ name: header[1]!, lines: [] });
     else found.at(-1)?.lines.push(line);
   }
@@ -112,7 +112,7 @@ test("two unchanged runs of the root test script both execute every package", ()
     const found = sections(log);
     assert.deepEqual(found.map((section) => section.name).sort(), names, log);
     for (const { name, lines } of found) {
-      const expected = tests[name.slice("@sf/".length) as keyof typeof tests];
+      const expected = tests[name.slice("@churn/".length) as keyof typeof tests];
       const counts = lines.flatMap((line) => {
         const count = line.match(/^ℹ (tests|fail|cancelled|duration_ms) (\d+(?:\.\d+)?)$/);
         return count ? [[count[1]!, Number(count[2])] as const] : [];

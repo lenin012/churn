@@ -5,8 +5,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, symlinkSync } from "node:
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Role } from "@sf/contracts";
-import type { StatePaths } from "@sf/journal";
+import type { Role } from "@churn/contracts";
+import type { StatePaths } from "@churn/journal";
 import type { ForemanContext } from "./foreman.ts";
 
 const LIMIT_MS = 3 * 60_000;

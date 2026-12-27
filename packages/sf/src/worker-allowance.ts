@@ -1,8 +1,8 @@
 // The Claude allowance verdict of each worker role, which every start of a worker asks for (ADR 0059), and the queued
 // starts that these verdicts and the free workers allow.
 import { join } from "node:path";
-import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@sf/contracts";
-import type { StatePaths } from "@sf/journal";
+import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@churn/contracts";
+import type { StatePaths } from "@churn/journal";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
 import { type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, type StartAllowance } from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";

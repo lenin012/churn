@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { directorySource, loadDefinition } from "@sf/definition";
+import { directorySource, loadDefinition } from "@churn/definition";
 import { runCheck } from "../src/checks.ts";
 import { adaptationGoal, renderStarter, type StarterMetadata } from "../src/onboard-starter.ts";
 

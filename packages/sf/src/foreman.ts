@@ -1,6 +1,6 @@
 // The pi extension of the foreman: its only tools. `pi.ts` loads it, with what it needs in SF_FOREMAN.
 import { mkdirSync } from "node:fs";
-import { lastRunDir, statePaths } from "@sf/journal";
+import { lastRunDir, statePaths } from "@churn/journal";
 import {
   addReviewedTask, addTask, blockOrder, claimTask, mergeRefusal, openDb, recordDecision, replyStep, type StartAllowance,
 } from "./db.ts";

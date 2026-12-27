@@ -178,7 +178,7 @@ To change software-factories itself, run these from the top folder of your copy:
 
 - `npm run typecheck` checks the types of every package.
 - `npm test` runs the tests of every package.
-- `npm test -w @sf/wt` runs the tests of one package, here `wt`.
+- `npm test -w @churn/wt` runs the tests of one package, here `wt`.
 
 Results are never reused: each run does the work again. [AGENTS.md](AGENTS.md) has the rules for this repository.
 

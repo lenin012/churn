@@ -1,7 +1,7 @@
 // `sf move-state`: moves a repository's records from the shared state directory to its project's (ADR 0035).
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { type StatePaths, statePaths } from "@sf/journal";
+import { type StatePaths, statePaths } from "@churn/journal";
 import { copyRecords, type Db, dropRecords, locked, moveRefusal, openDb, recordsOf, transaction } from "./db.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 

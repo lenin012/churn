@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { wtDriver } from "@sf/wt";
+import { wtDriver } from "@churn/wt";
 import { finished, git, hc, PROJECT_STATE_DIR, repo, sf, started, until } from "./env.ts";
 import {
   commitOnMain, hasBranch, head, idle, merge, mergeLog, model, move, options, order, proofs, refused, rosterOrder, script,

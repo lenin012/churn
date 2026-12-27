@@ -1,4 +1,4 @@
-import type { Problem } from "@sf/contracts";
+import type { Problem } from "@churn/contracts";
 import type { Document } from "./documents.ts";
 import { pointer } from "./schemas.ts";
 

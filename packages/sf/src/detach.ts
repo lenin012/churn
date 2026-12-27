@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { StatePaths } from "@sf/journal";
+import type { StatePaths } from "@churn/journal";
 import { type Db, endLeadRun, locked, type Merger, passLeadRun, releasedOrders, unhandledOrders } from "./db.ts";
 import { eligibleStarts } from "./worker-allowance.ts";
 
