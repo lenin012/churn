@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isMap, isSeq, parseDocument } from "yaml";
 import type { FactoryId, Problem, UserConfig } from "@churn/contracts";
-import { extensionKey } from "./documents.ts";
 import { directorySource } from "./sources.ts";
 import { parseFile, parseYaml } from "./parse.ts";
 import { schemaProblems } from "./schemas.ts";
@@ -47,9 +46,7 @@ export async function loadUserConfig(dir: string): Promise<UserConfig> {
 /** The factory id that the checkout at `repo` declares, if it has a factory.yaml with one. */
 export async function factoryId(repo: string): Promise<FactoryId | undefined> {
   const text = await directorySource(repo).read(".factory/factory.yaml");
-  if (text === undefined) return undefined;
-  const { data } = parseFile("factory.yaml", text);
-  return data[extensionKey(data)]?.id;
+  return text === undefined ? undefined : parseFile("factory.yaml", text).data["x-sf"]?.id;
 }
 
 /** A problem when another registered factory already uses the id of the factory at `repo`. */

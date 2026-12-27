@@ -36,11 +36,6 @@ const xsfPlaces: Partial<Record<Kind, [RegExp, string][]>> = {
   task: [[/^$/, "task"]],
 };
 
-/** The block that `object` is read from. An x-churn that is present wins, even when it is null or invalid. */
-export function extensionKey(object: unknown): "x-churn" | "x-sf" {
-  return Object.hasOwn(object ?? {}, "x-churn") ? "x-churn" : "x-sf";
-}
-
 /** Parses and schema-checks every resource file. A file that fails to parse is left out. */
 export function readDocuments(files: Record<string, string>): { documents: Document[]; problems: Problem[] } {
   const documents: Document[] = [];
@@ -73,23 +68,16 @@ export function readDocuments(files: Record<string, string>): { documents: Docum
     const walk = (value: unknown, at: string): void => {
       if (typeof value !== "object" || value === null) return;
       for (const [key, child] of Object.entries(value)) {
-        if (key !== "x-sf" && key !== "x-churn") walk(child, at + pointer(key));
+        if (key !== "x-sf") walk(child, at + pointer(key));
         else if (!places.some(([pattern]) => pattern.test(at)))
-          error(file, at + pointer(key), `${key} is not read on this object`);
+          error(file, at + "/x-sf", "x-sf is not read on this object");
       }
     };
     walk(data, "");
 
     // Checked from the object's side so that a required x-sf that is absent is reported too.
-    // The rest of the loader reads only x-sf, so a selected x-churn takes its place.
-    const check = (object: any, definition: string, at: string) => {
-      const key = extensionKey(object);
-      problems.push(...schemaProblems(`x-sf.schema.json#/$defs/${definition}`, object?.[key] ?? {}, file, at + pointer(key)));
-      if (key === "x-churn") {
-        object["x-sf"] = object[key];
-        delete object[key];
-      }
-    };
+    const check = (object: any, definition: string, at: string) =>
+      problems.push(...schemaProblems(`x-sf.schema.json#/$defs/${definition}`, object?.["x-sf"] ?? {}, file, at + "/x-sf"));
     if (kind === "factory") {
       check(data, "factory", "");
       check(data.workerDefaults, "worker", "/workerDefaults");
