@@ -311,6 +311,8 @@ export const migrations = [
      released_at TEXT,
      resume TEXT NOT NULL DEFAULT '[]'
    );`,
+  // A cancel drops the lead's waits for the cancelled order, so this is what releasedOrders still sees of them.
+  `ALTER TABLE orders ADD COLUMN lead_wait_cancelled INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1340,7 +1342,7 @@ function assertNoCycle(db: Db, repo: string) {
  * workers are busy. The end of the running attempt starts them through `longestQueued`.
  */
 export function releasedOrders(db: Db, { whileBusy = true } = {}): { orderId: string; slug: string }[] {
-  const waited = `EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id)`;
+  const waited = `(orders.lead_wait_cancelled OR EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id))`;
   const wasHeld = `EXISTS (SELECT 1 FROM holds WHERE order_id = orders.order_id)`;
   return db
     .prepare(
@@ -1629,6 +1631,11 @@ export function cancelOrder(
     db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
     db.prepare("DELETE FROM holds WHERE order_id = ?").run(orderId);
     db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(orderId);
+    // Marked in the same transaction, so that a reconcile finds a waiter whose wake is lost.
+    db.prepare(
+      `UPDATE orders SET lead_wait_cancelled = 1
+       WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL)`,
+    ).run(orderId);
     db.prepare("DELETE FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL").run(orderId);
     db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
       .run(at, orderId);
@@ -1655,7 +1662,10 @@ export function cancelOrder(
         const inFeature = featureOf(db, order.orderId) || isLanding(db, order.orderId);
         wait(
           `it requires ${dependency.order}, which is cancelled: \`sf release\` does not lift this, and the work needs ` +
-            `a replacement or replanning${inFeature ? "" : "; you can cancel it and hand in the replanned work"}`,
+            "a replacement or replanning",
+          inFeature
+            ? "replace or replan the dependent work of the feature"
+            : `replan the dependent work: run \`sf cancel ${order.orderId}\` and hand in the replacement`,
         );
       }
       if (hold) {

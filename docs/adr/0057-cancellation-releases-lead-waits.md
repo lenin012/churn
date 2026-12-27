@@ -23,13 +23,15 @@ The work order "Let the owner hold, release, cancel and re..." needs the owner t
 
 The command prints the orders it woke and, for each order that still waits, every cause.
 
-**Nothing is decided again.** The foreman is not asked about a waiter, and cancellation adds no outbox event of its own ([0043](0043-the-outbox-holds-outward-events.md)); a stopped attempt still gets `attempt.ended`. An open waiter with nothing left to wait for gets an automatic wake, which only starts the queued start of an order worked by hand. Recovery is that of normal dispatch and reconcile.
+**The lead is not asked again.** Cancellation starts no run of the lead and adds no outbox event of its own ([0043](0043-the-outbox-holds-outward-events.md)); a stopped attempt still gets `attempt.ended`. An open waiter with nothing left to wait for gets an automatic wake. The wake gives an unsettled input to the foreman, as any wake does, and starts a queued start.
+
+**A lost wake is recovered.** The transaction that drops a lead's wait also marks the waiter (`orders.lead_wait_cancelled`). Dispatch and reconcile treat a marked order as one that waited for a merge, so they find its queued start or unsettled event.
 
 ## Consequences
 
 - The owner can give up an order without holding back the orders that the lead only sequenced after it.
 - A required waiter stays until the owner replaces or replans it.
-- If the wake of a waiter is lost, an unhandled input is found by the next `sf reconcile`. A queued start with nothing else to wake it waits until an attempt ends, or for `sf wake`.
+- If the wake of a waiter is lost, the next `sf reconcile` finds it. While workers are busy, its queued start waits for the end of an attempt, as any queued start does.
 - Branches and worktrees of cancelled orders accumulate until the owner removes them.
 - A feature cannot be cancelled, in whole or in part.
 

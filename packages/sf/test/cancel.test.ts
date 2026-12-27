@@ -195,10 +195,13 @@ test("a cancel says every cause that still keeps an order waiting", () => {
 
   assert.equal(of(required).length, 1);
   assert.match(of(required)[0]!.why, /cancelled.*`sf release` does not lift this.*replacement or replanning/);
-  assert.equal(of(required)[0]!.next, null);
+  assert.equal(of(required)[0]!.next, `replan the dependent work: run \`sf cancel ${required}\` and hand in the replacement`);
   assert.deepEqual(of(held).map((wait) => wait.next), [`sf release ${held}`]);
   assert.ok(of(held)[0]!.why.includes(`until ${target} merges, which is cancelled`));
-  assert.deepEqual(of(both).map((wait) => wait.next), [null, null, `sf release ${both}`]);
+  assert.deepEqual(
+    of(both).map((wait) => wait.next),
+    [`replan the dependent work: run \`sf cancel ${both}\` and hand in the replacement`, null, `sf release ${both}`],
+  );
   assert.ok(of(both)[1]!.why.includes(`${other}, which is open`));
   assert.deepEqual(of(led), [{ order: led, why: "it waits for a run of the lead", next: null }]);
   // The required waits and the holds stay.
@@ -378,6 +381,36 @@ test("a reconcile wakes a waiter whose wake after a cancel was lost", options, a
   await until(() => model.prompts["cli-lost-waiter"] && !waking(waiter), "the foreman to be asked");
 });
 
+test("a reconcile starts the queued start of a lead waiter with a settled event after a lost wake", options, async () => {
+  const { orderId: target } = make("cli-queued-target");
+  const { orderId: waiter, eventId } = make("cli-queued-waiter");
+  withDb((db) => {
+    addTask(db, waiter, { role: "implementer", brief: stubBrief("write fixed yes"), checks: [] });
+    const claimed = claimTask(db, {
+      orderId: waiter, n: 1, eventId, starterPid: process.pid, attempts: 1, workers: 0,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    assert.deepEqual(claimed, { queued: true });
+    db.prepare("UPDATE events SET settled_at = 'before' WHERE order_id = ?").run(waiter);
+    setLeadWaits(db, repo, [leadWait(waiter, target)]);
+    // The store alone, so that nothing is woken.
+    cancelOrder(db, target);
+  });
+  assert.deepEqual(unsettled(waiter), []);
+
+  const db = openDb(join(PROJECT_STATE_DIR, "sf.sqlite"));
+  try {
+    await reconcile(db, hc, statePaths(process.env, "t"), { unhandled: true });
+  } finally {
+    db.close();
+  }
+  await until(
+    () => of("tasks", waiter)[0].state === "passed" && unsettled(waiter).length === 0 && !waking(waiter),
+    `${waiter} to pass`,
+  );
+  assert.deepEqual([of("queued_starts", waiter), of("attempts", waiter).length], [[], 1]);
+});
+
 test("sf cancel says which orders still wait, and what each needs next", () => {
   const { orderId: target } = make("cli-named");
   const { orderId: required } = make("cli-required", { dependsOn: [target] });
@@ -388,7 +421,10 @@ test("sf cancel says which orders still wait, and what each needs next", () => {
   assert.equal(result.status, 0, result.stderr);
   const { woken, waiting } = JSON.parse(result.stdout);
   assert.deepEqual(woken, []);
-  assert.deepEqual(waiting.map((w: any) => [w.order, w.next]), [[required, null], [held, `sf release ${held}`]]);
+  assert.deepEqual(waiting.map((w: any) => [w.order, w.next]), [
+    [required, `replan the dependent work: run \`sf cancel ${required}\` and hand in the replacement`],
+    [held, `sf release ${held}`],
+  ]);
   assert.match(waiting[0].why, /requires t\/cli-named, which is cancelled: `sf release` does not lift this/);
   assert.match(waiting[1].why, /until t\/cli-named merges, which is cancelled/);
 });
