@@ -31,7 +31,7 @@ export async function reconcile(
     if (!alive(pid)) led.push(...endLeadRun(db, repo, pid, { failed: true }));
   }
   // First, so that the check of a dead merge is stopped before the merge is started again.
-  sweepLines(db);
+  await sweepLines(db, paths);
   for (const { orderId, slug, repo } of deadMerges(db)) {
     if (restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
@@ -55,6 +55,9 @@ export async function reconcile(
 /**
  * Ends the recorded group and waits for it. Says whether nothing of it runs: not after 5s, and not once `current` has no
  * attempt any more.
+ *
+ * The group is killed at once, without the grace of the test line: an attempt records the group of its agent or of a
+ * check, and its record does not say which. `GROUP_MS` bounds only the wait for it, at 5s.
  */
 async function endGroup(current: () => Pick<Ticket, "group" | "groupStarted"> | undefined): Promise<boolean> {
   for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {

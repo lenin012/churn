@@ -11,7 +11,7 @@ import {
   alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, rosterRows,
   setTicketGroup, transaction,
 } from "../src/db.ts";
-import { repoLockPath, takeTurn } from "../src/test-line.ts";
+import { KILL_GRACE_MS, repoLockPath, sweepLines, takeTurn } from "../src/test-line.ts";
 import { git, makeRepo, PROJECT_STATE_DIR, repo, root, sf, TEST_LIMIT_MS, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
@@ -257,12 +257,96 @@ test("the check of a killed runner is stopped before the next turn", { timeout: 
   await turn.release();
 });
 
+/** Kills the process, or with a negative id the group, if it is still there. */
+function killLeft(pid: number | undefined) {
+  if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+}
+
+/** Starts a runner whose check is `run`, kills it once the check has made `ready`, and returns the check's ticket. */
+async function orphanCheck(dir: string, db: Db, order: { repo: string; orderId: string }, run: string) {
+  const child = runner(dir, order, `
+    await runCheck(${JSON.stringify(check(run))}, ${JSON.stringify(dir)},
+      ${JSON.stringify(join(dir, "check.log"))}, process.env, { quiet: true, onStart: turn.onStart });
+  `);
+  const exited = once(child, "exit");
+  try {
+    await until(() => existsSync(join(dir, "ready")), "the check to run");
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+  return lineTickets(db, order.repo)[0]!;
+}
+
+test("the check of a killed runner has time to end what it started", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("graceful", ["/a", "/a"]);
+  writeFileSync(join(dir, "fixture.mjs"), `
+    import { spawn } from "node:child_process";
+    import { once } from "node:events";
+    import { renameSync, writeFileSync } from "node:fs";
+    import { setTimeout as sleep } from "node:timers/promises";
+    const child = spawn("sleep", ["300"], { detached: true, stdio: "ignore" });
+    process.on("SIGTERM", async () => {
+      await sleep(500);
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+      writeFileSync("cleaned", "");
+      process.exit(0);
+    });
+    writeFileSync("ready.tmp", String(child.pid));
+    renameSync("ready.tmp", "ready");
+    setInterval(() => {}, 1000);
+  `);
+  let group: number | undefined;
+  let started: number | undefined;
+  try {
+    const run = `exec ${JSON.stringify(process.execPath)} fixture.mjs >/dev/null 2>&1`;
+    group = (await orphanCheck(dir, db, orders[0]!, run)).group!;
+    started = Number(readFileSync(join(dir, "ready"), "utf8"));
+
+    const turn = await takeTurn(db, paths, { ...orders[1]!, log: () => {} });
+    assert.equal(existsSync(join(dir, "cleaned")), true);
+    assert.equal(alive(started), false);
+    assert.equal(alive(-group), false);
+    await turn.release();
+  } finally {
+    killLeft(started);
+    killLeft(group && -group);
+  }
+});
+
+test("a check that ignores TERM is killed after one grace that all share", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("resistant", ["/a", "/a"]);
+  let group: number | undefined;
+  try {
+    const run = "exec >/dev/null 2>&1; trap 'echo term >> terms' TERM; touch ready; while :; do sleep 0.1; done";
+    const ticket = await orphanCheck(dir, db, orders[0]!, run);
+    group = ticket.group!;
+
+    const start = Date.now();
+    const swept = sweepLines(db, paths);
+    await sleep(3_000);
+    const turn = await takeTurn(db, paths, { ...orders[1]!, log: () => {} });
+    const elapsed = Date.now() - start;
+    await swept;
+    assert.ok(elapsed >= KILL_GRACE_MS && elapsed < 8_000, `${elapsed}ms`);
+    assert.equal(readFileSync(join(dir, "terms"), "utf8"), "term\n");
+    assert.equal(alive(-group), false);
+    assert.equal(existsSync(join(dir, "merge", `stop-${ticket.seq}`)), false);
+    await turn.release();
+  } finally {
+    killLeft(group && -group);
+  }
+});
+
 test("a group whose leader has exited keeps its turn, unsignalled", { timeout: TEST_LIMIT_MS }, async () => {
   const { dir, paths, db, orders } = state("survivor", ["/a", "/a"]);
   const group = await deadTicket(db, orders[0]!, dir);
   await group.exitLeader();
   const lines: string[] = [];
   const taken = takeTurn(db, paths, { ...orders[1]!, log: (line) => lines.push(line) });
+  await sleep(KILL_GRACE_MS);
   await assertPending(taken);
   // Throws if it was killed.
   process.kill(group.member, 0);
