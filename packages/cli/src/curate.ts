@@ -13,6 +13,7 @@ import {
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPiSignIn, piSignIn } from "./pi.ts";
+import { sourceFor } from "./project-home.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -60,8 +61,10 @@ export async function curateNew(
   let repo = mainCheckout(options.repo ?? process.cwd());
   // With a side, a repeated key is judged by the repository of the request it made, and prints from that database.
   let saved: StatePaths | undefined;
-  if (options.key !== undefined && await sidedConfig()) {
-    const factory = await factoryId(repo).catch(() => undefined);
+  const sided = options.key === undefined ? undefined : await sidedConfig();
+  if (options.key !== undefined && sided) {
+    // A home that cannot be used is left for `curatorOf` to refuse.
+    const factory = await Promise.resolve().then(() => factoryId(sourceFor(sided, repo).source)).catch(() => undefined);
     const paths = factory === undefined ? undefined : pathsForNew(repo, factory);
     const first = paths &&
       await assertRecordAdmitted(paths, { request: "" }, { command: "curate new", key: options.key });
@@ -285,7 +288,7 @@ function featureOfDraft(
  */
 export async function handInDraft(paths: StatePaths, db: Db, requestId: string) {
   const { repo } = requestById(db, requestId);
-  const { definition, hash, config } = await loadFactory(repo);
+  const { definition, hash, config, homeCommit } = await loadFactory(repo);
   piSignIn(config, definition.account);
   const leadPid = definition.roles.lead ? process.pid : undefined;
   const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
@@ -293,7 +296,7 @@ export async function handInDraft(paths: StatePaths, db: Db, requestId: string) 
   const feature = stage
     ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
     : undefined;
-  const factory = { id: definition.id, hash, leadPid };
+  const factory = { id: definition.id, hash, leadPid, homeCommit };
   const reviewer = reviewRole(definition);
   // Its route is fixed here, in the transaction that makes its orders.
   const orders = transaction(db, () => {

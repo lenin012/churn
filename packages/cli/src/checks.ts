@@ -77,20 +77,25 @@ export function assertNamed(check: Check, worktree: string, tree: string, files:
   assertFiles(check, files, (file) => eligible.has(file) && literalFile(worktree, file));
 }
 
+/** For an attempt whose record names no target. */
+async function checkoutTarget(repo: string): Promise<string> {
+  const loaded = await loadDefinition(directorySource(repo));
+  if (!loaded.ok) throw new Error(`cannot read the merge target from ${join(repo, ".factory")}`);
+  return loaded.definition.merge.target;
+}
+
 /**
  * The files of a `runFiles` check for an attempt: those that the branch or the worktree adds or changes since it left
  * the merge target, and those of `named` that `tree` still has.
  */
 export async function pickFiles(
   check: Check,
-  { repo, worktree }: { repo: string; worktree: string },
+  { repo, worktree, target }: { repo: string; worktree: string; target?: string },
   tree: string,
   named: string[],
 ): Promise<string[]> {
-  const loaded = await loadDefinition(directorySource(repo));
-  if (!loaded.ok) throw new Error(`cannot read the merge target from ${join(repo, ".factory")}`);
   // Not the attempt's base, which has the work of earlier steps.
-  const base = git(worktree, "merge-base", "HEAD", `refs/heads/${loaded.definition.merge.target}`).trim();
+  const base = git(worktree, "merge-base", "HEAD", `refs/heads/${target ?? (await checkoutTarget(repo))}`).trim();
   const glob = check.runFiles!.files;
   const eligible = eligibleFiles(worktree, tree, glob);
   const files = [...new Set([...changedFiles(worktree, base, tree, glob), ...named.filter((file) => eligible.has(file))])];

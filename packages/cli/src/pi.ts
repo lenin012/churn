@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Role, UserConfig } from "@churn/contracts";
 import { factoryAccount, loadUserConfig } from "@churn/definition";
+import { sourceFor } from "./project-home.ts";
 import type { StatePaths } from "@churn/journal";
 import type { ForemanContext } from "./foreman.ts";
 
@@ -75,10 +76,13 @@ export function piSignIn(config: UserConfig, account: string): string | undefine
   throw new Error(`account "${account}" has no usable pi sign-in in its piSignInDir: ${signIn(dir)}`);
 }
 
-/** For intake on an admitted repository: its account can run pi, checked before anything is written. */
-export async function assertPiSignIn(repo: string): Promise<void> {
+/**
+ * For intake on an admitted repository: its account can run pi, checked before anything is written. `pin` is that of
+ * `sourceFor`.
+ */
+export async function assertPiSignIn(repo: string, pin?: string | null): Promise<void> {
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
-  piSignIn(config, (await factoryAccount(repo))!);
+  piSignIn(config, (await factoryAccount(sourceFor(config, repo, pin).source))!);
 }
 
 /**

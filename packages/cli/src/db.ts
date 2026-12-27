@@ -1075,7 +1075,9 @@ export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
 /** Everything the roster shows, newest work order first. */
 export function rosterRows(db: Db) {
   const orders = db.prepare(
-    `SELECT order_id, repo, slug, title, state, reason, owner_action, branch, merged_commit, created_at, updated_at FROM orders
+    `SELECT order_id, repo, slug, title, state, reason, owner_action, branch, merged_commit, created_at, updated_at,
+       home_commit
+     FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
   const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
@@ -1233,8 +1235,9 @@ export function orderById(db: Db, orderId: string): Order {
 
 /** The pin of the repository's work order of this slug; undefined if there is none. */
 export function orderPin(db: Db, repo: string, slug: string): string | null | undefined {
-  const row = db.prepare("SELECT home_commit FROM orders WHERE repo = ? AND slug = ?").get(repo, slug);
-  return row && (row.home_commit as string | null);
+  // `*`, because a database that is read as it is may not have the column yet, and then holds no pinned order.
+  const row = db.prepare("SELECT * FROM orders WHERE repo = ? AND slug = ?").get(repo, slug);
+  return row && ((row.home_commit ?? null) as string | null);
 }
 
 export function hasOrder(db: Db, orderId: string): boolean {
@@ -1402,7 +1405,7 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 export function handIn(
   db: Db,
   requestId: string,
-  factory: { id: string; hash: string; leadPid?: number },
+  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
   featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
 ): { orderId: string; slug: string; waits: boolean }[] {
@@ -1421,6 +1424,7 @@ export function handIn(
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
+        homeCommit: factory.homeCommit,
       });
       made.set(id, orderId);
       if (feature) {
@@ -1432,7 +1436,7 @@ export function handIn(
       const { role, brief, checks, ...order } = feature.landing;
       const { orderId, slug, eventId } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn: [...made.values()],
-        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid,
+        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid, homeCommit: factory.homeCommit,
       });
       const n = addTask(db, orderId, { role, brief, checks });
       // Its first task starts once the slices have merged, without asking the foreman.
@@ -2817,6 +2821,7 @@ export interface QueuedCandidate {
   role: string;
   /** As the last claim resolved it, so it may be NULL or stale. */
   key: string | null;
+  homeCommit: string | null;
 }
 
 /**
@@ -2826,7 +2831,8 @@ export interface QueuedCandidate {
 export function queuedCandidates(db: Db): QueuedCandidate[] {
   return db
     .prepare(
-      `SELECT orders.order_id AS orderId, slug, repo, factory, task_id AS taskId, role, allowance_key AS key
+      `SELECT orders.order_id AS orderId, slug, repo, factory, task_id AS taskId, role, allowance_key AS key,
+         home_commit AS homeCommit
        FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
        AND NOT EXISTS (SELECT 1 FROM tasks other WHERE other.order_id = orders.order_id AND other.state = 'running')
        ORDER BY queued_at, queued_starts.rowid`,

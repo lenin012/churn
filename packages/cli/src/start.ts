@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync,readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, stubAdapter } from "@churn/agents";
@@ -8,7 +8,7 @@ import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
 } from "@churn/contracts";
-import { checkAccount, loadDefinition, loadUserConfig } from "@churn/definition";
+import { checkAccount, factoryId, loadDefinition, loadUserConfig } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
@@ -16,7 +16,7 @@ import { assertAdmitted } from "./admission.ts";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
-  oneOrderFeature, openDb, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  oneOrderFeature, openDb, openDbToResolve, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -428,15 +428,37 @@ export async function launchAttempt(
   }
 }
 
+/**
+ * The pin of the repository's work order of this slug, read before the factory is loaded; undefined for a new order.
+ * What cannot be read is left for `loadFactory` to explain.
+ */
+async function pinBeforeLoad(repo: string, slug: string): Promise<string | null | undefined> {
+  // The factory's id tells where the records are, and needs no more of the factory.
+  const id = await loadUserConfig(process.env.CHURN_CONFIG_DIR!)
+    .then((config) => factoryId(sourceFor(config, repo).source))
+    .catch(() => undefined);
+  if (id === undefined) return undefined;
+  const { db: path } = pathsForNew(repo, id);
+  if (!existsSync(path)) return undefined;
+  const db = openDbToResolve(path);
+  try {
+    return orderPin(db, repo, slug);
+  } finally {
+    db.close();
+  }
+}
+
 export async function start(options: StartOptions): Promise<void> {
   const { order } = options;
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
-  let factory = await loadFactory(repo);
-  let { role } = await trustedAdapter(factory, options.role, repo);
+  // An existing work order keeps the factory that it was made with.
+  const factory = await loadFactory(repo, await pinBeforeLoad(repo, order));
+  const { definition, hash, homeCommit } = factory;
+  const { role } = await trustedAdapter(factory, options.role, repo);
   const brief = readFileSync(options.brief, "utf8");
 
-  const paths = pathsForNew(repo, factory.definition.id);
+  const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const hc = createHcDriver();
   const print = (terminal: string | null, runDir: string) => console.log(JSON.stringify({ terminal, runDir }));
@@ -449,13 +471,6 @@ export async function start(options: StartOptions): Promise<void> {
     const running = found.find((terminal) => !isStopped(db, terminal.labels["churn.attempt"]!));
     if (running) return print(running.address, paths.attempt(running.labels["churn.attempt"]!));
 
-    // An existing work order keeps the factory that it was made with.
-    const pin = orderPin(db, repo, order);
-    if (pin !== undefined && pin !== factory.homeCommit) {
-      factory = await loadFactory(repo, pin);
-      ({ role } = await trustedAdapter(factory, options.role, repo));
-    }
-    const { definition, hash, homeCommit } = factory;
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";
     const stageChecks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
     mkdirSync(paths.attempts(order), { recursive: true, mode: 0o700 });

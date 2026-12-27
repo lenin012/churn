@@ -92,11 +92,12 @@ export const noSideWarning = (configPath: string) =>
  * worktree, by the config as it is now.
  */
 export async function assertAttemptAdmitted(
-  { repo, worktree, account }: { repo: string; worktree: string; account: string },
+  { repo, worktree, account, homeCommit }: { repo: string; worktree: string; account: string; homeCommit?: string | null },
 ): Promise<void> {
   const config = await sidedConfig();
   if (!config) return;
-  await assertAdmitted(repo, config);
+  // A record without the field is from before the home.
+  await assertAdmitted(repo, config, homeCommit ?? null);
   const problem = checkAccount(config, account, worktree);
   if (problem) throw new AdmissionError({ kind: problem.kind, repo, reason: problem.reason, remedy: problem.remedy });
 }
@@ -106,7 +107,7 @@ function recordedRepo(
   db: Db,
   record: { order: string } | { request: string },
   keyed?: { command: KeyedCommand; key?: string },
-): { repo: string; saved: boolean } | undefined {
+): Recorded | undefined {
   let result: { order?: string; request?: string } | undefined;
   try {
     if (keyed?.key !== undefined) result = savedResult(db, keyed.command, keyed.key) as typeof result;
@@ -115,10 +116,23 @@ function recordedRepo(
     if (!/no such table/.test((error as Error).message)) throw error;
   }
   const target = result ?? record;
-  const row = "order" in target && target.order !== undefined
-    ? db.prepare("SELECT repo FROM orders WHERE order_id = ?").get(target.order)
+  const ofOrder = "order" in target && target.order !== undefined;
+  // `*`, because a database from before the pin lacks the column, and its orders have none.
+  const row = ofOrder
+    ? db.prepare("SELECT * FROM orders WHERE order_id = ?").get(target.order!)
     : db.prepare("SELECT repo FROM requests WHERE request_id = ?").get((target as { request: string }).request);
-  return row && { repo: row.repo as string, saved: result !== undefined };
+  return row && {
+    repo: row.repo as string,
+    saved: result !== undefined,
+    pin: ofOrder ? ((row.home_commit ?? null) as string | null) : undefined,
+  };
+}
+
+interface Recorded {
+  repo: string;
+  saved: boolean;
+  /** Of a work order; a request has none. */
+  pin?: string | null;
 }
 
 /**
@@ -129,7 +143,7 @@ export async function assertRecordAdmitted(
   paths: StatePaths,
   record: { order: string } | { request: string },
   keyed?: { command: KeyedCommand; key?: string },
-): Promise<{ repo: string; saved: boolean } | undefined> {
+): Promise<Recorded | undefined> {
   const config = await sidedConfig();
   if (!config || !existsSync(paths.db)) return undefined;
   const db = openDbToResolve(paths.db);
@@ -139,7 +153,7 @@ export async function assertRecordAdmitted(
   } finally {
     db.close();
   }
-  if (found) await assertAdmitted(found.repo, config);
+  if (found) await assertAdmitted(found.repo, config, found.pin);
   return found;
 }
 

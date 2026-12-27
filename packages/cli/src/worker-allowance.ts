@@ -73,29 +73,32 @@ export async function eligibleStarts(
       ({ orderId, slug }) =>
         !except.includes(orderId) && !(skipLocked && locked(join(paths.order(slug), "wake.lock"))),
     );
-  // A repository whose factory does not load has none.
-  const repos = new Map<string, { factory: Factory; allowance: Record<string, StartAllowance> } | undefined>();
-  for (const [repo, queued] of Map.groupBy(candidates(), (candidate) => candidate.repo)) {
+  // By repository and pin, because each pin has its own factory. One whose factory does not load has none.
+  const keyOf = ({ repo, homeCommit }: QueuedCandidate) => JSON.stringify([repo, homeCommit]);
+  const factories = new Map<string, { factory: Factory; allowance: Record<string, StartAllowance> } | undefined>();
+  for (const [key, queued] of Map.groupBy(candidates(), keyOf)) {
+    const { repo, homeCommit } = queued[0]!;
     // A refused repository's starts stay queued, with no wake that would block them.
-    if (await admission(repo)) continue;
+    if (await admission(repo, undefined, homeCommit)) continue;
     try {
-      const factory = await loadFactory(repo);
+      const factory = await loadFactory(repo, homeCommit);
       // With every worker taken, no start needs a verdict, so the provider is not asked.
       const free = runningFactories(db).length < factory.definition.limits.workers;
       const roles = free ? queued.map((candidate) => candidate.role) : [];
-      repos.set(repo, { factory, allowance: await startAllowances(factory, repo, paths.top, roles) });
+      factories.set(key, { factory, allowance: await startAllowances(factory, repo, paths.top, roles) });
     } catch {
-      repos.set(repo, undefined);
+      factories.set(key, undefined);
     }
   }
   // Read again, and with no await from here, so that the queue agrees with the running tasks.
   const running = runningFactories(db);
   const busy = new Set(running);
   let workers = running.length;
-  return candidates().filter(({ repo, factory, role }) => {
+  return candidates().filter((candidate) => {
+    const { factory, role } = candidate;
     // One queued meanwhile is left to the next fill.
-    if (!repos.has(repo)) return false;
-    const found = repos.get(repo);
+    if (!factories.has(keyOf(candidate))) return false;
+    const found = factories.get(keyOf(candidate));
     if (!found || !workerRoles(found.factory.definition).some((worker) => worker.name === role)) return true;
     const level = found.allowance[role]?.level;
     if (level === "hold" || (level === "slow" && busy.has(factory))) return false;

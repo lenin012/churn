@@ -14,10 +14,11 @@ const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? nul
  */
 export async function addAllowanceHolds(rows: ReturnType<typeof rosterRows>, top: string): Promise<void> {
   const queued = (rows as any[]).filter((order) => order.queuedRole !== null);
-  for (const [repo, orders] of Map.groupBy(queued, (order) => order.repo as string)) {
+  for (const orders of Map.groupBy(queued, (order) => JSON.stringify([order.repo, order.home_commit])).values()) {
+    const { repo, home_commit: pin } = orders[0]!;
     let factory: Factory;
     try {
-      factory = await loadFactory(repo);
+      factory = await loadFactory(repo, pin);
     } catch {
       continue;
     }

@@ -98,7 +98,7 @@ export function sourceFor(config: UserConfig, repo: string, pin?: string | null)
   if (pin === null) {
     throw new HomeError(
       `This work started before ${repo} had a project home`,
-      "Remove the home from config.yaml until the work ends, or cancel it and hand it in again",
+      "Remove the home from config.yaml to finish or cancel that work, then register the home again",
     );
   }
   const commit = pin ?? home.commit;

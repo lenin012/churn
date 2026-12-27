@@ -60,7 +60,7 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   const paths = pathsOfOrder(orderId, own ?? statePaths(process.env));
   const admitted = await assertRecordAdmitted(paths, { order: orderId }, { command: "say", key });
   // A saved result starts nothing, so it needs no sign-in.
-  if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo);
+  if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo, admitted.pin);
   const db = openDb(paths.db);
   const { result, repeated } = once(db, "say", key, () => {
     const event = addInput(db, orderId, text);
@@ -131,7 +131,8 @@ export async function retire(orderId: string, task: number, reason: string): Pro
   await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
-    const { definition } = await loadFactory(orderById(db, orderId).repo);
+    const order = orderById(db, orderId);
+    const { definition } = await loadFactory(order.repo, order.homeCommit);
     const reviewRoles = Object.values(definition.roles).filter((role) => role.kind === "review").map((role) => role.name);
     const { slug, retired, event } = retireTask(db, orderId, task, { by: "owner", reason, reviewRoles });
     console.log(JSON.stringify({ order: orderId, slug, task, retired, event }));
