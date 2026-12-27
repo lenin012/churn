@@ -650,8 +650,18 @@
       "theme": "desk",
       "kind": "evaluation",
       "summary": "The floor runs on `hc` and `sf`; herdr-app only draws what `sf roster --json` gives. Find out whether a terminal program of ours, such as `sf line`, should replace the factory mods.",
-      "detail": "For: it runs in any terminal (`hc attach`, a Herdr pane, ssh), it is TypeScript in `packages/sf` that the factory can build and test, and it has none of the mod limits (a mod in a hidden block never starts, one block cannot be restyled, shipped mods are replaced at every start, a worker can only run `herdr-app check`). Against: no native toasts, Dock badge or sounds, no mouse-first cards or composer form, and some window must still draw the terminals. The owner chose on 27 Dec to try the herdr-app `factory-line` layout first and revisit this after using it. The state function that turns orders and requests into line rows (`herdr-app/mods/sf-carbon-desk/line.js`) carries over. A change needs an ADR that supersedes the interface part of ADR 0025.",
+      "detail": "For: it runs in any terminal (`hc attach`, a Herdr pane, ssh), it is TypeScript in `packages/sf` that the factory can build and test, and it has none of the mod limits (a mod in a hidden block never starts, one block cannot be restyled, shipped mods are replaced at every start, a worker can only run `herdr-app check`). Against: no native toasts, Dock badge or sounds, no mouse-first cards or composer form, and some window must still draw the terminals. On 27 Dec the owner tried a herdr-app layout built around the line (a strip, a trimmed sidebar, a Next list) and turned it down the same day: the herdr window stays for the driver, and the dashboard becomes the place that tracks the floor (item `floor-dashboard`). Weigh a terminal view against that dashboard once it is in use. The trial is on the local branch `ui/factory-line`; its `herdr-app/mods/sf-carbon-desk/line.js` turns orders and requests into line rows. A change of interface needs an ADR that supersedes that part of ADR 0025.",
       "sources": [{ "label": "ADR 0025", "path": "../adr/0025-no-daemon-tables-events-herdr-app.md" }]
+    },
+    {
+      "id": "floor-dashboard",
+      "title": "The dashboard tracks the floor",
+      "stage": "running",
+      "theme": "desk",
+      "kind": "feature",
+      "summary": "The local dashboard shows only this repository's roadmap and its onboarding guide. It becomes the place to watch every project's floor: what needs the owner, the line with its stations, what landed and what it cost, and what is next.",
+      "detail": "Decided by the owner on 27 Dec after a trial of a herdr-app layout built around the line: the herdr window stays for the driver, and the floor is watched on the dashboard. Read-only at first; the owner acts through the driver.",
+      "sources": [{ "label": "Dashboard", "path": "index.html" }]
     },
     {
       "id": "bun-install",
