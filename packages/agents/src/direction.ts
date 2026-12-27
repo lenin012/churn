@@ -28,9 +28,13 @@ function readRejection(entry: any): AllowanceRejection | undefined {
   return { window, resetsAt: new Date(reset).toISOString() };
 }
 
-// The least that Claude Code gives a model of each family. A larger window depends on the account, which the transcript
-// does not show, and a model that is not listed has an unknown one.
-const contextWindows: [RegExp, number][] = [[/^claude-(fable|opus|sonnet|haiku)-/, 200_000]];
+// What a session of each family is taken to hold. The window depends on the account, which the transcript does not
+// show: sessions of the first three families have passed 200,000 tokens on the owner's. A model that is not listed
+// has an unknown one.
+const contextWindows: [RegExp, number][] = [
+  [/^claude-(fable|opus|sonnet)-/, 500_000],
+  [/^claude-haiku-/, 200_000],
+];
 
 function readContext({ model, usage }: any): Direction["context"] {
   const window = contextWindows.find(([name]) => name.test(model))?.[1];

@@ -133,7 +133,7 @@ test("a resumed attempt reads nothing of the attempts before it", async () => {
     const result = (await readDirection(path, from))!;
     assert.equal(result.lastMessage, "Näxt.\nOUTCOME: failed");
     assert.equal(result.apiError, undefined);
-    assert.deepEqual(result.context, { used: 75_010, window: 200_000 });
+    assert.deepEqual(result.context, { used: 75_010, window: 500_000 });
   }
 });
 
@@ -170,7 +170,7 @@ const refusal = (id: string, kind: string | undefined = "permission-rule") => ({
 test("counts each message's tokens once, as its last line gives them", async () => {
   const result = await direction(transcript(jsonl(spent("a", 10, 1), spent("a", 10, 7), spent("b", 20, 5))));
   assert.deepEqual(result?.tokens, { input: 30, cacheRead: 4, cacheCreation: 6, output: 12 });
-  assert.deepEqual(result?.context, { used: 25, window: 200_000 });
+  assert.deepEqual(result?.context, { used: 25, window: 500_000 });
 });
 
 test("counts no tokens of a sidechain or an API error", async () => {
