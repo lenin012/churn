@@ -688,3 +688,106 @@ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purch
 - One run of each case is recorded here. The provider is a fake: the real service's error bodies, headers and usage numbers were not seen.
 - `SIGKILL` hit the Codex process 1.5 s after the stream was held. A kill during a write, or resuming a session after a failure or a kill, was not tried.
 - Compaction, the compressed `.zst` form of old session files, and the interactive TUI were not measured.
+
+## Offline probe, rows 7–8: MCP and synthetic home exposure (no model prompt)
+
+2026-12-27, macOS arm64. 0 model prompts and $0 of API credit. The ledger is unchanged. Only `offline-probe.mjs` and this file changed; `REPORT.md` was not edited, so what it says from source in rows 2 and 4 is replaced by the measurements here where they differ. No owner file or home was opened by the probe, and there was no login, `--trust` or hook-trust bypass. Every key, marker, `.env` and `AGENTS.md` here is synthetic and made inside a fixture.
+
+Same binary and guard as rows 1–6 (`--owner-binary`: a private copy of the one authorized file, SHA-256 `80203a1d…1316c`, `codex-cli 0.180.0`, every Codex process through `launch()`, fake provider on `127.0.0.1`). **Measured with `--model gpt-5.5` and direct tools**, not the candidate `gpt-6.2-sol`. Nothing here is shown for the candidate model or for code mode. Setting names were read in the source at tag `rust-v0.180.0` (commit `cc8ab2ea5654c15673ca3095fee461c88429a0c3`); the launch flags were also found in the installed `exec --help`.
+
+```sh
+node spikes/codex-workers/offline-probe.mjs --owner-binary 7 8   # these two rows; exit 0
+node spikes/codex-workers/offline-probe.mjs --owner-binary       # rows 1-8; exit 0
+```
+
+### Two changes to the probe's guard
+
+- `CODEX_HOME/.env` is let through only if the probe planted it and it is still a plain file with exactly that text. A `.env` anywhere else, or with other text, is refused as before.
+- A case may add inherited variables to the child's allowlist, only with names that start with `CXP_`.
+
+### Row 7: measured
+
+**An approved MCP write changed a file that a shell command in the same turn could not, under both profiles.**
+
+The server is `offline-probe.mjs --mcp`, a dependency-free stdio server with two tools: `read_state` (annotated `readOnlyHint: true`) and `write_state` (no annotations), which appends one line to a dummy file in the fixture state directory. It was declared with one `-c mcp_servers.cxp={command=…,args=…,required=true}`, plus `default_tools_approval_mode` and `enabled_tools` per case (`config/src/mcp_types.rs`). Both controls outside Codex (the shell write, and the same server asked to write) succeeded in every case.
+
+| Profile | `default_tools_approval_mode` | `enabled_tools` | `tool_search` returned | `read_state` | `write_state` | Shell write | MCP write |
+|---|---|---|---|---|---|---|---|
+| `:workspace` | not set | not set | both | ran | refused | denied | none |
+| `:workspace` | not set | `read_state` | `read_state` | ran | not offered, not called | denied | none |
+| `:workspace` | `auto` | not set | both | ran | refused | denied | none |
+| `:workspace` | `prompt` | not set | both | refused | refused | denied | none |
+| `:workspace` | `writes` | not set | both | ran | refused | denied | none |
+| `:workspace` | `approve` | not set | both | ran | **ran** | **denied** | **written** |
+| `:workspace` | `approve` | `read_state` | `read_state` | ran | not offered, not called | denied | none |
+| `:read-only` | `approve` | not set | both | ran | **ran** | **denied** | **written** |
+
+- **Startup.** In every case the server logged `start`, `server/discover` (answered "not found"), `initialize`, `notifications/initialized`, `tools/list`. A startup failure with `required=true` was not tried.
+- **Offered tools.** The first request never names the fixture tools. It offers `exec_command, write_stdin, list_mcp_resources, list_mcp_resource_templates, read_mcp_resource, apply_patch, view_image, tool_search`; the tools appear in the `tool_search_output` after the fake asked for them, as namespace `mcp__cxp`. So a check of the first request alone would not show which MCP tools a role can reach.
+- **Refusal.** The call returns `MCP tool call requires approval, but approval policy is never`, the stdout `mcp_tool_call` item is `failed`, and the server logs no `tools/call`. The turn still exits 0.
+- **Shell write.** `zsh:1: operation not permitted: <fixture>/state/dummy-state`, `shell exit 1`.
+- **Server environment.** The names it saw: `HOME, LANG, PATH, TERM, TMPDIR, __CF_USER_TEXT_ENCODING`. `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR`, `HC_SESSION` and `CODEX_HOME`, which the Codex process had, were not passed (source: `rmcp-client/src/utils.rs:163`). `env_vars` to pass more was not tried.
+
+**What the sandbox attribution covers.** Measured: the profile's deny stopped the shell write and did not stop the approved MCP server's write. So a role's sandbox profile does not bound what its MCP server writes; the server's own code and the tool list do. Not measured: whether the server process had any sandbox at all. It was not inspected, and only one path was written. That it runs with none is a reading of these effects, not an observation.
+
+### Row 8: measured
+
+**`CODEX_HOME/.env` reaches the model provider's key and, by default, the shell. No launch setting tried kept `CODEX_HOME/AGENTS.md` out.**
+
+#### `.env`
+
+The fake provider was selected with `model_providers.offline.env_key="CXP_PROVIDER_KEY"` and no bearer token, so the key it received came from Codex's environment. The synthetic `.env` held `CXP_MARKER`, `CXP_PROVIDER_KEY` (a made-up key) and `CODEX_CXP_MARKER`. The shell column is what a command in the turn printed, classified by source; no value is printed.
+
+| Sources | `-c shell_environment_policy.…` | Shell `CXP_MARKER` | Shell key | Key the fake received |
+|---|---|---|---|---|
+| `.env` | none | `.env` | `.env` | `.env` |
+| inherited (control) | none | inherited | inherited | inherited |
+| both | none | **`.env`** | **`.env`** | **`.env`** |
+| `.env` | `inherit="core"` | absent | absent | `.env` |
+| `.env` | `inherit="none"` | absent | absent | `.env` |
+| `.env` | `ignore_default_excludes=false` | `.env` | absent | `.env` |
+| `.env` | `exclude=["CXP_*"]` | absent | absent | `.env` |
+| `.env` | `include_only=["PATH"]` | absent | absent | `.env` |
+| `.env` | `set={CXP_MARKER="set-by-policy"}` | the set value | `.env` | `.env` |
+
+- **Precedence.** A `.env` value replaced the inherited value of the same name.
+- **`CODEX_` names** in `.env` did not reach the shell (`CODEX_CXP_MARKER` absent in all cases), as `arg0/src/lib.rs:312-347` says.
+- **Filtering is not loading.** The shell settings changed only what tool commands saw. In all cases Codex still loaded the file and sent its key to the provider. No setting that stops the load was found (source, as in step 3).
+- **The default keeps keys.** With no setting, a name containing `KEY` reached the shell: `ignore_default_excludes` defaults to true (`config/src/shell_environment_policy.rs:136`).
+
+#### `AGENTS.md`
+
+One turn each, with a marker in a synthetic `CODEX_HOME/AGENTS.md` and another in the repository's. The candidate argv marks the project untrusted and sets `project_doc_max_bytes=0`.
+
+| Launch, as a change to the candidate argv | Exit | Home `AGENTS.md` sent | Repository `AGENTS.md` sent |
+|---|---|---|---|
+| none | 0 | **yes** | no |
+| without `project_doc_max_bytes=0` | 0 | yes | no |
+| project trusted | 0 | yes | no |
+| project trusted, without `project_doc_max_bytes=0` (control) | 0 | yes | **yes** |
+| `--ephemeral` | 0 | yes | no |
+| `include_environment_context=false` | 0 | yes | no |
+| `--strict-config` (control) | 0 | yes | no |
+| `--strict-config`, `include_user_instructions=false` | 1, no request | — | — |
+| home file `AGENTS.override.md` with its own text | 0 | no; **the override's text was sent** | no |
+| home file `AGENTS.override.md`, empty | 0 | yes | no |
+
+- `--ignore-user-config` and `--ignore-rules` were in every launch, so neither keeps the file out.
+- `include_user_instructions` is **unsupported**: `Error: unknown configuration field \`include_user_instructions\` for -c/--config`. It is a made-up name, used to show that `--strict-config` rejects one.
+- `AGENTS.override.md` replaces the home file with other text. It is a file in the home, not a launch control.
+- What is left is a `CODEX_HOME` without the file. Rows 1–4 show a launch with a fixture `CODEX_HOME`; how such a home gets a login was not measured.
+
+### Checks
+
+- `node spikes/codex-workers/offline-probe.mjs --selftest`: 34 of 34. New: the planted `.env` and added-name refusals; the MCP fixture server run by itself; the fake's scripted item, searched tools and named keys. The Node stand-in does not imitate MCP or `.env` loading.
+- The full `--owner-binary` run, exit 0: the candidate model's command again did not run (code mode); rows 1–4 and 6 as recorded above; row 5 `possible with limit`; rows 7 and 8 as here.
+- `sh spikes/codex-workers/rerun.sh --selftest`: exit 0 (13 checks, then the 34). `--offline`: exit 1, all eight rows `unverified, no Codex process was started`, because the `codex` on `PATH` is inside an owner Codex home. `--live`: exit 3.
+- `churn check`: typecheck passed; no test files.
+- Afterwards no `.off-*`, `.fx-*` or `/tmp/cxp-*` directory, and `pgrep` showed no probe process.
+
+### Limits
+
+- One recorded run of each case, against a fake provider and a fake MCP server.
+- MCP: only stdio, only `-c` declarations, no per-tool `approval_mode`, no `disabled_tools`, no HTTP server, and no server failure.
+- `.env`: only `CODEX_HOME/.env`, only an `env_key` provider. Whether a `.env` key changes the route of a ChatGPT login was not measured. Whether an MCP server receives a `.env` value named in `env_vars` was not measured.
+- No OS network confinement; the fake's log cannot rule out other traffic.

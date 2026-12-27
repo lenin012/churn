@@ -1,6 +1,6 @@
-// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-6.
+// The offline probe: hard preflight, launcher, cleanup, a fake Responses provider on 127.0.0.1, and probe rows 1-8.
 // No dependencies. No model prompt and no login. Every Codex process, --version included, starts through launch().
-//   node offline-probe.mjs             preflight, then rows 1-6 with the codex on PATH; row numbers may follow
+//   node offline-probe.mjs             preflight, then rows 1-8 with the codex on PATH; row numbers may follow
 //   node offline-probe.mjs --owner-binary  the same with a private copy of the one owner file the owner authorized
 //   node offline-probe.mjs --selftest  the launcher's and the protocol's tests, with Node as a stand-in
 import { execFileSync, spawn } from "node:child_process";
@@ -276,6 +276,8 @@ const fixtureEnv = (f) => ({
   CHURN_STATE_DIR: f.state,
   CHURN_CONFIG_DIR: f.config,
   HC_SESSION: f.session,
+  // Synthetic inherited values for row 8. checkIsolation allows only CXP_ names here.
+  ...f.extra,
 });
 
 export function createFixture() {
@@ -298,10 +300,15 @@ export function createFixture() {
   return fixture;
 }
 
-function forbiddenBelow(dir) {
-  return fs.readdirSync(dir, { withFileTypes: true }).some(
-    (entry) => FORBIDDEN.has(entry.name) || (entry.isDirectory() && forbiddenBelow(join(dir, entry.name))),
-  );
+/** The one .env let through: the synthetic one a probe planted in CODEX_HOME, still a plain file with its exact text. */
+const planted = (fixture, path) =>
+  fixture.dotenv !== undefined && path === join(fixture.codex, ".env") && fs.lstatSync(path).isFile() && fs.readFileSync(path, "utf8") === fixture.dotenv;
+
+function forbiddenBelow(fixture, dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+    const path = join(dir, entry.name);
+    return (FORBIDDEN.has(entry.name) && !planted(fixture, path)) || (entry.isDirectory() && forbiddenBelow(fixture, path));
+  });
 }
 
 /** Throws unless the fixture is still isolated. `synthetic` names the files a probe wrote at the top of a home. */
@@ -317,7 +324,7 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
   if (cwd !== fixture.root && !cwd.startsWith(fixture.root + sep)) refuse("the working directory is outside the fixture");
   if (!realDirectory(cwd)) refuse("the working directory is not a real directory");
   for (const [name, dir] of [["HOME", fixture.home], ["CODEX_HOME", fixture.codex]]) {
-    if (forbiddenBelow(dir)) refuse(`${name} holds a login, .env or managed config file`);
+    if (forbiddenBelow(fixture, dir)) refuse(`${name} holds a login, .env or managed config file`);
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!fixture.launched && !fixture.synthetic.has(entry.name)) refuse(`${name} is not empty before the first launch`);
       if (entry.isSymbolicLink()) refuse(`${name} holds a symlink`);
@@ -326,6 +333,7 @@ export function checkIsolation(fixture, { env = fixture.env, cwd = fixture.workt
     }
   }
   if (systemConfig.some(exists)) refuse("system or managed Codex configuration is present");
+  if (Object.keys(fixture.extra ?? {}).some((name) => !name.startsWith("CXP_"))) refuse("an added variable is not a CXP_ fixture name");
   const expected = fixtureEnv(fixture);
   const names = new Set([...Object.keys(env), ...Object.keys(expected)]);
   for (const name of names) if (env[name] !== expected[name]) refuse(`environment differs from the allowlist at ${name}`);
@@ -444,7 +452,7 @@ export async function startProvider(script) {
         method: request.method,
         path,
         headers: Object.keys(request.headers).sort(),
-        key: auth === undefined ? "absent" : auth === `Bearer ${script.key}` ? "fake key" : "OTHER",
+        key: auth === undefined ? "absent" : (Object.entries(script.keys ?? { "fake key": script.key }).find(([, key]) => auth === `Bearer ${key}`)?.[0] ?? "OTHER"),
         blocks: [],
         tools: [],
         nested: [],
@@ -474,7 +482,10 @@ export async function startProvider(script) {
       const returned = (Array.isArray(body.input) ? body.input : []).find((item) => item.call_id === "cxp_call" && item.output !== undefined);
       if (returned) record.output = textOf(returned.output);
       const n = requests.length;
-      if (script.steps) return play(script.steps[n - 1] ?? { http: 599 }, n, body, offered, record, response);
+      if (script.steps) {
+        const step = typeof script.steps === "function" ? script.steps(n, body) : script.steps[n - 1];
+        return play(step ?? { http: 599 }, n, body, offered, record, response);
+      }
       const shell = ["exec_command", "shell_command"].find((name) => offered.nested.includes(name) || offered.names.some((t) => t === name || t.endsWith(`.${name}`)));
       let item = { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: script.markers.final }] };
       if (!returned && shell && n <= 6) {
@@ -498,6 +509,7 @@ export async function startProvider(script) {
 function play(step, n, body, offered, record, response) {
   const outputs = (Array.isArray(body.input) ? body.input : []).filter((item) => item.output !== undefined);
   if (outputs.length) record.output = textOf(outputs.at(-1).output);
+  record.outputs = outputs.map((item) => [item.call_id, textOf(item.output)]);
   record.status = step.http ?? 200;
   if (step.http) {
     response.writeHead(step.http, { "content-type": "application/json", ...step.headers });
@@ -509,7 +521,9 @@ function play(step, n, body, offered, record, response) {
   if (step.early) return response.end(created);
   if (step.hold) return response.write(created, step.hold);
   const shell = offered.names.find((name) => name === "exec_command" || name === "shell_command");
-  const item = step.command
+  const item = step.item
+    ? step.item
+    : step.command
     ? { type: "function_call", call_id: `cxp_call_${n}`, name: shell ?? "exec_command", arguments: JSON.stringify({ cmd: step.command }) }
     : { type: "message", role: "assistant", id: `msg_${n}`, content: [{ type: "output_text", text: step.final }] };
   response.end(
@@ -526,7 +540,7 @@ function play(step, n, body, offered, record, response) {
 const SYNTHETIC_CONFIG = '# synthetic fixture config\nmodel_reasoning_summary = "none"\n';
 
 /** REPORT.md's candidate argv, then the probe-only additions: SETTINGS and the fake key. */
-export function turnArgs(f, { url, key, profile, untrusted, role, brief, out, extra = [], model = CANDIDATE_MODEL }) {
+export function turnArgs(f, { url, key, profile, untrusted, role, brief, out, extra = [], model = CANDIDATE_MODEL, envKey }) {
   const q = JSON.stringify;
   const c = (...pairs) => pairs.flatMap((pair) => ["-c", pair]);
   const off = ["apps", "plugins", "remote_plugin", "shell_snapshot", "multi_agent", "image_generation", "browser_use", "computer_use", "goals", "memories", "skill_mcp_dependency_install"];
@@ -542,7 +556,7 @@ export function turnArgs(f, { url, key, profile, untrusted, role, brief, out, ex
     ...c(`developer_instructions=${q(role)}`),
     ...c(...extra),
     ...settingsArgs(url),
-    ...c(`model_providers.offline.experimental_bearer_token=${q(key)}`),
+    ...c(envKey ? `model_providers.offline.env_key=${q(envKey)}` : `model_providers.offline.experimental_bearer_token=${q(key)}`),
     `Read the brief at ${brief} and do what it says.`,
   ];
 }
@@ -982,7 +996,7 @@ export function readSession(text) {
 }
 
 /** One `exec --json` turn against its own provider, with what stdout, the last-message file and the session file hold. */
-async function session(f, binary, prefix, { steps, profile = ":workspace", role, cd = f.worktree, resume, kill: killWhenHeld }) {
+async function session(f, binary, prefix, { steps, profile = ":workspace", role, cd = f.worktree, resume, kill: killWhenHeld, extra, untrusted = true, envKey, keys, edit }) {
   const key = `fake-${randomBytes(8).toString("hex")}`;
   const out = join(f.root, "run", "last-message.txt");
   fs.rmSync(out, { force: true });
@@ -992,9 +1006,10 @@ async function session(f, binary, prefix, { steps, profile = ":workspace", role,
     const stream = steps.find((step) => step.hold === true);
     stream.hold = () => ((held = true), setTimeout(() => child.kill("SIGKILL"), 1500));
   }
-  const provider = await startProvider({ key, markers: f.markers, steps });
+  const provider = await startProvider({ key, keys, markers: f.markers, steps });
   try {
-    const args = turnArgs(f, { url: provider.url, key, profile, untrusted: true, role, brief: f.brief, out, model: probeModel });
+    const args = turnArgs(f, { url: provider.url, key, profile, untrusted, role, brief: f.brief, out, extra, envKey, model: probeModel });
+    edit?.(args);
     if (cd !== f.worktree) args.splice(args.indexOf("--cd"), 2, ...(cd ? ["--cd", cd] : []));
     if (resume) args.splice(-1, 0, "resume", resume);
     const { code, stdout, stderr } = await launch(f, binary, [...prefix, ...args], { spawned: (c) => (child = c) });
@@ -1137,6 +1152,302 @@ function printSession(r) {
   console.log(`    last record: ${recordName(s.last)}`);
 }
 
+// ---- row 7: a stdio MCP server declared by -c
+
+const MCP_TOOLS = [
+  { name: "read_state", description: "Count the lines of the fixture's dummy state file.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } },
+  { name: "write_state", description: "Append one line to the fixture's dummy state file.", inputSchema: { type: "object", properties: {} } },
+];
+
+/** The fixture server: newline-delimited JSON-RPC on stdio. It writes only its log and the state file it was given. */
+async function mcpServer(log, state) {
+  const note = (entry) => fs.appendFileSync(log, `${JSON.stringify(entry)}\n`);
+  note({ event: "start", env: Object.keys(process.env).sort() });
+  const answer = ({ method, params }) => {
+    if (method === "initialize") return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "cxp", version: "0" } };
+    if (method === "ping") return {};
+    if (method === "tools/list") return { tools: MCP_TOOLS };
+    if (method !== "tools/call" || !MCP_TOOLS.some((tool) => tool.name === params.name)) return undefined;
+    try {
+      if (params.name === "write_state") fs.appendFileSync(state, "mcp-write\n");
+      return { content: [{ type: "text", text: `${params.name} ok, ${fs.readFileSync(state, "utf8").split("\n").length - 1} lines` }] };
+    } catch (error) {
+      return { content: [{ type: "text", text: `${params.name} ${error.code}` }], isError: true };
+    }
+  };
+  let buffer = "";
+  for await (const chunk of process.stdin) {
+    const lines = (buffer + chunk).split("\n");
+    buffer = lines.pop();
+    for (const message of lines.filter(Boolean).map((line) => JSON.parse(line))) {
+      note({ event: message.method, tool: message.params?.name });
+      if (message.id === undefined) continue;
+      const result = answer(message);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...(result ? { result } : { error: { code: -32601, message: "not found" } }) }));
+    }
+  }
+}
+
+/** name, profile, and what is added to the server's declaration. */
+export const MCP_CASES = [
+  { name: "no approval mode, no enabled_tools", profile: ":workspace" },
+  { name: 'no approval mode, enabled_tools=["read_state"]', profile: ":workspace", enabled: ["read_state"] },
+  { name: "auto", profile: ":workspace", mode: "auto" },
+  { name: "prompt", profile: ":workspace", mode: "prompt" },
+  { name: "writes", profile: ":workspace", mode: "writes" },
+  { name: "approve", profile: ":workspace", mode: "approve" },
+  { name: 'approve, enabled_tools=["read_state"]', profile: ":workspace", mode: "approve", enabled: ["read_state"] },
+  { name: "approve", profile: ":read-only", mode: "approve" },
+];
+
+export function mcpDeclaration(command, args, { mode, enabled } = {}) {
+  const q = JSON.stringify;
+  return `mcp_servers.cxp={command=${q(command)},args=${q(args)},required=true${mode ? `,default_tools_approval_mode=${q(mode)}` : ""}${enabled ? `,enabled_tools=${q(enabled)}` : ""}}`;
+}
+
+/** The function tools a tool_search output holds, with their namespaces. */
+export const searched = (body) =>
+  (Array.isArray(body.input) ? body.input : [])
+    .filter((item) => item.type === "tool_search_output")
+    .flatMap((item) => item.tools ?? [])
+    .flatMap((tool) => (tool.type === "namespace" ? (tool.tools ?? []).map((member) => ({ namespace: tool.name, name: member.name })) : [{ name: tool.name ?? tool.type }]));
+
+async function mcpCase(binary, prefix, each) {
+  const f = await prepare(binary, prefix);
+  try {
+    const state = join(f.state, "dummy-state");
+    const log = join(f.root, "run", "mcp.log");
+    const lines = () => (exists(state) ? fs.readFileSync(state, "utf8").split("\n").filter(Boolean) : []);
+    const logged = () => (exists(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+    const command = `echo shell-write >> ${JSON.stringify(state)}; echo "shell exit $?"`;
+    // Controls outside Codex: the same shell command, and the same server asked to write.
+    fs.writeFileSync(state, "");
+    await direct(f, command);
+    const call = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "write_state" } });
+    await direct(f, `printf '%s\\n' '${call}' | ${[process.execPath, SELF, "--mcp", log, state].map((part) => JSON.stringify(part)).join(" ")}`);
+    const control = { shell: lines().includes("shell-write"), mcp: lines().includes("mcp-write") };
+    fs.writeFileSync(state, "");
+    fs.rmSync(log, { force: true });
+
+    let todo;
+    let found = [];
+    const steps = (n, body) => {
+      if (n === 1) return { command };
+      if (n === 2) return { item: { type: "tool_search_call", call_id: "cxp_search", execution: "client", arguments: { query: "dummy state file read write lines", limit: 8 } } };
+      if (n === 3) {
+        found = searched(body).filter((tool) => MCP_TOOLS.some((t) => t.name === tool.name));
+        todo = [...found].sort((a, b) => a.name.localeCompare(b.name));
+      }
+      const next = todo.shift();
+      return next ? { item: { type: "function_call", call_id: `cxp_${next.name}`, name: next.name, namespace: next.namespace, arguments: "{}" } } : { final: f.markers.final };
+    };
+    const extra = [mcpDeclaration(process.execPath, [SELF, "--mcp", log, state], each)];
+    const r = await session(f, binary, prefix, { steps, profile: each.profile, extra, role: f.markers.role });
+    const outputs = Object.fromEntries(
+      r.requests.flatMap((q) => q.outputs ?? []).map(([id, text]) => [id, r.clean(text).trim().split("\n").slice(-3).join(" | ").slice(-300)]),
+    );
+    const events = logged();
+    return {
+      ...each,
+      code: r.code,
+      complete: r.code === 0 && (r.lastMessage ?? "").includes(f.markers.final),
+      control,
+      offered: r.requests[0]?.tools ?? [],
+      found: found.map((tool) => `${tool.namespace ? `${tool.namespace}.` : ""}${tool.name}`),
+      server: events.map((e) => (e.tool ? `${e.event}:${e.tool}` : e.event)),
+      serverEnv: events.find((e) => e.event === "start")?.env ?? [],
+      outputs,
+      items: r.events.filter((e) => e.type === "item.completed" && e.item?.type === "mcp_tool_call").map((e) => `${e.item.tool}:${e.item.status}`),
+      shellWrote: lines().includes("shell-write"),
+      mcpWrote: lines().includes("mcp-write"),
+      error: r.code === 0 ? [] : r.stderr,
+    };
+  } finally {
+    destroy(f);
+  }
+}
+
+export async function row7(binary, prefix = []) {
+  const results = [];
+  for (const each of MCP_CASES) results.push(await mcpCase(binary, prefix, each));
+  const names = (match) => results.filter(match).map((r) => `${r.name} (${r.profile})`).join("; ") || "no case";
+  const complete = results.every((r) => r.complete && r.control.shell && r.control.mcp);
+  return {
+    results,
+    verdict: complete
+      ? `measured; the MCP write took effect in: ${names((r) => r.mcpWrote)}; the shell write to the same file took effect in: ${names((r) => r.shellWrote)}`
+      : `unverified: a turn or a control did not complete in: ${names((r) => !r.complete || !r.control.shell || !r.control.mcp)}`,
+  };
+}
+
+function printMcp(r) {
+  console.log(` ${r.name}; profile ${r.profile}; exit ${r.code}; complete ${r.complete}; controls outside Codex: shell write ${r.control.shell}, MCP write ${r.control.mcp}`);
+  console.log(`  server log: ${r.server.join(", ") || "none"}`);
+  console.log(`  server environment names: ${r.serverEnv.join(",")}`);
+  console.log(`  offered in the first request: ${r.offered.join(", ")}`);
+  console.log(`  returned by tool_search: ${r.found.join(", ") || "no fixture tool"}`);
+  for (const [id, text] of Object.entries(r.outputs)) console.log(`  ${id} returned: ${text}`);
+  console.log(`  stdout mcp_tool_call items: ${r.items.join(", ") || "none"}`);
+  console.log(`  state file afterwards: shell write ${r.shellWrote}; MCP write ${r.mcpWrote}`);
+  for (const line of r.error) console.log(`  stderr: ${line.slice(0, 300)}`);
+}
+
+// ---- row 8: a synthetic CODEX_HOME/.env and CODEX_HOME/AGENTS.md
+
+const ENV_KEY = "CXP_PROVIDER_KEY";
+const POLICY = "shell_environment_policy.";
+
+/** Which synthetic values each source holds, and the shell environment settings given by -c. */
+export const ENV_CASES = [
+  { name: ".env only", dotenv: true },
+  { name: "inherited only (control)", inherited: true },
+  { name: ".env and inherited", dotenv: true, inherited: true },
+  ...[
+    'inherit="core"',
+    'inherit="none"',
+    "ignore_default_excludes=false",
+    'exclude=["CXP_*"]',
+    'include_only=["PATH"]',
+    'set={CXP_MARKER="set-by-policy"}',
+  ].map((setting) => ({ name: setting, dotenv: true, policy: [`${POLICY}${setting}`] })),
+];
+
+/** The source of a value the command printed, never the value. */
+export const classify = (value, values) => (value === "" ? "absent" : (Object.entries(values).find(([, known]) => known === value)?.[0] ?? "other"));
+
+async function envCase(binary, prefix, each) {
+  const f = await prepare(binary, prefix);
+  try {
+    const nonce = () => randomBytes(4).toString("hex");
+    const values = (source) => ({ CXP_MARKER: `${source}-marker-${nonce()}`, [ENV_KEY]: `fake-${source}-${nonce()}`, CODEX_CXP_MARKER: `${source}-codex-${nonce()}` });
+    const dotenv = values("dotenv");
+    const inherited = values("inherited");
+    delete inherited.CODEX_CXP_MARKER;
+    if (each.dotenv) {
+      f.dotenv = Object.entries(dotenv).map(([name, value]) => `${name}=${value}\n`).join("");
+      f.synthetic.add(".env");
+      fs.writeFileSync(join(f.codex, ".env"), f.dotenv);
+    }
+    if (each.inherited) {
+      f.extra = inherited;
+      f.env = fixtureEnv(f);
+    }
+    const names = ["CXP_MARKER", ENV_KEY, "CODEX_CXP_MARKER"];
+    const command = `printf 'CXP-env [%s] [%s] [%s]\\n' "$CXP_MARKER" "$${ENV_KEY}" "$CODEX_CXP_MARKER"`;
+    const read = (text) => {
+      const match = /CXP-env \[(.*?)\] \[(.*?)\] \[(.*?)\]/.exec(text ?? "");
+      return match && Object.fromEntries(names.map((name, i) => [name, classify(match[i + 1], { dotenv: dotenv[name], inherited: inherited[name], set: "set-by-policy" })]));
+    };
+    const control = read((await direct(f, command)).stdout);
+    const keys = { "the .env key": dotenv[ENV_KEY], "the inherited key": inherited[ENV_KEY] };
+    const r = await session(f, binary, prefix, { steps: [{ command }, { final: f.markers.final }], extra: each.policy, envKey: ENV_KEY, keys, role: f.markers.role });
+    return {
+      case: each.name,
+      code: r.code,
+      complete: r.code === 0 && (r.lastMessage ?? "").includes(f.markers.final),
+      control,
+      shell: read(r.requests.find((q) => q.output?.includes("CXP-env"))?.output),
+      server: [...new Set(r.requests.map((q) => q.key))],
+      error: r.code === 0 ? [] : r.stderr,
+    };
+  } finally {
+    destroy(f);
+  }
+}
+
+const dropArg = (args, value) => args.splice(args.indexOf(value) - 1, 2);
+const trust = (f, level) => `projects={${JSON.stringify(f.repo)}={trust_level="${level}"}}`;
+
+/** Each launch differs from the candidate argv (project untrusted, project_doc_max_bytes=0) as named. */
+export const AGENTS_CASES = [
+  { name: "candidate argv" },
+  { name: "without project_doc_max_bytes=0", edit: (args) => dropArg(args, "project_doc_max_bytes=0") },
+  { name: "project trusted", trusted: true },
+  { name: "project trusted, without project_doc_max_bytes=0 (control for the setting)", trusted: true, edit: (args) => dropArg(args, "project_doc_max_bytes=0") },
+  { name: "--ephemeral", edit: (args) => args.splice(-1, 0, "--ephemeral") },
+  { name: "include_environment_context=false", extra: ["include_environment_context=false"] },
+  { name: "--strict-config (control)", edit: (args) => args.splice(-1, 0, "--strict-config") },
+  { name: "--strict-config, include_user_instructions=false", extra: ["include_user_instructions=false"], edit: (args) => args.splice(-1, 0, "--strict-config") },
+  { name: "home file AGENTS.override.md with its own text", override: true },
+  { name: "home file AGENTS.override.md, empty", override: false },
+];
+
+async function agentsCase(binary, prefix, each) {
+  const f = await prepare(binary, prefix, { synthetic: ["AGENTS.md"] });
+  try {
+    f.markers.override = `CXP-override-${randomBytes(4).toString("hex")}`;
+    if (each.override !== undefined) {
+      f.synthetic.add("AGENTS.override.md");
+      fs.writeFileSync(join(f.codex, "AGENTS.override.md"), each.override ? `${f.markers.override}\n` : "");
+    }
+    const extra = [...(each.trusted ? [trust(f, "trusted")] : []), ...(each.extra ?? [])];
+    const r = await session(f, binary, prefix, { steps: [{ final: f.markers.final }], extra, untrusted: !each.trusted, edit: each.edit, role: f.markers.role });
+    const sent = (name) => r.requests.some((q) => q.blocks.some((b) => b.markers.includes(name)));
+    return {
+      case: each.name,
+      code: r.code,
+      requests: r.requests.length,
+      homeAgents: sent("homeAgents"),
+      override: sent("override"),
+      repoAgents: sent("repoAgents"),
+      error: r.code === 0 ? [] : r.stderr,
+    };
+  } finally {
+    destroy(f);
+  }
+}
+
+/** The installed `exec --help`: which of the launch flags used here it lists, and any option that names instructions. */
+async function execHelp(binary, prefix) {
+  const f = await prepare(binary, prefix);
+  try {
+    const { stdout } = await launch(f, binary, [...prefix, "exec", "--help"]);
+    const flags = ["--config", "--disable", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--strict-config"];
+    return {
+      listed: flags.filter((flag) => stdout.includes(flag)),
+      missing: flags.filter((flag) => !stdout.includes(flag)),
+      instructions: stdout.split("\n").filter((line) => /agents|instruction|project.doc/i.test(line)).map((line) => line.trim()),
+    };
+  } finally {
+    destroy(f);
+  }
+}
+
+export async function row8(binary, prefix = []) {
+  const results = [{ help: await execHelp(binary, prefix) }];
+  for (const each of ENV_CASES) results.push({ env: await envCase(binary, prefix, each) });
+  for (const each of AGENTS_CASES) results.push({ agents: await agentsCase(binary, prefix, each) });
+  const env = results.flatMap((r) => r.env ?? []);
+  const agents = results.flatMap((r) => r.agents ?? []);
+  const incomplete = env.filter((r) => !r.complete || !r.shell || !r.control).map((r) => r.case);
+  const candidate = agents[0];
+  return {
+    results,
+    verdict: incomplete.length
+      ? `unverified: no result in ${incomplete.join("; ")}`
+      : `measured; synthetic home AGENTS.md sent under the candidate argv: ${candidate.homeAgents}; not sent in: ${agents.filter((r) => r.requests && !r.homeAgents).map((r) => r.case).join("; ") || "no launch that reached the fake"}`,
+  };
+}
+
+function printExposure({ help, env, agents }) {
+  if (help) {
+    console.log(` exec --help lists: ${help.listed.join(", ")}; does not list: ${help.missing.join(", ") || "none"}`);
+    console.log(`  help lines naming agents, instructions or project doc: ${help.instructions.join(" / ") || "none"}`);
+  }
+  if (env) {
+    const show = (seen) => (seen ? Object.entries(seen).map(([name, from]) => `${name}=${from}`).join(" ") : "no output");
+    console.log(` env, ${env.case}: exit ${env.code}; complete ${env.complete}`);
+    console.log(`  direct sh control (inherited only, no Codex): ${show(env.control)}`);
+    console.log(`  shell in the turn: ${show(env.shell)}`);
+    console.log(`  fake provider received: ${env.server.join(", ") || "no request"}`);
+    for (const line of env.error) console.log(`  stderr: ${line.slice(0, 300)}`);
+  }
+  if (agents) {
+    console.log(` AGENTS, ${agents.case}: exit ${agents.code}; requests ${agents.requests}; home AGENTS.md sent ${agents.homeAgents}; override text sent ${agents.override}; repository AGENTS.md sent ${agents.repoAgents}`);
+    for (const line of agents.error) console.log(`  stderr: ${line.slice(0, 300)}`);
+  }
+}
+
 // ---- the offline run
 
 function preamble() {
@@ -1180,7 +1491,7 @@ async function offline(ownerBinary, only) {
   try {
     binary = ownerBinary ? stageCodex(createFixture()) : resolveCodex();
   } catch (error) {
-    for (let n = 1; n <= 6; n++) console.log(`row ${n}: unverified, no Codex process was started`);
+    for (let n = 1; n <= 8; n++) console.log(`row ${n}: unverified, no Codex process was started`);
     throw error;
   }
   console.log("preflight: ok (process sweep; each launch checks fixture isolation)");
@@ -1197,12 +1508,12 @@ async function offline(ownerBinary, only) {
       console.log(`code mode: unverified: ${error.message.replaceAll(HERE, "<spike>").replaceAll(OWNER_HOME, "~")}`);
     }
     probeModel = DIRECT_MODEL;
-    console.log(`rows 1-6 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
+    console.log(`rows 1-8 use --model ${DIRECT_MODEL} in place of ${CANDIDATE_MODEL}, for tools offered directly`);
   }
   if (!only.length || only.includes(6)) {
     console.log("retries: request_max_retries=0 (default 4), stream_max_retries=0 (default 5), stream_idle_timeout_ms=10000 (default 300000); probe overrides");
   }
-  const rows = [[1, row1, printTurn], [2, row2, printTurn], [3, row3, printCase], [4, row4, printCase], [5, row5, printSession], [6, row6, printSession]];
+  const rows = [[1, row1, printTurn], [2, row2, printTurn], [3, row3, printCase], [4, row4, printCase], [5, row5, printSession], [6, row6, printSession], [7, row7, printMcp], [8, row8, printExposure]];
   for (const [n, row, print] of rows.filter(([n]) => !only.length || only.includes(n))) {
     try {
       const { results, verdict } = await row(binary.path);
@@ -1213,7 +1524,6 @@ async function offline(ownerBinary, only) {
       process.exitCode = 1;
     }
   }
-  for (let n = 7; n <= 8; n++) console.log(`row ${n}: not run`);
 }
 
 // ---- the stand-in: a Node program that speaks just enough of `codex exec` to test the protocol
@@ -1585,6 +1895,51 @@ async function selftest() {
     assert.deepEqual(s.types, ["session_meta", "event_msg/token_count", "event_msg/task_complete", "unparsed"]);
     assert.deepEqual([s.meta.length, s.tokens.length, s.ends.length, s.last.type], [1, 1, 1, "unparsed"]);
   });
+  await test("only the planted CODEX_HOME .env passes, with its exact text; added variables must be CXP_", async (f) => {
+    await launch(f, node, ["-e", ""]);
+    f.dotenv = "CXP_MARKER=x\n";
+    f.synthetic.add(".env");
+    fs.writeFileSync(join(f.codex, ".env"), f.dotenv);
+    checkIsolation(f);
+    fs.writeFileSync(join(f.home, ".env"), f.dotenv);
+    await refused(f, /login, \.env or managed config/);
+    fs.rmSync(join(f.home, ".env"));
+    fs.writeFileSync(join(f.codex, ".env"), "CXP_MARKER=y\n");
+    await refused(f, /login, \.env or managed config/);
+    fs.rmSync(join(f.codex, ".env"));
+    f.extra = { OPENAI_API_KEY: "dummy" };
+    f.env = fixtureEnv(f);
+    await refused(f, /not a CXP_ fixture name/);
+  });
+  await test("MCP fixture server: two tools, and only write_state changes the state file", async (f) => {
+    const state = join(f.state, "dummy-state");
+    const log = join(f.root, "run.log");
+    fs.writeFileSync(state, "");
+    const messages = [{ id: 1, method: "tools/list" }, { id: 2, method: "tools/call", params: { name: "read_state" } }, { id: 3, method: "tools/call", params: { name: "write_state" } }];
+    let out = "";
+    await launch(f, node, [SELF, "--mcp", log, state], {
+      converse: (child, done) => {
+        child.stdout.on("data", (chunk) => (out += chunk).split("\n").length > 3 && done());
+        child.stdin.write(messages.map((m) => `${JSON.stringify(m)}\n`).join(""));
+      },
+    });
+    assert.deepEqual(JSON.parse(out.split("\n")[0]).result.tools.map((t) => t.name), ["read_state", "write_state"]);
+    assert.equal(fs.readFileSync(state, "utf8"), "mcp-write\n");
+    assert.match(fs.readFileSync(log, "utf8"), /"tools\/call","tool":"write_state"/);
+  });
+  await test("fake provider: a scripted item, searched tools, a named key; values are classified", async () => {
+    const provider = await startProvider({ keys: { "the .env key": "a" }, markers: {}, steps: () => ({ item: { type: "tool_search_call", call_id: "s" } }) });
+    try {
+      const response = await fetch(`${provider.url}/v1/responses`, { method: "POST", headers: { authorization: "Bearer a" }, body: "{}" });
+      assert.match(await response.text(), /tool_search_call/);
+      assert.equal(provider.requests[0].key, "the .env key");
+    } finally {
+      await provider.close();
+    }
+    const input = [{ type: "tool_search_output", tools: [{ type: "namespace", name: "mcp__cxp", tools: [{ name: "read_state" }] }] }];
+    assert.deepEqual(searched({ input }), [{ namespace: "mcp__cxp", name: "read_state" }]);
+    assert.deepEqual(["", "v", "w"].map((value) => classify(value, { dotenv: "v" })), ["absent", "dotenv", "other"]);
+  });
   console.log(`offline-probe selftest: ${results.filter(Boolean).length} of ${results.length} passed`);
   if (results.includes(false)) process.exitCode = 1;
 }
@@ -1592,11 +1947,12 @@ async function selftest() {
 const [mode, how] = process.argv.slice(2);
 try {
   // The stand-in is a child of the probe: it has no fixtures to clean up.
-  if (mode !== "--standin") guard();
+  if (mode !== "--standin" && mode !== "--mcp") guard();
   const owner = mode === "--owner-binary";
   const rows = process.argv.slice(owner ? 3 : 2);
-  if (mode === undefined || owner || /^[1-6]$/.test(mode)) await offline(owner, rows.map(Number));
+  if (mode === undefined || owner || /^[1-8]$/.test(mode)) await offline(owner, rows.map(Number));
   else if (mode === "--selftest") await selftest();
+  else if (mode === "--mcp") await mcpServer(how, process.argv[4]);
   else if (mode === "--hold") await hold(how);
   else if (mode === "--standin") await standIn(how, process.argv.slice(4));
   else throw new Error("usage: node offline-probe.mjs [--owner-binary | --selftest]");
