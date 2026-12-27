@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { directorySource, loadDefinition } from "@sf/definition";
 import { runCheck } from "../src/checks.ts";
-import { renderStarter, type StarterMetadata } from "../src/onboard-starter.ts";
+import { adaptationGoal, renderStarter, type StarterMetadata } from "../src/onboard-starter.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "sf-starter-")));
 for (const name of Object.keys(process.env)) if (/^(GIT_|HC_|SF_|XDG_)/.test(name)) delete process.env[name];
@@ -39,6 +39,35 @@ const PATHS = [
     (name) => `workers/${name}/worker.md`,
   ),
 ].map((path) => `.factory/${path}`);
+
+test("the adaptation goal asks for evidence and is no part of the starter", async () => {
+  const goal = await adaptationGoal();
+  const text = goal.replace(/\s+/g, " ");
+  for (const phrase of [
+    "Change only files under `.factory/**`",
+    "the file and line that show it",
+    "in the plan and again in the implementer's summary",
+    "report `needs_input`",
+    "open questions",
+    "Never guess",
+    "`sh -c` from the repository root, without the owner's shell profile",
+    "must pass on the exact commit that would land",
+    "Read the protected diff before merging",
+    "lands automatically on the local default branch",
+    "still waits for the owner",
+    "Nothing is pushed",
+    "Only the owner decides whether to change `merge.policy`",
+  ]) {
+    assert.ok(text.includes(phrase), phrase);
+  }
+  assert.doesNotMatch(goal, /\{\{|\}\}|kind"?: "?spike/);
+
+  const lines = goal.split("\n").filter((line) => line.length > 40);
+  for (const [path, content] of Object.entries(await renderStarter(metadata))) {
+    assert.doesNotMatch(path, /adapt-factory/);
+    for (const line of lines) assert.ok(!content.includes(line), `${path}: ${line}`);
+  }
+});
 
 test("the rendered starter is a valid stackless factory", async () => {
   const files = await renderStarter(metadata);

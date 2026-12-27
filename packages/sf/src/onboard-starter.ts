@@ -10,9 +10,15 @@ export interface StarterMetadata {
   target: string;
 }
 
+const source = directorySource(fileURLToPath(new URL("../assets/", import.meta.url)));
+
+/** The fixed goal of the order that adapts the starter to the repository, for the owner to hand in. */
+export async function adaptationGoal(): Promise<string> {
+  return (await source.read("adapt-factory.md"))!;
+}
+
 /** The starter's files by their path from the repository root. */
 export async function renderStarter(metadata: StarterMetadata): Promise<Record<string, string>> {
-  const source = directorySource(fileURLToPath(new URL("../assets/", import.meta.url)));
   const paths = (await source.list("starter-factory")).sort();
   const files = await Promise.all(
     paths.map(async (path) => {
