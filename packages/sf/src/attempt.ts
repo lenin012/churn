@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstatSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { checkEnvironment, launchEnvironment, readDirection } from "@sf/agents";
 import { loadUserConfig } from "@sf/definition";
 import type { HcDriver, HcTerminal } from "@sf/contracts";
@@ -9,7 +10,10 @@ import { createHcDriver } from "@sf/hc";
 import { readReport, statePaths, writeFileAtomic } from "@sf/journal";
 import { wtDriver } from "@sf/wt";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
-import { type Db, findPass, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit } from "./db.ts";
+import {
+  type Db, findPass, finishAttempt, foremanOrder, lock, openDb, orderTitle, recordProof, recordResult, setHeadCommit,
+  setPreTurn, settleNotStarted,
+} from "./db.ts";
 import { wakeDetached, wakeQueued } from "./detach.ts";
 import { changedSinceRead, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
@@ -19,20 +23,69 @@ import { pathsOfRun } from "./state.ts";
 // Only tests set the override.
 const STOPPED_GRACE_MS = Number(process.env.SF_STOPPED_GRACE_MS) || 5_000;
 const KILL_GRACE_MS = 5_000;
+// For hc to answer a subscription, and to pass on the last status of an agent that has exited.
+const WATCH_LIMIT_MS = 5_000;
+const LAST_STATUS_MS = 500;
 
-type AgentEnd = { exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean };
+type AgentEnd = {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  /** Whether hc saw the agent at work. */
+  worked: boolean;
+  /** Whether the wrapper was told to end, as when its terminal is closed. */
+  closed: boolean;
+  /** The kind of prompt that the agent waited at before it worked. */
+  prompt?: string;
+  /** Why no agent ran, in words that name no command and no value. */
+  failure?: string;
+};
 
-/** Follows the status that the agent on this terminal reports to hc. */
-async function watchStatus(hc: HcDriver, attempt: string, signal: AbortSignal, changed: (terminal: HcTerminal) => void) {
+const atPrompt = (prompt: string | undefined) => (prompt ? `, while it waited at a startup prompt (${prompt})` : "");
+const closedEarly = (prompt: string | undefined) => `the terminal was closed before the agent began a turn${atPrompt(prompt)}`;
+
+/** Why an agent that never began a turn ended. */
+function unbegun({ failure, closed, timedOut, prompt, exitCode, signal }: AgentEnd, minutes: number): string {
+  if (failure) return failure;
+  if (closed) return closedEarly(prompt);
+  const how = timedOut
+    ? `the agent did not begin a turn within ${minutes} minutes`
+    : `the agent exited before it began a turn (${signal ? `signal ${signal}` : `exit code ${exitCode}`})`;
+  return `${how}${atPrompt(prompt)}`;
+}
+
+/** The error of a command or a system call quotes it, so only its code is passed on. */
+function startFailure(error: NodeJS.ErrnoException & { status?: number }): string {
+  const safe = error.syscall === undefined && error.status === undefined;
+  return `the agent could not be started: ${safe ? error.message : (error.code ?? "a command of its environment failed")}`;
+}
+
+/** Follows the status that the agent on this terminal reports to hc. `ready` is called once hc has answered. */
+async function watchStatus(
+  hc: HcDriver,
+  attempt: string,
+  signal: AbortSignal,
+  changed: (terminal: HcTerminal) => void,
+  ready: () => void,
+) {
   for await (const event of hc.events({ "sf.attempt": attempt }, signal)) {
     const terminals = event.type === "snapshot" ? event.terminals : event.type === "changed" ? [event.terminal] : [];
     const own = terminals.find((terminal) => terminal.address === process.env.HC_TERMINAL_ID);
     if (own) changed(own);
+    ready();
   }
 }
 
-/** Runs the agent on this terminal until it exits, stops working, or runs out of time. */
-async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Promise<AgentEnd> {
+/**
+ * Runs the agent on this terminal until it exits, stops working, or runs out of time. `note` is told why no turn has
+ * begun while that is so at a prompt, and `null` when one begins.
+ */
+async function runAgent(
+  record: AttemptRecord,
+  runDir: string,
+  hc: HcDriver,
+  note: (reason: string | null) => void,
+): Promise<AgentEnd> {
   const config = await loadUserConfig(process.env.SF_CONFIG_DIR!);
   const env = launchEnvironment(config, record, { ...process.env, ...record.env });
   // For the worker's `sf check`, which gets the wrapper's environment for its checks, not the agent's.
@@ -56,20 +109,46 @@ async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Pr
     },
     Math.min(record.limits.minutes * 60_000, 2 ** 31 - 1),
   );
+  let worked = false;
+  let closed = false;
+  let prompt: string | undefined;
+  let begin = () => {};
+  const began = new Promise<void>((resolve) => (begin = resolve));
+  const close = () => {
+    closed = true;
+    end();
+  };
   const watching = new AbortController();
-  if (process.env.HC_TERMINAL_ID) {
-    watchStatus(hc, record.id, watching.signal, ({ status, turn }) => {
-      if (status?.state === "working" || status?.state === "blocked") {
-        clearTimeout(stopped);
-        stopped = undefined;
-      } else if (status && turn > 0) {
-        // hc counts a turn each time the status leaves "working", so this agent has worked.
-        stopped ??= setTimeout(end, STOPPED_GRACE_MS);
-      }
-    }).catch((error: Error) => console.error(error.message));
-  }
+  const wait = (ms: number) => sleep(ms, undefined, { signal: watching.signal }).catch(() => {});
+  process.on("SIGHUP", close);
+  process.on("SIGTERM", close);
 
   try {
+    if (process.env.HC_TERMINAL_ID) {
+      // Watched from before the agent starts, so that the start of its first turn is not missed.
+      let ready = () => {};
+      const watched = new Promise<void>((resolve) => (ready = resolve));
+      watchStatus(hc, record.id, watching.signal, ({ status }) => {
+        // hc's turn counter also goes up at a prompt, so it does not show that the agent has worked.
+        if (!worked && (status?.state === "working" || status?.state === "done")) {
+          worked = true;
+          begin();
+          if (prompt) note(null);
+        } else if (!worked && status?.state === "blocked") {
+          prompt = /^[a-z_]{1,20}$/.test(status.kind ?? "") ? status.kind! : "unknown";
+          note(closedEarly(prompt));
+        }
+        if (status?.state === "working" || status?.state === "blocked") {
+          clearTimeout(stopped);
+          stopped = undefined;
+        } else if (status && worked) {
+          stopped ??= setTimeout(end, STOPPED_GRACE_MS);
+        }
+      }, ready).catch((error: Error) => console.error(error.message));
+      await Promise.race([watched, wait(WATCH_LIMIT_MS)]);
+    }
+    if (closed || timedOut) return { exitCode: null, signal: null, timedOut, worked, closed };
+
     // Its own process group, so that the agent and what it starts can be ended together.
     const [program, ...args] = record.argv;
     const agent = spawn(program!, args, { env, stdio: "inherit", detached: true });
@@ -85,12 +164,13 @@ async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Pr
     // The terminal signals only this process's group, so pass its signals on.
     process.on("SIGWINCH", () => signalGroup("SIGWINCH"));
     process.on("SIGINT", () => signalGroup("SIGINT"));
-    process.on("SIGHUP", end);
-    process.on("SIGTERM", end);
 
     const [exitCode, signal] = await once(agent, "exit");
     signalGroup("SIGKILL");
-    return { exitCode, signal, timedOut };
+    const ended = { exitCode, signal, timedOut, closed };
+    // A turn that the agent reported just before it exited may still be on its way.
+    if (process.env.HC_TERMINAL_ID && !worked && !closed && !timedOut) await Promise.race([began, wait(LAST_STATUS_MS)]);
+    return { ...ended, worked, prompt };
   } finally {
     clearTimeout(deadline);
     clearTimeout(stopped);
@@ -100,7 +180,7 @@ async function runAgent(record: AttemptRecord, runDir: string, hc: HcDriver): Pr
     // listener goes on before the old one comes off, so that no signal finds none.
     for (const signal of ["SIGHUP", "SIGTERM"] as const) {
       process.on(signal, () => {});
-      process.off(signal, end);
+      process.off(signal, close);
     }
     for (const signal of ["SIGWINCH", "SIGINT"]) process.removeAllListeners(signal);
     // A closed terminal fails the writes of the checks' output, which must not end the wrapper either.
@@ -179,16 +259,31 @@ export async function attempt(runDir: string): Promise<void> {
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   const startedAt = new Date().toISOString();
   const hc = createHcDriver();
-  // An agent that could not start is one that ended without a report.
-  const ended = await runAgent(record, runDir, hc).catch((error: Error): AgentEnd => {
+  const paths = pathsOfRun(runDir);
+  const note = (reason: string | null) => {
+    try {
+      const db = openDb(paths.db);
+      try {
+        setPreTurn(db, record.id, reason);
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      console.error((error as Error).message);
+    }
+  };
+  const ended = await runAgent(record, runDir, hc, note).catch((error: Error): AgentEnd => {
     console.error(error.message);
-    return { exitCode: null, signal: null, timedOut: false };
+    const failure = startFailure(error);
+    return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, failure };
   });
 
   const direction = record.transcriptPath ? await readDirection(record.transcriptPath) : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
-  let result = ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
+  const worked = ended.worked || direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
+  const notStarted = worked ? undefined : unbegun(ended, record.limits.minutes);
+  let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
 
   const { commit, ...said } = report ?? {};
@@ -202,11 +297,16 @@ export async function attempt(runDir: string): Promise<void> {
     startedAt,
     endedAt: new Date().toISOString(),
   };
-  await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
-
-  const paths = pathsOfRun(runDir);
   const db = openDb(paths.db);
-  recordResult(db, record.id, summary);
+  const recorded = notStarted ? settleNotStarted(db, record.id, notStarted) : recordResult(db, record.id, summary);
+  if (!recorded) {
+    // Settled without this wrapper, which therefore adds nothing.
+    db.close();
+    await hc.close();
+    process.exitCode = 1;
+    return;
+  }
+  await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
   let checked: boolean[] | undefined;
   let failure: string | undefined;
   let reviewed: string | undefined;
@@ -227,7 +327,8 @@ export async function attempt(runDir: string): Promise<void> {
     }
   }
   finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
-  const order = foremanOrder(db, record.id);
+  // The order of an attempt that did not start waits for the owner, not for the foreman.
+  const order = notStarted ? undefined : foremanOrder(db, record.id);
   // A worker is free now, whosever order this attempt was.
   wakeQueued(db, paths);
   db.close();

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { directorySource, loadDefinition } from "@sf/definition";
 import {
@@ -167,29 +168,78 @@ test("a refused tool call is listed, and the next attempt gets the next number",
   assert.equal((await finished(next.terminal)).labels["sf.result"], "reported");
 });
 
-test("an agent that exits without a report ends as no_report", async () => {
-  const { terminal, runDir } = started("implementer", "silent", "exit 3");
+/** The attempt, its task and its order, as the database has them. */
+function stored(order: string) {
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "sf.sqlite"), { readOnly: true, timeout: 5_000 });
+  try {
+    return db
+      .prepare(
+        `SELECT result, summary, tasks.state AS task, orders.state AS "order", reason FROM attempts
+         JOIN tasks USING (task_id, order_id) JOIN orders USING (order_id) WHERE order_id = ?`,
+      )
+      .get(`t/${order}`)!;
+  } finally {
+    db.close();
+  }
+}
+
+/** The attempt did not start: its task waits, and its order is blocked with the reason of its summary. */
+function assertNotStarted(order: string, reason: RegExp) {
+  const { result, summary, task, order: state, reason: blocked } = stored(order);
+  assert.deepEqual([result, task, state], ["not_started", "waiting", "blocked"]);
+  assert.match(summary as string, reason);
+  assert.equal(blocked, summary);
+}
+
+test("an agent that works and exits without a report ends as no_report", async () => {
+  const { terminal, runDir } = started("implementer", "silent", "status working\nexit 3");
   const done = await finished(terminal);
   assert.equal(done.exit_code, 1);
   assert.equal(done.labels["sf.result"], "no_report");
   assert.equal(json(runDir, "attempt-result.json").exitCode, 3);
 });
 
-test("an agent that cannot be started ends as no_report", async () => {
-  const { terminal, runDir } = started("implementer", "missing", "exit 0");
+test("an agent that exits before its first turn did not start", async () => {
+  const { terminal } = started("implementer", "early", "exit 3");
+  const done = await finished(terminal);
+  assert.equal(done.exit_code, 1);
+  assert.equal(done.labels["sf.result"], "not_started");
+  assertNotStarted("early", /^the agent exited before it began a turn \(exit code 3\)$/);
+});
+
+test("an agent that cannot be started did not start", async () => {
+  const { terminal, runDir } = started("implementer", "missing", "sleep 60");
+  await until(agentRunning(runDir), "the agent");
+  // A lost wrapper leaves the attempt running, for another wrapper to be run on it.
+  for (const pid of processes(runDir)) process.kill(Number(pid), "SIGKILL");
   await finished(terminal);
   writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...json(runDir, "attempt.json"), argv: ["no-such-program"] }));
   const result = sf(["attempt", runDir]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /no-such-program/);
-  assert.equal(json(runDir, "attempt-result.json").result, "no_report");
+  assert.equal(json(runDir, "attempt-result.json").result, "not_started");
+  assertNotStarted("missing", /^the agent could not be started: ENOENT$/);
 });
 
-test("an agent past its minutes is ended", async () => {
-  const { terminal, runDir } = started("quick", "slow", "sleep 60");
+test("an agent that works past its minutes is ended", async () => {
+  const { terminal, runDir } = started("quick", "slow", "status working\nsleep 60");
   assert.equal((await finished(terminal)).labels["sf.result"], "over_minutes");
   assert.equal(json(runDir, "attempt-result.json").signal, "SIGTERM");
   assert.deepEqual(processes(runDir), []);
+});
+
+test("a prompt that outlasts the minutes is no turn, although hc counts one", async () => {
+  const { terminal } = started("quick", "prompted", "status blocked:kind=auth\nsleep 60");
+  assert.equal((await finished(terminal)).labels["sf.result"], "not_started");
+  assertNotStarted("prompted", /^the agent did not begin a turn within 0\.03 minutes, while it waited at a startup prompt \(auth\)$/);
+});
+
+test("a terminal closed at a startup prompt did not start", async () => {
+  const { terminal } = started("implementer", "closed", "status blocked:kind=auth\nsleep 60");
+  await until(() => stored("closed").summary, "the prompt to be noted");
+  await hc.kill(terminal);
+  await finished(terminal);
+  assertNotStarted("closed", /^the terminal was closed before the agent began a turn.*startup prompt \(auth\)$/);
 });
 
 test("committed, changed, and untracked lines count toward diffLines", async () => {
@@ -205,7 +255,8 @@ test("committed, changed, and untracked lines count toward diffLines", async () 
 
 /** An ended attempt whose agent is then swapped for a script, to be run again in a terminal of its own. */
 async function withAgent(order: string, source: string, limits = {}) {
-  const { terminal, runDir } = started("implementer", order, "exit 0");
+  // What it says stays in the transcript, so the second run counts as one that worked.
+  const { terminal, runDir } = started("implementer", order, "say Ran.\nexit 0");
   await finished(terminal);
   const script = join(root, `${order}.mjs`);
   writeFileSync(script, source);

@@ -236,8 +236,8 @@ test("a check past its limit is stopped with everything it started", async () =>
 });
 
 for (const [result, role, script] of [
-  ["no_report", "implementer", "write a.txt a\nexit 0"],
-  ["over_minutes", "quick", "write a.txt a\nsleep 60"],
+  ["no_report", "implementer", "write a.txt a\nsay Wrote.\nexit 0"],
+  ["over_minutes", "quick", "write a.txt a\nsay Wrote.\nsleep 60"],
   ["over_diff", "small", "write a.txt a\\nb\nwrite b.txt b\nsay Big.\\nOUTCOME: done"],
 ] as const) {
   test(`${result}: no commit, no proofs, a failed task, and an event`, async () => {
@@ -349,7 +349,7 @@ test("an attempt that cannot start is not_started, and its task waits for the ne
   assert.deepEqual(taskStates("held"), ["waiting"]);
 
   await hc.kill(holder.address);
-  await run("implementer", "held", "exit 0");
+  await run("implementer", "held", "say Ran.\nexit 0");
   assert.equal(attemptRow("held").attempt_id, "held/implementer/2");
   assert.deepEqual(taskStates("held"), ["failed"]);
   assert.equal(events("held").length, 1);

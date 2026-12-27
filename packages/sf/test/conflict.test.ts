@@ -146,7 +146,7 @@ test("a worker that leaves the markers fails, and the event names the file", opt
 
 test("after no report on a conflict the next brief has the section again, and the edits stay", options, async () => {
   await conflicting("silent", "quiet");
-  const first = await attempt("silent", "write half yes");
+  const first = await attempt("silent", "write half yes\nsay Half.");
   assert.equal(first.result.result, "no_report");
   commitOnMain("later", "x");
   const second = await attempt("silent", "say Stopped.\\nOUTCOME: failed");

@@ -8,7 +8,7 @@ import { statePaths } from "@sf/journal";
 import {
   addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
-  setNotStarted, settleEvent, settleLost,
+  setNotStarted, setPreTurn, settleEvent, settleLost, settleNotStarted, settleUnbegun,
 } from "../src/db.ts";
 import { git, makeRepo, PROJECT_STATE_DIR, repo, root, SF_STATE_DIR, sf } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -33,6 +33,7 @@ const claim = (db: Db, slug: string, eventId?: string) => {
   return claimed.attemptId;
 };
 
+/** Says whether the result was recorded. */
 const report = (db: Db, id: string) =>
   recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString() });
 
@@ -357,5 +358,42 @@ test("an attempt ends once, whichever path ends it and however often", () => {
   report(db, late);
   finishAttempt(db, late, false);
   assert.deepEqual(ended(db, late), ["not_started"]);
+  db.close();
+});
+
+test("a failed start is settled once, and a late wrapper adds nothing", () => {
+  const db = openDb(join(root, "unbegun.sqlite"));
+  const stored = (id: string) => ({ ...db.prepare("SELECT result, summary FROM attempts WHERE attempt_id = ?").get(id)! });
+  const completions = () => rows(db, "SELECT * FROM events WHERE kind = 'attempt_ended'");
+
+  const failed = claim(db, "failed-start");
+  assert.equal(settleNotStarted(db, failed, "no turn"), true);
+  assert.equal(settleNotStarted(db, failed, "again"), false);
+  assert.equal(settleUnbegun(db, failed), false);
+  assert.equal(settleLost(db, failed), false);
+  assert.equal(report(db, failed), false);
+  setPreTurn(db, failed, "later");
+  finishAttempt(db, failed, true);
+  assert.deepEqual(stored(failed), { result: "not_started", summary: "no turn" });
+  assert.deepEqual(ended(db, failed), ["not_started"]);
+  assert.deepEqual(eventsOf(db, "t/failed-start"), [event("order.blocked", "t/failed-start", "blocked")]);
+  assert.equal(orderById(db, "t/failed-start").reason, "no turn");
+
+  const noted = claim(db, "noted");
+  setPreTurn(db, noted, "at a prompt");
+  assert.equal(settleUnbegun(db, noted), true);
+  assert.deepEqual(stored(noted), { result: "not_started", summary: "at a prompt" });
+  assert.equal(orderById(db, "t/noted").state, "blocked");
+
+  const unknown = claim(db, "unknown");
+  setPreTurn(db, unknown, "at a prompt");
+  setPreTurn(db, unknown, null);
+  assert.equal(settleUnbegun(db, unknown), false);
+  assert.equal(settleLost(db, unknown), true);
+  assert.equal(report(db, unknown), false);
+  assert.deepEqual(stored(unknown), { result: "lost", summary: null });
+  assert.equal(orderById(db, "t/unknown").state, "open");
+  // Only the lost attempt gives the foreman something to decide.
+  assert.equal(completions().length, 1);
   db.close();
 });

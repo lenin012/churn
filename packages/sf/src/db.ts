@@ -493,14 +493,56 @@ export function setNotStarted(db: Db, attemptId: string, error: string) {
   });
 }
 
+/**
+ * Keeps in the summary of a running attempt why its agent, as far as is known, has not begun a turn, so that a lost
+ * wrapper leaves that behind. `null` takes it back.
+ */
+export function setPreTurn(db: Db, attemptId: string, reason: string | null) {
+  db.prepare("UPDATE attempts SET summary = ? WHERE attempt_id = ? AND result = 'running'").run(reason, attemptId);
+}
+
+/**
+ * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Says
+ * whether it did.
+ */
+export function settleNotStarted(db: Db, attemptId: string, reason: string): boolean {
+  return transaction(db, () => {
+    const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ? AND result = 'running'").get(attemptId);
+    if (!row) return false;
+    const orderId = row.order_id as string;
+    setNotStarted(db, attemptId, reason);
+    block(db, orderId, reason, repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust"));
+    return true;
+  });
+}
+
+/** `settleNotStarted` for an attempt whose wrapper left word that no turn had begun. */
+export function settleUnbegun(db: Db, attemptId: string): boolean {
+  return transaction(db, () => {
+    const row = db
+      .prepare("SELECT summary FROM attempts WHERE attempt_id = ? AND result = 'running' AND summary IS NOT NULL")
+      .get(attemptId);
+    return Boolean(row) && settleNotStarted(db, attemptId, row!.summary as string);
+  });
+}
+
+/** An attempt that was settled without its wrapper stays so. */
+const isDropped = (db: Db, attemptId: string) =>
+  Boolean(db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result IN ('lost', 'not_started')").get(attemptId));
+
+/** Says whether it recorded the result. */
 export function recordResult(
   db: Db,
   attemptId: string,
   result: { result: string; outcome?: string; summary?: string; changedLines: number; endedAt: string },
-) {
-  db.prepare(
-    "UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ? WHERE attempt_id = ?",
-  ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt, attemptId);
+): boolean {
+  return transaction(db, () => {
+    if (isDropped(db, attemptId)) return false;
+    db.prepare(
+      "UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ? WHERE attempt_id = ?",
+    ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt, attemptId);
+    return true;
+  });
 }
 
 export function orderTitle(db: Db, attemptId: string): string {
@@ -588,6 +630,7 @@ function end(db: Db, attemptId: string, passed: boolean, error?: string) {
 /** `reviewedChange` is given for a completed review, and is stored with its end. */
 export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?: string, reviewedChange?: string) {
   transaction(db, () => {
+    if (isDropped(db, attemptId)) return;
     if (reviewedChange !== undefined) {
       db.prepare("UPDATE attempts SET reviewed_change = ? WHERE attempt_id = ?").run(reviewedChange, attemptId);
     }

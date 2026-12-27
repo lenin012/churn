@@ -1,6 +1,8 @@
 import type { HcDriver } from "@sf/contracts";
 import type { StatePaths } from "@sf/journal";
-import { alive, type Db, deadMerges, foremanOrder, leadRuns, restartMerge, settleLost, unfinishedAttempts } from "./db.ts";
+import {
+  alive, type Db, deadMerges, foremanOrder, leadRuns, restartMerge, settleLost, settleUnbegun, unfinishedAttempts,
+} from "./db.ts";
 import { mergeDetached, wakeAfterLead, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { sweepLines } from "./test-line.ts";
@@ -27,16 +29,26 @@ export async function reconcile(db: Db, hc: HcDriver, paths: StatePaths, { unhan
   if (unhandled) wakeUnhandled(db, paths, woken);
 }
 
-/** Settles the attempts that no terminal runs as lost, and returns the orders it woke. */
+/**
+ * Settles the attempts that no terminal runs, as not started where no turn had begun and else as lost, and returns the
+ * orders it woke.
+ */
 async function settleGone(db: Db, hc: HcDriver, paths: StatePaths) {
   // An attempt has no terminal while `sf start` is still making it. Ask about the starter before asking hc,
   // so that a terminal made by a starter that has ended is in hc's answer.
   const gone = unfinishedAttempts(db).filter(({ terminal, starterPid }) => terminal !== null || !alive(starterPid));
   if (gone.length === 0) return [];
   const live = new Set((await hc.list({ "sf.state": paths.root })).map((terminal) => terminal.labels["sf.attempt"]));
-  const lost = gone.filter(({ attemptId }) => !live.has(attemptId) && settleLost(db, attemptId));
-  if (lost.length === 0) return [];
-  const woken = wakeQueued(db, paths, lost.length);
+  let unbegun = 0;
+  const lost = gone.filter(({ attemptId }) => {
+    if (live.has(attemptId)) return false;
+    // Its order is blocked, so only the queue is woken for it.
+    if (!settleUnbegun(db, attemptId)) return settleLost(db, attemptId);
+    unbegun++;
+    return false;
+  });
+  if (lost.length + unbegun === 0) return [];
+  const woken = wakeQueued(db, paths, lost.length + unbegun);
   const orders = new Map(lost.flatMap(({ attemptId }) => foremanOrder(db, attemptId) ?? []).map((o) => [o.orderId, o]));
   // Locked ones too: an attempt is settled only once, and the wake at work may already have read its last event.
   for (const order of orders.values()) wakeDetached(paths, order);
