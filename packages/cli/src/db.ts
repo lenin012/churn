@@ -496,6 +496,8 @@ export interface Claim {
   checks: string[];
   eventId?: string;
   minutes: number;
+  /** The commit of the project home that a new order is pinned to. */
+  homeCommit?: string | null;
   /** The highest attempt number of this slug and role that has a run directory. */
   lastRunDir: number;
   runDir: (attemptId: string) => string;
@@ -554,10 +556,11 @@ export function claimAttempt(
     const at = now();
 
     db.prepare(
-      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?) ON CONFLICT (repo, slug) DO NOTHING`,
+      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
+         home_commit)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?) ON CONFLICT (repo, slug) DO NOTHING`,
     ).run(`${claim.factory}/${claim.slug}`, claim.factory, claim.repo, claim.slug, claim.title, claim.goal,
-      `churn/${claim.slug}`, claim.definitionHash, at, at);
+      `churn/${claim.slug}`, claim.definitionHash, at, at, claim.homeCommit ?? null);
     const orderId = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!
       .order_id as string;
     refuseCancelled(db, orderId);
@@ -621,10 +624,10 @@ function insertAttempt(
 
   db.prepare(
     `INSERT INTO attempts (attempt_id, order_id, task_id, event_id, note, starter_pid, run_dir, result, minutes, started_at,
-       queued_at, direct)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+       queued_at, direct, home_commit)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, (SELECT home_commit FROM orders WHERE order_id = ?))`,
   ).run(attemptId, attempt.orderId, attempt.taskId, attempt.eventId ?? null, attempt.note ?? null, attempt.starterPid,
-    runDir, attempt.minutes, attempt.at, attempt.queuedAt ?? null, attempt.direct ? 1 : null);
+    runDir, attempt.minutes, attempt.at, attempt.queuedAt ?? null, attempt.direct ? 1 : null, attempt.orderId);
   addAttemptOutbox(db, attemptId, "attempt.started");
   setTaskState(db, attempt.taskId, "running");
   dropResume(db, attempt.taskId);
@@ -1213,14 +1216,25 @@ export interface Order {
   branch: string;
   state: "open" | "blocked" | "merged" | "cancelled";
   reason: string | null;
+  /** The commit of the project home that its work reads the factory at; null without a home. */
+  homeCommit: string | null;
 }
 
 export function orderById(db: Db, orderId: string): Order {
   const row = db
-    .prepare("SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason FROM orders WHERE order_id = ?")
+    .prepare(
+      `SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason, home_commit AS homeCommit
+       FROM orders WHERE order_id = ?`,
+    )
     .get(orderId);
   if (!row) throw new Error(`no work order ${orderId}`);
   return { ...row } as unknown as Order;
+}
+
+/** The pin of the repository's work order of this slug; undefined if there is none. */
+export function orderPin(db: Db, repo: string, slug: string): string | null | undefined {
+  const row = db.prepare("SELECT home_commit FROM orders WHERE repo = ? AND slug = ?").get(repo, slug);
+  return row && (row.home_commit as string | null);
 }
 
 export function hasOrder(db: Db, orderId: string): boolean {
@@ -1248,6 +1262,7 @@ interface NewOrder {
   goal: string;
   direct: boolean;
   definitionHash: string;
+  homeCommit?: string | null;
   /** Ids of the work orders that must merge before this one starts. */
   dependsOn?: string[];
   kind?: string;
@@ -1270,10 +1285,11 @@ function insertOrder(db: Db, order: NewOrder) {
   const at = now();
   db.prepare(
     `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
-       kind, need, files, lead_pid)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       kind, need, files, lead_pid, home_commit)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
-    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null);
+    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
+    order.homeCommit ?? null);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
   return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };

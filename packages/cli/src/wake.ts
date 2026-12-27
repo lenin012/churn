@@ -35,7 +35,7 @@ function log(text: string) {
 
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
-  const factory = await loadFactory(order.repo);
+  const factory = await loadFactory(order.repo, order.homeCommit);
   const { definition } = factory;
   const auth = piSignIn(factory.config, definition.account);
   const roles = Object.fromEntries(
@@ -102,7 +102,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
 
   setStarter(db, id);
   try {
-    const factory = await loadFactory(order.repo);
+    const factory = await loadFactory(order.repo, order.homeCommit);
     // A verifier's retry has another event, and must still be told what the merge found.
     // So must a retry after an attempt that the allowance ended.
     const origin = originEvent(db, event);
@@ -182,7 +182,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
 
   let factory: Factory;
   try {
-    factory = await loadFactory(order.repo);
+    factory = await loadFactory(order.repo, order.homeCommit);
   } catch (error) {
     return giveUp((error as Error).message);
   }

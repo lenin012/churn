@@ -72,7 +72,8 @@ export async function merge(orderId: string): Promise<void> {
  * the full gate by giving any check `workerDefault: false` or `runFiles`: what lands then needs a merge's own proof of
  * every declared check, and a merge that lands nothing needs none. A landing order's merge is always such a gate.
  * Otherwise the owner's merge, and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
- * declared check when the tasks name none.
+ * declared check when the tasks name none. A factory with a project home always has the full gate, and a check that its
+ * tasks name and it no longer declares is dropped.
  */
 async function prove(
   db: Db,
@@ -81,11 +82,14 @@ async function prove(
   by: Merger,
   { worktree, head, targetName, onStart }: { worktree: string; head: string; targetName: string; onStart: OnStart },
 ) {
-  const { definition, assertAccount } = await loadFactory(order.repo);
+  const { definition, assertAccount, homeCommit } = await loadFactory(order.repo);
   assertAccount(worktree);
-  let required = requiredChecks(db, order.orderId);
+  const homed = homeCommit !== null;
+  const known = (names: string[]) => (homed ? names.filter((name) => Object.hasOwn(definition.checks, name)) : names);
+  let required = known(requiredChecks(db, order.orderId));
   const target = await wtDriver.resolve(order.repo, `refs/heads/${targetName}`);
   const full =
+    homed ||
     isLanding(db, order.orderId) ||
     Boolean(oneOrderFeature(db, order.orderId)) ||
     Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
@@ -96,11 +100,11 @@ async function prove(
       const why = "no check proved it: its tasks name none and the factory declares none; only the owner merges it";
       throw ownerMerge(why, order, targetName, []);
     }
-    const wanted = [
+    const wanted = known([
       ...(full || !required.length ? declared : []),
       ...required,
       ...(by === "foreman" ? failedChecks(db, order.orderId) : []),
-    ];
+    ]);
     // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
   }
@@ -258,9 +262,10 @@ async function land(
         throw ownerMerge(why, order, target, [...new Set(changed)]);
       }
     }
-    // A slice declares what it likes: its feature's landing proves it.
+    // A slice declares what it likes: its feature's landing proves it. With a project home, no `.factory/` in the code
+    // is read.
     let declared: Parameters<typeof proveChanged>[3] | undefined;
-    if (!feature) {
+    if (!feature && factory.homeCommit === null) {
       const before = await checksAt(order.repo, pinned);
       const after = await checksAt(order.repo, head);
       const changed = changedChecks(before, after);

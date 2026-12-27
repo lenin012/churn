@@ -1,13 +1,19 @@
+import {
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
+} from "./env.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import { admission } from "../src/admission.ts";
 import { migrations, openDb } from "../src/db.ts";
+import { agentDir } from "../src/pi.ts";
 import { HomeError, sourceFor } from "../src/project-home.ts";
-import { CHURN_STATE_DIR, git, root } from "./env.ts";
+import { fakeModel, withoutPi } from "./fake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
 
 const before = migrations.findIndex((migration) => migration.includes("home_commit"));
 
@@ -152,4 +158,132 @@ test("two entries for one checkout or one home are refused", () => {
   const entry = { path: code, home: { path: home, commit: approved } };
   assert.throws(() => sourceFor(configOf(entry, { path: code }), code), /name the checkout/);
   assert.throws(() => sourceFor(configOf(entry, { ...entry, path: join(root, "other") }), code), /name the home/);
+});
+
+// The whole loop: a code checkout with no `.factory/`, its home, the real pi against a fake model, and stub workers.
+makeRepo({ "README.md": "code\n" });
+
+/** Writes the files into `dir` and commits them; returns the commit. */
+function commitFiles(dir: string, files: Record<string, string>) {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  git(dir, "add", ".");
+  git(dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "-m", "factory");
+  return git(dir, "rev-parse", "HEAD");
+}
+
+const flowHome = join(root, "flow-home");
+mkdirSync(flowHome);
+git(flowHome, "init", "-q", "-b", "main");
+const flowApproved = commitFiles(flowHome, foremanFactory());
+
+const signIn = join(root, "sign-in");
+mkdirSync(signIn);
+writeFileSync(join(signIn, "auth.json"), "{}");
+
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+// With a side, pi has a directory of its own for the account's sign-in.
+copyFileSync(
+  join(CHURN_STATE_DIR!, "pi-agent/models.json"),
+  join(agentDir(CHURN_STATE_DIR!, join(signIn, "auth.json")), "models.json"),
+);
+
+function register(home?: { path: string; commit: string }, trees = [root]) {
+  const entry = home ? `, home: { path: ${home.path}, commit: "${home.commit}" }` : "";
+  writeFileSync(
+    join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `side: personal\naccounts: { personal: { piSignInDir: ${signIn} } }\nfactories: [{ path: ${repo}${entry} }]\n` +
+      `trees: [${trees.map((path) => `{ path: ${path}, accounts: [personal] }`).join(", ")}]\n`,
+  );
+}
+
+function rows(sql: string, ...values: string[]): any[] {
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 60_000 });
+  try {
+    return db.prepare(sql).all(...values).map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+const goal = join(root, "goal.md");
+writeFileSync(goal, "The goal.\n");
+const ordering = (slug: string) => churn(["order", "--title", slug, "--goal-file", goal, "--direct"]);
+const orderRow = (slug: string) => rows("SELECT state, reason, home_commit FROM orders WHERE slug = ?", slug)[0];
+
+/** `churn order`, the stub's work that writes `file`, and `churn merge`. Returns the commit that landed. */
+async function land(slug: string, file: string, pin: string | null) {
+  model.scripts[slug] = (prompt) =>
+    prompt.includes("a new work order")
+      ? [
+          ["add_task", { role: "implementer", brief: `Do it.\n\nstub:\nwrite ${file} yes\nsay Did it.\\nOUTCOME: done` }],
+          ["start_attempt", { task: 1 }],
+        ]
+      : [];
+  const made = ordering(slug);
+  assert.equal(made.status, 0, made.stderr);
+  const waking = () => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+  await until(() => {
+    const [task] = rows("SELECT state FROM tasks WHERE order_id = ?", `t/${slug}`);
+    const open = rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
+    return orderRow(slug).state === "blocked" || (task?.state === "passed" && !open && !waking());
+  }, `${slug} to pass`);
+  assert.equal(orderRow(slug).state, "open", orderRow(slug).reason);
+
+  const [attempt] = rows("SELECT run_dir, home_commit FROM attempts WHERE order_id = ?", `t/${slug}`);
+  const record = JSON.parse(readFileSync(join(attempt.run_dir, "attempt.json"), "utf8"));
+  assert.deepEqual([orderRow(slug).home_commit, attempt.home_commit, record.homeCommit], [pin, pin, pin]);
+  assert.equal(record.target, "main");
+
+  const head = git(repo, "rev-parse", `refs/heads/churn/${slug}`);
+  const merged = churn(["merge", `t/${slug}`]);
+  assert.equal(merged.status, 0, merged.stderr);
+  await until(
+    () => orderRow(slug).state === "blocked" || git(repo, "branch", "--list", `churn/${slug}`) === "",
+    `${slug} to merge`,
+  );
+  assert.equal(orderRow(slug).state, "merged", orderRow(slug).reason);
+  assert.equal(git(repo, "rev-parse", "main"), head);
+  assert.deepEqual(rows("SELECT passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, head), [{ passed: 1 }]);
+  return head;
+}
+
+const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+
+test("an order runs and lands from a home, with nothing of the factory in the code", options, async () => {
+  register({ path: flowHome, commit: flowApproved });
+  await land("homed", "fixed", flowApproved);
+  assert.equal(existsSync(join(repo, ".factory")), false);
+  // The full gate: the merge ran the check itself.
+  assert.match(readFileSync(join(PROJECT_STATE_DIR, "orders/homed/merge.log"), "utf8"), /running fixed/);
+});
+
+test("dirty files and a newer commit of the home change nothing", options, async () => {
+  const factory = foremanFactory()[".factory/factory.yaml"]!;
+  const newer = commitFiles(flowHome, { ".factory/factory.yaml": factory.replace("test -e fixed", "false") });
+  assert.notEqual(newer, flowApproved);
+  writeFileSync(join(flowHome, ".factory/factory.yaml"), "not: [a factory\n");
+  register({ path: flowHome, commit: flowApproved });
+  await land("unapproved", "more", flowApproved);
+});
+
+test("a missing home and a checkout outside the trees are refused", () => {
+  register({ path: join(root, "gone"), commit: flowApproved });
+  const missing = ordering("refused");
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /is not the top of a Git checkout/);
+
+  register({ path: flowHome, commit: flowApproved }, []);
+  const outside = ordering("refused");
+  assert.equal(outside.status, 1);
+  assert.match(outside.stderr, /Add a trees: entry/);
+});
+
+test("a factory in the code checkout still lands", options, async () => {
+  commitFiles(repo, foremanFactory());
+  register();
+  await land("legacy", "legacy", null);
 });

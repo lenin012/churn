@@ -16,7 +16,7 @@ import { assertAdmitted } from "./admission.ts";
 import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, isStopped, landingOf, newestPassedReport,
-  oneOrderFeature, openDb, orderOfAttempt, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  oneOrderFeature, openDb, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
 } from "./db.ts";
 import { sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -54,6 +54,10 @@ export interface AttemptRecord {
   review?: { outcomes: Record<string, string>; change: string };
   /** Only of a verifier: `churn check` runs what is not the typecheck in the test line, and its end proves only that. */
   testLine?: true;
+  /** The commit of the project home that the attempt's factory was read at; null without a home. */
+  homeCommit?: string | null;
+  /** The factory's merge target. A record of the earlier code has neither field. */
+  target?: string;
 }
 
 export interface StartOptions {
@@ -375,6 +379,8 @@ export async function launchAttempt(
       startedAt,
       review,
       testLine: role.kind === "verify" || undefined,
+      homeCommit: factory.homeCommit,
+      target: definition.merge.target,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
     setSession(db, id, session.sessionId, record.resumes !== undefined);
@@ -422,12 +428,11 @@ export async function start(options: StartOptions): Promise<void> {
   const { order } = options;
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
-  const factory = await loadFactory(repo);
-  const { definition, hash } = factory;
-  const { role } = await trustedAdapter(factory, options.role, repo);
+  let factory = await loadFactory(repo);
+  let { role } = await trustedAdapter(factory, options.role, repo);
   const brief = readFileSync(options.brief, "utf8");
 
-  const paths = pathsForNew(repo, definition.id);
+  const paths = pathsForNew(repo, factory.definition.id);
   const db = openDb(paths.db);
   const hc = createHcDriver();
   const print = (terminal: string | null, runDir: string) => console.log(JSON.stringify({ terminal, runDir }));
@@ -440,6 +445,13 @@ export async function start(options: StartOptions): Promise<void> {
     const running = found.find((terminal) => !isStopped(db, terminal.labels["churn.attempt"]!));
     if (running) return print(running.address, paths.attempt(running.labels["churn.attempt"]!));
 
+    // An existing work order keeps the factory that it was made with.
+    const pin = orderPin(db, repo, order);
+    if (pin !== undefined && pin !== factory.homeCommit) {
+      factory = await loadFactory(repo, pin);
+      ({ role } = await trustedAdapter(factory, options.role, repo));
+    }
+    const { definition, hash, homeCommit } = factory;
     const title = brief.split("\n").find((line) => line.trim())?.replace(/^\s*#*/, "").trim() ?? "";
     const stageChecks = Object.values(definition.stages).flatMap((stage) => (stage.role === role.name ? stage.checks : []));
     mkdirSync(paths.attempts(order), { recursive: true, mode: 0o700 });
@@ -451,6 +463,7 @@ export async function start(options: StartOptions): Promise<void> {
       title,
       goal: brief,
       definitionHash: hash,
+      homeCommit,
       role: role.name,
       checks: [...new Set(stageChecks)],
       eventId: options.event,

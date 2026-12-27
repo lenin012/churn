@@ -28,7 +28,7 @@ export async function order(options: {
 }): Promise<void> {
   if (options.slug !== undefined && !isSlug.test(options.slug)) throw new Error("--slug must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
-  const { definition, hash, config } = await loadFactory(repo);
+  const { definition, hash, config, homeCommit } = await loadFactory(repo);
   const goal = readFileSync(options.goalFile, "utf8");
   piSignIn(config, definition.account);
 
@@ -42,6 +42,7 @@ export async function order(options: {
     goal,
     direct: options.direct,
     definitionHash: hash,
+    homeCommit,
     leadPid: definition.roles.lead ? process.pid : undefined,
   });
   console.log(JSON.stringify({ order: made.orderId, slug: made.slug, event: made.eventId }));
