@@ -109,28 +109,41 @@ const DRIVER_VARIABLES = ["GH_TOKEN", "SSH_AUTH_SOCK", "PI_CODING_AGENT_DIR"];
 
 const driverVariables = (config: UserConfig) => (config.side === undefined ? [] : DRIVER_VARIABLES);
 
-/** The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark. */
+/** Whether the account's `dropEnv` drops the variable: its name, or a prefix that ends in `*`. */
+const dropsVariable = ({ dropEnv = [] }: UserConfig["accounts"][string], name: string) =>
+  dropEnv.some((entry) => (entry.endsWith("*") ? name.startsWith(entry.slice(0, -1)) : name === entry));
+
+/**
+ * The environment of a check that a worker asks for: `inherited` without the agent's login, secrets, and mark, and
+ * without what the account's `dropEnv` names.
+ */
 export function checkEnvironment(config: UserConfig, options: LaunchOptions, inherited = process.env): NodeJS.ProcessEnv {
+  const account = config.accounts[options.account]!;
   const removed = new Set([
-    ...Object.keys(config.accounts[options.account]!.secretEnv),
+    ...Object.keys(account.secretEnv),
     ...options.secrets,
     "CHURN_WORKER",
     ...driverVariables(config),
   ]);
   // With a side, the session is the factory's, whatever a secret is called.
   if (config.side !== undefined) removed.delete("HC_SESSION");
-  return Object.fromEntries(Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name)));
+  return Object.fromEntries(
+    Object.entries(inherited).filter(
+      ([name]) => !AGENT_VARIABLES.test(name) && !removed.has(name) && !dropsVariable(account, name),
+    ),
+  );
 }
 
 /**
- * The environment of an agent on the account's login (ADR 0022).
+ * The environment of an agent on the account's login (ADR 0022): a worker's, or with `driver` that of the owner's
+ * driver session (ADR 0072), which keeps the driver's credentials, gets `driver.env`, and has no worker mark.
  * Throws when the account may not run in `dir` or a secret is missing.
  */
 export function launchEnvironment(
   config: UserConfig,
   options: LaunchOptions,
   inherited = process.env,
-  { dir = process.cwd(), secretLimitMs }: { dir?: string; secretLimitMs?: number } = {},
+  { dir = process.cwd(), secretLimitMs, driver = false }: { dir?: string; secretLimitMs?: number; driver?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const problem = checkAccount(config, options.account, dir);
   if (problem) throw new Error(problem.message);
@@ -146,22 +159,25 @@ export function launchEnvironment(
     }
   }
 
-  const dropped = driverVariables(config);
+  const withheld = driver ? [] : driverVariables(config);
   const env = Object.fromEntries(
-    Object.entries(inherited).filter(([name]) => !AGENT_VARIABLES.test(name) && !dropped.includes(name)),
+    Object.entries(inherited).filter(
+      ([name]) => !AGENT_VARIABLES.test(name) && !withheld.includes(name) && !dropsVariable(account, name),
+    ),
   );
-  Object.assign(env, account.env);
+  Object.assign(env, account.env, driver ? config.driver?.env : undefined);
   for (const [variable, name] of Object.entries(account.secretEnv)) {
     if (gated && (GATEWAY_TOKENS as readonly string[]).includes(variable)) continue;
     env[variable] = secretValue(config, name, secretLimitMs);
   }
   for (const name of options.secrets) env[name] = secretValue(config, name, secretLimitMs);
   if (config.side !== undefined) {
-    // Neither an account nor a secret moves a worker to another session.
+    // Neither an account nor a secret moves a session to another hc session.
     if (inherited.HC_SESSION === undefined) delete env.HC_SESSION;
     else env.HC_SESSION = inherited.HC_SESSION;
   }
-  env.CHURN_WORKER = "1";
+  if (driver) delete env.CHURN_WORKER;
+  else env.CHURN_WORKER = "1";
   if (gated) {
     env.ANTHROPIC_BASE_URL = account.env.ANTHROPIC_BASE_URL!.trim();
     env.ANTHROPIC_AUTH_TOKEN = gatewayToken(config, options.account, secretLimitMs);

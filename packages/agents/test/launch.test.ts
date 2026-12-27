@@ -97,6 +97,70 @@ test("with a side, the driver's credentials and session stay the factory's", () 
   assert.equal(checkEnvironment(replacing, secret, inherited).HC_SESSION, "factory");
 });
 
+/** An account that drops `EXAMPLE_TOKEN` and every `GATEWAY_` name, changed by `account`. */
+function dropping(account: Partial<UserConfig["accounts"][string]> = {}) {
+  const dir = realpathSync(tmpdir());
+  const config: UserConfig = {
+    factories: [],
+    accounts: { personal: { env: {}, secretEnv: {}, dropEnv: ["EXAMPLE_TOKEN", "GATEWAY_*"], ...account } },
+    trees: [{ path: dir, accounts: ["personal"] }],
+    secrets: {},
+    maxWorkers: 3,
+    allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+  };
+  const inherited = { EXAMPLE_TOKEN: "old", GATEWAY_URL: "old", GATEWAY: "kept", EXAMPLE_TOKEN_2: "kept" };
+  const options = { account: "personal", secrets: [] as string[] };
+  return {
+    config,
+    worker: () => launchEnvironment(config, options, inherited, { dir }),
+    driver: () => launchEnvironment(config, options, inherited, { dir, driver: true }),
+    check: () => checkEnvironment(config, options, inherited),
+  };
+}
+
+test("dropEnv removes names and prefixes from workers, checks and the driver", () => {
+  const { worker, driver, check } = dropping();
+  const kept = { GATEWAY: "kept", EXAMPLE_TOKEN_2: "kept" };
+  assert.deepEqual(worker(), { ...kept, CHURN_WORKER: "1" });
+  assert.deepEqual(check(), kept);
+  assert.deepEqual(driver(), kept);
+});
+
+test("the account sets a dropped name again for its sessions, also from a dropped variable", (t) => {
+  process.env.GATEWAY_SOURCE = "fresh";
+  t.after(() => delete process.env.GATEWAY_SOURCE);
+  const { config, worker, driver, check } = dropping({ env: { GATEWAY_URL: "own" }, secretEnv: { EXAMPLE_TOKEN: "source" } });
+  config.secrets.source = { env: "GATEWAY_SOURCE" };
+  for (const env of [worker(), driver()]) assert.deepEqual([env.GATEWAY_URL, env.EXAMPLE_TOKEN], ["own", "fresh"]);
+  const checked = check();
+  assert.ok(!("GATEWAY_URL" in checked) && !("EXAMPLE_TOKEN" in checked));
+});
+
+test("driver.env is the driver's alone, over the account's plain value and under its secret", () => {
+  const { config, worker, driver, check } = dropping({ env: { PLAIN: "account" }, secretEnv: { SECRET: "key" } });
+  config.secrets.key = { command: ["/bin/echo", "secret"] };
+  config.driver = { env: { PLAIN: "driver", SECRET: "driver", CHURN_DRIVER_X: "1" } };
+  const env = driver();
+  assert.deepEqual([env.PLAIN, env.SECRET, env.CHURN_DRIVER_X], ["driver", "secret", "1"]);
+  assert.equal(worker().PLAIN, "account");
+  assert.ok(!("CHURN_DRIVER_X" in worker()));
+  assert.ok(!("PLAIN" in check()) && !("CHURN_DRIVER_X" in check()));
+});
+
+test("with a side, the driver keeps the owner's credentials and nothing of the caller's agent", () => {
+  const { config } = dropping();
+  config.side = "personal";
+  const inherited = {
+    GH_TOKEN: "g", SSH_AUTH_SOCK: "s", PI_CODING_AGENT_DIR: "p", CHURN_WORKER: "1",
+    ANTHROPIC_API_KEY: "k", CLAUDECODE: "1", CLAUDE_CONFIG_DIR: "/other",
+  };
+  const options = { account: "personal", secrets: [] };
+  const driver = () => launchEnvironment(config, options, inherited, { dir: realpathSync(tmpdir()), driver: true });
+  assert.deepEqual(driver(), { GH_TOKEN: "g", SSH_AUTH_SOCK: "s", PI_CODING_AGENT_DIR: "p" });
+  config.accounts.personal!.dropEnv = ["GH_TOKEN", "SSH_*"];
+  assert.deepEqual(driver(), { PI_CODING_AGENT_DIR: "p" });
+});
+
 const GATEWAY = "https://gateway.example.invalid/anthropic";
 const command = (script: string) => ({ command: ["/bin/sh", "-c", script] });
 
@@ -188,6 +252,14 @@ test("a work Claude worker gets the gateway's address and token", () => {
   assert.deepEqual(ours(keyOnly.launched()), expected);
   assert.equal(gatewayToken(keyOnly.config, "work"), "sesame");
   assert.deepEqual(ours(gateway({ env: { ANTHROPIC_BASE_URL: ` ${GATEWAY}\n` } }).launched()), expected);
+});
+
+test("a work driver gets the gateway, and is refused without one", () => {
+  const driver = (config: UserConfig) =>
+    launchEnvironment(config, { account: "work", secrets: [] }, {}, { dir: realpathSync(tmpdir()), driver: true });
+  const env = driver(gateway().config);
+  assert.deepEqual([env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN, env.CHURN_WORKER], [GATEWAY, "sesame", undefined]);
+  assert.match(refusal(() => driver(gateway({ env: {} }).config)), /env\.ANTHROPIC_BASE_URL/);
 });
 
 test("the gateway's address is recognized however it is written", () => {
