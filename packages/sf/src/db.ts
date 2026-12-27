@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import type { AllowanceRejection } from "@sf/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { FeatureDraft } from "./draft.ts";
 
@@ -321,6 +322,8 @@ export const migrations = [
   // keeps the place in the queue of a start that an attempt took, so that putBack can give it back.
   `ALTER TABLE queued_starts ADD COLUMN allowance_key TEXT;
    ALTER TABLE attempts ADD COLUMN queued_at TEXT;`,
+  // JSON of the AllowanceRejection that ended the attempt (ADR 0060); NULL for every other attempt, which is charged.
+  `ALTER TABLE attempts ADD COLUMN allowance TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -617,6 +620,9 @@ export function setNotStarted(db: Db, attemptId: string, error: string): boolean
 
 export type StopCause = "hold" | "cancel";
 
+/** An attempt that uses up one of its task's attempts. */
+const isCharged = `result NOT IN ('not_started', 'stopped') AND allowance IS NULL`;
+
 /** A stopped attempt whose processes may still run, until `settleStopped`. */
 const isPendingStop = `result = 'stopped' AND ended_at IS NULL`;
 
@@ -801,24 +807,98 @@ export function findPass(db: Db, attemptId: string, name: string, tree: string, 
   };
 }
 
-/** Sets the task's state and inserts the `attempt_ended` event. Call inside a transaction. */
-function end(db: Db, attemptId: string, passed: boolean, error?: string) {
+/** Inserts the `attempt_ended` event, once. Call inside a transaction. */
+function addEndedEvent(db: Db, attemptId: string, { error, settledAt }: { error?: string; settledAt?: string }) {
   const attempt = db
-    .prepare("SELECT order_id, task_id, result, outcome, head_commit FROM attempts WHERE attempt_id = ?")
+    .prepare("SELECT order_id, result, outcome, head_commit FROM attempts WHERE attempt_id = ?")
     .get(attemptId)!;
-  addAttemptOutbox(db, attemptId, "attempt.ended");
-  setTaskState(db, attempt.task_id as string, passed ? "passed" : "failed");
   const proofs = db
     .prepare("SELECT name, passed FROM proofs WHERE attempt_id = ? ORDER BY rowid")
     .all(attemptId)
     .map((proof) => ({ name: proof.name, passed: Boolean(proof.passed) }));
   const payload = { result: attempt.result, outcome: attempt.outcome, headCommit: attempt.head_commit, proofs, error };
   db.prepare(
-    `INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'attempt_ended', ?, ?)
+    `INSERT INTO events (event_id, order_id, kind, payload, created_at, settled_at) VALUES (?, ?, 'attempt_ended', ?, ?, ?)
      ON CONFLICT (event_id) DO NOTHING`,
-  ).run(`ended:${attemptId}`, attempt.order_id!, JSON.stringify(payload), now());
+  ).run(`ended:${attemptId}`, attempt.order_id!, JSON.stringify(payload), now(), settledAt ?? null);
+}
+
+/** Sets the task's state and inserts the `attempt_ended` event. Call inside a transaction. */
+function end(db: Db, attemptId: string, passed: boolean, error?: string) {
+  const attempt = db.prepare("SELECT order_id, task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
+  addAttemptOutbox(db, attemptId, "attempt.ended");
+  setTaskState(db, attempt.task_id as string, passed ? "passed" : "failed");
+  addEndedEvent(db, attemptId, { error });
   // Only one task of an order is queued at a time, so the end of one makes room for the next that a hold stopped.
   queueResume(db, attempt.order_id as string);
+}
+
+/** The confirmed ending of one task, counted since the owner's last input, that blocks its order (ADR 0060). */
+const ALLOWANCE_ENDINGS = 3;
+
+/**
+ * Ends a running attempt that the allowance ended (ADR 0060): it is not charged and starts no foreman. An order that was
+ * handed to the foreman gets its task queued again, or is blocked at the third such ending. Returns undefined if the
+ * attempt was not running, and names the repository whose order this newly blocked.
+ */
+export function settleRejected(
+  db: Db,
+  attemptId: string,
+  ending: {
+    result: "no_report" | "over_minutes" | "lost";
+    summary?: string;
+    changedLines?: number;
+    endedAt: string;
+    rejection: AllowanceRejection;
+  },
+): { newlyBlocked?: string } | undefined {
+  return transaction(db, () => {
+    const row = db
+      .prepare(
+        `SELECT attempts.order_id, task_id, note, n, retired_at, repo, orders.state
+         FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
+         WHERE attempt_id = ? AND result = 'running'`,
+      )
+      .get(attemptId);
+    if (!row) return;
+    const orderId = row.order_id as string;
+    const taskId = row.task_id as string;
+    const { window, resetsAt } = ending.rejection;
+    db.prepare(
+      "UPDATE attempts SET result = ?, summary = ?, changed_lines = ?, ended_at = ?, allowance = ? WHERE attempt_id = ?",
+    ).run(ending.result, ending.summary ?? null, ending.changedLines ?? null, ending.endedAt,
+      JSON.stringify({ window, resetsAt }), attemptId);
+    addAttemptOutbox(db, attemptId, "attempt.ended");
+    const other = db
+      .prepare(`SELECT 1 FROM attempts WHERE task_id = ? AND (result = 'running' OR ${isPendingStop})`)
+      .get(taskId);
+    if (!other) setTaskState(db, taskId, "waiting");
+    addEndedEvent(db, attemptId, { settledAt: now() });
+
+    let newlyBlocked: string | undefined;
+    const handed = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
+    if (handed && row.state === "open" && row.retired_at === null) {
+      const { endings } = db
+        .prepare(
+          `SELECT COUNT(*) AS endings FROM attempts JOIN events ON events.event_id = 'ended:' || attempts.attempt_id
+           WHERE task_id = ?1 AND allowance IS NOT NULL
+           AND events.rowid > (SELECT MAX(rowid) FROM events WHERE order_id = ?2 AND kind = 'input')`,
+        )
+        .get(taskId, orderId)!;
+      if (Number(endings) >= ALLOWANCE_ENDINGS) {
+        const reason = `the allowance ended task ${row.n} ${endings} times`;
+        const step = repairStep(orderId, "what keeps ending its workers, such as the account's allowance or the role's model");
+        if (block(db, orderId, reason, step)) newlyBlocked = row.repo as string;
+      } else {
+        db.prepare(
+          `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (order_id) DO NOTHING`,
+        ).run(orderId, row.n!, row.note!, `ended:${attemptId}`, now());
+      }
+    }
+    queueResume(db, orderId);
+    return { newlyBlocked };
+  });
 }
 
 /** `reviewedChange` is given for a completed review, and is stored with its end. */
@@ -2535,7 +2615,7 @@ export function claimTask(
     const role = task.role as string;
     if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
     const used = db
-      .prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND result NOT IN ('not_started', 'stopped')")
+      .prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged}`)
       .get(task.task_id!)!;
     if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
     const queued = db.prepare("SELECT n, queued_at FROM queued_starts WHERE order_id = ?").get(claim.orderId);
@@ -2645,7 +2725,7 @@ export function unstartedAttempt(db: Db, eventId: string) {
   if (!row) return undefined;
   const previous = db
     .prepare(
-      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND result NOT IN ('not_started', 'stopped')
+      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND ${isCharged}
        ORDER BY rowid DESC LIMIT 1`,
     )
     .get(row.task_id!, row.attempt_id!);
@@ -2688,7 +2768,10 @@ export function orderHistory(db: Db, orderId: string) {
       .prepare("SELECT event_id, payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
       .get(orderId);
     const attempts = db
-      .prepare("SELECT attempt_id, task_id, result, outcome, summary, head_commit FROM attempts WHERE order_id = ? ORDER BY rowid")
+      .prepare(
+        `SELECT attempt_id, task_id, result, outcome, summary, head_commit, ${isCharged} AS charged FROM attempts
+         WHERE order_id = ? ORDER BY rowid`,
+      )
       .all(orderId);
     const commit = attempts.findLast((attempt) => attempt.head_commit)?.head_commit as string | undefined;
     return {
@@ -2709,8 +2792,7 @@ export function orderHistory(db: Db, orderId: string) {
             ? null
             : { by: task.retired_by as string, at: task.retired_at as string, reason: task.retired_reason as string },
           brief: task.brief as string,
-          used: attempts.filter((a) => a.task_id === task.task_id && a.result !== "not_started" && a.result !== "stopped")
-            .length,
+          used: attempts.filter((a) => a.task_id === task.task_id && a.charged).length,
           attempts: attempts
             .filter((a) => a.task_id === task.task_id)
             .map((a) => ({
