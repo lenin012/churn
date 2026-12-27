@@ -243,11 +243,11 @@
     {
       "id": "driver-skill",
       "title": "A skill that teaches a driver session the `sf` command",
-      "stage": "later",
+      "stage": "next",
       "theme": "driver",
       "kind": "feature",
       "summary": "Any session that drives a factory, in any project, can load one skill that says how to work with `sf` there: hand in work, answer questions, read the roster, and release, hold or cancel an order.",
-      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here."
+      "detail": "Today a driver session learns the commands from this repository's own notes, which another project does not have. The skill must be available in every project that has a `.factory/`, not only here. Sent to the curator on 27 Dec, now that hold, release, cancel and retire exist: one skill in the Agent Skills format, a way to get it in any project with a `.factory/`, a script that waits until the floor needs its owner, and a test that fails when the skill names a command the code no longer has."
     },
     {
       "id": "lead-question-stage",
@@ -290,17 +290,17 @@
       "theme": "floor",
       "kind": "feature",
       "summary": "The factory reads how much of each subscription's usage allowance is left. As it nears the limit the floor starts fewer workers, at the limit it holds new starts, and it goes on when the allowance refills.",
-      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted.",
+      "detail": "Asked for on 26 Dec. Claude Code workers use the Claude subscription and the pi roles use the Codex login; with four workers side by side an allowance can run out in the middle of the work, and each attempt that ends at the limit costs its order an attempt. A spike was sent to the curator on 26 Dec to find how each allowance can be read from this machine, what a worker shows when it hits the limit, and a design in work-order-sized slices; it reports to `spikes/usage-allowance/REPORT.md`. The build follows the report and waits for the feature line, which is changing the code that starts workers. Open choices: the thresholds, and whether your own interactive use of the same subscription is left a share. The spike's report was written and reviewed twice within 35 minutes. The worker fixing the last findings then hung for two hours in an endless shell loop until its time limit; the retry was told to bound every loop. The spike merged on 26 Dec. Claude: `claude -p /usage --output-format stream-json --verbose` returns the session, weekly and one-model weekly meters with percent used and reset time, in under 2 s and with no model turn. Codex through pi: no reading without a model turn was found; the provider's `x-codex-*` response headers carry it on turns the factory already makes, which needs `transport: \"sse\"` in the factory's pi settings. Read at 00:15 UTC on 27 Dec: session 1 %, week 30 %, week for Fable 32 %, about 4 points of the week used in the 2.5 hours before. The report proposes six slices and defaults of slow at 80 % and hold at 95 %. The build is handed in after the hold and cancel feature lands, because both change how a worker is admitted. Sent to the curator on 27 Dec as a first feature for Claude workers: the reading and policy, one admission for every start, an attempt ended by the allowance that is not charged, and the hold on the roster. Decided: slow at 80 %, hold at 95 %, in the user config; a missing reading means slow. Left for a second feature: Codex readings, deferring the foreman, curator and lead, and a timed resume.",
       "waitsFor": ["hold-order"]
     },
     {
       "id": "hold-order",
       "title": "A command that holds a work order",
-      "stage": "running",
+      "stage": "done",
       "theme": "floor",
       "kind": "feature",
       "summary": "`sf hold <order id>` makes an order wait, started or not, and stops its running worker. `sf release` lets it go on. With `--until <order id>` it waits for that order to merge.",
-      "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone. Sent to the curator on 26 Dec with `cancel-order` as one feature of five slices: stopped attempts that cost no retry, `sf hold` with `--until` and `sf release`, `sf cancel`, holds on the roster, and `sf retire-task` for a failed task that later tasks superseded. The draft waits for the three orders of `block-says-what-to-do`, which change the same files. Handed in on 26 Dec once those three had merged; it runs on a feature branch."
+      "detail": "On 26 Dec every open order had to wait behind the move of the full suite to the merge. The lead cannot make a started order wait, so the holds were written into the project database by hand as wait rows, and two worker terminals were killed with `hc kill`, which cost each order an attempt. `sf release` does not clear those rows. The command must record who held the order, show the hold on the roster, end the running attempt without counting it, and leave an order that is already in its merge alone. Sent to the curator on 26 Dec with `cancel-order` as one feature of five slices: stopped attempts that cost no retry, `sf hold` with `--until` and `sf release`, `sf cancel`, holds on the roster, and `sf retire-task` for a failed task that later tasks superseded. The draft waits for the three orders of `block-says-what-to-do`, which change the same files. Handed in on 26 Dec once those three had merged; it runs on a feature branch. Landed on 27 Dec at 02:08 UTC, two hours after hand-in: `sf hold [--until]`, `sf release`, `sf cancel` and `sf retire-task` (ADRs 0056 to 0058). The landing's tester-fixer fixed older tests that did not expect the new column and the stopped result before the suite ran."
     },
     {
       "id": "block-says-what-to-do",
@@ -316,11 +316,11 @@
     {
       "id": "cancel-order",
       "title": "A command stops a work order",
-      "stage": "running",
+      "stage": "done",
       "theme": "floor",
       "kind": "fix",
       "summary": "Stopping the Bun spike took a reply telling the foreman to block it, ending a terminal by hand, and a change to one database row.",
-      "detail": "Part of the feature drafted on 26 Dec under `hold-order`. Also seen that day: an order held by a reply lost its planner, and the failed task then stopped the review until the foreman ran the obsolete task again.",
+      "detail": "Part of the feature drafted on 26 Dec under `hold-order`. Also seen that day: an order held by a reply lost its planner, and the failed task then stopped the review until the foreman ran the obsolete task again. Landed with `hold-order` on 27 Dec.",
       "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
     },
     {
