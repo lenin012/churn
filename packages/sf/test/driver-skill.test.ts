@@ -130,20 +130,26 @@ function run(responses: Responses = {}, { args = [] as string[], env = {} as Rec
     }
   };
   const calls = read("calls");
+  const initial = args.includes("--after") ? args[args.indexOf("--after") + 1] : 0;
   const cursor = (poll: number) =>
-    poll === 0 ? 0 : (all.outbox[Math.min(poll, all.outbox.length) - 1] as { cursor: number }).cursor;
+    poll === 0 ? initial : (all.outbox[Math.min(poll, all.outbox.length) - 1] as { cursor: number }).cursor;
   assert.deepEqual(calls, calls.map((_, i) => [
     `outbox --json --after ${cursor(Math.floor(i / 3))} --repo ${repo}`, "roster --json", "curate list --json",
   ][i % 3]));
-  return { ...result, calls, delays: read("delays").map(Number) };
+  return { ...result, calls, delays: read("delays").map(Number), lastCursor: () => cursor(calls.length / 3) };
 }
 
-/** The lines and delays of a run that ends well. */
+/** The lines, their cursor and the delays of a run that ends well. */
 function reported(responses?: Responses, options?: Parameters<typeof run>[1]) {
-  const { status, stdout, stderr, calls, delays } = run(responses, options);
+  const { status, stdout, stderr, calls, delays, lastCursor } = run(responses, options);
   assert.equal(status, 0, stderr);
   assert.equal(calls.length, 3 * (delays.length + 1));
-  return { lines: stdout.trim().split("\n").map((line) => JSON.parse(line)), delays };
+  const lines = stdout.trim().split("\n").map((text) => {
+    const { cursor, ...line } = JSON.parse(text);
+    assert.equal(cursor, lastCursor(), text);
+    return line;
+  });
+  return { lines, cursor: lastCursor(), delays };
 }
 
 const times = (count: number, ms = 15_000) => Array<number>(count).fill(ms);
@@ -237,6 +243,60 @@ test("a handled key is not printed again, and a new one for the same order is", 
   assert.deepEqual(delays, times(2));
 });
 
+const merges = (cursor: number, ...ids: string[]) => ({
+  events: ids.map((id) => ({ seq: cursor, name: "order.merged", at: "t", data: { repo, id, state: "merged" } })),
+  cursor,
+});
+const landed = (id: string) => ({ reason: "merged", key: `merged:${id}`, order: id });
+
+test("with no cursor, what landed before the first poll is not reported", () => {
+  const { lines, cursor } = reported({ outbox: [merges(5, "old"), events(5)] }, { env: short });
+  assert.deepEqual([lines, cursor], [[heartbeat], 5]);
+});
+
+test("a merge during the wait is reported once, and the next wait goes on from its cursor", () => {
+  const during = reported({ outbox: [events(3), merges(4, "m"), events(4)] });
+  assert.deepEqual([during.lines, during.cursor, during.delays], [[landed("m")], 4, times(1)]);
+  const next = reported({ outbox: [events(4)] }, { args: ["--after", "4"], env: short });
+  assert.deepEqual([next.lines, next.cursor], [[heartbeat], 4]);
+});
+
+test("a merge between two waits is reported by the next one, and not again", () => {
+  const between = reported({ outbox: [merges(4, "m"), events(4)] }, { args: ["--after", "3"] });
+  assert.deepEqual([between.lines, between.cursor, between.delays], [[landed("m")], 4, []]);
+  const next = reported({ outbox: [events(4)] }, { args: ["--after", String(between.cursor)], env: short });
+  assert.deepEqual(next.lines, [heartbeat]);
+});
+
+test("a cursor of zero reports what the first poll holds", () => {
+  const { lines } = reported({ outbox: [merges(2, "m"), events(2)] }, { args: ["--after", "0"] });
+  assert.deepEqual(lines, [landed("m")]);
+});
+
+test("a handled landing is not printed, and the cursor moves past it", () => {
+  const { lines, cursor } = reported(
+    { outbox: [merges(4, "m"), events(4)] }, { args: ["--after", "1", "merged:m"], env: short },
+  );
+  assert.deepEqual([lines, cursor], [[heartbeat], 4]);
+});
+
+test("landings come first in event order, with the order that lands a feature but not its slices", () => {
+  const featured = {
+    repos: [{
+      repo,
+      orders: [order("s1", { state: "merged" }), order("o", { state: "blocked" })],
+      features: [{ order: "land", slices: [{ order: "s1" }] }],
+    }],
+  };
+  const batch = reported({ outbox: [merges(7, "b", "s1", "land", "a")], roster: [featured] }, { args: ["--after", "1"] });
+  assert.deepEqual(batch.lines.map((line) => line.key), ["merged:b", "merged:land", "merged:a", "blocked:o:u1"]);
+  assert.equal(batch.cursor, 7);
+  const slice = reported(
+    { outbox: [merges(6, "s1"), events(6)], roster: [featured] }, { args: ["--after", "1", "blocked:o:u1"], env: short },
+  );
+  assert.deepEqual([slice.lines, slice.cursor], [[heartbeat], 6]);
+});
+
 test("by default a heartbeat ends the wait at 30 minutes, and an attempt is long at 30 minutes", () => {
   const source = readFileSync(helper, "utf8");
   const defaults = [...source.matchAll(/seconds\("(\w+)", (\d+)\)/g)].map(([, name, value]) => [name, Number(value)]);
@@ -320,7 +380,8 @@ test("the helper reads a blocked order from the real sf", () => {
   const env = { PATH: `${real}${delimiter}${process.env.PATH}`, SF_DRIVER_HEARTBEAT_SECONDS: "1" };
   const { status, stdout, stderr } = launch(env, [], repo, []);
   assert.equal(status, 0, stderr);
-  const { key, ...line } = JSON.parse(stdout);
+  const { key, cursor, ...line } = JSON.parse(stdout);
+  assert.ok(Number.isInteger(cursor) && cursor > 0, String(cursor));
   assert.deepEqual(line, { reason: "blocked", order: orderId, ownerAction: { kind: "reply" } });
   assert.ok(key.startsWith(`blocked:${orderId}:`), key);
 });
@@ -557,7 +618,10 @@ async function samples(): Promise<Record<string, object[]>> {
   const cancel = printed(["cancel", made.ended]);
   await blocked(made.woken);
 
-  const helped = (responses: Responses, options?: Parameters<typeof run>[1]) => reported(responses, options).lines;
+  const helped = (responses: Responses, options?: Parameters<typeof run>[1]) => {
+    const { lines, cursor } = reported(responses, options);
+    return lines.map((line) => ({ ...line, cursor }));
+  };
   const waited = [
     ...helped({ roster: [roster(order("o", { state: "blocked" }))], curate: [curate(request("r", "asked"))] }),
     ...helped({}, { env: short }),

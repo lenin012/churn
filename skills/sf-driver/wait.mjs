@@ -1,9 +1,11 @@
 // Waits until the factory of the repository in the current folder has something for its driver, prints it as JSON
 // lines, and exits. The arguments are the keys of the reasons already reported or handled, which are not printed again.
+// With `--after` and the cursor of the last lines, it also reports what landed on the default branch since then.
 // It only reads: whoever runs it decides what to do, and an order that is ready to merge is not permission to merge it.
 import { execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
 function seconds(name, fallback) {
   const value = process.env[name];
@@ -30,14 +32,16 @@ function read(...args) {
   }
 }
 
-async function wait(handled) {
+async function wait(handled, after) {
   const poll = seconds("SF_DRIVER_POLL_SECONDS", 15);
   const longAttempt = seconds("SF_DRIVER_LONG_ATTEMPT_SECONDS", 1800);
   const grace = seconds("SF_DRIVER_IDLE_GRACE_SECONDS", 60);
   const heartbeat = seconds("SF_DRIVER_HEARTBEAT_SECONDS", 1800);
   const repo = mainCheckout();
   const started = Date.now();
-  let cursor = 0;
+  let cursor = after ?? 0;
+  // With no cursor to start from, what the first poll holds is history, not news.
+  let baseline = after === undefined;
   // When each order was first seen idle, and each draft that rests on no guess first seen waiting.
   let idle = new Map();
   let drafts = new Map();
@@ -64,7 +68,15 @@ async function wait(handled) {
       if (!handled.has(key)) found.push({ reason, key, ...fields });
     };
 
-    const orders = roster.repos.filter((entry) => entry.repo === repo).flatMap((entry) => entry.orders);
+    const entries = roster.repos.filter((entry) => entry.repo === repo);
+    const orders = entries.flatMap((entry) => entry.orders);
+    // A slice lands on its feature's branch; the order that lands the feature is what reaches the default branch.
+    const features = entries.flatMap((entry) => entry.features ?? []);
+    const slices = new Set(features.flatMap((feature) => feature.slices.map((slice) => slice.order)));
+    for (const { name, data } of baseline ? [] : outbox.events) {
+      if (name === "order.merged" && !slices.has(data.id)) add("merged", `merged:${data.id}`, { order: data.id });
+    }
+    baseline = false;
     for (const order of orders) {
       if (order.state !== "open" && order.state !== "blocked") continue;
       const id = order.order;
@@ -102,16 +114,17 @@ async function wait(handled) {
     idle = nextIdle;
     drafts = nextDrafts;
 
-    if (found.length) return found;
+    if (found.length) return found.map((line) => ({ ...line, cursor }));
     const left = heartbeat - (Date.now() - started);
-    if (left <= 0) return [{ reason: "heartbeat" }];
+    if (left <= 0) return [{ reason: "heartbeat", cursor }];
     // A longer delay than a timer takes would fire at once.
     await new Promise((resolve) => setTimeout(resolve, Math.min(poll, left, 2 ** 31 - 1)));
   }
 }
 
 try {
-  for (const line of await wait(new Set(process.argv.slice(2)))) console.log(JSON.stringify(line));
+  const { values, positionals } = parseArgs({ options: { after: { type: "string" } }, allowPositionals: true });
+  for (const line of await wait(new Set(positionals), values.after)) console.log(JSON.stringify(line));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
