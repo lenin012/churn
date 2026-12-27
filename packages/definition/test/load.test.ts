@@ -462,6 +462,105 @@ test("a role's denied permissions load unchanged", async () => {
   assert.deepEqual(d.roles.implementer!.permissions.deny, deny);
 });
 
+// The example, with an x-sf on every kind of object that may carry one.
+const everySite = replace(example, factory, "  runner: mac\n", "  runner: mac\n  x-sf:\n    guidance: []\n");
+// Each block in the order of its file: the file, and the JSON pointer of the object that carries it.
+const sites: [file: string, at: string][] = [
+  [factory, "/workerDefaults"],
+  [factory, ""],
+  [factory, `${stage}/implement`],
+  [factory, `${review}/gates/merge_approval`],
+  [factory, `${review}/to/0`],
+  [factory, `${review}/to/1`],
+  [factory, `${stage}/merge`],
+  [planner, ""],
+  [implementer, ""],
+  [".factory/workers/reviewer/worker.md", ""],
+  [runner, ""],
+  [task, ""],
+];
+
+/** Edits the line of the `nth` x-sf block in `path`, given that line's indentation. */
+function atBlock(files: Files, path: string, nth: number, to: (indent: string) => string): Files {
+  let seen = 0;
+  const text = files[path]!.replace(/^( *)x-sf:$/gm, (line, indent: string) => (seen++ === nth ? to(indent) : line));
+  return { ...files, [path]: text };
+}
+
+const allChurn = (files: Files): Files =>
+  Object.fromEntries(Object.entries(files).map(([path, text]) => [path, text.replace(/^( *)x-sf:$/gm, "$1x-churn:")]));
+
+test("x-churn reads the same as x-sf, on all objects or on any one", async () => {
+  const expected = await load(everySite);
+  assert.ok(expected.ok, JSON.stringify(expected.problems, null, 2));
+  assert.equal(Object.values(everySite).join("\n").match(/^ *x-sf:$/gm)?.length, sites.length);
+  assert.deepEqual(await load(allChurn(everySite)), expected);
+  for (const [i, [path]] of sites.entries()) {
+    const nth = sites.slice(0, i).filter(([p]) => p === path).length;
+    assert.deepEqual(await load(atBlock(everySite, path, nth, (indent) => `${indent}x-churn:`)), expected, `${path} ${nth}`);
+  }
+});
+
+test("a selected x-churn is never merged with x-sf, nor falls back to it", async () => {
+  const expected = await load(everySite);
+  const invalid = "{ bogus: 1 }";
+  for (const [i, [path, at]] of sites.entries()) {
+    const nth = sites.slice(0, i).filter(([p]) => p === path).length;
+    const newWins = atBlock(everySite, path, nth, (indent) => `${indent}x-sf: ${invalid}\n${indent}x-churn:`);
+    assert.deepEqual(await load(newWins), expected, `${path} ${at}`);
+
+    const result = await load(atBlock(everySite, path, nth, (indent) => `${indent}x-churn: ${invalid}\n${indent}x-sf:`));
+    assert.equal(result.ok, false);
+    const file = path.slice(".factory/".length);
+    assert.ok(
+      result.problems.some((p) => p.level === "error" && p.file === file && p.path === `${at}/x-churn/bogus`),
+      `${file} ${at}: ${JSON.stringify(result.problems)}`,
+    );
+  }
+});
+
+test("a null x-churn does not fall back to x-sf", async () => {
+  const result = await load(replace(example, factory, "x-sf:\n  id: sf\n", "x-churn: null\nx-sf:\n  id: sf\n"));
+  assert.equal(result.ok, false);
+  const paths = result.problems.map((p) => p.path);
+  assert.ok(paths.includes("/x-churn/id") && paths.includes("/x-churn/account"), JSON.stringify(result.problems));
+});
+
+test("a partial x-churn on a worker inherits no permissions from its x-sf", async () => {
+  const d = await definitionOf(replace(example, implementer, "x-sf:\n", "x-churn:\n  limits: { minutes: 5 }\nx-sf:\n"));
+  assert.deepEqual(d.roles.implementer!.permissions, { access: "read", unlisted: "deny", allow: [], deny: [] });
+  assert.deepEqual(d.roles.implementer!.limits, { minutes: 5 });
+});
+
+test("x-churn where nothing reads it is reported as written", async () => {
+  const cases: [files: Files, file: string, path: string][] = [
+    [
+      replace(example, factory, "  start:\n    to: plan\n", "  start:\n    to: plan\n    x-churn: { a: 1 }\n"),
+      "factory.yaml",
+      "/blueprint/start/x-churn",
+    ],
+    [{ ...example, [suite]: `${example[suite]}\nx-churn: { a: 1 }\n` }, "benchmarks/core/suite.yaml", "/x-churn"],
+  ];
+  for (const [files, file, path] of cases) {
+    const result = await load(files);
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.problems.some((p) => p.file === file && p.path === path && p.message === "x-churn is not read on this object"),
+      JSON.stringify(result.problems),
+    );
+  }
+});
+
+test("other extensions change nothing", async () => {
+  const other = replace(
+    replace(example, factory, "workerDefaults:\n", "x-other: { a: 1 }\nworkerDefaults:\n"),
+    planner,
+    "workerRole: spec",
+    "workerRole: spec\nx-other: { a: 1 }",
+  );
+  assert.deepEqual(await load(other), await load(example));
+});
+
 test("a role's limits default to 60 minutes and no diff limit", async () => {
   const defaults = await definitionOf(example);
   assert.deepEqual(defaults.roles.implementer!.limits, { minutes: 60 });

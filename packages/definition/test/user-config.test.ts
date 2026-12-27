@@ -4,7 +4,15 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { UserConfig } from "@sf/contracts";
-import { checkAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory } from "../src/index.ts";
+import {
+  checkAccount,
+  directorySource,
+  factoryId,
+  factoryIdProblem,
+  loadDefinition,
+  loadUserConfig,
+  registerFactory,
+} from "../src/index.ts";
 import { exampleRepo } from "./helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
@@ -98,6 +106,49 @@ test("registering keeps comments, and twice adds once", async (t) => {
 test("factoryId reads a checkout's id, and gives nothing without a factory", async (t) => {
   assert.equal(await factoryId(exampleRepo), "sf");
   assert.equal(await factoryId(await temporary(t)), undefined);
+});
+
+test("factoryId prefers x-churn, without falling back or writing", async (t) => {
+  const root = await temporary(t);
+  const source = await readFile(join(exampleRepo, ".factory/factory.yaml"), "utf8");
+  const block = /^x-sf:\n(?: .*\n)+/m.exec(source)![0];
+  const as = (key: string, id: string) => block.replace("x-sf:", `${key}:`).replace("id: sf", `id: ${id}`);
+  const checkouts = {
+    old: as("x-sf", "old"),
+    new: as("x-churn", "new"),
+    mixed: as("x-churn", "new") + as("x-sf", "old"),
+    empty: "x-churn: {}\n" + as("x-sf", "old"),
+  };
+  const written: Record<string, string> = {};
+  for (const [name, blocks] of Object.entries(checkouts)) {
+    await cp(exampleRepo, join(root, name), { recursive: true });
+    written[name] = source.replace(block, () => blocks);
+    await writeFile(join(root, name, ".factory/factory.yaml"), written[name]!);
+  }
+  const at = (name: keyof typeof checkouts) => join(root, name);
+
+  assert.deepEqual(
+    await Promise.all([at("old"), at("new"), at("mixed"), at("empty")].map(factoryId)),
+    ["old", "new", "new", undefined],
+  );
+  for (const [name, id] of [["old", "old"], ["new", "new"], ["mixed", "new"]] as const) {
+    const result = await loadDefinition(directorySource(at(name)));
+    assert.ok(result.ok, JSON.stringify(result.problems));
+    assert.equal(result.definition.id, id);
+  }
+
+  const dir = join(root, "config");
+  await registerFactory(dir, at("mixed"));
+  const config = await loadUserConfig(dir);
+  assert.equal((await factoryIdProblem(config, at("old"), "new"))?.path, "/x-sf/id");
+  assert.equal(await factoryIdProblem(config, at("old"), "old"), undefined);
+  await registerFactory(dir, at("old"));
+  await assert.rejects(registerFactory(dir, at("new")), /already used/);
+  await assert.rejects(registerFactory(dir, at("empty")), /factory\.yaml with x-sf\.id/);
+
+  for (const [name, text] of Object.entries(written)) {
+    assert.equal(await readFile(join(root, name, ".factory/factory.yaml"), "utf8"), text, name);
+  }
 });
 
 test("a second factory with the same id is refused", async (t) => {
