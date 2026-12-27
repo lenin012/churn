@@ -581,12 +581,17 @@
     {
       "id": "register-factory",
       "title": "A command registers a factory",
-      "stage": "running",
+      "stage": "done",
       "theme": "setup",
       "kind": "fix",
       "summary": "The second repository was added to the user config by hand, and folder trust is checked only at an order's first start.",
-      "detail": "On 27 Dec a guide for the manual steps was written, `docs/ONBOARDING.md`. You then asked for a command with no copying by hand: a static script, whose first work order adapts the factory to the repository. Sent to the curator on 27 Dec as `sf onboard <repo>`: checks of the machine, repository, account and trust; a starter factory kept in `packages/sf/assets/starter-factory/` with placeholder checks; one question, then the commit of `.factory/`, the registration and the first order. Open in the draft: how the real check commands are run before they become the gate.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "detail": "Landed on 27 Dec as `sf onboard <repo> [--id <id>] [--account <name>] [--yes]`, a static command with no model. It checks the machine, the repository, the account and the folder's trust, shows one summary and asks once. Then it writes the starter `.factory/` from `packages/sf/assets/starter-factory/`, commits only that path on the local default branch, registers the factory in the user config, and hands in one planned order, `<id>/adapt-the-factory`, which replaces the starter's placeholder checks and stops for the owner's merge. At that merge the checks that the landing commit declares are run on that exact commit (ADR 0062). The floor took 74 minutes from hand-in to landing for seven slices. Not yet run against a real second repository.",
+      "sources": [
+        { "label": "Backlog", "path": "../plan/BACKLOG.md" },
+        { "label": "ADR 0061", "path": "../adr/0061-bootstrap-a-factory-from-a-static-starter.md" },
+        { "label": "ADR 0062", "path": "../adr/0062-prove-check-changes-from-the-landing-commit.md" },
+        { "label": "Onboarding guide", "path": "../ONBOARDING.md" }
+      ]
     },
     {
       "id": "slug-collision",
