@@ -129,3 +129,4 @@ Code, docs, UI, and commit messages use these words, and only these, for these t
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
+| [0067](0067-stage-the-churn-rename.md) | The rename to Churn lands in stages, and the reader comes first | proposed |

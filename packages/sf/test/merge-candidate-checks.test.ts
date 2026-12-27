@@ -44,10 +44,10 @@ const withFiles = (files: string): Checks => ({
 });
 
 /** Replaces the checks of the factory in `dir`, and commits everything there. */
-function commitChecks(dir: string, checks: Checks) {
+function commitChecks(dir: string, checks: Checks, edit = (text: string) => text) {
   const path = join(dir, factoryFile);
   const block = Object.entries(checks).map(([name, spec]) => `    ${name}: ${JSON.stringify(spec)}\n`).join("");
-  writeFileSync(path, readFileSync(path, "utf8").replace(/  checks:\n(    .*\n)+/, () => `  checks:\n${block}`));
+  writeFileSync(path, edit(readFileSync(path, "utf8").replace(/  checks:\n(    .*\n)+/, () => `  checks:\n${block}`)));
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "--allow-empty", "-m", "checks");
 }
@@ -71,14 +71,14 @@ async function attempt(role: string, slug: string, script: string) {
 }
 
 /** A reviewed work order whose branch declares `checks` and has `files`. */
-async function standalone(slug: string, checks?: Checks, files: string[] = []) {
+async function standalone(slug: string, checks?: Checks, files: string[] = [], edit?: (text: string) => string) {
   commitChecks(repo, placeholders);
   await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
   for (const file of files) {
     mkdirSync(join(worktree(slug), file, ".."), { recursive: true });
     writeFileSync(join(worktree(slug), file), "yes\n");
   }
-  if (checks) commitChecks(worktree(slug), checks);
+  if (checks) commitChecks(worktree(slug), checks, edit);
   // The goal in the review's brief holds the implementer's script, so this one names its role.
   await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
   clearLedger();
@@ -304,4 +304,30 @@ test("a slice's changed checks are proved when the whole feature lands on main",
   const names = ["install", "typecheck", "test"];
   assert.deepEqual(ran(), lines("candidate", landed, ...names));
   assert.deepEqual(mergeProofs(landing).filter(({ commit_sha }) => commit_sha === landed), passes(landed, ...names));
+});
+
+// Last: it leaves main on x-churn.
+test("a candidate that uses only x-churn is proved and lands on an x-sf target", limit, async () => {
+  const churn = (text: string) =>
+    text.replaceAll("x-sf:", "x-churn:").replace('protectedPaths: ["guard-*"]', "protectedPaths: []");
+  await standalone("churned", { ...placeholders, test: candidates.test! }, ["guard-churned"], churn);
+  const main = mainHead();
+  const head = headOf("churned");
+
+  const before = git(repo, "show", `main:${factoryFile}`);
+  assert.match(before, /^x-sf:/m);
+  assert.doesNotMatch(before, /x-churn/);
+  const after = git(repo, "show", `${head}:${factoryFile}`);
+  assert.match(after, /^x-churn:/m);
+  assert.doesNotMatch(after, /x-sf|guard-\*/);
+
+  await foremanMerge("churned");
+  assert.equal(orderOf("churned").reason, "merge: changes protected paths guard-churned; only the owner merges it");
+  assert.equal(mainHead(), main);
+  assert.deepEqual(ran(), []);
+
+  await ownerMerge("churned");
+  assertLanded("churned", head);
+  assert.deepEqual(ran(), [...lines("placeholder", head, "install", "typecheck"), ...lines("candidate", head, "test")]);
+  assert.deepEqual(mergeProofs("churned"), passes(head, "install", "typecheck", "test"));
 });
