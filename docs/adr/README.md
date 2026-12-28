@@ -208,3 +208,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0087](0087-author-lane-definitions-through-intake.md) | The owner authors lane definitions through intake | proposed |
 | [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
 | [0089](0089-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |
+| [0090](0090-end-reported-attempts-without-hc-status.md) | A reported agent without an hc status is ended after 60 quiet seconds | proposed |
