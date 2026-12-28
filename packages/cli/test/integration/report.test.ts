@@ -150,6 +150,13 @@ order(db, "unhanded", { repo: "/unknown", merged: ["x", 10] });
 link(db, "unhanded", "draft");
 order(db, "undated", { repo: "/undated", lane: "docs", merged: ["x"], updated: 20 });
 order(db, "dated", { repo: "/undated", merged: ["x", 30] });
+// Work and checks that would have shares if the totals could be known.
+for (const slug of ["unhanded", "undated", "dated"]) {
+  attempt(db, slug, 0, null, { to: 15, started: true });
+  gateRun(db, slug, 15, 24);
+}
+// Ten landings with leads of 1 to 10 minutes, so that the 90th percentile is not the longest.
+for (let n = 1; n <= 10; n++) order(db, `ten-${n}`, { repo: "/tens", merged: ["x", n] });
 order(db, "stopped", { repo: "/stopped", state: "cancelled", updated: 30 });
 attempt(db, "stopped", 10, null, { result: "stopped", stoppedBy: "cancel" });
 order(db, "dropped", { repo: "/dropped", state: "cancelled", updated: 30 });
@@ -183,15 +190,15 @@ change(db, "order.reopened", "failed", 8);
 ownerGate(db, "pending", 5, null);
 
 // First pass in the lane `good`, and not in `bad`.
-for (const slug of ["clean", "second", "resumed", "reviewed", "retried", "unmerged"]) {
-  const lane = ["clean", "second", "resumed"].includes(slug) ? "good" : "bad";
+for (const slug of ["clean", "twice", "resumed", "reviewed", "retried", "unmerged"]) {
+  const lane = ["clean", "twice", "resumed"].includes(slug) ? "good" : "bad";
   order(db, slug, { repo: "/yield", lane, merged: ["x", 90] });
 }
 attempt(db, "clean", 1, null, { started: true });
 blocked(db, "clean", 5, 8);
 ownerGate(db, "clean", 5, 8);
-attempt(db, "second", 1, null, { started: true });
-attempt(db, "second", 3, null, { started: true, task: 2, k: 2 });
+attempt(db, "twice", 1, null, { started: true });
+attempt(db, "twice", 3, null, { started: true, task: 2, k: 2 });
 attempt(db, "resumed", 1, null, { started: true, result: "stopped", stoppedBy: "hold" });
 attempt(db, "resumed", 3, null, { started: true, k: 2 });
 attempt(db, "reviewed", 10, null, { role: "reviewer", outcome: "changes_requested" });
@@ -288,7 +295,7 @@ test("first-pass yield and rework", () => {
   const { overall: all, lanes } = reportOf("/yield", ms(0), ms(100));
   assert.deepEqual([all.firstPassYield, ...lanes.map((lane) => lane.firstPassYield)], [0.5, 0, 1]);
   assert.deepEqual(all.rework.reviewChangesByOrder.map(({ orderId, count }) => `${orderId} ${count}`),
-    ["t/clean 0", "t/second 0", "t/resumed 0", "t/reviewed 2", "t/retried 0", "t/unmerged 0"]);
+    ["t/clean 0", "t/twice 0", "t/resumed 0", "t/reviewed 2", "t/retried 0", "t/unmerged 0"]);
   assert.deepEqual(all.rework.mergeFailuresByCause, { conflict: 1, check: 1, review: 1 });
   assert.deepEqual(all.rework.attemptsByResult, { reported: 7, stopped: 1, no_report: 1 });
   assert.deepEqual(all.rework.abnormalAttemptsByResult, { stopped: 1, no_report: 1 });
@@ -324,6 +331,15 @@ test("an unknown start or diff gives null, not a part", () => {
   assert.deepEqual(overall("/unknown", 0, 100), summary(1, 0, null, null, null));
   // An unlinked order starts when it was made.
   assert.deepEqual(overall("/elsewhere", 0, 100), summary(1, 1, null, 900, 900));
+  const { timeShares, firstPassYield } = full("/unknown", 0, 100);
+  assert.deepEqual(timeShares,
+    { workersByRole: { implementer: null }, mergeGate: null, waitingForOwner: null, ...unrecorded });
+  // The yield does not need the start.
+  assert.equal(firstPassYield, 1);
+});
+
+test("p90 is the nearest rank, not the longest lead", () => {
+  assert.deepEqual(overall("/tens", 0, 100), summary(10, 0, null, 330, 540));
 });
 
 test("an undated landing that may be in the window leaves its scopes without totals", () => {
@@ -334,6 +350,16 @@ test("an undated landing that may be in the window leaves its scopes without tot
     { lane: "docs", ...summary(null, 0, null, null, null) },
   ]);
   assert.deepEqual(overall("/undated", 21, 100), summary(1, 0, null, 1800, 1800));
+  const none = { mergeGate: null, waitingForOwner: null, ...unrecorded };
+  const some = { workersByRole: { implementer: 0.5 }, mergeGate: 0.3, waitingForOwner: 0, ...unrecorded };
+  const measured = [inside.overall, ...inside.lanes, full("/undated", 21, 100)]
+    .map(({ timeShares, firstPassYield }) => ({ timeShares, firstPassYield }));
+  assert.deepEqual(measured, [
+    { timeShares: { workersByRole: { implementer: null }, ...none }, firstPassYield: null },
+    { timeShares: some, firstPassYield: 1 },
+    { timeShares: { workersByRole: {}, ...none }, firstPassYield: null },
+    { timeShares: some, firstPassYield: 1 },
+  ]);
 });
 
 test("a cancellation counts where its time can be told", () => {
