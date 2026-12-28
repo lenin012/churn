@@ -95,6 +95,20 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "outbox", { name: "request.drafted", data: JSON.stringify({ id: `${name}-request` }), at });
   insert(db, "command_keys", { command: "say", key: `${name}-say`, result: JSON.stringify({ order }), at });
   insert(db, "command_keys", { command: "curate new", key: `${name}-new`, result: JSON.stringify({ request: `${name}-request` }), at });
+  insert(db, "grants", {
+    grant_id: `${name}-grant`, repo, level: "outcome", side: "personal", account: "a", route: "r", criteria: "[]",
+    scope: "{}", actions: "[]", choices: "[]", limits: "{}", state: "active", version: 1, expires_at: at, created_at: at,
+    updated_at: at,
+  });
+  insert(db, "delegated_work", { subject_id: order, repo, kind: "order", grant_id: `${name}-grant`, scope: "{}" });
+  insert(db, "confirmations", {
+    confirmation_id: `${name}-yes`, repo, action: "a", target: order, revision: "1", input_hash: "h", side: "personal",
+    account: "a", route: "r", expires_at: at,
+  });
+  insert(db, "operations", {
+    operation_id: `${name}-op`, repo, grant_id: `${name}-grant`, actor: "owner", action: "a", target: order,
+    input_hash: "h", outcome: "committed", result: "{}", at,
+  });
 }
 
 /** Every row of every table, without the outbox numbers. */

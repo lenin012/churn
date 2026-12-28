@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
+import type { Grant } from "./delegation.ts";
 import type { FeatureDraft } from "./draft.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -367,6 +368,67 @@ export const migrations = [
   `CREATE TABLE request_orders (
      order_id TEXT PRIMARY KEY REFERENCES orders,
      request_id TEXT NOT NULL REFERENCES requests
+   );`,
+  // Delegated authority (ADR 0078). criteria, scope, actions, choices and limits are JSON. An operation's id is the key
+  // that its caller chose.
+  `CREATE TABLE grants (
+     grant_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     level TEXT NOT NULL CHECK (level IN ('outcome', 'project', 'session')),
+     session TEXT,
+     request_id TEXT,
+     side TEXT NOT NULL,
+     account TEXT NOT NULL,
+     route TEXT NOT NULL,
+     outcome TEXT,
+     criteria TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     actions TEXT NOT NULL,
+     choices TEXT NOT NULL,
+     limits TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'revoked', 'expired')),
+     version INTEGER NOT NULL,
+     expires_at TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   CREATE TABLE delegated_work (
+     subject_id TEXT NOT NULL,
+     repo TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('request', 'order')),
+     grant_id TEXT NOT NULL REFERENCES grants,
+     scope TEXT NOT NULL,
+     released_at TEXT,
+     PRIMARY KEY (subject_id, grant_id)
+   );
+   CREATE TABLE confirmations (
+     confirmation_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     action TEXT NOT NULL,
+     target TEXT NOT NULL,
+     revision TEXT NOT NULL,
+     input_hash TEXT NOT NULL,
+     side TEXT NOT NULL,
+     account TEXT NOT NULL,
+     route TEXT NOT NULL,
+     expires_at TEXT NOT NULL,
+     used_at TEXT
+   );
+   CREATE TABLE operations (
+     operation_id TEXT NOT NULL,
+     repo TEXT NOT NULL,
+     grant_id TEXT,
+     confirmation_id TEXT,
+     actor TEXT NOT NULL,
+     model TEXT,
+     action TEXT NOT NULL,
+     target TEXT NOT NULL,
+     revision TEXT,
+     input_hash TEXT NOT NULL,
+     outcome TEXT NOT NULL CHECK (outcome IN ('committed', 'refused')),
+     result TEXT NOT NULL,
+     at TEXT NOT NULL,
+     PRIMARY KEY (repo, operation_id)
    );`,
 ];
 
@@ -3163,6 +3225,9 @@ export function requestRevision({ repo, requestId, state, reason, updatedAt, ent
 
 const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
 
+const ofMovedRepos = `repo IN (SELECT repo FROM orders WHERE ${isMoved("order_id")}
+  UNION SELECT repo FROM requests WHERE ${isMoved("request_id")})`;
+
 /**
  * Every table with the records of work orders and requests, parents before children, and what picks the rows of a JSON
  * array of their ids.
@@ -3182,7 +3247,85 @@ export const recordTables: [table: string, where: string][] = [
   ["request_orders", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
+  // Last, so that they are deleted while the orders and requests that pick them are still there.
+  ...["grants", "delegated_work", "confirmations", "operations"].map((table): [string, string] => [table, ofMovedRepos]),
 ];
+
+const grantOf = (row: Record<string, SQLOutputValue>): Grant => ({
+  grantId: row.grant_id as string,
+  repo: row.repo as string,
+  level: row.level as Grant["level"],
+  session: row.session as string | null,
+  requestId: row.request_id as string | null,
+  side: row.side as Grant["side"],
+  account: row.account as string,
+  route: row.route as string,
+  outcome: row.outcome as string | null,
+  criteria: JSON.parse(row.criteria as string),
+  scope: JSON.parse(row.scope as string),
+  actions: JSON.parse(row.actions as string),
+  choices: JSON.parse(row.choices as string),
+  limits: JSON.parse(row.limits as string),
+  state: row.state as Grant["state"],
+  version: row.version as number,
+  expiresAt: row.expires_at as string,
+  createdAt: row.created_at as string,
+  updatedAt: row.updated_at as string,
+});
+
+export function insertGrant(db: Db, grant: Grant): void {
+  db.prepare(
+    `INSERT INTO grants (grant_id, repo, level, session, request_id, side, account, route, outcome, criteria, scope, actions,
+       choices, limits, state, version, expires_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    grant.grantId, grant.repo, grant.level, grant.session, grant.requestId, grant.side, grant.account, grant.route,
+    grant.outcome, JSON.stringify(grant.criteria), JSON.stringify(grant.scope), JSON.stringify(grant.actions),
+    JSON.stringify(grant.choices), JSON.stringify(grant.limits), grant.state, grant.version, grant.expiresAt,
+    grant.createdAt, grant.updatedAt);
+}
+
+export function grantById(db: Db, grantId: string): Grant | undefined {
+  const row = db.prepare("SELECT * FROM grants WHERE grant_id = ?").get(grantId);
+  return row && grantOf(row);
+}
+
+/** The newest bound of each level that is not revoked: the project's, and the session's when one is named. */
+export function boundGrants(db: Db, repo: string, session: string | undefined): Grant[] {
+  const newest = (level: string, of: string | null) => db
+    .prepare(
+      `SELECT * FROM grants WHERE repo = ? AND level = ? AND session IS ? AND state != 'revoked'
+       ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(repo, level, of);
+  const rows = [newest("project", null), ...(session === undefined ? [] : [newest("session", session)])];
+  return rows.filter((row) => row !== undefined).map(grantOf);
+}
+
+/** Writes what of a grant can change. */
+export function updateGrant(db: Db, grant: Grant): void {
+  db.prepare("UPDATE grants SET state = ?, version = ?, limits = ?, expires_at = ?, updated_at = ? WHERE grant_id = ?")
+    .run(grant.state, grant.version, JSON.stringify(grant.limits), grant.expiresAt, grant.updatedAt, grant.grantId);
+}
+
+export function operationByKey(db: Db, repo: string, key: string): { inputHash: string; result: unknown } | undefined {
+  const row = db.prepare("SELECT input_hash, result FROM operations WHERE repo = ? AND operation_id = ?").get(repo, key);
+  return row && { inputHash: row.input_hash as string, result: JSON.parse(row.result as string) };
+}
+
+/** A committed operation of the owner on a grant. */
+export function insertOwnerOperation(
+  db: Db,
+  operation: { key: string; action: string; inputHash: string; result: Grant },
+): void {
+  const { key, action, inputHash, result } = operation;
+  db.prepare(
+    `INSERT INTO operations (operation_id, repo, grant_id, actor, action, target, revision, input_hash, outcome, result, at)
+     VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, 'committed', ?, ?)`,
+  ).run(
+    key, result.repo, result.grantId, action, result.grantId, String(result.version), inputHash, JSON.stringify(result),
+    now());
+}
 
 /** The work orders and request ids of a repository. `sharedSlug` says that another repository's order has the slug too. */
 export function recordsOf(db: Db, repo: string) {

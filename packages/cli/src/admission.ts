@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { UserConfig } from "@churn/contracts";
+import type { FactoryDefinition, Side, UserConfig } from "@churn/contracts";
 import {
   type AccountProblem, checkAccount, commitSource, directorySource, factoryAccount, factoryId, loadUserConfig,
 } from "@churn/definition";
@@ -139,6 +140,43 @@ export const refusalLine = ({ repo, reason, remedy }: Refusal) => `${repo}: ${re
 export const noSideWarning = (configPath: string) =>
   `No side is declared in ${configPath}, so every repository outside the trees is admitted: ` +
   "set `side: work` or `side: personal` (docs/ONBOARDING.md)";
+
+/** What a grant is bound to (ADR 0078). */
+export interface Authority {
+  repo: string;
+  side: Side;
+  account: string;
+  /** A hash of the account's route settings. */
+  route: string;
+}
+
+/** Of a JSON value, whatever the order of its keys. */
+export const digest = (value: unknown): string =>
+  createHash("sha256")
+    .update(JSON.stringify(value, (_, found) =>
+      found && typeof found === "object" && !Array.isArray(found)
+        ? Object.fromEntries(Object.entries(found).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : found))
+    .digest("hex");
+
+export function authorityFrom(repo: string, config: UserConfig, definition: Pick<FactoryDefinition, "account">): Authority {
+  const target = canonical(repo);
+  if (config.side === undefined) throw new Error(`no side is declared, so nothing of ${target} can be delegated`);
+  const account = definition.account;
+  if (!Object.hasOwn(config.accounts, account)) throw new Error(`account "${account}" is not in the user config`);
+  // Secrets appear only as the names that the account gives them; their sources and values are never read.
+  const { env, secretEnv, piSignInDir, piModels, dropEnv } = config.accounts[account]!;
+  return { repo: target, side: config.side, account, route: digest({ env, secretEnv, piSignInDir, piModels, dropEnv }) };
+}
+
+/** The authority of an admitted repository, by the config as it is now. */
+export async function authorityOf(repo: string): Promise<Authority> {
+  const config = await sidedConfig();
+  if (!config) throw new Error(`no side is declared, so nothing of ${canonical(repo)} can be delegated`);
+  await assertAdmitted(repo, config);
+  const account = await factoryAccount(sourceFor(config, canonical(repo)).source);
+  return authorityFrom(repo, config, { account: account! });
+}
 
 /**
  * With a side, what a running attempt may still do: its repository is admitted, and its account may run in its
