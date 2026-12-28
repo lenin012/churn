@@ -1,11 +1,10 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, mergeUnderWay, pendingLandings,
   pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, settleLost, settleStopped,
-  settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
+  settleUnbegun, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import {
   admittedOrders, fullCheckDetached, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled,
@@ -15,9 +14,7 @@ import { askLeadAgain } from "./lead-run.ts";
 import { scheduleDue, settleLandings } from "./periodic-full-checks.ts";
 import { loadFactory } from "./start.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
-import { groupRuns, sweepLines } from "./test-line.ts";
-
-const GROUP_MS = 5_000;
+import { endGroup, sweepLines } from "./test-line.ts";
 
 /**
  * Ends the attempts that no terminal runs any more and wakes their orders, wakes the orders whose wake after a merge
@@ -89,23 +86,6 @@ async function reconcileFullChecks(db: Db, paths: StatePaths) {
       // Left for the next reconcile. Written to stderr, because a caller may print JSON.
       console.error(`full checks of ${repo}: ${(error as Error).message}`);
     }
-  }
-}
-
-/**
- * Ends the recorded group and waits for it. Says whether nothing of it runs: not after 5s, and not once `current` has no
- * attempt any more.
- *
- * The group is killed at once, without the grace of the test line: an attempt records the group of its agent or of a
- * check, and its record does not say which. `GROUP_MS` bounds only the wait for it, at 5s.
- */
-async function endGroup(current: () => Pick<Ticket, "group" | "groupStarted"> | undefined): Promise<boolean> {
-  for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {
-    // Read again: the wrapper may have recorded a group before it died.
-    const attempt = current();
-    if (!attempt) return false;
-    if (!groupRuns(attempt)) return true;
-    if (Date.now() >= deadline) return false;
   }
 }
 

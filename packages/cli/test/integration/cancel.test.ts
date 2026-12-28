@@ -1,16 +1,17 @@
 // What `cancelOrder` removes and keeps, and `churn cancel`. A cancelled order is never revived.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import {
-  addMerge, addReviewedTask, addTask, blockOrder, cancelOrder, claimAttempt, claimLeadRun, claimTask, createOrder,
-  createRequest, type Db, handIn, holdOrder, openDb, orderById, orderHistory, pendingStops, queueDigest, queuedCandidates,
-  recordTables, releasedOrders, setLeadWaits, setMerged, settleStopped, unhandledOrders,
+  addMerge, addReviewedTask, addTask, blockOrder, cancelOrder, cancelTargets, claimAttempt, claimLeadRun, claimTask,
+  createOrder, createRequest, type Db, handIn, holdOrder, openDb, orderById, orderHistory, pendingStops, queueDigest,
+  queuedCandidates, recordTables, releasedOrders, rosterRows, setLeadWaits, setMerged, settleStopped, unhandledOrders,
 } from "../../src/db.ts";
 import { reconcile } from "../../src/reconcile.ts";
+import { roster } from "../../src/roster.ts";
 import {
   hc, HOME, makeRepo, PROJECT_STATE_DIR, processes, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
 } from "../env.ts";
@@ -251,12 +252,131 @@ test("a refused cancel changes nothing", () => {
     [gone, /is cancelled/],
     [live, /has a merge that has not ended/],
     [dead, /has a merge that has not ended/],
-    [slice!, /is a slice of a feature/],
-    [landing!, /lands a feature/],
+    [slice!, /is part of a feature, whose cancel must be confirmed/],
+    [landing!, /is part of a feature, whose cancel must be confirmed/],
   ] as const) {
     assert.throws(() => cancelOrder(db, orderId), refusal);
     assert.deepEqual(records(), before);
   }
+  db.close();
+});
+
+/** A feature of two slices, the second after the first, and the order that lands it. */
+function sliced(db: Db, name: string) {
+  const requestId = createRequest(db, { repo, text: name });
+  db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(requestId);
+  const drafts = ["s1", "s2"].map((id, i) => (
+    { id, title: id, slug: `${name}-${id}`, goal: "g", after: i ? ["s1"] : [], kind: "fix", need: "n", files: [] }
+  ));
+  const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
+  const landing = { title: "Land", slug: `${name}-land`, goal: "g", brief: "b", role: "implementer", checks: [], files: [] };
+  const [s1, s2, land] = handIn(
+    db, requestId, { id: "t", hash: "h" }, () => drafts,
+    () => ({ title: name, target: `churn-feature/${name}`, brief, landing }),
+  ).map((order) => order.orderId);
+  return { s1: s1!, s2: s2!, land: land! };
+}
+
+/** Makes an order a whole feature (ADR 0063). */
+function oneOrder(db: Db, orderId: string) {
+  const requestId = createRequest(db, { repo, text: orderId });
+  db.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(requestId);
+  db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES (?, ?, 'r', 'v')")
+    .run(orderId, requestId);
+}
+
+const everything = (db: Db) => recordTables.map(([table]) => [table, db.prepare(`SELECT * FROM ${table}`).all()]);
+
+test("a confirmed cancel takes the same orders through a slice and through the landing order", () => {
+  const { db, all } = store("feature");
+  for (const [name, through] of [["a", "s2"], ["b", "land"]] as const) {
+    const feature = sliced(db, name);
+    setMerged(db, feature.s1, "c");
+    const kept = () => all("SELECT * FROM orders WHERE order_id = ?", feature.s1);
+    const branches = () => all("SELECT order_id, branch FROM orders ORDER BY rowid");
+    const before = [kept(), branches()];
+
+    assert.deepEqual(cancelTargets(db, feature[through]).feature, { title: name });
+    assert.deepEqual(cancelOrder(db, feature[through], { confirmed: true }).cancelled, [feature.s2, feature.land]);
+    assert.deepEqual([kept(), branches()], before);
+    for (const id of [feature.s2, feature.land]) assert.equal(orderById(db, id).state, "cancelled");
+    const shown = roster(rosterRows(db)).repos[0]!.features as any[];
+    assert.equal(shown.find((entry) => entry.order === feature.land).state, "cancelled");
+  }
+  db.close();
+});
+
+test("a one-order feature needs confirmation, and its stop is charged no retry", () => {
+  const { db, withTask, run, all } = store("one-order");
+  const { orderId, eventId } = withTask("whole");
+  oneOrder(db, orderId);
+  const id = run(orderId, eventId);
+  assert.deepEqual(cancelTargets(db, orderId).feature, { title: "whole" });
+  const before = everything(db);
+  assert.throws(() => cancelOrder(db, orderId), /must be confirmed/);
+  assert.deepEqual(everything(db), before);
+
+  const result = cancelOrder(db, orderId, { confirmed: true });
+  assert.deepEqual([result.stopped, result.cancelled], [[id], [orderId]]);
+  assert.deepEqual(all("SELECT result, stopped_by FROM attempts"), [{ result: "stopped", stopped_by: "cancel" }]);
+  assert.equal(settleStopped(db, id), true);
+  assert.equal(orderHistory(db, orderId).tasks[0]!.used, 0);
+  db.close();
+});
+
+test("a merge of any member, live or dead, refuses the whole cancel", () => {
+  const { db } = store("feature-merging");
+  const live = sliced(db, "live");
+  assert.equal(addMerge(db, live.land, "owner", () => process.pid, { leftover: true }), undefined);
+  const dead = sliced(db, "dead");
+  setMerged(db, dead.s1, "c");
+  db.prepare("INSERT INTO merges (order_id, pid, asked_at, doing, asked_by) VALUES (?, ?, 'a', 'waiting', 'owner')")
+    .run(dead.s1, spawnSync("true").pid!);
+  const before = everything(db);
+
+  for (const [target, member] of [[live.s1, live.land], [dead.s2, dead.s1]] as const) {
+    assert.throws(
+      () => cancelOrder(db, target, { confirmed: true }),
+      { message: `work order ${member} has a merge that has not ended` },
+    );
+    assert.deepEqual(everything(db), before);
+  }
+  db.close();
+});
+
+test("a merged slice is refused, and the message names the order that cancels the rest", () => {
+  const { db } = store("merged-slice");
+  const feature = sliced(db, "f");
+  setMerged(db, feature.s1, "c");
+  const refused = (next: string) => assert.throws(() => cancelOrder(db, feature.s1, { confirmed: true }), {
+    message: `work order ${feature.s1} is merged; cancel the rest of its feature with \`churn cancel ${next}\``,
+  });
+
+  refused(feature.land);
+  db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(feature.land);
+  refused(feature.s2);
+  db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(feature.s2);
+  assert.throws(() => cancelOrder(db, feature.s1), { message: `work order ${feature.s1} is merged` });
+  db.close();
+});
+
+test("a feature cancel wakes each outside waiter once, and says every cause that keeps one waiting", () => {
+  const { db, make } = store("feature-waits");
+  const { s1, s2, land } = sliced(db, "f");
+  const led = make("led").orderId;
+  setLeadWaits(db, repo, [leadWait(led, s1, s2)]);
+  const required = make("required", { dependsOn: [s1, s2] }).orderId;
+  const held = make("held").orderId;
+  holdOrder(db, held, "ann", land);
+  const whole = make("whole", { dependsOn: [s1] }).orderId;
+  oneOrder(db, whole);
+
+  const { woken, waiting } = cancelOrder(db, s1, { confirmed: true });
+  assert.deepEqual(woken, [{ orderId: led, slug: "led" }]);
+  assert.deepEqual(waiting.map((wait) => wait.order), [required, required, held, whole]);
+  assert.ok(waiting[0]!.why.includes(s1) && waiting[1]!.why.includes(s2), JSON.stringify(waiting));
+  assert.ok(waiting[2]!.why.includes(`until ${land} merges, which is cancelled and will never merge`));
+  assert.equal(waiting[3]!.next, `replan the dependent work: run \`churn cancel ${whole} --yes\` and hand in the replacement`);
   db.close();
 });
 
@@ -282,11 +402,19 @@ function textFile(name: string, text: string) {
   return path;
 }
 
-function cancel(orderId: string, slug: string, woken: string[] = []) {
-  const result = churn(["cancel", orderId]);
+function cancel(orderId: string, slug: string, woken: string[] = [], ...flags: string[]) {
+  const result = churn(["cancel", orderId, ...flags]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `${JSON.stringify({ order: orderId, slug, woken, waiting: [] })}\n`);
 }
+
+test("--yes changes nothing in the cancel of a standalone order", () => {
+  for (const [slug, ...flags] of [["cli-plain"], ["cli-yes", "--yes"]] as const) {
+    const { orderId } = make(slug);
+    cancel(orderId, slug, [], ...flags);
+    assert.equal(stateOf(orderId), "cancelled");
+  }
+});
 
 test("cancelling an unstarted order starts the order that the lead made wait for it", options, async () => {
   const { orderId: target } = make("cli-target");
@@ -433,6 +561,64 @@ test("churn cancel says which orders still wait, and what each needs next", () =
   ]);
   assert.match(waiting[0].why, /requires t\/cli-named, which is cancelled: `churn release` does not lift this/);
   assert.match(waiting[1].why, /until t\/cli-named merges, which is cancelled/);
+});
+
+test("churn cancel lists a feature and changes nothing, and with --yes cancels it", () => {
+  const feature = withDb((db) => sliced(db, "cli-feature"));
+  const attempt = withDb((db) => {
+    addTask(db, feature.s1, { role: "implementer", brief: "b", checks: [] });
+    const { event_id } = db.prepare("SELECT event_id FROM events WHERE order_id = ?").get(feature.s1)!;
+    const claimed = claimTask(db, {
+      orderId: feature.s1, n: 1, eventId: event_id as string, starterPid: process.pid, attempts: 1, workers: 9,
+      minutes: { implementer: 1 }, lastRunDir: () => 0, runDir: (id) => join(root, id),
+    });
+    assert.ok("attemptId" in claimed, JSON.stringify(claimed));
+    return claimed.attemptId;
+  });
+  const records = () => withDb(everything);
+  const before = records();
+
+  const preview = churn(["cancel", feature.s2]);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /Feature "cli-feature"\. Nothing has changed\./);
+  for (const [id, slug] of [[feature.s1, "s1"], [feature.s2, "s2"], [feature.land, "land"]] as const) {
+    assert.ok(preview.stdout.includes(`${id}  cli-feature-${slug}  open`), preview.stdout);
+  }
+  assert.ok(preview.stdout.includes(`churn cancel ${feature.s2} --yes`), preview.stdout);
+  assert.deepEqual(records(), before);
+  assert.equal(of("attempts", feature.s1)[0].result, "running");
+
+  // The attempt never had a process, so it is settled here, and nothing later waits for it.
+  const branch = "churn/cli-feature-s1";
+  const worktree = join(root, "cli-feature-worktree");
+  execFileSync("git", ["-C", repo, "worktree", "add", "-q", "-b", branch, worktree]);
+  withDb((db) => {
+    db.prepare("UPDATE attempts SET starter_pid = ? WHERE attempt_id = ?").run(spawnSync("true").pid!, attempt);
+  });
+  const result = churn(["cancel", feature.s2, "--yes"]);
+  assert.equal(result.status, 0, result.stderr);
+  const { cancelled, woken, waiting } = JSON.parse(result.stdout);
+  assert.deepEqual([cancelled, woken, waiting], [[feature.s1, feature.s2, feature.land], [], []]);
+  assert.ok(existsSync(worktree));
+  execFileSync("git", ["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${branch}`]);
+});
+
+test("a reconcile wakes an outside waiter whose wake after a feature cancel was lost", options, async () => {
+  const feature = withDb((db) => sliced(db, "cli-lost-feature"));
+  const { orderId: waiter } = make("cli-lost-outside");
+  withDb((db) => {
+    setLeadWaits(db, repo, [leadWait(waiter, feature.s1)]);
+    // The store alone, so that nothing is woken.
+    cancelOrder(db, feature.s1, { confirmed: true });
+  });
+
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  try {
+    await reconcile(db, hc, statePaths(process.env, "t"), { unhandled: true });
+  } finally {
+    db.close();
+  }
+  await until(() => model.prompts["cli-lost-outside"] && !waking(waiter), "the foreman to be asked");
 });
 
 test("a refused churn cancel changes nothing", () => {

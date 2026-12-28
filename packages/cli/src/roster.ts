@@ -129,6 +129,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
         feature: order.feature.featureId,
         title: order.feature.title,
         order: order.order_id,
+        state: order.state,
         linePlace: order.linePlace,
         landed: short(order.merged_commit),
         task: task ? { n: task.n, role: task.role, state: task.state } : null,

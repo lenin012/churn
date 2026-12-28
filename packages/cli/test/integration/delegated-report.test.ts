@@ -8,12 +8,12 @@ import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import {
-  createOrder, createRequest, finishRequest, linkWork, openDb, operationById, pendingIntents, requestById,
-  requestEntries, requestRevision, requestRows, setMerged,
+  createOrder, createRequest, discardRequest, finishRequest, grantById, linkWork, openDb, operationById, pendingIntents,
+  requestById, requestEntries, requestRevision, requestRows, setMerged,
 } from "../../src/db.ts";
 import { resolveIntent } from "../../src/delegated-blockers.ts";
 import { handInDelegated } from "../../src/delegated-hand-in.ts";
-import { checksOfLandings, delegatedReport, followUpId } from "../../src/delegated-report.ts";
+import { checksOfLandings, delegatedReport, followUpId, repairableCriterion } from "../../src/delegated-report.ts";
 import { currentAuthority } from "../../src/delegated-spend.ts";
 import { type GrantInput, issueGrant } from "../../src/delegation.ts";
 import type { OrderDraft } from "../../src/draft.ts";
@@ -146,6 +146,24 @@ test("one follow-up is submitted for a missing proof, once no other work of the 
   assert.equal(await supervise(), requestId);
   assert.deepEqual(started, [requestId]);
   assert.deepEqual(requestEntries(db, requestId), []);
+});
+
+test("a discarded request is reported as cancelled, is not in flight and holds back no follow-up", async () => {
+  const { db, grantId, orderId, report } = await setUp();
+  setMerged(db, orderId, commit);
+  const id = createRequest(db, { repo, text: "given up", origin: "external" });
+  linkWork(db, { subjectId: id, repo: authority.repo, kind: "request", grantId, scope: grantInput.scope });
+  const grant = grantById(db, grantId)!;
+  const shown = () => {
+    const { inFlight, work } = report();
+    return [inFlight.map(({ subject }) => subject), work.find(({ subject }) => subject === id)];
+  };
+  assert.deepEqual(shown(), [[id], { subject: id, result: "not landed" }]);
+  assert.equal(await repairableCriterion(db, grant), undefined);
+
+  discardRequest(db, id);
+  assert.deepEqual(shown(), [[], { subject: id, result: "cancelled" }]);
+  assert.equal((await repairableCriterion(db, grant))?.id, "o1");
 });
 
 test("no follow-up is submitted when only the coverage of the checks is unknown", async () => {

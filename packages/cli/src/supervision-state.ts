@@ -16,7 +16,7 @@ export const STALL_MINUTES = 30;
 export type Snapshot =
   | {
     kind: "request";
-    state: Exclude<RequestRow["state"], "handed_in">;
+    state: Exclude<RequestRow["state"], "handed_in" | "discarded">;
     /** The curator's process lives. */
     running: boolean;
     idleMinutes: number;
@@ -79,8 +79,8 @@ const minutes = (from: string, now: Date) => (now.getTime() - new Date(from).get
 function read(db: Db, { subjectId, kind }: DelegatedWork, requests: Map<string, RequestRow>, now: Date) {
   if (kind === "request") {
     const row = requests.get(subjectId);
-    // A handed-in request is done: its work orders are subjects of their own.
-    if (!row || row.state === "handed_in") return;
+    // A handed-in request is done: its work orders are subjects of their own. A discarded one has none.
+    if (!row || row.state === "handed_in" || row.state === "discarded") return;
     const snapshot: Snapshot = {
       kind, state: row.state, running: row.state === "running" && alive(row.runnerPid),
       idleMinutes: minutes(row.updatedAt, now),

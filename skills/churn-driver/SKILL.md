@@ -69,7 +69,7 @@ churn curate list --json
 |---|---|
 | requests[].request | The request id |
 | requests[].repo | The project's main checkout |
-| requests[].state | `running`, `asked`, `drafted`, `failed` or `handed_in` |
+| requests[].state | `running`, `asked`, `drafted`, `failed`, `handed_in` or `discarded` |
 | requests[].origin | `owner` or `external` |
 | requests[].reason | Why it failed, else `null` |
 | requests[].entries[].kind | `questions`, `answer`, `order` or `feature` |
@@ -88,6 +88,13 @@ Act on the state:
 - If it is `drafted`, show the owner the newest draft and its assumptions, word for word.
 - If it is `failed`, show the owner the reason.
 - If it is `handed_in`, follow its orders in the roster.
+- If it is `discarded`, nothing is left to do.
+
+If the owner gives up a request that is not handed in, discard it, only on the owner's word. Its record is kept, and a running curator is stopped. After Hand in, cancel its orders instead.
+
+```sh
+churn curate discard <request id> --key <key>
+```
 
 If the owner answers a question, wants a draft changed, or wants a failed request retried, send their exact words.
 
@@ -144,6 +151,7 @@ churn roster --json
 | repos[].orders[].tasks[].attempts[].summary | The worker's report, else `null` |
 | repos[].features | The project's features. May be absent |
 | repos[].features[].order | The landing order. May be absent |
+| repos[].features[].state | The landing order's state. May be absent |
 | repos[].features[].slices[].order | A slice's order. May be absent |
 | repos[].features[].slices[].landed | The slice's commit, else `null`. May be absent |
 
@@ -210,14 +218,21 @@ To lift a hold or the lead's waits, release the order. A release keeps required 
 churn release <order id>
 ```
 
-If the owner wants a standalone order ended for good, cancel it. The branch is kept. A slice or a landing order cannot be cancelled.
+If the owner wants a standalone order ended for good, cancel it. The branch is kept.
 
 ```sh
 churn cancel <order id>
 ```
 
+A feature is cancelled as a whole, through the id of any of its `open` or `blocked` orders. Run the command above first: it lists what would be cancelled and changes nothing. Show the owner that list, and only after their approval confirm. A slice that already landed stays.
+
+```sh
+churn cancel <order id> --yes
+```
+
 | Field of `churn cancel` | Meaning |
 |---|---|
+| cancelled[] | Ids of a feature's cancelled orders. May be absent |
 | woken[] | Ids of orders that can now go on |
 | waiting[].order | An order that still waits |
 | waiting[].why | Why it waits |

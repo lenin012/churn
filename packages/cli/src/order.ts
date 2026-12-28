@@ -5,8 +5,9 @@ import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
 import {
-  addAnswer, addInput, cancelOrder, closePacket, createOrder, type Db, holdOrder, isRevision, locked, nextEvent, once,
-  openDb, orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
+  addAnswer, addInput, cancelOrder, cancelTargets, closePacket, createOrder, type Db, holdOrder, isRevision, locked,
+  nextEvent, once, openDb, orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork,
+  retireTask, transaction,
 } from "./db.ts";
 import { startRun } from "./curate.ts";
 import { currentState } from "./supervision-state.ts";
@@ -171,13 +172,27 @@ async function finishStops(db: Db, paths: StatePaths, attemptIds: string[]) {
   }
 }
 
-export async function cancel(orderId: string): Promise<void> {
+/** Without `yes`, a feature is only listed, and nothing changes. */
+export async function cancel(orderId: string, { yes = false } = {}): Promise<void> {
   const paths = pathsOfOrder(orderId);
   await assertRecordAdmitted(paths, { order: orderId });
   const db = openDb(paths.db);
   try {
-    const { slug, stopped, woken, waiting } = cancelOrder(db, orderId);
-    console.log(JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting }));
+    if (!yes) {
+      const { feature, orders } = cancelTargets(db, orderId);
+      if (feature) {
+        console.log([
+          `Feature "${feature.title}". Nothing has changed. A cancel of it cancels these work orders:`,
+          ...orders.map((order) => `  ${order.orderId}  ${order.slug}  ${order.state}`),
+          `To cancel them, run: churn cancel ${orderId} --yes`,
+        ].join("\n"));
+        return;
+      }
+    }
+    const { slug, stopped, woken, waiting, cancelled } = cancelOrder(db, orderId, { confirmed: yes });
+    console.log(
+      JSON.stringify({ order: orderId, slug, woken: woken.map((order) => order.orderId), waiting, cancelled }),
+    );
     // Together: the wakes may wait for the provider, and the stops may be slow or fail.
     const results = await Promise.allSettled([
       woken.length ? wakeInTurn(db, paths, woken) : undefined,

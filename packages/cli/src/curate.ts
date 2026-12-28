@@ -8,10 +8,11 @@ import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, alive, createRequest, type Db, type DelegatedAnswer, type DraftFeature, type DraftOrder, failRequest,
+  addAnswer, alive, createRequest, type Db, type DelegatedAnswer, discardRequest, type DraftFeature, type DraftOrder,
+  failRequest,
   finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
   requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner,
-  workOf,
+  startTime, transaction, workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
@@ -27,6 +28,7 @@ import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew, pathsOfRequest } from "./state.ts";
+import { endGroup } from "./test-line.ts";
 
 function log(text: string) {
   console.log(`${new Date().toISOString()} ${text}`);
@@ -44,10 +46,16 @@ async function curatorOf(repo: string) {
   return { definition, config, role };
 }
 
-/** Starts the curator's run on a request in the background, and makes it the request's runner. */
+/**
+ * Starts the curator's run on a request in the background, and makes it the request's runner. A request that is no
+ * longer running gets none. It is one transaction, so that no change of the state comes between the start and the record.
+ */
 export function startRun(paths: StatePaths, db: Db, requestId: string) {
-  const pid = curateDetached(paths, requestId);
-  if (pid !== undefined) setRunner(db, requestId, pid);
+  transaction(db, () => {
+    if (requestById(db, requestId).state !== "running") return;
+    const pid = curateDetached(paths, requestId);
+    if (pid !== undefined) setRunner(db, requestId, pid, startTime(pid));
+  });
 }
 
 /** Whether the request's run was killed. */
@@ -560,6 +568,24 @@ export async function curateHandIn(
   if (saved !== undefined) print(saved);
   else await handInDraft(paths, db, requestId, { ...guard, key, lane, by: "owner_hand_in", committed: print });
   db.close();
+}
+
+export async function curateDiscard(requestId: string, { key }: { key?: string } = {}): Promise<void> {
+  // As for a hand-in: a repeated key still prints its first result for a request that no database holds.
+  const paths = pathsOfRequest(requestId, key === undefined ? undefined : statePaths(process.env));
+  await assertRecordAdmitted(paths, { request: requestId }, { command: "curate discard", key });
+  const db = openDb(paths.db);
+  let runner: ReturnType<typeof discardRequest>;
+  const { result, repeated } = once(db, "curate discard", key, () => {
+    runner = discardRequest(db, requestId);
+    return { request: requestId, state: "discarded" };
+  });
+  console.log(JSON.stringify(result));
+  db.close();
+  // After the commit, so that the run can store nothing any more, and so that its own write is not waited for.
+  if (!repeated && runner && !(await endGroup(() => runner))) {
+    console.error(`request ${requestId} is discarded, but its curator's process group ${runner.group} could not be ended`);
+  }
 }
 
 /** What `churn curate list` shows of the rows of every database. */

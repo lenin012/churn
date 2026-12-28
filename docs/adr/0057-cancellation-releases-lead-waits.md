@@ -1,6 +1,7 @@
 # 0057: Cancelling a standalone order releases the lead's waits and keeps the others
 
-- Status: proposed
+- Status: superseded by 0093
+- Superseded by: [0093](0093-the-owner-confirms-feature-cancellation.md) (proposed)
 - Date: 2026-12-26
 - Affects: [0032](0032-the-curator-turns-a-request-into-work-orders.md) and [0037](0037-a-lead-orders-the-queue.md), for an order that waits for a cancelled one.
 - Related: [0043](0043-the-outbox-holds-outward-events.md) for the outbox, [0056](0056-owner-holds-and-uncounted-stops.md) for holds and stops.

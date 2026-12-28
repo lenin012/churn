@@ -1,18 +1,26 @@
 // A curator request and the owner's answers to it, and the keys of `curate new` and `answer`.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { OrderDraft } from "../../src/draft.ts";
+import { statePaths } from "@churn/journal";
+import { startRun } from "../../src/curate.ts";
 import {
-  answer, answered, asking, asks, curateNew, draft, ended, kinds, list, listed, noSecondRun, prompts, proposing, question,
-  runEnded, runners, said, sliced, submit,
+  addPacket, createRequest, discardRequest, failRequest, finishRequest, linkWork, migrations, openDb, packetRows,
+  pendingIntents, setRunner, startTime, supervisedRows, unfinishedWork,
+} from "../../src/db.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { project } from "../../src/supervision-state.ts";
+import {
+  answer, answered, asking, asks, curateNew, draft, ended, kinds, list, listed, noSecondRun, orderCount, prompts,
+  proposing, question, rows, runEnded, runners, said, sliced, submit,
 } from "../curate-env.ts";
-import { cli, PROJECT_STATE_DIR, repo, root, churn, until } from "../env.ts";
+import { cli, configure, PROJECT_STATE_DIR, repo, root, churn, until } from "../env.ts";
 import { exited, requestRow } from "../wait-state.ts";
 
 test("a request with questions ends asked, and the list shows them", async () => {
@@ -237,6 +245,295 @@ test("calls of curate new with one key at the same time make one request", async
   await noSecondRun(id);
 });
 
+test("a database from before discarding keeps every row of the rebuilt tables, and takes discarded", () => {
+  const path = join(root, "before-discard.sqlite");
+  const version = migrations.findIndex((migration) => migration.includes("'discarded'"));
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of migrations.slice(0, version)) old.exec(migration);
+  old.prepare("INSERT INTO schema_version VALUES (?)").run(version);
+
+  // Rowids with gaps, so that a copy that numbers them anew is seen.
+  const states = ["running", "asked", "drafted", "failed", "handed_in"];
+  states.forEach((state, n) => {
+    old.prepare(
+      `INSERT INTO requests (rowid, request_id, repo, text, state, reason, runner_pid, created_at, updated_at, origin, lane)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 'created', 'updated', ?, ?)`,
+    ).run(10 - n, state, repo, `text of ${state}`, state, state === "failed" ? "why" : null,
+      n % 2 ? "external" : "owner", state === "handed_in" ? "build" : null);
+    old.prepare("INSERT INTO request_entries (rowid, request_id, kind, body, at) VALUES (?, ?, 'answer', '{}', 'at')")
+      .run(20 - n, state);
+  });
+  for (const id of ["o1", "o2", "land", "one"]) {
+    old.prepare(
+      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+       VALUES (?, 't', ?, ?, 'title', 'goal', 'open', ?, 'hash', 'at', 'at')`,
+    ).run(id, repo, id, `churn/${id}`);
+  }
+  old.prepare(
+    `INSERT INTO features (rowid, request_id, repo, title, target, base_commit, brief, created_at, landing_order_id)
+     VALUES (7, 'handed_in', ?, 'A feature', 'churn/a-feature', 'abc', '{}', 'at', 'land')`,
+  ).run(repo);
+  old.exec(`
+    INSERT INTO feature_slices (rowid, order_id, feature_id, slice_id, landing_commit)
+      VALUES (6, 'o2', 'handed_in', 's2', NULL), (3, 'o1', 'handed_in', 's1', 'def');
+    INSERT INTO one_order_features (rowid, order_id, request_id, reviewer, verifier)
+      VALUES (4, 'one', 'drafted', 'reviewer', 'verifier');
+    INSERT INTO request_orders (rowid, order_id, request_id) VALUES (5, 'o1', 'asked');
+    INSERT INTO command_keys (command, key, result, at) VALUES ('curate new', 'k', '{"request":"running"}', 'at');
+  `);
+  const tables = ["requests", "request_entries", "features", "feature_slices", "one_order_features", "request_orders",
+    "command_keys"];
+  const data = (db: DatabaseSync) => Object.fromEntries(tables.map((table) =>
+    [table, db.prepare(`SELECT rowid AS row, * FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row }))]));
+  const before = data(old);
+  old.close();
+
+  const migrated = openDb(path);
+  assert.deepEqual(data(migrated), {
+    ...before, requests: before.requests!.map((row) => ({ ...row, runner_started: null })),
+  });
+  assert.deepEqual(migrated.prepare("PRAGMA foreign_key_check").all(), []);
+  migrated.prepare("UPDATE requests SET state = 'discarded' WHERE request_id = 'drafted'").run();
+  assert.equal(migrated.prepare("SELECT state FROM requests WHERE request_id = 'drafted'").get()!.state, "discarded");
+  migrated.close();
+});
+
+test("a discarded request starts no run", () => {
+  const paths = statePaths(process.env, "t");
+  const db = openDb(paths.db);
+  const id = createRequest(db, { repo, text: "discarded before its run" });
+  db.prepare("UPDATE requests SET state = 'discarded' WHERE request_id = ?").run(id);
+  startRun(paths, db, id);
+  db.close();
+  // A run that had started would be the request's runner in place of this process.
+  assert.deepEqual(rows("SELECT runner_pid, runner_started FROM requests WHERE request_id = ?", id),
+    [{ runner_pid: process.pid, runner_started: null }]);
+});
+
+/** stderr without the line that an installation with no side adds. */
+const errors = ({ stderr }: { stderr: string }) => stderr.replace(/^No side is declared .*\n/m, "");
+
+/** `churn curate discard`, which must succeed without a warning about the curator. */
+function discard(id: string, ...args: string[]) {
+  const result = churn(["curate", "discard", id, ...args]);
+  assert.deepEqual([result.status, errors(result)], [0, ""]);
+  assert.deepEqual(JSON.parse(result.stdout), { request: id, state: "discarded" });
+  return result.stdout;
+}
+
+const projectDb = () => openDb(statePaths(process.env, "t").db);
+
+/** A process of its own group, to stand for a runner or for one that must survive. */
+const bystander = () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+
+/** A killed child looks alive until this process has reaped it, so this gives it time to. */
+async function assertRuns(child: ReturnType<typeof bystander>) {
+  await sleep(200);
+  assert.deepEqual([child.exitCode, child.signalCode], [null, null]);
+}
+
+test("a request of each unhanded state is discarded, keeps its entries and leaves the floor", () => {
+  const db = projectDb();
+  const make = (text: string) => createRequest(db, { repo, text });
+  const running = make("running");
+  const asked = make("asked");
+  finishRequest(db, asked, { kind: "questions", questions: [question] });
+  const drafted = make("drafted");
+  finishRequest(db, drafted, { kind: "order", order: draft });
+  const failed = make("failed");
+  failRequest(db, failed, "why");
+  const kept = make("kept");
+  finishRequest(db, kept, { kind: "questions", questions: [question] });
+  db.close();
+
+  for (const id of [running, asked, drafted, failed]) {
+    const { reason, entries } = listed(id);
+    discard(id);
+    const after = listed(id);
+    assert.deepEqual([after.state, after.reason, after.entries], ["discarded", reason, entries]);
+  }
+
+  configure(`factories:\n  - path: ${repo}\n`);
+  const floor = churn(["driver-floor", "--repo", repo, "--json", "--details"]);
+  configure();
+  assert.equal(floor.status, 0, floor.stderr);
+  const shown = JSON.parse(floor.stdout).requests.map(({ request }: { request: string }) => request);
+  assert.ok(shown.includes(kept), floor.stdout);
+  for (const id of [running, asked, drafted, failed]) assert.ok(!shown.includes(id), floor.stdout);
+});
+
+test("a discarded request is no unfinished work of its grant, and nothing of its supervision stays pending", () => {
+  const db = openDb(join(root, "discard-delegated.sqlite"));
+  db.exec(`INSERT INTO grants (grant_id, repo, level, side, account, route, criteria, scope, actions, choices, limits, state,
+    version, expires_at, created_at, updated_at) VALUES ('g', '/a', 'outcome', 's', 'a', 'r', '[]', '{}', '[]', '[]', '{}',
+    'active', 1, '', '', '')`);
+  const id = createRequest(db, { repo: "/a", text: "delegated" });
+  linkWork(db, { subjectId: id, repo: "/a", kind: "request", grantId: "g", scope: {} as never });
+  assert.equal(unfinishedWork(db, "g", "other"), 1);
+  finishRequest(db, id, { kind: "questions", questions: [question] });
+  project(db, "/a");
+  const { stateKey } = supervisedRows(db, "/a")[0]!;
+  addPacket(db, { repo: "/a", grantId: "g", subjectId: id, stateKey, body: {} });
+  const pending = () => [
+    supervisedRows(db, "/a").length, pendingIntents(db, "/a").length,
+    packetRows(db, "/a").filter(({ state }) => state === "open").length,
+  ];
+  assert.deepEqual(pending(), [1, 1, 1]);
+
+  discardRequest(db, id);
+  assert.equal(unfinishedWork(db, "g", "other"), 0);
+  assert.deepEqual(pending(), [0, 0, 0]);
+  project(db, "/a");
+  assert.deepEqual(pending(), [0, 0, 0]);
+  db.close();
+});
+
+test("discarding ends the curator and its child, spares other processes and stores no late result", async () => {
+  const waitFor = join(root, "go-discarded");
+  const id = submit(asks(waitFor));
+  const pid = requestRow(id)!.runner_pid;
+  await until(() => existsSync(join(root, `${id}.prompts`)), "pi to start");
+  const group = spawnSync("pgrep", ["-g", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
+    .map(Number);
+  assert.ok(group.includes(pid) && group.length > 1, `the group of ${pid} is ${group}`);
+
+  const other = bystander();
+  try {
+    discard(id);
+    await exited(group);
+    await assertRuns(other);
+  } finally {
+    other.kill("SIGKILL");
+    writeFileSync(waitFor, "");
+  }
+
+  const db = projectDb();
+  finishRequest(db, id, { kind: "questions", questions: [question] });
+  failRequest(db, id, "late");
+  db.close();
+  const { state, reason, entries } = listed(id);
+  assert.deepEqual({ state, reason, entries }, { state: "discarded", reason: null, entries: [] });
+});
+
+test("a recorded runner with another start time is not signalled", async () => {
+  const db = projectDb();
+  const id = createRequest(db, { repo, text: "its pid was reused" });
+  const other = bystander();
+  try {
+    setRunner(db, id, other.pid!, "another time");
+    db.close();
+    discard(id);
+    await assertRuns(other);
+  } finally {
+    other.kill("SIGKILL");
+  }
+});
+
+test("a live runner with no recorded start time is not signalled, and the owner is told", async () => {
+  const db = projectDb();
+  const id = createRequest(db, { repo, text: "its curator is from before the migration" });
+  const other = bystander();
+  try {
+    setRunner(db, id, other.pid!);
+    db.close();
+    const result = churn(["curate", "discard", id]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { request: id, state: "discarded" });
+    assert.equal(
+      errors(result),
+      `request ${id} is discarded, but its curator's process group ${other.pid} could not be ended\n`,
+    );
+    await assertRuns(other);
+  } finally {
+    other.kill("SIGKILL");
+  }
+});
+
+test("a discarded request takes no answer and no hand-in", () => {
+  const db = projectDb();
+  const id = createRequest(db, { repo, text: "discarded draft" });
+  finishRequest(db, id, { kind: "order", order: draft });
+  db.close();
+  discard(id);
+  const before = listed(id);
+  const orders = orderCount();
+
+  for (const result of [answer(id, "43", asking), churn(["curate", "hand-in", id])]) {
+    assert.deepEqual([result.status, result.stderr.trim()], [1, `request ${id} is discarded`]);
+  }
+  const again = churn(["curate", "discard", id]);
+  assert.deepEqual([again.status, again.stderr.trim()], [1, `request ${id} is discarded`]);
+  assert.deepEqual(listed(id), before);
+  assert.equal(orderCount(), orders);
+});
+
+test("a handed in request is not discarded, and the refusal names its work orders where records link them", () => {
+  const db = projectDb();
+  const order = (id: string) => db.prepare(
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+     VALUES (?, 't', ?, ?, 'title', 'goal', 'cancelled', ?, 'hash', 'at', 'at')`,
+  ).run(id, repo, id, `churn/${id}`);
+  for (const id of ["single-order", "slice-a", "slice-b", "landing"]) order(id);
+  const handedIn = (text: string) => {
+    const id = createRequest(db, { repo, text });
+    db.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(id);
+    return id;
+  };
+  const single = handedIn("a single order");
+  db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES ('single-order', ?)").run(single);
+  const feature = handedIn("a sliced feature");
+  db.prepare(
+    `INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+     VALUES (?, ?, 'A feature', 'churn/discard-feature', '{}', 'at', 'landing')`,
+  ).run(feature, repo);
+  for (const id of ["slice-a", "slice-b"]) {
+    db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(id, feature, id);
+  }
+
+  const refusal = (id: string) => {
+    const result = churn(["curate", "discard", id]);
+    assert.equal(result.status, 1, result.stdout);
+    assert.equal(listed(id).state, "handed_in");
+    return result.stderr.trim();
+  };
+  for (const [id, orders] of [[single, ["single-order"]], [feature, ["landing", "slice-a", "slice-b"]]] as const) {
+    const [said, named] = refusal(id).split(": ");
+    assert.equal(said, `request ${id} is handed_in. Cancel its work orders with \`churn cancel <order id>\``);
+    assert.deepEqual(named!.split(", ").sort(), [...orders]);
+  }
+
+  db.exec("DELETE FROM request_orders WHERE order_id = 'single-order'");
+  db.exec("DELETE FROM feature_slices WHERE order_id IN ('slice-a', 'slice-b')");
+  db.prepare("DELETE FROM features WHERE request_id = ?").run(feature);
+  db.close();
+  for (const id of [single, feature]) {
+    assert.equal(
+      refusal(id),
+      `request ${id} is handed_in, and no record links it to its work orders. Find them with \`churn roster\``,
+    );
+  }
+});
+
+test("a repeated discard with the same key prints the same, changes nothing and stops nothing", async () => {
+  const db = projectDb();
+  const id = createRequest(db, { repo, text: "discarded once" });
+  const first = discard(id, "--key", "discard-once");
+  const updated = () => rows("SELECT updated_at FROM requests WHERE request_id = ?", id);
+  const before = updated();
+
+  const other = bystander();
+  try {
+    setRunner(db, id, other.pid!, startTime(other.pid!));
+    db.close();
+    assert.equal(discard(id, "--key", "discard-once"), first);
+    await assertRuns(other);
+    assert.deepEqual(updated(), before);
+  } finally {
+    other.kill("SIGKILL");
+  }
+});
+
 test("two curate news with no key make two requests, and the usage shows the key", async () => {
   const before = list().length;
   const ids = [submit(asking), submit(asking)];
@@ -245,7 +542,7 @@ test("two curate news with no key make two requests, and the usage shows the key
   for (const id of ids) await ended(id);
 
   const { stderr } = churn([]);
-  for (const command of ["churn say ", "churn curate new ", "churn curate answer "]) {
+  for (const command of ["churn say ", "churn curate new ", "churn curate answer ", "churn curate discard "]) {
     const line = stderr.split("\n").find((line) => line.includes(command));
     assert.ok(line?.endsWith("[--key <key>]"), stderr);
   }

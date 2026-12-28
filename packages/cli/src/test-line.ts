@@ -45,6 +45,25 @@ export function groupRuns(
   return true;
 }
 
+const GROUP_MS = 5_000;
+
+/**
+ * Ends the recorded group and waits for it. Says whether nothing of it runs: not after 5s, and not once `current` has no
+ * record any more.
+ *
+ * The group is killed at once, without the grace of the test line: an attempt records the group of its agent or of a
+ * check, and its record does not say which. `GROUP_MS` bounds only the wait for it, at 5s.
+ */
+export async function endGroup(current: () => Pick<Ticket, "group" | "groupStarted"> | undefined): Promise<boolean> {
+  for (const deadline = Date.now() + GROUP_MS; ; await sleep(50)) {
+    // Read again: the wrapper may have recorded a group before it died.
+    const attempt = current();
+    if (!attempt) return false;
+    if (!groupRuns(attempt)) return true;
+    if (Date.now() >= deadline) return false;
+  }
+}
+
 /** When the ticket's group was first asked to end, as the time of this file, which all processes share. */
 const stopPath = (paths: StatePaths, seq: number) => join(paths.root, "merge", `stop-${seq}`);
 

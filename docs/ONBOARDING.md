@@ -612,7 +612,8 @@ Other commands:
 |---|---|
 | `churn hold <order id> [--until <order id>]` | Makes an order wait and stops its running worker, at no cost to its attempts. |
 | `churn release <order id>` | Lets a held order go on. |
-| `churn cancel <order id>` | Ends an order for good. |
+| `churn cancel <order id> [--yes]` | Ends an order for good. For a feature, it only lists the orders that it would cancel, until you add `--yes`. That ends all of them; a slice that already landed stays. |
+| `churn curate discard <request id>` | Ends a request that you have not handed in, and stops its curator. |
 | `churn wake <order id>` | Asks the foreman to look at an order again. |
 | `hc read <terminal>` | Shows a worker's terminal. The roster names the terminal of each running attempt. |
 
@@ -724,7 +725,7 @@ These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/chu
 
 ## 12. Take the factory out again
 
-1. Cancel what is open: `churn cancel <order id>` for each open order of the project. The slices of a feature and its landing order cannot be cancelled.
+1. Cancel what is open: `churn cancel <order id>` for each open or blocked order of the project, with `--yes` for a feature. Discard each request that you have not handed in: `churn curate discard <request id>`.
 2. Remove the repository's entry, with its `home:`, from `factories:` in `~/.config/churn/config.yaml`. With a side, this refuses every remaining command for the repository's orders, so cancel them first.
 3. Remove leftover worktrees and branches. `git -C "$REPO" worktree list` and `git -C "$REPO" branch --list 'churn/*' 'churn-feature/*'` show them.
 4. To undo the landed changes, move the default branch back to `before-factory`, if you made that tag. That discards every commit made since, so look at `git -C "$REPO" log before-factory..` first.

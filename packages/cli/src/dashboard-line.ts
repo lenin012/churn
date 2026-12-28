@@ -40,7 +40,7 @@ export interface LineRequest {
   repo: string;
   name: string;
   text: string;
-  state: "running" | "asked" | "drafted" | "failed" | "handed_in";
+  state: "running" | "asked" | "drafted" | "failed" | "handed_in" | "discarded";
   updatedAt: string;
   entries: { kind: string; [field: string]: unknown }[];
 }

@@ -565,6 +565,78 @@ export const migrations = [
    );`,
   // 'transcript_quiet' for a reported agent that was ended without an hc status (ADR 0090); NULL for every other attempt.
   `ALTER TABLE attempts ADD COLUMN end_reason TEXT;`,
+  // The owner's discard of a request, and the start time that tells its runner from another process that got its pid
+  // later. SQLite cannot change a CHECK, so requests is rebuilt, and every table whose foreign keys reach it.
+  `CREATE TABLE requests_new (
+     request_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     text TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('running', 'asked', 'drafted', 'failed', 'handed_in', 'discarded')),
+     reason TEXT,
+     runner_pid INTEGER NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner', 'external')),
+     lane TEXT,
+     runner_started TEXT
+   );
+   INSERT INTO requests_new (rowid, request_id, repo, text, state, reason, runner_pid, created_at, updated_at, origin, lane)
+     SELECT rowid, request_id, repo, text, state, reason, runner_pid, created_at, updated_at, origin, lane FROM requests;
+   CREATE TABLE request_entries_new (
+     request_id TEXT NOT NULL REFERENCES requests_new,
+     kind TEXT NOT NULL CHECK (kind IN ('questions', 'answer', 'order', 'feature')),
+     body TEXT NOT NULL,
+     at TEXT NOT NULL
+   );
+   INSERT INTO request_entries_new (rowid, request_id, kind, body, at)
+     SELECT rowid, request_id, kind, body, at FROM request_entries;
+   CREATE TABLE features_new (
+     request_id TEXT PRIMARY KEY REFERENCES requests_new,
+     repo TEXT NOT NULL,
+     title TEXT NOT NULL,
+     target TEXT NOT NULL,
+     base_commit TEXT,
+     brief TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     landing_order_id TEXT REFERENCES orders,
+     UNIQUE (repo, target)
+   );
+   INSERT INTO features_new (rowid, request_id, repo, title, target, base_commit, brief, created_at, landing_order_id)
+     SELECT rowid, request_id, repo, title, target, base_commit, brief, created_at, landing_order_id FROM features;
+   CREATE TABLE feature_slices_new (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     feature_id TEXT NOT NULL REFERENCES features_new,
+     slice_id TEXT NOT NULL,
+     landing_commit TEXT
+   );
+   INSERT INTO feature_slices_new (rowid, order_id, feature_id, slice_id, landing_commit)
+     SELECT rowid, order_id, feature_id, slice_id, landing_commit FROM feature_slices;
+   CREATE TABLE one_order_features_new (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     request_id TEXT NOT NULL UNIQUE REFERENCES requests_new,
+     reviewer TEXT NOT NULL,
+     verifier TEXT NOT NULL
+   );
+   INSERT INTO one_order_features_new (rowid, order_id, request_id, reviewer, verifier)
+     SELECT rowid, order_id, request_id, reviewer, verifier FROM one_order_features;
+   CREATE TABLE request_orders_new (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     request_id TEXT NOT NULL REFERENCES requests_new
+   );
+   INSERT INTO request_orders_new (rowid, order_id, request_id)
+     SELECT rowid, order_id, request_id FROM request_orders;
+   DROP TABLE request_entries;
+   DROP TABLE feature_slices;
+   DROP TABLE features;
+   DROP TABLE one_order_features;
+   DROP TABLE request_orders;
+   DROP TABLE requests;
+   ALTER TABLE requests_new RENAME TO requests;
+   ALTER TABLE request_entries_new RENAME TO request_entries;
+   ALTER TABLE features_new RENAME TO features;
+   ALTER TABLE feature_slices_new RENAME TO feature_slices;
+   ALTER TABLE one_order_features_new RENAME TO one_order_features;
+   ALTER TABLE request_orders_new RENAME TO request_orders;`,
 ];
 
 export type Db = DatabaseSync;
@@ -626,7 +698,7 @@ function useWal(db: Db) {
   }
 }
 
-export type KeyedCommand = "say" | "curate new" | "curate answer" | "curate hand-in";
+export type KeyedCommand = "say" | "curate new" | "curate answer" | "curate hand-in" | "curate discard";
 
 /** What the first call of a command with this key printed. */
 export function savedResult(db: Db, command: KeyedCommand, key: string): unknown {
@@ -2460,57 +2532,118 @@ export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boo
 }
 
 /**
- * Cancels a standalone order and stops its attempts; the caller ends what runs for them, and wakes `woken`. A refusal
- * changes nothing. `waiting` holds every cause that still keeps an order waiting that waited for this one.
+ * What a cancel of the order cancels: the unfinished work orders, and the feature that they are, if any. Throws for an
+ * order that cannot be cancelled.
+ */
+export function cancelTargets(db: Db, orderId: string): {
+  feature: { title: string } | null;
+  orders: { orderId: string; slug: string; state: Order["state"] }[];
+} {
+  return transaction(db, () => {
+    const { state, title } = orderById(db, orderId);
+    const found = db
+      .prepare(
+        `SELECT request_id, title, landing_order_id FROM features WHERE landing_order_id = ?1
+         OR request_id = (SELECT feature_id FROM feature_slices WHERE order_id = ?1)`,
+      )
+      .get(orderId);
+    const ids = found
+      ? db
+        .prepare(
+          `SELECT order_id FROM orders WHERE order_id = ?2
+           OR order_id IN (SELECT order_id FROM feature_slices WHERE feature_id = ?1) ORDER BY rowid`,
+        )
+        .all(found.request_id!, found.landing_order_id!)
+        .map((row) => row.order_id as string)
+      : [orderId];
+    const members = ids.map((id) => {
+      const { slug, state } = orderById(db, id);
+      return { orderId: id, slug, state };
+    });
+    const orders = members.filter((member) => member.state === "open" || member.state === "blocked");
+
+    if (state === "merged" && featureOf(db, orderId)) {
+      const next = orders.find((member) => member.orderId === found!.landing_order_id) ?? orders[0];
+      if (next) {
+        throw new Error(
+          `work order ${orderId} is merged; cancel the rest of its feature with \`churn cancel ${next.orderId}\``,
+        );
+      }
+    }
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    // A dead merge too, because a reconcile starts it again.
+    const merging = ids.find((id) => db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(id));
+    if (merging) throw new Error(`work order ${merging} has a merge that has not ended`);
+
+    const feature = found ? { title: found.title as string } : oneOrderFeature(db, orderId) ? { title } : null;
+    return { feature, orders };
+  });
+}
+
+/**
+ * Cancels a standalone order, or with `confirmed` every unfinished order of a feature, and stops their attempts; the
+ * caller ends what runs for them, and wakes `woken`. A refusal changes nothing. `waiting` holds every cause that still
+ * keeps an order waiting that waited for one of them. `cancelled` is given for a feature.
  */
 export function cancelOrder(
   db: Db,
   orderId: string,
+  { confirmed = false } = {},
 ): {
   slug: string;
   stopped: string[];
   woken: { orderId: string; slug: string }[];
   waiting: { order: string; why: string; next: string | null }[];
+  cancelled?: string[];
 } {
   return transaction(db, () => {
-    const { slug, state } = orderById(db, orderId);
-    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
-    // A dead merge too, because a reconcile starts it again.
-    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
-      throw new Error(`work order ${orderId} has a merge that has not ended`);
+    // Under the write lock, so that what is cancelled is what was checked.
+    const { feature, orders } = cancelTargets(db, orderId);
+    if (feature && !confirmed) {
+      throw new Error(
+        `work order ${orderId} is part of a feature, whose cancel must be confirmed: run \`churn cancel ${orderId} --yes\``,
+      );
     }
-    if (featureOf(db, orderId)) throw new Error(`work order ${orderId} is a slice of a feature`);
-    if (isLanding(db, orderId)) throw new Error(`work order ${orderId} lands a feature`);
+    const { slug } = orderById(db, orderId);
+    const targets = orders.map((order) => order.orderId);
+    const list = JSON.stringify(targets);
 
     const affected = db
       .prepare(
         `SELECT order_id AS orderId, slug, state FROM orders WHERE ${isUnfinished}
-         AND (order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?1)
-           OR order_id IN (SELECT order_id FROM holds WHERE until = ?1 AND released_at IS NULL))
+         AND order_id NOT IN (SELECT value FROM json_each(?1))
+         AND (order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on IN (SELECT value FROM json_each(?1)))
+           OR order_id IN
+             (SELECT order_id FROM holds WHERE until IN (SELECT value FROM json_each(?1)) AND released_at IS NULL))
          ORDER BY rowid`,
       )
-      .all(orderId)
+      .all(list)
       .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, state: row.state as Order["state"] }));
 
-    const running = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${unfinished}`).all(orderId);
-    for (const { attempt_id } of running) markStopped(db, attempt_id as string, "cancel");
-    const stopped = db
-      .prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop} ORDER BY rowid`)
-      .all(orderId)
-      .map((row) => row.attempt_id as string);
-
     const at = now();
-    db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
-    db.prepare("DELETE FROM holds WHERE order_id = ?").run(orderId);
-    db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(orderId);
-    // Marked in the same transaction, so that a reconcile finds a waiter whose wake is lost.
-    db.prepare(
-      `UPDATE orders SET lead_wait_cancelled = 1
-       WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL)`,
-    ).run(orderId);
-    db.prepare("DELETE FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL").run(orderId);
-    db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
-      .run(at, orderId);
+    const stopped: string[] = [];
+    for (const target of targets) {
+      const running = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${unfinished}`).all(target);
+      for (const { attempt_id } of running) markStopped(db, attempt_id as string, "cancel");
+      stopped.push(...db
+        .prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop} ORDER BY rowid`)
+        .all(target)
+        .map((row) => row.attempt_id as string));
+      db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(target);
+      db.prepare("DELETE FROM holds WHERE order_id = ?").run(target);
+      db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(target);
+      db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+        .run(at, target);
+    }
+    // After all of them have lost their own waits, so that none of them is marked.
+    for (const target of targets) {
+      // Marked in the same transaction, so that a reconcile finds a waiter whose wake is lost.
+      db.prepare(
+        `UPDATE orders SET lead_wait_cancelled = 1
+         WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL)`,
+      ).run(target);
+      db.prepare("DELETE FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL").run(target);
+    }
 
     const woken: { orderId: string; slug: string }[] = [];
     const waiting: { order: string; why: string; next: string | null }[] = [];
@@ -2532,22 +2665,25 @@ export function cancelOrder(
           continue;
         }
         const inFeature = featureOf(db, order.orderId) || isLanding(db, order.orderId);
+        const confirm = oneOrderFeature(db, order.orderId) ? " --yes" : "";
         wait(
           `it requires ${dependency.order}, which is cancelled: \`churn release\` does not lift this, and the work needs ` +
             "a replacement or replanning",
           inFeature
             ? "replace or replan the dependent work of the feature"
-            : `replan the dependent work: run \`churn cancel ${order.orderId}\` and hand in the replacement`,
+            : `replan the dependent work: run \`churn cancel ${order.orderId}${confirm}\` and hand in the replacement`,
         );
       }
       if (hold) {
         const until = hold.until === null ? "" : ` until ${hold.until} merges`;
-        const never = hold.until === orderId ? ", which is cancelled and will never merge" : "";
+        const never = hold.until !== null && targets.includes(hold.until)
+          ? ", which is cancelled and will never merge"
+          : "";
         wait(`the owner holds it${until}${never}`, `churn release ${order.orderId}`);
       }
       if (leadRun && !waits.length && !hold) wait("it waits for a run of the lead");
     }
-    return { slug, stopped, woken, waiting };
+    return { slug, stopped, woken, waiting, ...(feature ? { cancelled: targets } : {}) };
   });
 }
 
@@ -3887,7 +4023,7 @@ export interface Request {
   requestId: string;
   repo: string;
   text: string;
-  state: "running" | "asked" | "drafted" | "failed" | "handed_in";
+  state: "running" | "asked" | "drafted" | "failed" | "handed_in" | "discarded";
   origin: "owner" | "external";
 }
 
@@ -3947,8 +4083,10 @@ export function addAnswer(db: Db, requestId: string, text: string, delegated?: D
     const { state } = requestById(db, requestId);
     if (state !== "asked" && state !== "drafted" && state !== "failed") throw new Error(`request ${requestId} is ${state}`);
     const at = now();
-    db.prepare("UPDATE requests SET state = 'running', reason = NULL, runner_pid = ?, updated_at = ? WHERE request_id = ?")
-      .run(process.pid, at, requestId);
+    db.prepare(
+      `UPDATE requests SET state = 'running', reason = NULL, runner_pid = ?, runner_started = NULL, updated_at = ?
+       WHERE request_id = ?`,
+    ).run(process.pid, at, requestId);
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'answer', ?, ?)").run(
       requestId, JSON.stringify({ text, delegated }), at);
   });
@@ -3970,8 +4108,10 @@ export function finishRequest(db: Db, requestId: string, result: CuratorResult) 
   });
 }
 
-export function setRunner(db: Db, requestId: string, pid: number) {
-  db.prepare("UPDATE requests SET runner_pid = ? WHERE request_id = ?").run(pid, requestId);
+/** `started` is the start time of `pid`, where it is known. */
+export function setRunner(db: Db, requestId: string, pid: number, started?: string) {
+  db.prepare("UPDATE requests SET runner_pid = ?, runner_started = ? WHERE request_id = ?")
+    .run(pid, started ?? null, requestId);
 }
 
 /** With `runnerPid`, only while that process is still the runner: one found dead may have handed the request on. */
@@ -3984,6 +4124,38 @@ export function failRequest(db: Db, requestId: string, reason: string, runnerPid
       )
       .run(reason, now(), requestId, runnerPid ?? null);
     if (changes) addOutbox(db, "request.failed", { repo: requestById(db, requestId).repo, id: requestId, state: "failed" });
+  });
+}
+
+/**
+ * Ends a request that was not handed in. Its record stays. Returns the process group of its runner, unless that is this
+ * process. One without a start time is never signalled, so it is returned only for a request that was running, whose
+ * curator may still run.
+ */
+export function discardRequest(db: Db, requestId: string): Pick<Ticket, "group" | "groupStarted"> | undefined {
+  return transaction(db, () => {
+    const { state } = requestById(db, requestId);
+    if (state === "handed_in") {
+      const orders = db.prepare(
+        `SELECT order_id FROM request_orders WHERE request_id = ?1
+         UNION SELECT order_id FROM one_order_features WHERE request_id = ?1
+         UNION SELECT landing_order_id FROM features WHERE request_id = ?1 AND landing_order_id IS NOT NULL
+         UNION SELECT order_id FROM feature_slices WHERE feature_id = ?1`,
+      ).all(requestId).map((row) => row.order_id as string);
+      throw new Error(orders.length
+        ? `request ${requestId} is handed_in. Cancel its work orders with \`churn cancel <order id>\`: ${orders.join(", ")}`
+        : `request ${requestId} is handed_in, and no record links it to its work orders. Find them with \`churn roster\``);
+    }
+    if (state === "discarded") throw new Error(`request ${requestId} is discarded`);
+    const { pid, started } = db
+      .prepare("SELECT runner_pid AS pid, runner_started AS started FROM requests WHERE request_id = ?")
+      .get(requestId) as { pid: number; started: string | null };
+    db.prepare("UPDATE requests SET state = 'discarded', updated_at = ? WHERE request_id = ?").run(now(), requestId);
+    dropSupervised(db, requestId);
+    staleIntents(db, requestId, null);
+    stalePackets(db, requestId, null);
+    if (pid === process.pid || (started === null && state !== "running")) return;
+    return { group: pid, groupStarted: started };
   });
 }
 
@@ -4641,7 +4813,7 @@ export function unfinishedWork(db: Db, grantId: string, except: string): number 
        LEFT JOIN orders ON work.kind = 'order' AND orders.order_id = work.subject_id
        LEFT JOIN requests ON work.kind = 'request' AND requests.request_id = work.subject_id
        WHERE work.grant_id = ? AND work.released_at IS NULL AND work.subject_id != ?
-         AND coalesce(orders.state, '') NOT IN ('merged', 'cancelled') AND coalesce(requests.state, '') != 'handed_in'`,
+         AND coalesce(orders.state, '') NOT IN ('merged', 'cancelled') AND coalesce(requests.state, '') NOT IN ('handed_in', 'discarded')`,
     )
     .get(grantId, except);
   return row!.n as number;

@@ -319,7 +319,8 @@ test("a database from before requests had an origin gives each the owner's, and 
   const stored = migrated.prepare("SELECT version FROM schema_version").get()!.version;
   migrated.close();
   assert.equal(stored, migrations.length);
-  assert.deepEqual(after, { ...before, requests: before.requests.map((row) => ({ ...row, origin: "owner", lane: null })) });
+  const added = { origin: "owner", lane: null, runner_started: null };
+  assert.deepEqual(after, { ...before, requests: before.requests.map((row) => ({ ...row, ...added })) });
 });
 
 test("a database of a newer schema version is refused", () => {

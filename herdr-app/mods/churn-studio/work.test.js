@@ -119,6 +119,15 @@ test("station counts keep now apart from recorded", () => {
   assert.deepEqual(counts.gate, { now: 0, recorded: 1 });
 });
 
+test("a discarded request is history, not work now", () => {
+  const asked = { request: "r1", state: "asked" };
+  const discarded = { request: "r2", state: "discarded" };
+  assert.equal(currentStation(discarded), null);
+  const count = (requests) => stationCounts([project([], { requests })]).request;
+  assert.deepEqual(count([asked, discarded]), { now: 1, recorded: 2 });
+  assert.deepEqual(count([asked]), { now: 1, recorded: 1 });
+});
+
 test("a refresh keeps the same keys", () => {
   const read = () => [project([order("app/a"), order("app/b")])];
   const keys = (projects) => workGroups(projects).flatMap((g) => g.entries.map((e) => e.key));

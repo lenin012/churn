@@ -42,7 +42,7 @@ export function recordedStations(order) {
 
 // Also takes a request of the curator. Null: nowhere now.
 export function currentStation(order) {
-  if (order.request !== undefined) return order.state === "handed_in" ? null : "request";
+  if (order.request !== undefined) return order.state === "handed_in" || order.state === "discarded" ? null : "request";
   if (isSettled(order)) return null;
   if (atGate(order)) return "gate";
   const task =

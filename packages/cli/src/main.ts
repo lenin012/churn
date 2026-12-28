@@ -9,7 +9,7 @@ import { statePaths } from "@churn/journal";
 import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos, sidedConfig } from "./admission.ts";
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
-import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
+import { curateAnswer, curateDiscard, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { findProjects } from "./dashboard-data.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
@@ -47,7 +47,7 @@ const usage = `usage:
   churn say <order id> --text-file <file> [--key <key>]
   churn hold <order id> [--until <order id>]
   churn release <order id>
-  churn cancel <order id>
+  churn cancel <order id> [--yes]
   churn retire-task <order id> <task number> --reason <text>
   churn wake <order id>
   churn merge <order id>
@@ -59,6 +59,7 @@ const usage = `usage:
   churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   churn curate answer <request id> --text-file <file> [--repo <path>] [--if-current <revision>] [--key <key>]
   churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>] [--lane <id>]
+  churn curate discard <request id> [--key <key>]
   churn curate list --json
   churn attempt <run directory>
   churn check [name [file...]]
@@ -245,7 +246,8 @@ async function main() {
   const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
   const ofUpdate = ["commit", "rollback", "restore-backup"];
-  const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : command === "update" ? ofUpdate : [];
+  const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : command === "update" ? ofUpdate
+    : command === "cancel" ? ["yes"] : [];
   const limited = [...ofOnboard, ...ofUpdate, "home", "from"];
   if (Object.keys(values).some((name) => limited.includes(name) && !allowed.includes(name))) throw new Error(usage);
   const { side } = values;
@@ -286,8 +288,8 @@ async function main() {
     await hold(first, values.until);
   } else if (command === "release" && first) {
     await release(first);
-  } else if (command === "cancel" && first && !second && !Object.keys(values).length) {
-    await cancel(first);
+  } else if (command === "cancel" && first && !second && Object.keys(values).every((name) => name === "yes")) {
+    await cancel(first, { yes: values.yes });
   } else if (
     command === "retire-task" && positionals.length === 3 && /^[1-9]\d*$/.test(second!) &&
     Number.isSafeInteger(Number(second)) && values.reason?.trim() && Object.keys(values).length === 1
@@ -331,6 +333,11 @@ async function main() {
   } else if (command === "curate" && first === "hand-in" && second) {
     const { repo, key, lane } = values;
     await curateHandIn(second, { repo, ifCurrent: values["if-current"], key, lane });
+  } else if (
+    command === "curate" && first === "discard" && second && positionals.length === 3 &&
+    Object.keys(values).every((name) => name === "key")
+  ) {
+    await curateDiscard(second, { key: values.key });
   } else if (command === "curate" && first === "list" && values.json) {
     curateList();
   } else if (command === "curate-run" && first) {

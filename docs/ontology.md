@@ -51,7 +51,7 @@ A project is not stored as a row: every record carries the repository's path. A 
 
 | Thing | States | Changed by |
 |---|---|---|
-| request | `running`, `asked`, `drafted`, `failed`, `handed_in` | the curator's run; `curate answer` returns it to `running`; `curate hand-in` ends it |
+| request | `running`, `asked`, `drafted`, `failed`, `handed_in`, `discarded` | the curator's run; `curate answer` returns it to `running`; `curate hand-in` or `curate discard` ends it |
 | work order | `open`, `blocked`, `merged`, `cancelled` | the foreman blocks it; `say`, a grant or a failed merge reopens it; `merge` lands it; `cancel` ends it |
 | task | `waiting`, `running`, `passed`, `failed` | its attempts; `retire-task` marks a failed task retired |
 | attempt (its result) | `running`, `reported`, `no_report`, `over_minutes`, `over_diff`, `lost`, `not_started`, `stopped` | the wrapper around the worker; a hold or a cancel stops it |

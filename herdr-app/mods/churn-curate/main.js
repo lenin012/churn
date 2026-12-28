@@ -16,6 +16,7 @@ const STATES = {
   drafted: ["Draft ready", "done"],
   failed: ["Failed", "blocked"],
   handed_in: ["Handed in", "muted"],
+  discarded: ["Discarded", "muted"],
 };
 
 async function churn(script, args) {

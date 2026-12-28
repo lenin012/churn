@@ -138,7 +138,7 @@ export function judgeOrder(db: Db, grant: Grant, orderId: string, checksOf: Chec
  */
 export async function repairableCriterion(db: Db, grant: Grant): Promise<Criterion | undefined> {
   const work = grantWork(db, grant.grantId);
-  if (work.some(({ status }) => !["merged", "cancelled", "handed_in"].includes(status!))) return;
+  if (work.some(({ status }) => !["merged", "cancelled", "handed_in", "discarded"].includes(status!))) return;
   const checksOf = await checksOfLandings(grant.repo, delegatedLandings(db).filter(({ repo }) => repo === grant.repo));
   const judged = work.filter(({ status }) => status === "merged")
     .map(({ subject }) => judgeOrder(db, grant, subject, checksOf));
@@ -177,6 +177,7 @@ function overall(grant: Grant, works: Work[]): Result {
 function resultsOf(db: Db, grant: Grant, checksOf: ChecksOf, now: Date): Work[] {
   return grantWork(db, grant.grantId).flatMap(({ subject, kind, status }): Work[] => {
     if (kind === "request" && status === "handed_in") return [];
+    if (kind === "request" && status === "discarded") return [{ subject, result: "cancelled" }];
     const facts = kind === "order" ? landedFacts(db, subject) : undefined;
     if (facts?.state === "cancelled") return [{ subject, result: "cancelled" }];
     if (facts?.state === "merged" && facts.commit !== null) {
@@ -231,7 +232,8 @@ function report(db: Db, grant: Grant, checksOf: ChecksOf, now: Date) {
     state: ended ? "expired" : grant.state,
     ceiling: money.ceiling === null ? null : money,
     inFlight: work
-      .filter(({ releasedAt, status }) => releasedAt === null && !["merged", "cancelled", "handed_in"].includes(status!))
+      .filter(({ releasedAt, status }) =>
+        releasedAt === null && !["merged", "cancelled", "handed_in", "discarded"].includes(status!))
       .map(({ subject, kind, state, since, due }) => ({ subject, kind, state, since, due })),
     retries: work.map(({ subject }) => {
       const used = countRetries(db, subject, grantId);

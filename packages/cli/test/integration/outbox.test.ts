@@ -290,7 +290,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   Object.assign(before[0]![0]!, { owner_action: null, lead_wait_cancelled: 0, home_commit: null, landed_home_commit: null, block_cause: null, lane: null });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null, stage: null });
   Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null });
-  Object.assign(before[3]![0]!, { origin: "owner", lane: null });
+  Object.assign(before[3]![0]!, { origin: "owner", lane: null, runner_started: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);

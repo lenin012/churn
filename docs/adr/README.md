@@ -99,6 +99,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | slice | One work order of a feature. |
 | standalone order | A work order that is not part of a feature. |
 | hand in | The step that turns a draft into work orders. Nothing starts before it. |
+| discard | The owner's end of a request that is not handed in. Work orders are cancelled, not discarded. |
 | hold | The owner's stop on one work order: no attempt starts until it is released. The stop on all new starts is the allowance hold. |
 | release | The owner's end of a hold, or of the lead's waits. A runtime release is another thing. |
 | runtime release | The checked copy of one Churn commit that an installation runs, taken by `churn update` (ADR 0082). Never just "release". |
@@ -176,7 +177,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0054](0054-the-roster-groups-a-features-orders.md) | The roster groups a feature's orders | proposed |
 | [0055](0055-blocked-orders-name-the-owner-action.md) | A blocked order names the owner's action | superseded by 0091 |
 | [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
-| [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | proposed |
+| [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | superseded by 0093 |
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
 | [0059](0059-admit-workers-by-subscription-allowance.md) | Claude workers start according to the subscription's allowance | proposed |
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
@@ -211,3 +212,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0089](0089-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |
 | [0090](0090-end-reported-attempts-without-hc-status.md) | A reported agent without an hc status is ended after 60 quiet seconds | proposed |
 | [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) | A reply to an order that waits for the owner's merge sends it back | proposed |
+| [0092](0092-the-owner-can-discard-an-unhanded-request.md) | The owner can discard a request that is not handed in | proposed |
+| [0093](0093-the-owner-confirms-feature-cancellation.md) | The owner cancels a whole feature after confirming it | proposed |

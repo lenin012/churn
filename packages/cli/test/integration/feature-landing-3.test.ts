@@ -101,6 +101,7 @@ test("the roster shows a feature's progress and its place in its own project's l
       feature: requestId,
       title: "A tracked feature",
       order: `t/${landing}`,
+      state: "open",
       linePlace: null,
       landed: null,
       task: { n: 1, role: "tester-fixer", state: "waiting" },

@@ -3,10 +3,11 @@
 - Status: accepted
 - Date: 2026-12-25
 - Supersedes: nothing. It fills in [0025](0025-no-daemon-tables-events-herdr-app.md), [0026](0026-the-foreman-is-pi-run-per-event.md) and [0027](0027-intake-wakes-and-the-foremans-three-tools.md), and replaces the parts of them listed under "What changes in earlier ADRs".
-- Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md)
+- Changed in part by: [0046](0046-external-requests-wait-for-hand-in.md) and [0092](0092-the-owner-can-discard-an-unhanded-request.md) (proposed)
+- Affected by [0093](0093-the-owner-confirms-feature-cancellation.md) (proposed).
 - Affected by [0052](0052-slices-land-on-a-feature-branch.md) (proposed).
 - Related: [0054](0054-the-roster-groups-a-features-orders.md) (proposed) shows a feature's work orders as one group.
-- Affected by [0057](0057-cancellation-releases-lead-waits.md) (proposed).
+- Affected by [0057](0057-cancellation-releases-lead-waits.md) (superseded by 0093).
 - Affected by [0081](0081-one-factory-can-declare-lanes.md) (proposed).
 
 ## Context

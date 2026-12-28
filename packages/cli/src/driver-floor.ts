@@ -122,10 +122,10 @@ const busyTasks = (tasks: any[]) =>
     .filter((task) => task.state === "running")
     .map(({ n, role, attempts }) => ({ n, role, attempt: attempts.length, startedAt: attempts.at(-1)?.started_at }));
 
-/** Every request that is not handed in, with all that the owner is to read of it. */
+/** Every request that is neither handed in nor discarded, with all that the owner is to read of it. */
 function detailedRequests(requests: (RequestRow & { runnerGone: boolean })[]) {
   return requests
-    .filter(({ state }) => state !== "handed_in")
+    .filter(({ state }) => state !== "handed_in" && state !== "discarded")
     .map((row) => {
       const newest = row.entries.at(-1);
       const draft = row.entries.findLast(({ kind }) => kind === "order" || kind === "feature");

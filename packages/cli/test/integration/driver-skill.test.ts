@@ -532,9 +532,11 @@ test("the skill is named after its directory, and documents commands as churn ta
   for (const [flag] of skill.matchAll(/--[a-z][a-z-]*/g)) assert.ok(flags.has(flag), `no command has ${flag}`);
   const required = [
     "curate new", "curate answer", "curate hand-in", "curate list", "roster", "outbox", "say", "merge", "hold", "release",
-    "cancel", "retire-task", "wake", "reconcile", "factories",
+    "cancel", "retire-task", "wake", "reconcile", "factories", "curate discard",
   ];
   assert.deepEqual(required.filter((name) => !documented.has(name)), []);
+  const cancelLines = churnLines.filter((line) => line.startsWith("churn cancel "));
+  assert.deepEqual([...new Set(cancelLines.map((line) => words(line).includes("--yes")))].sort(), [false, true]);
   const curateNewLines = churnLines.filter((line) => line.startsWith("churn curate new "));
   assert.deepEqual([...new Set(curateNewLines.map((line) => words(line).includes("--external")))].sort(), [false, true]);
 });
@@ -678,7 +680,13 @@ async function samples(): Promise<Record<string, object[]>> {
     const dependent = order("dependent", [ended, open]).orderId;
     const woken = order("woken").orderId;
     setLeadWaits(db, repo, [{ order: woken, waitsFor: [ended], reason: "same files" }]);
-    return { drafted, ended, open, dependent, woken };
+    const sliced = createRequest(db, { repo, text: "a feature to cancel" });
+    finishRequest(db, sliced, { kind: "feature", feature: {} } as any);
+    const part = (id: string) => ({ id, title: id, slug: id, goal: "g", after: [], kind: "feat", need: "n", files: [] });
+    const landing = { title: "Cut", slug: "cut-land", goal: "g", brief: "b", role: "tester", checks: [], files: [] };
+    const [slice] = handIn(db, sliced, { id: "t", hash: "h" }, () => [part("cut-s1")], () =>
+      ({ title: "Cut", target: "churn-feature/cut", brief: { need: "n" } as any, landing }));
+    return { drafted, ended, open, dependent, woken, slice: slice!.orderId };
   });
 
   const curateNew = printed(["curate", "new", "--text-file", file, "--key", "sample"], { CHURN_PI: "/usr/bin/false" });
@@ -693,6 +701,7 @@ async function samples(): Promise<Record<string, object[]>> {
   await until(() => wakesLogged(made.dependent) > wakes && !waking(made.dependent), "the wake to end");
   const cancel = printed(["cancel", made.ended]);
   await blocked(made.woken);
+  const cancelledFeature = printed(["cancel", made.slice, "--yes"]);
 
   const helped = (responses: Responses, options?: Parameters<typeof run>[1]) => {
     const { lines, cursor } = reported(responses, options);
@@ -714,7 +723,7 @@ async function samples(): Promise<Record<string, object[]>> {
     "churn curate hand-in": [handedIn],
     "churn roster --json": [rosterSample()],
     "churn hold": [hold],
-    "churn cancel": [cancel],
+    "churn cancel": [cancel, cancelledFeature],
     "churn wake": [wake],
     "churn outbox --json": [printed(["outbox", "--json", "--after", "0", "--repo", repo])],
     "node ~/.claude/skills/churn-driver/wait.mjs": waited,
