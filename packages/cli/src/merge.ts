@@ -2,8 +2,8 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { CheckSpec } from "@churn/contracts";
-import { loadUserConfig } from "@churn/definition";
+import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
+import { LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
@@ -37,11 +37,30 @@ function log(text: string) {
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** A stop that leaves the owner a step of its own. */
-class OwnerStepError extends Error {
+export class OwnerStepError extends Error {
   step: OwnerStep;
   constructor(message: string, step: OwnerStep) {
     super(message);
     this.step = step;
+  }
+}
+
+/**
+ * What governs the order's landing: its lane as the current `definition` declares it (ADR 0081). A removed lane blocks,
+ * and no other route stands in.
+ */
+export function landingDefinition({ orderId, lane }: Order, definition: FactoryDefinition): FactoryDefinition {
+  try {
+    return laneDefinition(definition, lane);
+  } catch (error) {
+    if (!(error instanceof LaneError)) throw error;
+    const ids = Object.keys(definition.lanes ?? {});
+    const listed = ids.length ? `its lanes are: ${ids.join(", ")}` : "it declares none";
+    throw new OwnerStepError(`this factory no longer has the lane "${lane}"; ${listed}`, {
+      action: { kind: "fix" },
+      next: `Restore the lane "${lane}" and run \`churn merge ${orderId}\`, or hand in a replacement order` +
+        (ids.length ? " on one of the listed lanes" : ""),
+    });
   }
 }
 
@@ -64,7 +83,18 @@ export async function merge(orderId: string): Promise<void> {
     // A patch order's branch holds no merge, and its wake removes it.
     const leftover = order.state === "merged" && !homePatchOf(db, orderId) &&
       Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
-    const review = Boolean(reviewRole((await loadFactory(order.repo)).definition));
+    let { definition } = await loadFactory(order.repo);
+    // A merged order only has its branch removed, and a cancelled one is refused as such.
+    if (order.state === "open" || order.state === "blocked") {
+      try {
+        definition = landingDefinition(order, definition);
+      } catch (error) {
+        if (!(error instanceof OwnerStepError)) throw error;
+        if (blockOrder(db, orderId, `merge: ${error.message}`, error.step)) await askLeadAgain(db, paths, order.repo);
+        throw error;
+      }
+    }
+    const review = Boolean(reviewRole(definition));
     const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review });
     if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
@@ -79,7 +109,8 @@ export async function merge(orderId: string): Promise<void> {
  * every declared check, and a merge that lands nothing needs none. A landing order's merge is always such a gate.
  * Otherwise the owner's merge, and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
  * declared check when the tasks name none. A factory with a project home always has the full gate, and a check that its
- * tasks name and it no longer declares is dropped. `factory` is the approved one.
+ * tasks name and it no longer declares is dropped. An order in a named lane always has the full gate too. `factory` is
+ * the approved one, as the order's lane sees it.
  */
 async function prove(
   db: Db,
@@ -102,6 +133,7 @@ async function prove(
   const target = await wtDriver.resolve(order.repo, `refs/heads/${targetName}`);
   const full =
     homed ||
+    order.lane !== null ||
     isLanding(db, order.orderId) ||
     Boolean(oneOrderFeature(db, order.orderId)) ||
     Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
@@ -131,7 +163,7 @@ async function prove(
   // Before any command runs. A `runFiles` that the order was not made under is proved on one file, as a changed one is.
   let picked: { name: string; file: string }[] = [];
   if (homeCommit !== null && order.homeCommit !== homeCommit) {
-    const before = (await loadFactory(order.repo, order.homeCommit)).definition.checks;
+    const before = (await loadFactory(order.repo, order.homeCommit, { lane: order.lane })).definition.checks;
     picked = Object.entries(definition.checks)
       .filter(([name, spec]) => spec.runFiles && !isDeepStrictEqual(before[name]?.runFiles, spec.runFiles))
       .map(([name, spec]) => ({ name, file: fileToProve({ name, ...spec }, worktree, head) }));
@@ -259,7 +291,7 @@ async function land(
   onStart: OnStart | undefined,
 ): Promise<{ commit: string; homeCommit: string | null } | { failure: MergeFailure }> {
   const first = await loadFactory(order.repo);
-  let { definition } = first;
+  let definition = landingDefinition(order, first.definition);
   const feature = featureOf(db, order.orderId);
   const targetName = () => feature?.target ?? definition.merge.target;
   const refuseUnreviewedSlice = () => {
@@ -291,8 +323,9 @@ async function land(
     const pinned = await wtDriver.resolve(order.repo, `refs/heads/${target}`);
     if (!pinned) throw new Error(`no branch ${target}`);
     // Read after the pin, so that the authority is that of the target being landed onto.
-    const factory = await loadFactory(order.repo);
-    definition = factory.definition;
+    const loaded = await loadFactory(order.repo);
+    definition = landingDefinition(order, loaded.definition);
+    const factory = { ...loaded, definition };
     // Refuses an order whose home was registered or removed meanwhile.
     sourceFor(factory.config, order.repo, order.homeCommit);
     assertWorktree(factory);
@@ -409,7 +442,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
     if (order.state !== "merged") {
       // The order may have changed since `churn merge` or the foreman asked. That is no failure of the merge.
-      const { definition } = await loadFactory(order.repo);
+      const definition = landingDefinition(order, (await loadFactory(order.repo)).definition);
       const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
       if (refusal) return log(`not merged: ${refusal}`);
       const landed = await land(db, paths, order, by, turn?.onStart);

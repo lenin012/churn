@@ -21,6 +21,7 @@ import { DelegationError } from "./delegation.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { landingDefinition, OwnerStepError } from "./merge.ts";
 import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -306,8 +307,16 @@ export async function wakeRun(orderId: string): Promise<void> {
         const { definition } = await loadFactory(order.repo);
         // Under a manual policy the owner merges a landing order.
         if (!landing || definition.merge.policy === "auto") {
-          const review = Boolean(reviewRole(definition));
-          const refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
+          let refusal: string | undefined;
+          try {
+            const review = Boolean(reviewRole(landingDefinition(order, definition)));
+            refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
+          } catch (error) {
+            if (!(error instanceof OwnerStepError)) throw error;
+            // The event is settled as usual: only the owner's step goes on from here.
+            blockOrder(db, orderId, `merge: ${error.message}`, error.step);
+            refusal = error.message;
+          }
           if (refusal) log(`no merge: ${refusal}`);
           // The owner's hold defers the merge, so the event stays for the wake after the release.
           if (refusal?.startsWith(HELD)) break;
