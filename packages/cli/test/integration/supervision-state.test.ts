@@ -1,4 +1,4 @@
-import { root } from "./env.ts";
+import { root } from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -6,8 +6,8 @@ import { test } from "node:test";
 import {
   createOrder, createRequest, type Db, finishRequest, linkWork, openDb, releaseWork, supervisedRows,
   supervisionCursor, transaction,
-} from "../src/db.ts";
-import { classify, project, type Snapshot } from "../src/supervision-state.ts";
+} from "../../src/db.ts";
+import { classify, project, type Snapshot } from "../../src/supervision-state.ts";
 
 const now = new Date();
 function newDb() {

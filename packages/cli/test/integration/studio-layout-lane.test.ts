@@ -3,7 +3,7 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, git, hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, started,
   TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,13 +11,13 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
-import { addInput, createOrder, createRequest, type Db, finishRequest, openDb, settleEvent } from "../src/db.ts";
-import type { OrderDraft } from "../src/draft.ts";
-import { agentDir } from "../src/pi.ts";
-import { pathsForNew } from "../src/state.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { mergeRow, orderState, pending, waking } from "./wait-state.ts";
+import { addInput, createOrder, createRequest, type Db, finishRequest, openDb, settleEvent } from "../../src/db.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { agentDir } from "../../src/pi.ts";
+import { pathsForNew } from "../../src/state.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { mergeRow, orderState, pending, waking } from "../wait-state.ts";
 
 // What the caller's environment says must reach no check.
 process.env.CHURN_EVIDENCE = "/inherited/evidence";
@@ -30,7 +30,7 @@ const note = (check: string) =>
 const run = (command: string) => JSON.stringify(command);
 const failingFixed = join(root, "fail-fixed");
 
-const source = fileURLToPath(new URL("../../..", import.meta.url));
+const source = fileURLToPath(new URL("../../../..", import.meta.url));
 const real = (file: string) => readFileSync(join(source, file), "utf8");
 const studio = /^    studio-layout:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real(".factory/factory.yaml"))![0];
 const stages = ["plan", "implement", "render", "review"];

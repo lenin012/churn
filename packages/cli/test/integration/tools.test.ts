@@ -10,8 +10,8 @@ import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, blockRejected, claimTask, createOrder, finishAttempt,
   type MergeFailure, mergeRefusal, mergeUnderWay, nextEvent, openDb, orderById, queuedCandidates, queuedStart,
   recordDecision, recordMergeFailure, recordResult, rosterRows, setBaseCommit, setHeadCommit, settleEvent, wasDecided,
-} from "../src/db.ts";
-import foreman, { type ForemanContext } from "../src/foreman.ts";
+} from "../../src/db.ts";
+import foreman, { type ForemanContext } from "../../src/foreman.ts";
 
 const state = mkdtempSync(join(tmpdir(), "churn-tools-"));
 after(() => rmSync(state, { recursive: true, force: true }));

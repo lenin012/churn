@@ -7,7 +7,7 @@ import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const script = fileURLToPath(new URL("../../../herdr-app/test/check-layout.mjs", import.meta.url));
+const script = fileURLToPath(new URL("../../../../herdr-app/test/check-layout.mjs", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "churn-layout-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -184,7 +184,7 @@ test("a copy with no main branch passes, and a new raw color in it still fails",
   assert.ok(failed.stderr.includes(`${view}:2: raw color #abcdef`), failed.stderr);
 });
 
-const herdrApp = fileURLToPath(new URL("../../../herdr-app", import.meta.url));
+const herdrApp = fileURLToPath(new URL("../../../../herdr-app", import.meta.url));
 // The stand-ins log their arguments and the variables that could name the caller's Herdr or factory.
 const logged = 'printf \'%s\\n\' "${0##*/} $*" >>"$STUB_LOG"\n';
 const stubs = {

@@ -1,16 +1,16 @@
-import { git, hc, HOME, makeRepo, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
+import { git, hc, HOME, makeRepo, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test, type TestContext } from "node:test";
-import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
-import type { OrderDraft } from "../src/draft.ts";
-import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { exited, landed, requestEnded, requestRow, waking } from "./wait-state.ts";
+import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../../src/db.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { pathsOfOrder, pathsOfRun, stateDirs } from "../../src/state.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { exited, landed, requestEnded, requestRow, waking } from "../wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.

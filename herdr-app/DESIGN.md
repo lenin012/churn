@@ -179,7 +179,7 @@ still matches the committed `herdr-app` and the mockups.
 of its own, as `shots.sh` does for all screens. It refuses a screen that it cannot take, and uncommitted changes under
 `herdr-app`. A run that fails leaves no `manifest.json`, so run it again.
 
-The automated test (`packages/cli/test/studio-layout-evidence.test.ts`) uses a stand-in for the app. Its PNGs prove the
+The automated test (`packages/cli/test/integration/studio-layout-evidence.test.ts`) uses a stand-in for the app. Its PNGs prove the
 path from plan to manifest, not the look.
 
 ### Native smoke procedure

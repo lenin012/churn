@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createOrder, type Db, openDb, recordGateRun } from "../src/db.ts";
+import { createOrder, type Db, openDb, recordGateRun } from "../../src/db.ts";
 
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-timing-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 const repo = join(root, "repo");

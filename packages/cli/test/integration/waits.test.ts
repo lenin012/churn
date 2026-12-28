@@ -5,11 +5,11 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from "../src/db.ts";
-import { cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "./env.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, merging, pending, waking } from "./wait-state.ts";
+import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from "../../src/db.ts";
+import { cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "../env.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, merging, pending, waking } from "../wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which keeps a worker running.

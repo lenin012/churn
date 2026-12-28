@@ -1,4 +1,4 @@
-import { configure, makeRepo, repo, root } from "./env.ts";
+import { configure, makeRepo, repo, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -9,15 +9,15 @@ import { statePaths } from "@churn/journal";
 import {
   createOrder, createRequest, type Db, failRequest, finishRequest, linkWork, openDb, packetRows, requestById,
   blockOrder, orderById, requestEntries, settleEvent, setRunner, supervisionDue,
-} from "../src/db.ts";
-import { submitDelegated } from "../src/delegated-intake.ts";
-import { currentAuthority } from "../src/delegated-spend.ts";
-import { adjustGrant, issueGrant, pauseGrant, resumeGrant, revokeGrant } from "../src/delegation.ts";
-import { superviseDetached } from "../src/detach.ts";
-import type { OrderDraft, Questions } from "../src/draft.ts";
-import { project } from "../src/supervision-state.ts";
-import { superviseRun } from "../src/supervision-wake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { submitDelegated } from "../../src/delegated-intake.ts";
+import { currentAuthority } from "../../src/delegated-spend.ts";
+import { adjustGrant, issueGrant, pauseGrant, resumeGrant, revokeGrant } from "../../src/delegation.ts";
+import { superviseDetached } from "../../src/detach.ts";
+import type { OrderDraft, Questions } from "../../src/draft.ts";
+import { project } from "../../src/supervision-state.ts";
+import { superviseRun } from "../../src/supervision-wake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);

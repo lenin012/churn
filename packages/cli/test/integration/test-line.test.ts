@@ -6,14 +6,14 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { statePaths } from "@churn/journal";
-import { type Check, runCheck } from "../src/checks.ts";
+import { type Check, runCheck } from "../../src/checks.ts";
 import {
   alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, rosterRows,
   setTicketGroup, transaction,
-} from "../src/db.ts";
-import { KILL_GRACE_MS, repoLockPath, sweepLines, takeTurn } from "../src/test-line.ts";
-import { git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, TEST_LIMIT_MS, until } from "./env.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { KILL_GRACE_MS, repoLockPath, sweepLines, takeTurn } from "../../src/test-line.ts";
+import { git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, TEST_LIMIT_MS, until } from "../env.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 // The check of a landing notes its order and commit, then stays while the order has a `hold` file. It also notes an
 // overlap if the group named in `prior` still runs.
@@ -131,7 +131,7 @@ test("a command never runs if its runner is killed before it is released", { tim
   const { dir, log, marker } = place("killed");
   const script = `
     import { writeFileSync } from "node:fs";
-    import { runCheck } from ${JSON.stringify(new URL("../src/checks.ts", import.meta.url).href)};
+    import { runCheck } from ${JSON.stringify(new URL("../../src/checks.ts", import.meta.url).href)};
     await runCheck(${JSON.stringify(check("touch ran"))}, ${JSON.stringify(dir)}, ${JSON.stringify(log)}, process.env, {
       onStart: (pid) => {
         writeFileSync(${JSON.stringify(join(dir, "pid"))}, String(pid));
@@ -167,7 +167,7 @@ function state(name: string, repos = ["/a"]) {
   return { dir, paths, db, orders };
 }
 
-const src = (file: string) => JSON.stringify(new URL(`../src/${file}`, import.meta.url).href);
+const src = (file: string) => JSON.stringify(new URL(`../../src/${file}`, import.meta.url).href);
 /** Another process that takes a turn and then does `body`, with `db`, `turn`, and `runCheck`. */
 function runner(dir: string, order: { repo: string; orderId: string }, body: string) {
   const script = `
