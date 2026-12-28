@@ -100,6 +100,10 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     scope: "{}", actions: "[]", choices: "[]", limits: "{}", state: "active", version: 1, expires_at: at, created_at: at,
     updated_at: at,
   });
+  insert(db, "reservations", {
+    launch_id: `${name}-launch`, repo, grant_id: `${name}-grant`, subject_id: order, kind: "worker", worst: 1, state: "held",
+    created_at: at,
+  });
   insert(db, "delegated_work", { subject_id: order, repo, kind: "order", grant_id: `${name}-grant`, scope: "{}" });
   insert(db, "confirmations", {
     confirmation_id: `${name}-yes`, repo, action: "a", target: order, revision: "1", input_hash: "h", side: "personal",

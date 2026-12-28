@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
+import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { FeatureDraft } from "./draft.ts";
 import { canonical } from "./project-home.ts";
@@ -429,6 +430,20 @@ export const migrations = [
      result TEXT NOT NULL,
      at TEXT NOT NULL,
      PRIMARY KEY (repo, operation_id)
+   );`,
+  // The spending ledger (ADR 0080), in millionths of a dollar. spent is NULL while held. grant_id has no foreign key:
+  // recordTables lists this table before grants.
+  `CREATE TABLE reservations (
+     launch_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     grant_id TEXT NOT NULL,
+     subject_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('curator', 'lead', 'foreman', 'worker')),
+     worst INTEGER NOT NULL,
+     spent INTEGER,
+     state TEXT NOT NULL CHECK (state IN ('held', 'settled')),
+     created_at TEXT NOT NULL,
+     settled_at TEXT
    );`,
 ];
 
@@ -3248,8 +3263,49 @@ export const recordTables: [table: string, where: string][] = [
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
-  ...["grants", "delegated_work", "confirmations", "operations"].map((table): [string, string] => [table, ofMovedRepos]),
+  ...["reservations", "grants", "delegated_work", "confirmations", "operations"]
+    .map((table): [string, string] => [table, ofMovedRepos]),
 ];
+
+export function reservationById(db: Db, launchId: string): Reservation | undefined {
+  const row = db.prepare("SELECT * FROM reservations WHERE launch_id = ?").get(launchId);
+  return row && {
+    launchId,
+    repo: row.repo as string,
+    grantId: row.grant_id as string,
+    subjectId: row.subject_id as string,
+    kind: row.kind as Reservation["kind"],
+    worst: row.worst as number,
+    spent: row.spent as number | null,
+    state: row.state as Reservation["state"],
+  };
+}
+
+export function insertReservation(db: Db, reservation: Reservation): void {
+  const { launchId, repo, grantId, subjectId, kind, worst, spent, state } = reservation;
+  db.prepare(
+    `INSERT INTO reservations (launch_id, repo, grant_id, subject_id, kind, worst, spent, state, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(launchId, repo, grantId, subjectId, kind, worst, spent, state, now());
+}
+
+/** Only a held reservation is settled, so a cost is recorded once. */
+export function settleReservation(db: Db, launchId: string, spent: number): void {
+  db.prepare("UPDATE reservations SET state = 'settled', spent = ?, settled_at = ? WHERE launch_id = ? AND state = 'held'")
+    .run(spent, now(), launchId);
+}
+
+/** What the settled launches of a grant cost, and what is held for the others. */
+export function reservedBy(db: Db, grantId: string): { spent: number; held: number } {
+  const row = db
+    .prepare(
+      `SELECT coalesce(sum(spent) FILTER (WHERE state = 'settled'), 0) AS spent,
+         coalesce(sum(worst) FILTER (WHERE state = 'held'), 0) AS held
+       FROM reservations WHERE grant_id = ?`,
+    )
+    .get(grantId)!;
+  return { spent: row.spent as number, held: row.held as number };
+}
 
 const grantOf = (row: Record<string, SQLOutputValue>): Grant => ({
   grantId: row.grant_id as string,

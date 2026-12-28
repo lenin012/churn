@@ -55,7 +55,7 @@ export interface Grant extends Authority, Pick<GrantInput, "level" | "criteria" 
 export type DelegationCode =
   | "unknown_grant" | "not_outcome" | "repo" | "side" | "account" | "route" | "paused" | "revoked" | "expired"
   | "not_paused" | "bad_path" | "bad_input" | "key_reused" | "replay" | "action" | "request" | "revision" | "over_limit"
-  | "unconfirmed" | "confirmation_mismatch" | "confirmation_used" | "confirmation_expired";
+  | "unconfirmed" | "confirmation_mismatch" | "confirmation_used" | "confirmation_expired" | "unpriced" | "exhausted";
 
 export class DelegationError extends Error {
   readonly code: DelegationCode;
@@ -277,6 +277,15 @@ export function liveGrant(
   return bounds.reduce(narrow, grant);
 }
 
+/** For after a refusal has rolled back, which takes the expiries that were seen with it. */
+export function keepExpiry(db: Db, grantId: string, authority: Authority, at: { session?: string; now: Date }): void {
+  try {
+    liveGrant(db, grantId, authority, at);
+  } catch (refused) {
+    if (!(refused instanceof DelegationError)) throw refused;
+  }
+}
+
 /** The owner's one-time yes to one exact action. */
 export interface Confirmation extends Authority {
   confirmationId: string;
@@ -411,14 +420,7 @@ export function act<T>(
   } catch (error) {
     if (!(error instanceof DelegationError)) throw error;
     transaction(db, () => {
-      // The rollback took the expiries that were seen with it, so they are stored again.
-      if (grantId) {
-        try {
-          liveGrant(db, grantId, authority, { session, now });
-        } catch (refused) {
-          if (!(refused instanceof DelegationError)) throw refused;
-        }
-      }
+      if (grantId) keepExpiry(db, grantId, authority, { session, now });
       if (error.code === "confirmation_expired") useConfirmation(db, confirmationId!, now);
       insertOperation(db, { ...bound, id: randomUUID(), outcome: "refused", result: { code: error.code } });
     });
