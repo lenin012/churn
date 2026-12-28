@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-28
 - Supersedes: nothing. It adds to [0049](0049-a-review-approves-each-change.md) what a reviewer reads, and how a first and a repeat review are done.
+- Affected by [0090](0090-send-back-an-order-waiting-for-the-owners-merge.md) (proposed).
 
 ## Context
 

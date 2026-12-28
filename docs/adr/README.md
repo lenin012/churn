@@ -48,6 +48,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
+| revision | The owner's directions that send a change back, at an owner-merge stop (ADR 0090) or an owner gate (ADR 0083). It approves nothing. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
 | allowance | A provider subscription's usage windows: how much of each is used, and when it resets. |
 | allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
@@ -173,7 +174,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0052](0052-slices-land-on-a-feature-branch.md) | A feature's slices land on a feature branch | proposed |
 | [0053](0053-a-tester-fixer-finishes-a-feature.md) | A tester-fixer finishes a feature | proposed |
 | [0054](0054-the-roster-groups-a-features-orders.md) | The roster groups a feature's orders | proposed |
-| [0055](0055-blocked-orders-name-the-owner-action.md) | A blocked order names the owner's action | proposed |
+| [0055](0055-blocked-orders-name-the-owner-action.md) | A blocked order names the owner's action | superseded by 0090 |
 | [0056](0056-owner-holds-and-uncounted-stops.md) | An owner's stop ends an attempt without spending a retry | proposed |
 | [0057](0057-cancellation-releases-lead-waits.md) | Cancelling a standalone order releases the lead's waits and keeps the others | proposed |
 | [0058](0058-retired-failures-count-as-settled.md) | A failed task that the owner retired counts as settled | proposed |
@@ -209,3 +210,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
 | [0089](0089-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |
 | [0090](0090-end-reported-attempts-without-hc-status.md) | A reported agent without an hc status is ended after 60 quiet seconds | proposed |
+| [0090](0090-send-back-an-order-waiting-for-the-owners-merge.md) | A reply to an order that waits for the owner's merge sends it back | proposed |

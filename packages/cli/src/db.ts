@@ -1555,7 +1555,8 @@ export type Provenance = "owner_hand_in" | "automatic_hand_in" | "grant_hand_in"
 function insertInput(
   db: Db,
   orderId: string,
-  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string } & Partial<GateInput>,
+  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number } &
+    Partial<GateInput>,
 ): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
@@ -2057,7 +2058,11 @@ export function endLeadRun(
   });
 }
 
-/** What the owner adds to a work order. It reopens a blocked one, but not one that waits for the owner's merge. */
+/**
+ * What the owner adds to a work order. It reopens a blocked one. To one that waits for the owner's merge it is a
+ * revision: a direction to change the work, which approves nothing. Its event keeps the number of the order's newest
+ * task, and only a later one carries it out (ADR 0090).
+ */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {
     const { state } = orderById(db, orderId);
@@ -2065,11 +2070,59 @@ export function addInput(db: Db, orderId: string, text: string): string {
     const answered = answerOwnerGate(db, orderId, text);
     if (answered) return reopenWithInput(db, orderId, text, answered);
     const row = db.prepare("SELECT order_id, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId)!;
-    if (ownerStep(row)?.action.kind === "merge") {
-      throw new Error(`work order ${orderId} waits for your merge, and a reply is no approval: run \`churn merge ${orderId}\``);
+    if (ownerStep(row)?.action.kind !== "merge") return reopenWithInput(db, orderId, text);
+    if (!text.trim()) {
+      throw new Error(`work order ${orderId} waits for your merge: to send it back, say what to change. Nothing was recorded`);
     }
-    return reopenWithInput(db, orderId, text);
+    // A dead one too, because a reconcile starts it again, and it would land the change that was sent back.
+    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND asked_by = 'owner'").get(orderId)) {
+      throw new Error(`work order ${orderId} has a merge of yours that has not ended, and nothing was recorded`);
+    }
+    const { n } = db.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM tasks WHERE order_id = ?").get(orderId)!;
+    return reopenWithInput(db, orderId, text, { revisesAfter: Number(n) });
   });
+}
+
+/** What the owner sent back, oldest first. `after` is the number of the newest task at that moment. */
+export function ownerRevisions(db: Db, orderId: string): { text: string; after: number }[] {
+  return db
+    .prepare(
+      `SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.revisesAfter') AS after FROM events
+       WHERE order_id = ? AND kind = 'input' AND json_extract(payload, '$.revisesAfter') IS NOT NULL ORDER BY rowid`,
+    )
+    .all(orderId)
+    .map((row) => ({ text: row.text as string, after: row.after as number }));
+}
+
+export function isRevision(db: Db, eventId: string): boolean {
+  const sql = "SELECT 1 FROM events WHERE event_id = ? AND json_extract(payload, '$.revisesAfter') IS NOT NULL";
+  return db.prepare(sql).get(eventId) !== undefined;
+}
+
+/** The newest revision and what it still misses, or nothing once a task has carried it out and a review has read it. */
+export function openRevision(db: Db, orderId: string): { text: string; missing: "work" | "review" } | undefined {
+  const revision = ownerRevisions(db, orderId).at(-1);
+  if (!revision) return undefined;
+  const whole = oneOrderFeature(db, orderId);
+  const work = db
+    .prepare(
+      `SELECT n FROM tasks WHERE order_id = ?1 AND n > ?2 AND state = 'passed' AND (?3 IS NULL OR role = ?3)
+       AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.task_id AND reviewed_change IS NOT NULL)
+       ORDER BY n LIMIT 1`,
+    )
+    .get(orderId, revision.after, whole?.verifier ?? null);
+  if (!work) return { text: revision.text, missing: "work" };
+  if (whole || isLanding(db, orderId)) return undefined;
+  const { reviews } = reviewState(db, orderId);
+  if (!reviews.length || reviews.some((review) => review.task > (work.n as number))) return undefined;
+  return { text: revision.text, missing: "review" };
+}
+
+/** Why an open revision does not allow a merge. `review` is as in `mergeRefusal`. */
+function revisionRefusal(db: Db, orderId: string, review: boolean): string | undefined {
+  const missing = openRevision(db, orderId)?.missing;
+  if (missing === "work") return "the owner sent the change back, and no task has revised it since";
+  return missing && review ? "the owner sent the change back, and the revision has no review" : undefined;
 }
 
 /** The order's newest owner gate, if it has no answer yet. */
@@ -2129,8 +2182,10 @@ export function approvedOwnerGate(db: Db, orderId: string): { change: string; di
   return gate?.affirmative ? gate : undefined;
 }
 
-/** The directions of the revision that the owner asked for, until the next review. */
+/** The directions of the owner's open revision, else those given at the owner gate, until the next review. */
 export function ownerDirections(db: Db, orderId: string): string | undefined {
+  const revision = openRevision(db, orderId);
+  if (revision) return revision.text.trim();
   const gate = answeredGate(db, orderId);
   return gate && !gate.affirmative ? gate.directions : undefined;
 }
@@ -2188,12 +2243,12 @@ function ownerGateRefusal(db: Db, orderId: string, needed: boolean): string | un
 }
 
 /** Reopens the order if it is blocked, and gives it the owner's input. Call inside a transaction. */
-function reopenWithInput(db: Db, orderId: string, text: string, gate?: GateInput): string {
+function reopenWithInput(db: Db, orderId: string, text: string, extra?: GateInput | { revisesAfter: number }): string {
   const { repo, state } = orderById(db, orderId);
   db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
     .run(now(), orderId);
   if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
-  return insertInput(db, orderId, { text, ...gate });
+  return insertInput(db, orderId, { text, ...extra });
 }
 
 /**
@@ -2767,6 +2822,8 @@ export function mergeRefusal(
   if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
   const task = db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND NOT ${isSettled} ORDER BY n`).get(orderId);
   if (task) return `task ${task.n} is ${task.state}`;
+  const unrevised = revisionRefusal(db, orderId, review);
+  if (unrevised) return unrevised;
   const unapproved = review ? reviewRefusal(db, orderId) : undefined;
   if (unapproved) return unapproved;
   const ungated = ownerGateRefusal(db, orderId, gate);
@@ -3315,7 +3372,8 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
 export function blockIfIdle(db: Db, orderId: string, reason: string, review = false, gate = false): boolean {
   return transaction(db, () => {
     if (ownerHold(db, orderId)) return false;
-    const unapproved = (review && reviewRefusal(db, orderId) !== undefined) ||
+    const unapproved = revisionRefusal(db, orderId, review) !== undefined ||
+      (review && reviewRefusal(db, orderId) !== undefined) ||
       ownerGateRefusal(db, orderId, gate) !== undefined;
     const idle = db
       .prepare(
@@ -3401,7 +3459,7 @@ export function addReviewedTask(
       if (unfinished) return found(unfinished);
       const kind = eventKind(db, eventId);
       if (landing) {
-        if (kind === "merge_failed" || kind === "input") return add();
+        if (kind === "merge_failed" || kind === "input" || kind === "revision") return add();
         return { refused: `another ${task.role} task needs a failed merge or the owner's word` };
       }
       const failure = db
@@ -3416,6 +3474,14 @@ export function addReviewedTask(
     if (landing) return { refused: `only the ${verifyRole ?? "verifier"} works on the order that lands a feature` };
 
     if (task.role !== reviewRole) {
+      // Only a revision's event has `revisesAfter`, so for any other this finds nothing.
+      const revised = db
+        .prepare(
+          `SELECT n, role FROM tasks WHERE order_id = ? AND role != ?
+           AND n > (SELECT json_extract(payload, '$.revisesAfter') FROM events WHERE event_id = ?) ORDER BY n LIMIT 1`,
+        )
+        .get(orderId, reviewRole, eventId);
+      if (revised) return found(revised);
       const fix = db
         .prepare(
           `SELECT later.n, later.role FROM attempts JOIN tasks reviewed USING (task_id, order_id)
@@ -3427,6 +3493,9 @@ export function addReviewedTask(
       return fix ? found(fix) : add();
     }
 
+    if (openRevision(db, orderId)?.missing === "work") {
+      return { refused: "the owner sent the change back, and a review needs a task that revised it" };
+    }
     const tasks = db
       .prepare(`SELECT n, role, state, ${isSettled} AS settled FROM tasks WHERE order_id = ? ORDER BY n`)
       .all(orderId);
@@ -3457,11 +3526,13 @@ export function addReviewedTask(
   });
 }
 
-/** The kind of an event, where an input that is not the owner's word is of a kind of its own. */
+/** The kind of an event, where a revision, and an input that is not the owner's word, are each a kind of their own. */
 function eventKind(db: Db, eventId: string): string | undefined {
   const row = db.prepare("SELECT kind, json_extract(payload, '$.delegated') AS delegated FROM events WHERE event_id = ?")
     .get(eventId);
-  return row && (row.delegated === null ? (row.kind as string) : "delegated");
+  if (!row) return undefined;
+  if (row.delegated !== null) return "delegated";
+  return isRevision(db, eventId) ? "revision" : (row.kind as string);
 }
 
 /** The order's completed reviews, oldest first, and how many asked for changes since the owner's last input. */
@@ -3798,8 +3869,9 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
         })),
       newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
       ...reviewState(db, orderId),
-      approvalCounts: !reviewRefusal(db, orderId),
-      ungated: ownerGateRefusal(db, orderId, gate),
+      revision: openRevision(db, orderId),
+      approvalCounts: !openRevision(db, orderId) && !reviewRefusal(db, orderId),
+      ungated: ownerGateRefusal(db, orderId, gate) ?? revisionRefusal(db, orderId, true),
       landing: isLanding(db, orderId),
       verifier: oneOrderFeature(db, orderId)?.verifier,
       commit,
@@ -5053,7 +5125,7 @@ function endingRefusal(
   if (role === verifier) {
     if (!reviewed) return `the ${verifier} works after the review of the whole change`;
     const newest = db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n DESC LIMIT 1").get(orderId)!;
-    if (newest.role === verifier && newest.state === "passed" && !asked && kind !== "merge_failed") {
+    if (newest.role === verifier && newest.state === "passed" && !asked && kind !== "revision" && kind !== "merge_failed") {
       return `another ${verifier} task needs a failed merge or the owner's word`;
     }
     return undefined;

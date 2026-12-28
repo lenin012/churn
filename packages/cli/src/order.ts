@@ -5,8 +5,8 @@ import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
 import {
-  addAnswer, addInput, cancelOrder, closePacket, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb,
-  orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
+  addAnswer, addInput, cancelOrder, closePacket, createOrder, type Db, holdOrder, isRevision, locked, nextEvent, once,
+  openDb, orderById,ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
 } from "./db.ts";
 import { startRun } from "./curate.ts";
 import { currentState } from "./supervision-state.ts";
@@ -79,9 +79,16 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
     releaseEnded(db, orderId, authority);
     return { order: orderId, slug: orderById(db, orderId).slug, event };
   });
+  const revision = isRevision(db, result.event);
   db.close();
   const merging = locked(join(paths.order(result.slug), "merge.lock"));
   console.log(JSON.stringify(result));
+  if (revision) {
+    console.error(
+      "Taken as a direction to revise: a reply approves and lands nothing. " +
+        "The change comes back to you if it still needs your merge.",
+    );
+  }
   if (merging) console.error("A merge is running: this reply may not be read");
   if (!repeated) wakeDetached(paths, { orderId, slug: result.slug });
 }

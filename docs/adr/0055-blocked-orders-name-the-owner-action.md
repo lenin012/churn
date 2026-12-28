@@ -1,6 +1,6 @@
 # 0055: A blocked order names the owner's action
 
-- Status: proposed
+- Status: superseded by [0090](0090-send-back-an-order-waiting-for-the-owners-merge.md)
 - Date: 2026-12-26
 - Supersedes: nothing.
 - Related: limited exceptions to [0027](0027-intake-wakes-and-the-foremans-three-tools.md) and [0028](0028-a-merge-lands-the-proved-commit.md), whose decisions stand. [0044](0044-a-key-makes-a-command-run-once.md), [0049](0049-a-review-approves-each-change.md) and [0053](0053-a-tester-fixer-finishes-a-feature.md) are unchanged.

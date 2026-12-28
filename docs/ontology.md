@@ -69,6 +69,7 @@ A work order has no state for "running" or "ready". Both are read from its tasks
 | project | Project | project | `--repo`, `factories` | `repos[].repo`, `factories[].repo` |
 | the owner must act | Needs you | Needs you | | `state: blocked` with `ownerAction` |
 | the owner's reply to an order | Reply | Reply | `say` | `ownerAction.kind: reply` |
+| sending a change back (a revision) | | | `say` | `ownerAction.kind: merge` |
 | answering the curator | Answer; Retry after a failure | | `curate answer` | request `asked` or `failed` |
 | a task or merge is running | In progress | running | | task `running`, `foreman`, `merge` |
 | open work that needs nobody | Waiting | waiting, held | | `open` and none of the above |
