@@ -160,7 +160,7 @@ Your project does not need a copy of this repository inside it. A skill that you
 
 Two limits to know before you use it:
 
-- **The console is not a sandbox.** Its `churn_evidence` tool only reads, but the assistant also has Pi's ordinary tools, which can run commands and write files.
+- **The console is not a sandbox.** Its assistant cannot run commands or write files, but it can read outside the checkout with your permissions. A patch that you apply from it is uncommitted and has no review.
 - **The factory still costs model use.** Looking at the floor makes no model call, but the curator and the workers that your requests start do.
 
 [The owner console](docs/ONBOARDING.md#13-the-owner-console) in the onboarding guide has the controls, the limits and what to do after a refusal.

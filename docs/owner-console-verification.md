@@ -13,6 +13,22 @@ Two runs of one test, recorded in [the real Pi load check](owner-console-pi-load
 
 **The floor was empty and no menu entry was chosen.** It was not an end-to-end walkthrough. The test's duration is not a startup time.
 
+## Smoke test with the real Pi
+
+Two tests in `packages/cli/test/owner-console-launch.test.ts`, whose names start with `the real pi opens a personal console` and `the real pi reads, applies`, launch `churn console` in a test hc session and press keys in it. They need `hc` and `pi` on the `PATH`, and a `pi` whose catalog has `openai-codex/gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`. **Without `pi` they are skipped, and a skipped test proves nothing:** check in the output that both ran.
+
+- **Personal**, with a made-up sign-in and no prompt: the console opens on Astra, `/model` selects Sol, and an unapproved model gives the refusal.
+- **Work**, against a local Anthropic server with scripted replies: the tools of the request, a scripted read, scripted `bash` and `write` calls that change nothing, a cancelled and an applied direct edit, a New request that is left, no request after an unapproved model, and `--continue` on the default.
+
+**They cannot show** live access to Astra or Sol, or that your account may use them, a real sign-in or its refresh, a real gateway, a real model's use of the tools, or herdr-app.
+
+| Result | Real hc |
+|---|---|
+| Personal smoke test | not verified |
+| Work smoke test | not verified |
+| Live Astra access | not verified |
+| Live Sol access | not verified |
+
 ## Procedure
 
 Use only throwaway projects and synthetic text. Put no real request, credential or private path in this file.

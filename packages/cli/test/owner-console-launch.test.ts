@@ -8,8 +8,11 @@ import {
   appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Role, UserConfig } from "@churn/contracts";
 import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
 import { type Binding, extensionFiles, fingerprint, TOOLS } from "../assets/owner-console/binding.ts";
@@ -63,7 +66,11 @@ writeFileSync(join(workDir, "auth.json"), AUTH);
 writeFileSync(join(workDir, "models.json"), MODELS);
 writeFileSync(join(workDir, "settings.json"), "{}");
 
-function configure(side: "personal" | "work" | undefined, factories = [repo, same, gatewayed].map((path) => ({ path }))) {
+function configure(
+  side: "personal" | "work" | undefined,
+  factories = [repo, same, gatewayed].map((path) => ({ path })),
+  gateway = GATEWAY,
+) {
   writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), JSON.stringify({
     ...(side && { side }),
     factories,
@@ -73,7 +80,7 @@ function configure(side: "personal" | "work" | undefined, factories = [repo, sam
       work: {
         piSignInDir: workDir,
         piModels: { default: "anthropic/claude-test" },
-        env: { ANTHROPIC_BASE_URL: GATEWAY },
+        env: { ANTHROPIC_BASE_URL: gateway },
         secretEnv: { ANTHROPIC_AUTH_TOKEN: "tok" },
       },
     },
@@ -646,6 +653,221 @@ test("the real pi shows the floor and /churn", { skip: withoutPi, timeout: TEST_
   } finally {
     await hc.kill(address);
     writeFileSync(join(signIn, "auth.json"), AUTH);
+  }
+});
+
+/** `churn console` with the real pi, and what the owner sees and presses in it. */
+async function realConsole(t: TestContext, name: string, cwd: string, ...args: string[]) {
+  const { CHURN_PI: _, ...env } = environment;
+  const { address } = await hc.run({
+    name,
+    cwd,
+    labels: {},
+    command: { argv: [process.execPath, cli, "console", ...args] },
+    env,
+  });
+  let last = "";
+  const screen = async (found: (shown: string) => boolean, what: string) => {
+    try {
+      // The terminal wraps lines, so all white space counts as one space.
+      await until(async () => found(last = (await hc.read(address, 60)).replace(/\s+/g, " ")), what);
+    } catch (error) {
+      t.diagnostic(last);
+      throw error;
+    }
+  };
+  const shows = (text: string) => screen((shown) => shown.includes(text), text);
+  const press = (...keys: string[]) => hc.keys(address, keys);
+  const type = (text: string) => press(...[...text].map((key) => (key === " " ? "space" : key)));
+  /** Enter only once the screen shows the line as typed, so that nothing else is ever submitted as a prompt. */
+  const submit = async (line: string) => {
+    await type(line);
+    await shows(line);
+    await press("enter");
+  };
+  /** Selects a model with `/model`. For one outside its scope pi may open the picker, where Tab shows all. */
+  const select = async (model: string, seen: string) => {
+    await submit(`/model ${model}`);
+    await screen((shown) => shown.includes(seen) || shown.includes("Scope:"), seen);
+    if (last.includes(seen)) return;
+    await press("tab");
+    await press("enter");
+    await shows(seen);
+  };
+  return { screen, shows, press, submit, select, kill: () => hc.kill(address) };
+}
+
+test("the real pi opens a personal console on Astra and switches to Sol", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {
+  configure("personal");
+  // Made up, and not expired, so that pi does not try to refresh it. No prompt is ever submitted here: it would go to
+  // the live service.
+  writeFileSync(join(signIn, "auth.json"), JSON.stringify({
+    "openai-codex": {
+      type: "oauth", access: "made-up", refresh: "made-up", expires: Date.now() + 86_400_000, accountId: "made-up",
+    },
+  }));
+  const pi = await realConsole(t, "real-personal", repo);
+  try {
+    await pi.shows(`model: ${astra}`);
+    // The widget is drawn again every 15 seconds.
+    await pi.select(sol, `model: ${sol}`);
+    const unapproved = "openai-codex/gpt-6-luna";
+    await pi.select(unapproved, `churn: no inference: ${unapproved} is not one of this console's models`);
+  } finally {
+    await pi.kill();
+    writeFileSync(join(signIn, "auth.json"), AUTH);
+  }
+});
+
+/** A local Anthropic server that gives the next scripted reply to each request, and keeps what was asked. */
+async function scriptedServer() {
+  const requests: { tools?: { name: string }[]; messages: unknown[] }[] = [];
+  const replies: (string | [tool: string, input: object][])[] = [];
+  let calls = 0;
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req.setEncoding("utf8")) body += chunk;
+    requests.push(JSON.parse(body));
+    const reply = replies.shift() ?? "nothing is scripted";
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const send = (event: { type: string; [key: string]: unknown }) =>
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    send({
+      type: "message_start",
+      message: {
+        id: `m${requests.length}`, type: "message", role: "assistant", model: "claude-test", content: [],
+        stop_reason: null, stop_sequence: null, usage,
+      },
+    });
+    const blocks = typeof reply === "string"
+      ? [[{ type: "text", text: "" }, { type: "text_delta", text: reply }]]
+      : reply.map(([name, input]) => [
+        { type: "tool_use", id: `call_${++calls}`, name, input: {} },
+        { type: "input_json_delta", partial_json: JSON.stringify(input) },
+      ]);
+    for (const [index, [content_block, delta]] of blocks.entries()) {
+      send({ type: "content_block_start", index, content_block });
+      send({ type: "content_block_delta", index, delta });
+      send({ type: "content_block_stop", index });
+    }
+    const stop_reason = typeof reply === "string" ? "end_turn" : "tool_use";
+    send({ type: "message_delta", delta: { stop_reason, stop_sequence: null }, usage });
+    send({ type: "message_stop" });
+    res.end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  server.unref();
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, replies, server };
+}
+
+test("the real pi reads, applies only the chosen patch, and stays on the allowed model", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {
+  const checkout = project(join(root, "smoke"), "work");
+  const note = join(checkout, "note.txt");
+  writeFileSync(note, "synthetic note\n");
+  git(checkout, "add", "note.txt");
+  git(checkout, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "n");
+
+  const { url, requests, replies, server } = await scriptedServer();
+  configure("work", [{ path: checkout }], url);
+  writeFileSync(join(workDir, "models.json"), JSON.stringify({
+    providers: {
+      anthropic: { baseUrl: url, api: "anthropic-messages", models: [{ id: "claude-test" }, { id: "claude-other" }] },
+    },
+  }));
+  const approved = "anthropic/claude-test";
+  const unapproved = "anthropic/claude-other";
+  let pi = await realConsole(t, "real-work", checkout);
+  /** One prompt of the owner, with the replies that answer it. */
+  const turn = async (prompt: string, ...scripted: typeof replies) => {
+    replies.push(...scripted);
+    await pi.submit(prompt);
+    await pi.shows(scripted.at(-1) as string);
+  };
+  const menu = async () => {
+    await pi.submit("/churn");
+    await pi.shows("Refresh");
+  };
+  const backToMenu = (from: string) =>
+    pi.screen((shown) => !shown.includes(from) && shown.includes("Refresh"), `the menu after ${from}`);
+  /** Proposes a change of the note, and goes to the choice about its patch. */
+  const review = async (next: string, answer: string) => {
+    const edits = [{ path: "note.txt", old: "synthetic note", new: next }];
+    await turn("propose", [["propose_edit", { summary: "one change", edits }]], answer);
+    assert.equal(readFileSync(note, "utf8"), "synthetic note\n");
+    await menu();
+    // `Review direct edit` is second, after `New request`.
+    await pi.press("down");
+    await pi.press("enter");
+    await pi.shows("enter next");
+    await pi.press("enter");
+    await pi.shows("Cancel: change nothing");
+  };
+  try {
+    await pi.shows(`model: ${approved}`);
+
+    await turn("read", [["read", { path: "note.txt" }]], "first answer");
+    assert.deepEqual(requests[0]!.tools!.map(({ name }) => name).sort(), [...TOOLS].sort());
+    assert.match(JSON.stringify(requests.at(-1)!.messages), /synthetic note/);
+
+    await turn("write", [
+      ["bash", { command: "touch made-by-bash" }],
+      ["write", { path: "made-by-write", content: "x" }],
+    ], "second answer");
+    assert.equal(git(checkout, "status", "--porcelain"), "");
+
+    await review("cancelled change", "third answer");
+    // Cancel is first.
+    await pi.press("enter");
+    await backToMenu("Cancel: change nothing");
+    await pi.press("escape");
+    assert.equal(git(checkout, "status", "--porcelain"), "");
+
+    await review("applied change", "synthetic request text");
+    await pi.press("down");
+    await pi.press("enter");
+    await pi.shows("applied: note.txt changed");
+    await backToMenu("Cancel: change nothing");
+    await pi.press("escape");
+    assert.equal(readFileSync(note, "utf8"), "applied change\n");
+    assert.equal(git(checkout, "status", "--porcelain"), "M note.txt");
+    await pi.shows("assistant: read-only");
+
+    await menu();
+    await pi.press("enter");
+    await pi.shows("Where is the text?");
+    // From the assistant's last message is third.
+    await pi.press("down");
+    await pi.press("down");
+    await pi.press("enter");
+    await pi.shows("sent as external text");
+    await pi.shows("synthetic request text");
+    await pi.press("escape");
+    await backToMenu("sent as external text");
+    await pi.press("escape");
+    const floor = spawnSync(process.execPath, [cli, "driver-floor", "--repo", checkout, "--json"], {
+      cwd: checkout, env: { ...process.env }, encoding: "utf8",
+    });
+    assert.equal(floor.status, 0, floor.stderr);
+    assert.deepEqual(JSON.parse(floor.stdout).requests, []);
+
+    await pi.select(unapproved, `churn: no inference: ${unapproved} is not one of this console's models`);
+    const asked = requests.length;
+    await pi.submit("hello");
+    // The notice of the selection says the same, so it is the wait that gives a request the time to arrive.
+    await pi.shows("churn: no inference");
+    await delay(2_000);
+    assert.equal(requests.length, asked);
+
+    await pi.kill();
+    pi = await realConsole(t, "real-work-continued", checkout, "--continue");
+    await pi.shows(`model: ${approved}`);
+    await delay(2_000);
+    assert.equal(requests.length, asked);
+  } finally {
+    await pi.kill();
+    server.close();
+    writeFileSync(join(workDir, "models.json"), MODELS);
   }
 });
 

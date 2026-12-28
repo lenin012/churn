@@ -513,24 +513,49 @@ These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/chu
 
 ## 13. The owner console
 
-`churn console [<repo>] [--continue]` opens an interactive Pi in the main checkout of a registered project ([ADR 0075](adr/0075-a-pi-owner-console-is-a-client.md)). `--continue` takes up the newest session of this console. [The verification procedure](owner-console-verification.md) says what has and has not been seen to work.
+`churn console [<repo>] [--continue]` opens an interactive Pi in the main checkout of a registered project ([ADR 0075](adr/0075-a-pi-owner-console-is-a-client.md)). Its assistant only reads: a change goes to the factory, or you apply an exact patch yourself ([ADR 0077](adr/0077-the-owner-console-reviews-exact-patches.md)). `--continue` takes up the newest session of this console. It opens on the default model, also when the session was last on another one. [The verification procedure](owner-console-verification.md) says what has and has not been seen to work.
 
 ### Setup
 
 Do this once. The console needs a registered project, a terminal, and `pi` on your `PATH`.
 
-- **Personal installation:** the foreman role's model must be an `openai-codex/<model>`, and the account's `piSignInDir` must hold a subscription sign-in (see [The `pi` sign-in](#the-pi-sign-in)).
+- **Personal installation:** the account's `piSignInDir` must hold a subscription sign-in (see [The `pi` sign-in](#the-pi-sign-in)).
 - **Work installation:** the account needs its gateway, `piModels` and `models.json` (see [Work installations](#work-installations-the-model-gateway)). The console uses only that gateway.
 - **Without a side:** the console opens, shows the floor and its history, and writes nothing. It calls no model. Declare a side to do more.
 
 If model access is missing, the console still opens. It says `inference is off:` with the reason, and `/churn` works as far as the side allows.
 
+### Models
+
+The console has its own models ([ADR 0076](adr/0076-the-owner-console-chooses-its-models.md)). The models of the factory's roles do not choose them. You need no setting: a personal console opens on `openai-codex/gpt-6.3-astra` and also allows `openai-codex/gpt-6.2-sol`, and a work console opens on the foreman's model of `piModels` and allows the models in `piModels`.
+
+`console.defaultModel` names the model that it opens on, and `console.allowedModels` those that it may use. The default must be one of the allowed ones. In `config.yaml` of a personal installation, where every name is an `openai-codex/<model>`:
+
+```yaml
+console:
+  defaultModel: openai-codex/gpt-6.2-sol
+  allowedModels: [openai-codex/gpt-6.2-sol, openai-codex/gpt-6.3-astra]
+```
+
+On a work installation, `console` only narrows the account's `piModels`. With `piModels: { default: anthropic/<model-a>, foreman: anthropic/<model-b> }`:
+
+```yaml
+console:
+  defaultModel: anthropic/<model-a>
+  allowedModels: [anthropic/<model-a>, anthropic/<model-b>]
+```
+
+In the console, `/model <provider>/<model>` switches between the allowed models, and Ctrl+P cycles through them. Pi can also show other models. On one of those the console says so and sends nothing. It never changes the model for you, also not after a failed request. A model in the list may still be one that your account cannot use: that shows only when you send a message.
+
 ### The `/churn` controls
 
-A widget shows the project, the side, the model or why there is none, the counts, and the new notices. `/churn` opens the menu:
+A widget shows the project, the side, the model or why there is none, the allowed models, whether a direct edit is proposed, the counts, and the new notices. `/churn` opens the menu:
 
 | Entry | Does |
 |---|---|
+| `New request` | Submits a request. It is first: the factory is the normal way to change code. |
+| `Review direct edit` | Shows the patch that the assistant proposed, and lets you apply it (see [Direct edits](#direct-edits)). Not without a side. |
+| `Return to read-only` | Drops the proposal that waits. Shown only while one does. |
 | `asked:`, `drafted:`, `failed:` | Shows the request whole. Then **Answer**, **Hand in** or **Revise**, or **Retry with an answer**. |
 | `run ended:` | A request whose curator was killed. Run `churn curate list --json` in another terminal: it marks the request `failed:`, and then you can retry it here. |
 | `held:`, `needs you:` | Shows why the order waits, and the command to run where there is one. A blocked order is under `needs you:`. |
@@ -538,7 +563,6 @@ A widget shows the project, the side, the model or why there is none, the counts
 | `unknown write:` | A write whose outcome is not known (see Recovery). |
 | `Acknowledge notices (N)` | Hides the notices of this terminal. The items stay in the menu until they are resolved. |
 | `History` | Goes from request to order to outcome, with reasons and release conditions. |
-| `New request` | Submits a request. |
 | `Refresh`, `Close` | Reads the floor again, or leaves the menu. |
 
 In a long view, the arrow keys and Page Up and Page Down scroll, Enter goes on to the actions and Escape goes back. Every write asks you to confirm the project, the origin, the request and its revision. Questions and drafts need the terminal interface.
@@ -556,6 +580,18 @@ The difference decides what may happen without you.
 | An answer or a revision | owner: write it yourself. No default is filled in or sent for you. |
 
 A work order drafted from an owner request with no assumptions is handed in by itself, and the factory starts on it. An external draft always waits for **Hand in**.
+
+### Direct edits
+
+For a small change that you do not want to send through the factory, ask the assistant for it. The assistant can only propose it: a proposal changes nothing, and only one waits at a time.
+
+1. Choose **Review direct edit**. It shows the assistant's summary, the files and the whole diff. Control and invisible characters show as `<U+XXXX>`, and tabs as `⇥`.
+2. Enter goes on to the choices. Escape goes back and applies nothing.
+3. To decline, choose **Cancel: change nothing**, which is first. Nothing is written without a new review.
+4. To change the files, choose **Apply this patch**. It writes what the diff showed. If a file, the session, the config or the proposal changed since you were shown it, nothing is applied, and you ask for a new proposal.
+5. **Use the factory instead** opens the summary and the diff as external text for a new request. Nothing is submitted until you confirm.
+
+**An applied change is uncommitted in your main checkout.** It has no proof, no review and no landing: read it, test it and commit it yourself. An edit of a file that the console is bound to, such as `factory.yaml` of a checkout without a home, needs a restart of the console (see Recovery). A direct edit cannot delete or rename a file or change its mode.
 
 ### How current the floor is
 
@@ -588,10 +624,16 @@ The console is bound at launch to `config.yaml`, the approved commit of the home
 | `Churn changed since this console started` | Quit, and run `churn console` again. |
 | `the console's extension changed`, or `not a session of this console, or Churn changed` | Restart the console. To go to a session of another checkout, open the console there. |
 | `no side is declared` | Set `side:` in `config.yaml` (section 1), then reopen. |
-| `the foreman role runs model "<model>": set an openai-codex/<model>` | Change the foreman's `worker.md`, approve it if the factory has a home, and reopen. |
+| `console.<setting> names "<model>"` | On a personal installation name only `openai-codex/<model>`; on a work installation only models of the account's `piModels`. Reopen. |
+| `the default model <model> is not in console.allowedModels` | Set `console.defaultModel` to a listed model, then reopen. |
 | A `pi` sign-in or gateway message | Follow the remedy in section 7, then reopen. |
 | `this Pi has no safe way to reach <model>` | Check the installed Pi version and the model's name. |
-| `Pi has no model` or `<model> is not this console's model` | Sign in, or select the named model with `/model`. |
+| `Pi has no model` | Sign in, or select an allowed model with `/model`. |
+| `<model> is not one of this console's models` | Select one of the listed models with `/model`. |
+| `<model> is allowed but not in this Pi's model catalog` | Update `pi`, pick another model with `/model`, or set `console.defaultModel`. |
+| `<model> would go to another address` | Check `models.json`. |
+| `the model request failed for sign-in or access` | Sign in again in the account's `piSignInDir`, or on a work installation check the gateway token. Or pick another allowed model with `/model`: your account may not have this one. |
+| `the direct edit was not applied: …` | Read the reason and check the files that it names. Ask for a new proposal, or use the factory. |
 | `request <id> has changed since it was read` or `changed since you opened it` | Nothing was sent. Open the request again and check it. |
 | `another write is in flight` | Nothing was sent. Wait, then try again. |
 | `the floor could not be read: …` | Follow the message. For an older database, run `churn reconcile`. It is not an empty floor. |
@@ -612,4 +654,6 @@ Refusals about the repository, its account and its home are those of section 7, 
 ### Limits
 
 - **No model turn of the console does not mean a free factory run.** Opening, refreshing and `/churn` call no model. The curator and the workers that your requests start do, and so does each chat message you send.
-- **The console is not a sandbox.** `churn_evidence` only reads. The assistant also has Pi's ordinary tools, which can run commands and write files, including `churn` commands that the menu would not run. The text of requests, records and documents reaches it. Marking that text as data is neither a sandbox nor an enforcement guarantee. Do not ask it about text that you would not let an agent with your permissions read.
+- **The assistant cannot run or write anything.** It has `read`, `grep`, `find`, `ls`, `churn_evidence` and `propose_edit`. So it cannot run a test to check what it says.
+- **The console is not a sandbox.** The read tools can read outside the checkout, with your permissions, and what they read goes to the model. The text of requests, records and documents reaches it too. Marking that text as data is neither a sandbox nor an enforcement guarantee.
+- **A direct edit is yours to check.** Another process on your machine can change a file while it is written.
