@@ -198,6 +198,12 @@ test("a model error blocks the order, and churn say asks the same event again", 
   assertStep("broken", "fix", repairNext("broken", "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
 
   fail = false;
+  // The late wake of an attempt's wrapper.
+  await wake("broken");
+  assert.equal(model.prompts.broken!.length, 1);
+  assert.equal(unsettled("broken"), 1);
+  assert.equal(order("broken").state, "blocked");
+  assert.match(order("broken").reason, /^foreman failed: /);
   const said = churn(["say", "t/broken", "--text-file", file("again", "Try again.")]);
   assert.equal(said.status, 0, said.stderr);
   await settled("broken");

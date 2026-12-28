@@ -456,7 +456,8 @@ test("an interrupted run that is asked again adds neither a second review nor a 
   await again();
   await settled("replay");
 
-  assert.equal(stateOf("replay").state, "open", String(stateOf("replay").reason));
+  const wakeLog = () => readFileSync(join(statePaths(process.env, "t").order("replay"), "wake.log"), "utf8");
+  assert.equal(stateOf("replay").state, "open", `${stateOf("replay").reason}\n${wakeLog()}`);
   assert.deepEqual(rolesOf("replay"), loopRoles);
   const results = rows("SELECT result FROM decisions JOIN events USING (event_id) WHERE order_id = 't/replay'");
   for (const task of ["task 2 for the reviewer", "task 3 for the implementer"]) {

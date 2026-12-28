@@ -13,7 +13,7 @@ import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { evidenceDir, ownChecks } from "./checks.ts";
 import {
-  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, endedReview, type Event, failRun,
+  addForemanRun, addMerge, blockFacts, blockIfIdle, blockOrder,blockRejected, claimTask, type Db, endedReview, type Event, failRun,
   HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
   removeForemanRun,
@@ -351,6 +351,7 @@ export async function wakeRun(orderId: string): Promise<void> {
     const freed = await reconcile(db, hc, paths, { fill: false });
     const { state } = orderById(db, orderId);
     // A held or waiting order keeps its events unsettled, so that the wake after the release or the merge handles them.
+    // An order that a failed foreman run blocked keeps them too, for the wake after it is reopened.
     const waits = waitsFor(db, orderId);
     const stays = heldForLead(db, orderId)
       ? `${orderId} waits for the lead`
@@ -358,7 +359,9 @@ export async function wakeRun(orderId: string): Promise<void> {
         ? `the owner holds ${orderId}`
         : waits.length
           ? `${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`
-          : undefined;
+          : state === "blocked" && blockFacts(db, orderId).cause === "foreman_run"
+            ? `${orderId} is blocked by a failed foreman run`
+            : undefined;
     if (stays === undefined) await startQueued(db, hc, paths, orderId);
     // After the own start, whose place in the queue is its own to take. A wake that failed fills nothing.
     await wakeQueued(db, paths, { except: [orderId], skipLocked: !freed });
