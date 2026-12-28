@@ -473,7 +473,7 @@ test("a migrated store is read", () => {
   let db = openDb(path);
   const one = order(db, "one");
   // As the schema before the newest migration left it.
-  for (const table of ["projects", "landings", "runs", "periods"]) db.exec(`DROP TABLE full_check_${table};`);
+  db.exec("DROP TABLE default_landings;");
   db.prepare("UPDATE schema_version SET version = ?").run(migrations.length - 1);
   db.close();
   db = openDb(path);
