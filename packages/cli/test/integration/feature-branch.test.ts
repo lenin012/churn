@@ -1,18 +1,18 @@
 // Feature enrollment at hand-in: the stand-in foreman against a fake model, which answers only it.
-import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { handInDraft } from "../src/curate.ts";
-import { addAnswer, createRequest, finishRequest, openDb, setMerged } from "../src/db.ts";
-import { wakeDetached } from "../src/detach.ts";
-import type { FeatureDraft } from "../src/draft.ts";
-import { pathsOfRequest } from "../src/state.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
-import { drained, merging, refCommit } from "./wait-state.ts";
+import { handInDraft } from "../../src/curate.ts";
+import { addAnswer, createRequest, finishRequest, openDb, setMerged } from "../../src/db.ts";
+import { wakeDetached } from "../../src/detach.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
+import { pathsOfRequest } from "../../src/state.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
+import { drained, merging, refCommit } from "../wait-state.ts";
 
 // The typecheck waits while this file exists, and the test check leaves a mark and fails. No stage runs the test check:
 // it makes the factory a full gate, under which every other landing would run it.

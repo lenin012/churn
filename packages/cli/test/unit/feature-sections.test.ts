@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { featureSections } from "../src/review.ts";
+import { featureSections } from "../../src/review.ts";
 
 test("a feature verifier is given the draft, each slice and the whole diff", () => {
   const proof = { check: "test" as const, where: "a.test.ts", shows: "it adds" };

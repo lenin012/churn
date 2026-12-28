@@ -1,13 +1,13 @@
 import {
   blocked, briefOf, ledgerLines, merged, model, options, orderOf, rolesOf, rows, testProofs, withDb,
-} from "./feature-landing-env.ts";
-import { repo, churn, until } from "./env.ts";
+} from "../feature-landing-env.ts";
+import { repo, churn, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createOrder, createRequest, setOneOrderFeature } from "../src/db.ts";
-import type { Call } from "./fake.ts";
+import { createOrder, createRequest, setOneOrderFeature } from "../../src/db.ts";
+import type { Call } from "../fake.ts";
 
 /** A one-order feature as hand-in makes it, which the foreman's script then runs. */
 function seed(slug: string, script: (prompt: string) => Call[]) {

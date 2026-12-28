@@ -1,4 +1,4 @@
-import { churn, cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
+import { churn, cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -6,11 +6,11 @@ import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createOrder, openDb } from "../src/db.ts";
-import { testForemanPi, writeShim } from "../src/start.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+import { createOrder, openDb } from "../../src/db.ts";
+import { testForemanPi, writeShim } from "../../src/start.ts";
+import { fakeModel, withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 makeRepo(foremanFactory());
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);

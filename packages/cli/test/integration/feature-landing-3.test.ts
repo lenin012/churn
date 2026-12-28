@@ -1,16 +1,16 @@
 // A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
-import { repo, root, churn, until } from "./env.ts";
+import { repo, root, churn, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
   alive, createOrder, joinLine, lineTickets, openDb, removeTicket, rosterRows,
-} from "../src/db.ts";
-import { roster } from "../src/roster.ts";
+} from "../../src/db.ts";
+import { roster } from "../../src/roster.ts";
 import {
   blocked, deliver, enroll, holdLine, inLine, mainHead, merged, model, options, orderOf, rolesOf, rows, slice,
   testProofs, withDb,
-} from "./feature-landing-env.ts";
+} from "../feature-landing-env.ts";
 
 test("the foreman may not land a protected path of a feature, and the owner may", options, async () => {
   const landing = "land-a-guarded-feature";

@@ -23,8 +23,8 @@ function fixture(name: string, body: string): Report {
   const file = join(dir, `${name}.test.mts`);
   const report = join(dir, `${name}.json`);
   writeFileSync(file, `
-    import { agentRunning, makeRepo, processes, root, started, until } from ${url("./env.ts")};
-    import { foremanFactory } from ${url("./foreman-factory.ts")};
+    import { agentRunning, makeRepo, processes, root, started, until } from ${url("../env.ts")};
+    import { foremanFactory } from ${url("../foreman-factory.ts")};
     import { spawn, spawnSync } from "node:child_process";
     import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
     import { delimiter, join } from "node:path";

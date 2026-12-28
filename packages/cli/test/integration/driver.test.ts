@@ -9,10 +9,10 @@ import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
-import { blockOrder, createOrder, type Db, openDb } from "../src/db.ts";
+import { blockOrder, createOrder, type Db, openDb } from "../../src/db.ts";
 
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-const skill = readFileSync(new URL("../../../skills/churn-driver/SKILL.md", import.meta.url), "utf8");
+const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
+const skill = readFileSync(new URL("../../../../skills/churn-driver/SKILL.md", import.meta.url), "utf8");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-driver-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 const originalPath = process.env.PATH!;

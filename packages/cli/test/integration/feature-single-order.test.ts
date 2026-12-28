@@ -1,14 +1,14 @@
-import { briefOf, merged, model, options, rolesOf, rows, withDb } from "./feature-landing-env.ts";
-import { git, repo, churn } from "./env.ts";
+import { briefOf, merged, model, options, rolesOf, rows, withDb } from "../feature-landing-env.ts";
+import { git, repo, churn } from "../env.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { handInDraft } from "../src/curate.ts";
-import { createRequest, finishRequest } from "../src/db.ts";
-import type { FeatureDraft } from "../src/draft.ts";
-import { pathsOfRequest } from "../src/state.ts";
-import type { Call } from "./fake.ts";
+import { handInDraft } from "../../src/curate.ts";
+import { createRequest, finishRequest } from "../../src/db.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
+import { pathsOfRequest } from "../../src/state.ts";
+import type { Call } from "../fake.ts";
 
 const part = (id: string, file: string, after: string[]): FeatureDraft["slices"][number] => ({
   id, title: `Write ${file}`, kind: "feat", change: `Change ${file}.`, outcome: `${file} holds.`,

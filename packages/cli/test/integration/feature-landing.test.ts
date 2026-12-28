@@ -1,12 +1,12 @@
 // A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
-import { git, repo, until } from "./env.ts";
+import { git, repo, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   attemptsOf, briefOf, commitOnMain, deliver, enroll, held, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
   mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs,
-} from "./feature-landing-env.ts";
+} from "../feature-landing-env.ts";
 
 test("slices land on the feature branch, and the proved whole feature lands on main", options, async () => {
   const landing = "land-a-proved-feature";

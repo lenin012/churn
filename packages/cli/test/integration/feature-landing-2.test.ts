@@ -1,5 +1,5 @@
 // A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
-import { git, repo, root, churn, until } from "./env.ts";
+import { git, repo, root, churn, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { test } from "node:test";
 import {
   attemptsOf, blocked, briefOf, commitOnMain, deliver, enroll, flaky, holdLine, inLine, mainHead, merged, mergeFailures,
   model, needing, options, orderOf, repairing, rolesOf, slice,
-} from "./feature-landing-env.ts";
+} from "../feature-landing-env.ts";
 
 test("the tester-fixer resolves a conflict with main, and the feature lands", options, async () => {
   const landing = "land-a-clashing-feature";
