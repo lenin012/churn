@@ -23,6 +23,8 @@ export const OPEN = "churn.studio.open";
 // `{needs, at}`: the count, and when it was read.
 export const SUMMARY = "churn.studio.summary";
 export const SUMMARY_AGE = 60_000;
+// When the bar asked the factory view for New Work.
+export const NEW_WORK = "churn.studio.new";
 const icon = (name) => `mods/workspace-chrome/${name}.svg`;
 
 function findNode(node, id) {
@@ -165,9 +167,20 @@ export function bar(view, t = theme()) {
       tip: `New terminal on ${machineName(space)}`,
       image: icon("plus"),
       compact,
-      primary: true,
       action: newTerminal,
     }))
+    // The factory panel has its own New Work, so this one shows only while that is hidden.
+    .when(!isShown("factory"), (el) => el.child(control(t, {
+      id: "studio-bar-new-work",
+      label: "New Work",
+      tip: "Hand new work to the factory",
+      primary: true,
+      action: (_e, cx) => {
+        run("layout.show", { id: "factory" });
+        setShared(NEW_WORK, Date.now());
+        cx.notify();
+      },
+    })))
     .child(control(t, {
       id: "studio-open-folder",
       label: "Open folder",

@@ -157,8 +157,9 @@ export async function submit({ exec, store }, target, { again = false } = {}) {
     const current = readState(projects, null);
     if (repeat) checkTarget(target, projects, current);
     else validate(sending, target, projects, current);
-    // A repeat is the very call of the first send.
-    args = repeat ? before.submit.args : routeOf(sending, target);
+    // A repeat is the very call of the first send. A restart may have cut it off before its arguments were saved; the
+    // draft has not changed since.
+    args = (repeat && before.submit.args) || routeOf(sending, target);
   } catch (e) {
     return end(repeat ? "unknown" : "refused", `Nothing was sent. ${e.message ?? e}`);
   }

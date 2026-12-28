@@ -139,6 +139,18 @@ are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu
 - Approval reads the patch again first. Its prompt stays in the terminal.
 - `churn.studio.welcomed` is no longer used.
 
+## New Work and the command guide
+
+- One New Work button: in the factory header, or in the bar while the factory is
+  hidden. The bar asks through `churn.studio.new`.
+- The panel locks the project it was opened for and never follows a selection.
+- `churn.studio.drafts` holds one draft per repository, as plain text, saved
+  500 ms after a change. A send is saved with its key before it goes out, and
+  comes back as unknown after a restart.
+- Field changes come from `state.on("change")`, with a timer behind it. Neither
+  this nor `cx.write_to_clipboard` was checked in `gpui-kit.d.ts`, so both are
+  guarded, and each command also sits in a field where it can be selected.
+
 ## Rules
 
 - A mod copy starts the first time it shows and stays alive while its block is in

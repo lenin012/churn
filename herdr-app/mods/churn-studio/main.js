@@ -4,7 +4,8 @@ import { checking, exec, panes, props, run, setShared, settings, shared, spaces,
 import { readProjects } from "./actions.js";
 import { actionPanel, openItem, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
-import { bar, menu, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
+import { action, closeWork, guideRows, loadDrafts, openWork, syncDraft, toggleGuide, workPanel } from "./intake-view.js";
+import { bar, menu, NEW_WORK, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
 import { chooseRepository, onboardPanel } from "./onboard-view.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
 import { accordion, heading, stationRow } from "./work-view.js";
@@ -66,6 +67,10 @@ export default class ChurnStudio extends View {
     this.flash = "";
     this.switcher = false;
     this.onboard = null;
+    this.work = null;
+    this.guide = null;
+    this.drafts = {};
+    this.saves = 0;
     if (checking()) return;
     // `mod.open churn-studio` gives no role: it is the menu.
     if (!props()?.role || props().role === "menu") this.focus.focus();
@@ -73,8 +78,17 @@ export default class ChurnStudio extends View {
     if (props()?.role !== "factory") return;
 
     this.sent = shared("churn.sent");
+    loadDrafts(this);
     this.refresh(cx, true);
     this.watch(cx);
+    cx.timer.every(500, (cx) => {
+      syncDraft(this, cx);
+      // The bar's New Work: this waits for the first read, to know the projects.
+      const asked = shared(NEW_WORK);
+      if (!asked || !this.projects) return;
+      setShared(NEW_WORK, null);
+      if (Date.now() - asked < 30_000) openWork(this, viewState().project, cx);
+    });
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
@@ -229,6 +243,7 @@ export default class ChurnStudio extends View {
         .child(v_flex().w_full().max_w(520).gap(10)
           .when(Boolean(card), (el) => el.child(card))
           .when(Boolean(this.onboard), (el) => el.child(onboardPanel(this, t)))
+          .when(Boolean(this.work), (el) => el.child(workPanel(this, t)))
           .child(h_flex().flex_none().gap(8).items_center()
             .child(div().flex_1().min_w(0).child(this.notice(t)))
             .child(this.refreshButton(t)))
@@ -247,6 +262,7 @@ export default class ChurnStudio extends View {
       .when(Boolean(card), (el) => el.child(card))
       .when(this.state !== "ready", (el) => el.child(this.notice(t)))
       .when(Boolean(this.flash), (el) => el.child(div().flex_none().px(8).whitespace_normal().child(this.flash)));
+    if (this.work) return body.child(workPanel(this, t));
     if (this.onboard) return body.child(onboardPanel(this, t));
     if (this.action) return body.child(actionPanel(this, t));
     if (needsYou) return body.child(overview(this, t, items));
@@ -256,10 +272,22 @@ export default class ChurnStudio extends View {
         .child(`The selected project is no longer listed: ${view.project}`)))
       .child(stationRow(this, t, scope, view))
       .child(accordion(this, t, scope, view, items, (item, cx) => openItem(this, item, cx)))
+      .child(this.commandList(t, view))
       .child(this.workspaceList(t, view));
   }
 
-  // One line: the project switcher, what needs the owner, and Refresh.
+  // Collapsed until asked for. It is for the selected project, so another selection closes it.
+  commandList(t, view) {
+    const repo = this.projects.find((p) => p.repo === view.project)?.repo ?? null;
+    if (this.guide && this.guide.repo !== repo) this.guide = null;
+    return v_flex()
+      .flex_none()
+      .gap(4)
+      .child(heading(this, t, "studio-guide", "Commands", 6, Boolean(this.guide), (_e, cx) => toggleGuide(this, repo, cx)))
+      .when(Boolean(this.guide), (el) => el.children(guideRows(this, t)));
+  }
+
+  // One line: the project switcher, New Work, what needs the owner, and Refresh.
   header(t, view, items, needsYou) {
     const project = this.projects.find((p) => p.repo === view.project);
     const count = badgeOf(items);
@@ -270,6 +298,7 @@ export default class ChurnStudio extends View {
       .items_center()
       .child(this.row(t, "studio-switcher", `Project: ${title}, ${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
         this.switcher = !this.switcher;
+        closeWork(this);
         this.onboard = null;
         this.action = null;
         setShared(OPEN, false);
@@ -280,7 +309,9 @@ export default class ChurnStudio extends View {
         .tooltip(project?.repo ?? "Every factory project")
         .child(div().flex_none().font_semibold().child(`${this.switcher ? "▾" : "▸"} ${title}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(project?.repo ?? "")))
+      .child(action(t, "studio-new-work", "New Work", true, (_e, cx) => openWork(this, view.project, cx)))
       .child(this.row(t, "studio-needs-you", `Needs you, ${count}`, needsYou, (_e, cx) => {
+        closeWork(this);
         this.onboard = null;
         this.action = null;
         this.switcher = false;
