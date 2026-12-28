@@ -172,6 +172,18 @@ test("a new raw color fails with and without evidence, and an old one passes", (
   failed("herdr-app/mods/studio/new.js:3: raw color #fff");
 });
 
+test("a copy with no main branch passes, and a new raw color in it still fails", () => {
+  const { write, git, run } = setup({ record: false });
+  git("checkout", "-q", "--detach");
+  git("branch", "-q", "-D", "main", "work");
+  const passed = run();
+  assert.equal(passed.status, 0, passed.stderr);
+  write(view, 'const old = "#123456";\nconst added = "#abcdef";\n');
+  const failed = run();
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.ok(failed.stderr.includes(`${view}:2: raw color #abcdef`), failed.stderr);
+});
+
 const herdrApp = fileURLToPath(new URL("../../../herdr-app", import.meta.url));
 // The stand-ins log their arguments and the variables that could name the caller's Herdr or factory.
 const logged = 'printf \'%s\\n\' "${0##*/} $*" >>"$STUB_LOG"\n';

@@ -69,11 +69,23 @@ function record(plan, dir) {
   console.log(`recorded ${items.length} screens in ${join(dir, "manifest.json")}`);
 }
 
-/** The lines of Studio code added since the merge base with main, uncommitted and untracked ones too. */
+const hasMain = () => {
+  try {
+    git("rev-parse", "--verify", "--quiet", "main^{commit}");
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The lines of Studio code added since the merge base with main, uncommitted and untracked ones too.
+ * A copy with no main, such as a runtime release, is one commit with no branch work: only the latter two count.
+ */
 function addedLines() {
   const isView = (file) => file.endsWith(".js") && !file.endsWith(".test.js");
   const added = [];
-  const base = git("merge-base", "HEAD", "main").trim();
+  const base = hasMain() ? git("merge-base", "HEAD", "main").trim() : "HEAD";
   const diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
     "--src-prefix=a/", "--dst-prefix=b/", base, "--", ":(top)herdr-app/mods");
   let file, line, hunk = false;
