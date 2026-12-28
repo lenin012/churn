@@ -8,7 +8,7 @@ import { beforeEach, test, type TestContext } from "node:test";
 import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
 import type { OrderDraft } from "../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { exited, landed, requestEnded, requestRow, waking } from "./wait-state.ts";
 
@@ -30,7 +30,7 @@ harness:
 You are the curator of the test factory.
 `,
 });
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 const project = (id: string) => join(CHURN_STATE_DIR!, "projects", id);
 

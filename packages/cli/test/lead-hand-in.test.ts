@@ -1,5 +1,5 @@
-// New work orders and the lead: the real pi against a fake model. An order has started once the foreman has been asked
-// about it. Its foreman asks for a worker, but the only one is busy, so every start is queued and the order stays open
+// New work orders and the lead: the stand-in foreman and the real pi as lead, against a fake model. An
+// order has started once the foreman has been asked about it. Its foreman asks for a worker, but the only one is busy, so every start is queued and the order stays open
 // and unstarted. A blocked order would start further runs of the lead.
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +26,9 @@ You are the lead of the test factory.
 `,
 });
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: 120_000 };
+const options = { timeout: 120_000 };
+/** For a case that runs the lead, which is the real pi. */
+const withLead = { ...options, skip: withoutPi };
 const database = join(PROJECT_STATE_DIR, "churn.sqlite");
 
 // Holds the only worker without a terminal, with a running task of an order in another repository.
@@ -130,7 +132,7 @@ test("a single order in an empty queue starts without asking the lead", options,
   assert.equal(asked(), 0);
 });
 
-test("handed-in orders start only after the lead has answered, and only those that wait for nothing", options, async () => {
+test("handed-in orders start only after the lead has answered, and only those that wait for nothing", withLead, async () => {
   const release = holdLead({ "t/led-three": ["t/led-two"] });
   handInFeature("led-one", "led-two", "led-three");
   await until(() => asked() === 1, "the lead to be asked");
@@ -148,7 +150,7 @@ test("handed-in orders start only after the lead has answered, and only those th
   assert.deepEqual(row("SELECT COUNT(*) AS n FROM events WHERE order_id = ? AND settled_at IS NULL", "t/led-three"), { n: 1 });
 });
 
-test("orders handed in during a run of the lead share one further run", options, async () => {
+test("orders handed in during a run of the lead share one further run", withLead, async () => {
   const before = asked();
   const release = holdLead({ "t/led-three": ["t/led-two"] });
   order("led-four");
@@ -164,7 +166,7 @@ test("orders handed in during a run of the lead share one further run", options,
   assert.equal(asked(), before + 2);
 });
 
-test("a run of the lead that fails holds nothing back", options, async () => {
+test("a run of the lead that fails holds nothing back", withLead, async () => {
   model.scripts[""] = () => "fail";
   order("led-failed");
   await starts("led-failed");
@@ -172,7 +174,7 @@ test("a run of the lead that fails holds nothing back", options, async () => {
   assert.match(readFileSync(join(PROJECT_STATE_DIR, "lead", "lead.log"), "utf8"), /fake model error/);
 });
 
-test("the orders of a killed run of the lead start at the next reconcile", options, async () => {
+test("the orders of a killed run of the lead start at the next reconcile", withLead, async () => {
   const before = asked();
   const release = holdLead();
   try {

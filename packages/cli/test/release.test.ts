@@ -13,7 +13,7 @@ import { reconcile } from "../src/reconcile.ts";
 import {
   hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
 } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { drained, pending, waking } from "./wait-state.ts";
 
@@ -58,7 +58,7 @@ function release(orderId: string, slug: string) {
   assert.equal(result.stdout, `${JSON.stringify({ order: orderId, slug })}\n`);
 }
 
-test("a released order starts, and the lead cannot make it wait again", { skip: withoutPi, timeout: 120_000 }, async () => {
+test("a released order starts, and the lead cannot make it wait again", { timeout: 120_000 }, async () => {
   const { orderId: first } = make("rel-first");
   const { orderId } = make("rel-held");
   leadWait(orderId, first);
@@ -71,7 +71,7 @@ test("a released order starts, and the lead cannot make it wait again", { skip: 
   assert.deepEqual(waitsOf(orderId), []);
 });
 
-test("a queued start of a released order happens", { skip: withoutPi, timeout: 120_000 }, async () => {
+test("a queued start of a released order happens", { timeout: 120_000 }, async () => {
   const { orderId: first } = make("rel-queue-first");
   const { orderId, eventId } = make("rel-queued");
   leadWait(orderId, first);
@@ -546,7 +546,7 @@ test("the lead sees the order that a hold lasts until, once, and cannot clear th
   db.close();
 });
 
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 /** A brief whose stub worker does this and reports done. */
 const work = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;

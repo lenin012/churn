@@ -1,5 +1,5 @@
 // How an attempt that the allowance ended is stored (ADR 0060), and what its retry finds: a stand-in `claude` is both
-// the usage probe and a worker that ends on the limit, and the real pi is the foreman against a fake model.
+// the usage probe and a worker that ends on the limit, and the stand-in foreman talks to a fake model.
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import {
   finished, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root as envRoot, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, started,
   terminals, TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
-import { fakeModel, type Reply, withoutPi } from "./fake.ts";
+import { fakeModel, type Reply } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { drained, waking } from "./wait-state.ts";
 
@@ -333,7 +333,7 @@ test("a direct start is told of the unfinished work that the allowance left", op
   assert.match(runFile(second, "brief.md"), new RegExp(`ended the attempt \`${first.attempt_id}\``));
 });
 
-test("a rejected retry keeps the work and the failed merge check, and the third one blocks", { ...options, skip: withoutPi }, async () => {
+test("a rejected retry keeps the work and the failed merge check, and the third one blocks", options, async () => {
   writeAllowance(0, []);
   const replies: Reply[] = [
     [["add_task", { role: "implementer", brief: "Do it." }]],

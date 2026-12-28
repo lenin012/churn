@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
 import { finished, hc, makeRepo, repo, PROJECT_STATE_DIR, root, CHURN_STATE_DIR, churn, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { merging, pending, waking } from "./wait-state.ts";
 
@@ -67,7 +67,7 @@ async function mergeStubOrder(slug: string) {
   assert.equal(state(slug), "merged", mergeLog(slug));
 }
 
-test("a merged order's page is written from the order's repository", { ...options, skip: withoutPi }, async () => {
+test("a merged order's page is written from the order's repository", options, async () => {
   writeFileSync(marker, "");
   const script = "Do it.\n\nstub implementer/1:\nsay First.\\nOUTCOME: done\nstub implementer/2:\nwrite fixed yes\nsay Second.\\nOUTCOME: done";
   model.scripts["tried-twice"] = (prompt): Call[] => {

@@ -12,7 +12,7 @@ import { commitSource, loadDefinition, loadUserConfig } from "@churn/definition"
 import { statePaths } from "@churn/journal";
 import { createOrder, openDb } from "../src/db.ts";
 import { loadFactory } from "../src/start.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { orderState, waking } from "./wait-state.ts";
 
@@ -178,7 +178,7 @@ test("a moved home is refused until the relink, which needs every pinned commit"
   assert.equal((await loadFactory(repo)).hash, hash);
 });
 
-test("a moved checkout is refused until the relink, and a clone is not a move", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+test("a moved checkout is refused until the relink, and a clone is not a move", { timeout: TEST_LIMIT_MS }, async () => {
   const { hash } = await loadFactory(repo);
   const clone = join(root, "clone");
   cpSync(repo, clone, { recursive: true });

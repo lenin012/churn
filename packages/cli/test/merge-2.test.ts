@@ -1,4 +1,4 @@
-// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
+// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the stand-in foreman against a fake model.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,11 +9,11 @@ import { type Call } from "./fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
   merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script, sql,
-  task, toolNames, unchecked, underAuto, withFull, withPi, worktree,
+  task, toolNames, unchecked, underAuto, withFull, worktree,
 } from "./merge-env.ts";
 import { merging, waking, wakesLogged } from "./wait-state.ts";
 
-test("with policy auto an order goes from churn order to merged with no other command", withPi, async () => {
+test("with policy auto an order goes from churn order to merged with no other command", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");
   const manual = readFileSync(factory, "utf8");
   writeFileSync(factory, manual.replace("    target: main\n", "    target: main\n    policy: auto\n"));
@@ -85,7 +85,7 @@ test("protectedChanges finds changed, deleted, and nested files", async () => {
   assert.deepEqual(await protectedChanges(dir, "main", []), []);
 });
 
-test("the foreman's merge of a protected path blocks the order, and the owner's lands it", withPi, async () => {
+test("the foreman's merge of a protected path blocks the order, and the owner's lands it", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");
   const manual = readFileSync(factory, "utf8");
   const auto = manual.replace("    target: main\n", "    target: main\n    policy: auto\n");
@@ -110,7 +110,7 @@ test("the foreman's merge of a protected path blocks the order, and the owner's 
   }
 });
 
-test("a check that fails the merge goes to the foreman, whose worker is told the log", withPi, async () => {
+test("a check that fails the merge goes to the foreman, whose worker is told the log", options, async () => {
   await passed("told", [
     ["add_task", { role: "implementer", brief: "Mend it.\n\nstub:\nsleep 30" }],
     ["start_attempt", { task: 2 }],
@@ -140,7 +140,7 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
   }
 });
 
-test("a conflict goes to the foreman with the files, and a foreman that does nothing leaves the order blocked", withPi, async () => {
+test("a conflict goes to the foreman with the files, and a foreman that does nothing leaves the order blocked", options, async () => {
   await passed("torn");
   commitOnMain("torn-a", "main\n");
   await merge("torn");
@@ -152,7 +152,7 @@ test("a conflict goes to the foreman with the files, and a foreman that does not
   assert.equal(rosterOrder("torn").mergeFailure, null);
 });
 
-test("with policy auto a conflict goes back to a worker, and the order ends merged", withPi, async () => {
+test("with policy auto a conflict goes back to a worker, and the order ends merged", options, async () => {
   commitOnMain("shared", "base\n");
   const factory = join(repo, ".factory/factory.yaml");
   const manual = readFileSync(factory, "utf8");
@@ -203,7 +203,7 @@ const withExtra = (factory: string) =>
 const withoutChecks = (factory: string) =>
   factory.replace(/ {2}checks:\n {4}fixed: .*\n/, "").replace("      x-churn: { checks: [fixed] }\n", "");
 
-test("an order whose tasks name no check is proved by every declared check", withPi, async () => {
+test("an order whose tasks name no check is proved by every declared check", options, async () => {
   await underAuto(withExtra, async () => {
     unchecked("every", brief("every-a"));
     await ended("every");
@@ -216,7 +216,7 @@ test("an order whose tasks name no check is proved by every declared check", wit
   });
 });
 
-test("a check that failed for an order is required of it from then on", withPi, async () => {
+test("a check that failed for an order is required of it from then on", options, async () => {
   let rotten = "";
   try {
     await underAuto(withExtra, async () => {
@@ -247,7 +247,7 @@ test("a check that failed for an order is required of it from then on", withPi, 
   }
 });
 
-test("without a declared check, an unchecked order is left for the owner to merge", withPi, async () => {
+test("without a declared check, an unchecked order is left for the owner to merge", options, async () => {
   await underAuto(withoutChecks, async () => {
     const main = head("main");
     unchecked("bare", brief("bare-a"));
@@ -263,7 +263,7 @@ test("without a declared check, an unchecked order is left for the owner to merg
   });
 });
 
-test("an order with nothing to land is merged without a check", withPi, async () => {
+test("an order with nothing to land is merged without a check", options, async () => {
   for (const [slug, change] of [["void", withExtra], ["void-bare", withoutChecks], ["void-full", withFull]] as const) {
     await underAuto(change, async () => {
       let main = "";
@@ -290,7 +290,7 @@ function underWayForForeman(slug: string) {
   return shown.merge;
 }
 
-test("the roster shows a foreman's merge as waiting, then checking, until it ends", withPi, async () => {
+test("the roster shows a foreman's merge as waiting, then checking, until it ends", options, async () => {
   await heldAuto(async (release) => {
     script("shown");
     await doing("shown", "waiting");
@@ -311,7 +311,7 @@ test("the roster shows a foreman's merge as waiting, then checking, until it end
   });
 });
 
-test("a foreman's merge that failed is no longer on the roster", withPi, async () => {
+test("a foreman's merge that failed is no longer on the roster", options, async () => {
   await heldAuto(async (release) => {
     model.scripts.sunk = (prompt): Call[] => {
       if (prompt.includes("a new work order")) return firstTask("sunk-a");

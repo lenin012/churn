@@ -1,5 +1,5 @@
-// The lead is asked again when an order merges or blocks: the real pi against a fake model, with stub workers in real
-// hc terminals. The tests share one queue, so an order that one leaves unfinished is in the digest of the next.
+// The lead is asked again when an order merges or blocks: the stand-in foreman and the real pi as lead, against a fake
+// model, with stub workers in real hc terminals. The tests share one queue, so an order that one leaves unfinished is in the digest of the next.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,7 +23,9 @@ You are the lead of the test factory.
 `,
 });
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: 120_000 };
+const options = { timeout: 120_000 };
+/** For a case that runs the lead, which is the real pi. */
+const withLead = { ...options, skip: withoutPi };
 
 /** How often the lead has been asked. Its prompts name no work order, so they are under the slug "". */
 const asked = () => model.prompts[""]?.length ?? 0;
@@ -123,7 +125,7 @@ test("with only started orders left, a merge and a block ask the lead nothing", 
   assert.equal(existsSync(join(PROJECT_STATE_DIR, "lead", "lead.log")), false);
 });
 
-test("a merge asks the lead once, and starts what it released before the lead answers", options, async () => {
+test("a merge asks the lead once, and starts what it released before the lead answers", withLead, async () => {
   await finish("rr-base");
   const other = create("rr-other").orderId;
   const follower = create("rr-follower").orderId;
@@ -162,7 +164,7 @@ test("a merge asks the lead once, and starts what it released before the lead an
   assert.equal(asked(), before + 1);
 });
 
-test("a block asks the lead once, and an order that waited for the blocked one starts", options, async () => {
+test("a block asks the lead once, and an order that waited for the blocked one starts", withLead, async () => {
   model.scripts[""] = (prompt) => answer(prompt);
   const ways = {
     tool: blocks,
@@ -188,7 +190,7 @@ test("a block asks the lead once, and an order that waited for the blocked one s
   assert.match(order("rr-failed").reason, /foreman failed/);
 });
 
-test("a merge that fails asks the lead once, and not again for the order it left blocked", options, async () => {
+test("a merge that fails asks the lead once, and not again for the order it left blocked", withLead, async () => {
   model.scripts[""] = (prompt) => answer(prompt);
   await finish("rr-dirty");
   const waiter = create("rr-after-dirty").orderId;
@@ -217,7 +219,7 @@ test("a merge that fails asks the lead once, and not again for the order it left
   withDb((db) => db.prepare("UPDATE orders SET state = 'cancelled' WHERE slug = 'rr-unstarted'").run());
 });
 
-test("a lead that fails drops its own waits and keeps the slice waits", options, async () => {
+test("a lead that fails drops its own waits and keeps the slice waits", withLead, async () => {
   model.scripts[""] = () => "fail";
   const blocker = create("rr-broken").orderId;
   const earlier = create("rr-earlier").orderId;

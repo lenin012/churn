@@ -15,7 +15,7 @@ import {
   requiredChecks, retireTask,
 } from "../src/db.ts";
 import { eventPrompt } from "../src/prompt.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 import { waking } from "./wait-state.ts";
 
@@ -297,7 +297,7 @@ const settled = (slug: string) =>
   }, `${slug} to settle`);
 
 test("after the owner retires a superseded task, a real review and the checks land the change",
-  { timeout: TEST_LIMIT_MS, skip: withoutPi }, async () => {
+  { timeout: TEST_LIMIT_MS }, async () => {
     const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
     const startTask = (task: number): Call => ["start_attempt", { task }];
     const reviewing = add("reviewer", "Review.\n\nstub:\nsay OUTCOME: approve");

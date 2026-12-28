@@ -1,4 +1,4 @@
-// Signals to a wrapper whose agent has exited: the real pi against a fake model, with stub workers in real hc terminals.
+// Signals to a wrapper whose agent has exited: the stand-in foreman against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { alive } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { waking } from "./wait-state.ts";
 
@@ -30,7 +30,7 @@ writeFileSync(
   { mode: 0o755 },
 );
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: 120_000 };
+const options = { timeout: 120_000 };
 
 const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
 const startsOne = (prompt: string): Call[] =>

@@ -1,5 +1,5 @@
 // How the database admits a start against a ready verdict on the allowance, and then the whole policy end to end: the
-// real pi as foreman against a fake model, and a stand-in `claude` as both the usage probe and the worker.
+// stand-in foreman against a fake model, and a stand-in `claude` as both the usage probe and the worker.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, start, started, terminals,
   TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { pending, waking } from "./wait-state.ts";
 
@@ -297,7 +297,7 @@ if (argv[0] === "-p") {
 `,
 );
 chmodSync(join(bin, "claude"), 0o755);
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 /** Moves every time in the cache two hours back: the reading is stale, a probe is due, and each reset has passed. */
 function age() {

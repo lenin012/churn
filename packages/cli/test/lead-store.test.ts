@@ -11,7 +11,7 @@ import {
   settleEvent, waitsFor,
 } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { drained, merging, pending, waking } from "./wait-state.ts";
 
@@ -65,7 +65,7 @@ const settled = (orderId: string) =>
   );
 
 // First, because a task that a later test leaves running would hold the only worker.
-test("a queued start of an order that was made to wait happens after the merge", { skip: withoutPi, timeout: 120_000 }, async () => {
+test("a queued start of an order that was made to wait happens after the merge", { timeout: 120_000 }, async () => {
   const start = (slug: string) => {
     const brief = `Do it.\n\nstub:\nwrite fixed yes\nwrite ${slug} yes\nsay Did it.\\nOUTCOME: done`;
     model.scripts[slug] = (prompt) =>
@@ -469,7 +469,7 @@ test("a held order is not released when its dependency has merged", () => {
   assert.equal(released(waiter), true);
 });
 
-test("churn wake-run leaves a held order alone", { skip: withoutPi, timeout: 120_000 }, async () => {
+test("churn wake-run leaves a held order alone", { timeout: 120_000 }, async () => {
   const orderId = make(repo, "held-wake", { leadPid: process.pid });
   await wake(orderId);
   assert.equal(model.prompts["held-wake"], undefined);

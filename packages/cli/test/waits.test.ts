@@ -1,4 +1,4 @@
-// Work orders that wait for others: the real pi against a fake model, with stub workers in real hc terminals.
+// Work orders that wait for others: the stand-in foreman against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from "../src/db.ts";
 import { cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { drained, merging, pending, waking } from "./wait-state.ts";
 
@@ -18,7 +18,7 @@ files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
   .replace('fixed: { run: "', `fixed: { run: "while test -e ${hold}; do sleep 0.1; done; `);
 makeRepo(files);
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 // Each worker also writes a file of its own, so that every order has a commit to merge.
 const startsOne = (slug: string) => (prompt: string): Call[] => {

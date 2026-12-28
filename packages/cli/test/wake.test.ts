@@ -1,4 +1,4 @@
-// The whole loop: the real pi against a fake model, with stub workers in real hc terminals.
+// The whole loop: the stand-in foreman against a fake model, with stub workers in real hc terminals.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { cli, configure, finished, HOME, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until, WAIT_LIMIT_MS } from "./env.ts";
 import { lock, openDb, rosterRows } from "../src/db.ts";
 import { roster } from "../src/roster.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { exited, waking } from "./wait-state.ts";
 
@@ -33,7 +33,7 @@ You are the driver of the test factory.
 `,
 });
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 /** A brief whose stub worker does this and reports done. */
 const brief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;

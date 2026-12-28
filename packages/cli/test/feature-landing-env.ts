@@ -9,7 +9,7 @@ import {
 } from "../src/db.ts";
 import type { FeatureDraft } from "../src/draft.ts";
 import { pathsOfRequest } from "../src/state.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 export const ledger = join(root, "ledger");
@@ -87,7 +87,7 @@ blueprint:
   ".factory/workers/tester-fixer/worker.md": worker("verify"),
 });
 export const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-export const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+export const options = { timeout: TEST_LIMIT_MS };
 const database = join(PROJECT_STATE_DIR, "churn.sqlite");
 
 export function withDb<T>(use: (db: ReturnType<typeof openDb>) => T): T {

@@ -1,4 +1,4 @@
-// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
+// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the stand-in foreman against a fake model.
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { type Call } from "./fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, failSuite, hasBranch, head, heldAuto, heldMerges, hold, idle,
   ledger, merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script,
-  slow, sql, task, unchecked, underAuto, withFull, withPi, worktree,
+  slow, sql, task, unchecked, underAuto, withFull, worktree,
 } from "./merge-env.ts";
 import * as state from "./wait-state.ts";
 import { exited, merging, waking, wakesLogged } from "./wait-state.ts";
@@ -62,7 +62,7 @@ async function killTwice(slug: string) {
   await inLine(slug, 3);
 }
 
-test("a foreman's merge that was killed while it waited is started again", withPi, async () => {
+test("a foreman's merge that was killed while it waited is started again", options, async () => {
   await heldAuto(async (release) => {
     script("slain");
     await doing("slain", "waiting");
@@ -75,7 +75,7 @@ test("a foreman's merge that was killed while it waited is started again", withP
   });
 });
 
-test("a foreman's merge that is started again still may not change a protected path", withPi, async () => {
+test("a foreman's merge that is started again still may not change a protected path", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");
   const manual = readFileSync(factory, "utf8");
   writeFileSync(factory, manual.replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n'));
@@ -267,7 +267,7 @@ test("of two churn merge at once for one order, only one is accepted", options, 
   assert.equal(waits("twice"), 1, mergeLog("twice"));
 });
 
-test("the foreman is refused a merge during the owner's merge", withPi, async () => {
+test("the foreman is refused a merge during the owner's merge", options, async () => {
   await passed("crossed");
   await heldAuto(async (release) => {
     accepted("crossed");
@@ -319,7 +319,7 @@ const checkingFixed = (slug: string) => {
 
 const mergedIdle = (slug: string) => until(() => order(slug).state === "merged" && idle(slug), `${slug} to merge`);
 
-test("a reply during the owner's merge is warned of, and reported unread once it lands", withPi, async () => {
+test("a reply during the owner's merge is warned of, and reported unread once it lands", options, async () => {
   await passed("late");
   assert.equal(say("late", "Read me."), "");
   await until(() => settled("late") === 3 && idle("late"), "the first reply of late");
@@ -339,7 +339,7 @@ test("a reply during the owner's merge is warned of, and reported unread once it
   assert.equal(model.prompts.late!.length, prompts);
 });
 
-test("a reply during the foreman's merge is warned of, and reported unread once it lands", withPi, async () => {
+test("a reply during the foreman's merge is warned of, and reported unread once it lands", options, async () => {
   await heldAuto(async (release) => {
     script("tardy");
     await doing("tardy", "waiting");
@@ -356,7 +356,7 @@ test("a reply during the foreman's merge is warned of, and reported unread once 
   });
 });
 
-test("a reply during a merge that fails is read by the foreman", withPi, async () => {
+test("a reply during a merge that fails is read by the foreman", options, async () => {
   await passed("heard");
   commitOnMain("broken", "x\n");
   try {
@@ -377,7 +377,7 @@ test("a reply during a merge that fails is read by the foreman", withPi, async (
   }
 });
 
-test("a reply that was read before the merge is not reported unread", withPi, async () => {
+test("a reply that was read before the merge is not reported unread", options, async () => {
   await passed("early");
   assert.equal(say("early", "Read me."), "");
   await until(() => settled("early") === 3 && idle("early"), "the reply of early");
@@ -443,7 +443,7 @@ test("a full gate runs every declared check for an owner's order that names none
   });
 });
 
-test("a full gate runs every declared check for a foreman's order that names none", withPi, async () => {
+test("a full gate runs every declared check for a foreman's order that names none", options, async () => {
   await underAuto(withFull, async () => {
     rmSync(ledger, { force: true });
     unchecked("led", brief("led-a"));
@@ -499,7 +499,7 @@ test("the full checks of two orders of one repository do not interleave", option
   });
 });
 
-test("a full suite that fails the merge reaches the foreman's repair brief", withPi, async () => {
+test("a full suite that fails the merge reaches the foreman's repair brief", options, async () => {
   await underFull(async () => {
     await passed("mend", [
       ["add_task", { role: "implementer", brief: "Mend it.\n\nstub:\nsleep 30" }],

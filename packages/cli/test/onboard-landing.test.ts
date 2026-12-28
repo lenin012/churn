@@ -12,7 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadUserConfig } from "@churn/definition";
 import { agentDir } from "../src/pi.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { landed, pending, waking } from "./wait-state.ts";
 
@@ -47,7 +47,7 @@ function rows(sql: string, ...values: string[]): any[] {
   }
 }
 
-test("an ordinary order lands through the new home", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+test("an ordinary order lands through the new home", { timeout: TEST_LIMIT_MS }, async () => {
   const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
   // The adaptation order's lead and wake would run the starter's models.
   const idle = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;

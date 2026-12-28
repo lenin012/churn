@@ -14,7 +14,7 @@ import { reconcile } from "../src/reconcile.ts";
 import {
   hc, HOME, makeRepo, PROJECT_STATE_DIR, processes, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
 } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { exited, waking } from "./wait-state.ts";
 
@@ -76,7 +76,7 @@ test("a cancelled order takes no task and no attempt", () => {
   assert.deepEqual(work(), before);
 });
 
-test("a wake settles a cancelled order's events without asking the foreman", { skip: withoutPi }, () => {
+test("a wake settles a cancelled order's events without asking the foreman", () => {
   const { orderId } = cancelled("cancel-wake");
 
   const result = churn(["wake-run", orderId]);
@@ -262,7 +262,7 @@ test("a refused cancel changes nothing", () => {
 
 // `churn cancel`, on the project's own database.
 
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 const make = (slug: string, extra: Partial<Parameters<typeof createOrder>[1]> = {}) =>
   withDb((db) =>
     createOrder(db, { factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "h", ...extra }),

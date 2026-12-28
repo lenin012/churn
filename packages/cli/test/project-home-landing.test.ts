@@ -11,7 +11,7 @@ import { admission } from "../src/admission.ts";
 import { migrations, openDb } from "../src/db.ts";
 import { agentDir } from "../src/pi.ts";
 import { HomeError, sourceFor } from "../src/project-home.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { landed, pending, waking } from "./wait-state.ts";
 
@@ -177,7 +177,7 @@ test("two entries for one checkout or one home are refused", () => {
   assert.throws(() => sourceFor(configOf(entry, { ...entry, path: join(root, "other") }), code), /name the home/);
 });
 
-// The whole loop: a code checkout with no `.factory/`, its home, the real pi against a fake model, and stub workers.
+// The whole loop: a code checkout with no `.factory/`, its home, the stand-in foreman against a fake model, and stub workers.
 makeRepo({ "README.md": "code\n" });
 
 /** Writes the files into `dir` and commits them; returns the commit. */
@@ -264,7 +264,7 @@ async function land(slug: string, file: string, pin: string | null) {
   return head;
 }
 
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 test("an order runs and lands from a home, with nothing of the factory in the code", options, async () => {
   register({ path: flowHome, commit: flowApproved });

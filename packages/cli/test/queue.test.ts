@@ -1,4 +1,5 @@
-// Queued starts: the real pi against a fake model, with stub workers in real hc terminals.
+// Queued starts: the stand-in foreman against a fake model, with stub workers in real hc terminals.
+// The cases that run the lead use the real pi for it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,7 +22,7 @@ files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
   .replace('fixed: { run: "', `fixed: { run: "while test -e ${hold}; do sleep 0.1; done; `);
 makeRepo(files);
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: 120_000 };
+const options = { timeout: 120_000 };
 
 const brief = "Do it.\n\nstub:\nwrite fixed yes\nsay Did it.\\nOUTCOME: done";
 const firstStart = (note?: string): Call[] => [
@@ -211,7 +212,7 @@ test("a worker that exits before work gives its place to the queued start", opti
 });
 
 for (const [slug, how] of [["asked", "its wrapper"], ["reasked", "reconcile"]] as const) {
-  test(`the lead is asked again when ${how} blocks an order that did not start`, options, async () => {
+  test(`the lead is asked again when ${how} blocks an order that did not start`, { ...options, skip: withoutPi }, async () => {
     const release = join(root, `${slug}.release`);
     const script = how === "reconcile" ? "status blocked:kind=auth\nsleep 60" : `wait ${release}\nexit 3`;
     const lead = join(repo, ".factory/workers/lead");

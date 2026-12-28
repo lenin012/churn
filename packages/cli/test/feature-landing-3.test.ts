@@ -1,4 +1,4 @@
-// A whole feature from hand-in to the default branch: the real pi against a fake model, which only answers the foreman.
+// A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
 import { repo, root, churn, until } from "./env.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";

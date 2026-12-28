@@ -1,4 +1,4 @@
-// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
+// `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the stand-in foreman against a fake model.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { wtDriver } from "@churn/wt";
 import { finished, git, hc, PROJECT_STATE_DIR, repo, churn, started, until } from "./env.ts";
 import {
   commitOnMain, hasBranch, head, idle, merge, mergeLog, model, move, options, order, proofs, refused, rosterOrder, script,
-  sql, task, toolNames, withPi, worktree,
+  sql, task, toolNames, worktree,
 } from "./merge-env.ts";
 import { drained } from "./wait-state.ts";
 
@@ -148,7 +148,7 @@ test("churn merge killed after the fast-forward ends merged when run again", opt
   assert.ok(!existsSync(worktree("killed")) && !hasBranch("killed"));
 });
 
-test("with policy manual the foreman is given no merge tool", withPi, async () => {
+test("with policy manual the foreman is given no merge tool", options, async () => {
   script("manual");
   await until(
     () => idle("manual") && sql("SELECT 1 FROM events WHERE order_id = 't/manual' AND settled_at IS NOT NULL").length === 2,

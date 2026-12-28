@@ -12,7 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { order } from "../src/order.ts";
 import { agentDir } from "../src/pi.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { landed, pending, waking } from "./wait-state.ts";
 
@@ -87,7 +87,7 @@ async function handIn(slug: string) {
 
 const history = (dir: string) => git(dir, "log", "--all", "--format=%H");
 const done = "say Adapted.\\nOUTCOME: done";
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 test("a patch order settles with a patch of the home, and nothing lands", options, async () => {
   register({ path: home, commit: approved });

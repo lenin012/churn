@@ -1,5 +1,5 @@
 // A confirmed rejection whose wrapper was killed (ADR 0060): a stand-in `claude` outlives it, `churn reconcile` stops the
-// agent and settles the attempt, and the real pi is the foreman against a fake model.
+// agent and settles the attempt, and the stand-in foreman talks to a fake model.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import {
 } from "./env.ts";
 import { statePaths } from "@churn/journal";
 import { claimAttempt, openDb, setTerminal } from "../src/db.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { drained, exited, waking } from "./wait-state.ts";
 
@@ -68,7 +68,7 @@ setInterval(() => {}, 1000);
 );
 chmodSync(join(bin, "claude"), 0o755);
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { timeout: TEST_LIMIT_MS, skip: withoutPi };
+const options = { timeout: TEST_LIMIT_MS };
 
 /** A hold of another window, which a rejection must leave. */
 const other: AllowanceHold = { window: "weekly_scoped", model: "Opus", since: new Date().toISOString(), until: resetsAt };

@@ -25,7 +25,7 @@ import type { OrderDraft } from "../src/draft.ts";
 import { agentDir } from "../src/pi.ts";
 import { project } from "../src/supervision-state.ts";
 import { superviseRun } from "../src/supervision-wake.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
@@ -251,7 +251,7 @@ async function reportOf(grantId: string, commit: string) {
     .grants.find((grant) => grant.grantId === grantId)!;
 }
 
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 test("an external request is answered, handed in, built, fixed and landed, and verified on that commit", options, async () => {
   model.scripts["name-the-error"] = foreman(naming("a"));

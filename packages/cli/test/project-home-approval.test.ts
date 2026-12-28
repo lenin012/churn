@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { createOrder, fileProof, hasPassingProof, migrations, openDb } from "../src/db.ts";
 import { agentDir } from "../src/pi.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { landed, pending, waking } from "./wait-state.ts";
 
@@ -157,7 +157,7 @@ async function merged(slug: string) {
 const proofsOf = (slug: string, head: string) =>
   rows("SELECT name, passed, home_commit FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, head);
 const pins = (slug: string) => [orderRow(slug).home_commit, orderRow(slug).landed_home_commit];
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 
 test("an approval that moves during the checks causes another try, under the new command", options, async () => {
   register(a);

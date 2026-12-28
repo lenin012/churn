@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { lock } from "../src/db.ts";
 import { finished, git, hc, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, started, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import * as state from "./wait-state.ts";
 
@@ -24,7 +24,6 @@ files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(/fixed:
 makeRepo(files);
 export const model = await fakeModel(CHURN_STATE_DIR!, join(root, "h"));
 export const options = { timeout: 120_000 };
-export const withPi = { ...options, skip: withoutPi };
 
 export function sql(statement: string, ...values: string[]): any[] {
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { timeout: 5_000 });

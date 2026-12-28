@@ -10,7 +10,7 @@ import { statePaths } from "@churn/journal";
 import { addMerge, latestReview, openDb } from "../src/db.ts";
 import { mergeRun } from "../src/merge.ts";
 import { changeId, reviewRole, verdicts, verifyRole } from "../src/review.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 import { waking } from "./wait-state.ts";
 
@@ -248,7 +248,7 @@ test("a resolved conflict needs a new approval, for the foreman's merge too", { 
 
 const model = await fakeModel(CHURN_STATE_DIR, HOME);
 
-test("the findings reach the fix and its retry word for word", { timeout: TEST_LIMIT_MS, skip: withoutPi }, async () => {
+test("the findings reach the fix and its retry word for word", { timeout: TEST_LIMIT_MS }, async () => {
   const findings = 'fix-file:1 says `mine`, not "theirs".\n  - and $HOME is * unquoted';
   const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
   const startTask = (task: number): Call => ["start_attempt", { task }];
@@ -295,7 +295,7 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
   assert.match(prompts[5]!, /ended\. The review approved the change\./);
 });
 
-const loopOptions = { timeout: TEST_LIMIT_MS, skip: withoutPi };
+const loopOptions = { timeout: TEST_LIMIT_MS };
 const joined = (lines: string[]) => lines.join("\n");
 const add = (role: string, brief: string): Call => ["add_task", { role, brief }];
 /** Adds a task and starts it. Its number follows those that the prompt shows. */

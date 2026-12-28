@@ -1,4 +1,4 @@
-// Feature enrollment at hand-in: the real pi against a fake model, which only answers the foreman.
+// Feature enrollment at hand-in: the stand-in foreman against a fake model, which answers only it.
 import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { addAnswer, createRequest, finishRequest, openDb, setMerged } from "../s
 import { wakeDetached } from "../src/detach.ts";
 import type { FeatureDraft } from "../src/draft.ts";
 import { pathsOfRequest } from "../src/state.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
+import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 import { drained, merging, refCommit } from "./wait-state.ts";
 
@@ -79,7 +79,7 @@ blueprint:
   ".factory/workers/reviewer/worker.md": worker("review"),
 });
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
-const options = { skip: withoutPi, timeout: TEST_LIMIT_MS };
+const options = { timeout: TEST_LIMIT_MS };
 const database = join(PROJECT_STATE_DIR, "churn.sqlite");
 
 const rows = (sql: string) => {

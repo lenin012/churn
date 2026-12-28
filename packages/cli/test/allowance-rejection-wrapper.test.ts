@@ -1,5 +1,5 @@
 // A confirmed rejection from the wrapper's exit to the queue (ADR 0060): a stand-in `claude` ends on the limit while the
-// cached reading of the allowance is fresh and open, and the real pi is the foreman against a fake model.
+// cached reading of the allowance is fresh and open, and the stand-in foreman talks to a fake model.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, started, terminals,
   TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { waking } from "./wait-state.ts";
 
@@ -129,7 +129,7 @@ test("the same transcript of another harness is charged", options, async () => {
   assert.deepEqual(holds(), [otherHold]);
 });
 
-test("the foreman's rejected attempt queues its retry, which the hold keeps back", { ...options, skip: withoutPi }, async () => {
+test("the foreman's rejected attempt queues its retry, which the hold keeps back", options, async () => {
   openAllowance();
   const before = launches();
   model.scripts.handed = (prompt) =>

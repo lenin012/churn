@@ -10,7 +10,7 @@ import {
   addMerge as addChurnMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, landingOf, lineTickets, lock,
   moveRefusal, openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
 } from "../src/db.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { waking } from "./wait-state.ts";
 
@@ -408,7 +408,7 @@ test("churn move-state keeps the origin of each request", { timeout: TEST_LIMIT_
   assert.deepEqual(origins(), expected);
 });
 
-test("a new work order after the move is stored in the project directory", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+test("a new work order after the move is stored in the project directory", { timeout: TEST_LIMIT_MS }, async () => {
   seed();
   moveState();
   await fakeModel(CHURN_STATE_DIR!, HOME!);
