@@ -1,4 +1,4 @@
-import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "./env.ts";
+import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -9,10 +9,10 @@ import { test } from "node:test";
 import {
   addMerge as addChurnMerge, copyRecords, type Db, dropRecords, featureOf, handIn, joinLine, landingOf, lineTickets, lock,
   moveRefusal, openDb, recordsOf, recordTables, restartMerge, setFeatureBase, setLanding, setMerged,
-} from "../src/db.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 makeRepo(foremanFactory());
 

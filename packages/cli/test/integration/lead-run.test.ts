@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Role } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { blockOrder, claimAttempt, createOrder, openDb, setLeadWaits, waitsFor } from "../src/db.ts";
-import { runLead } from "../src/lead-pi.ts";
-import lead, { type LeadContext, type LeadWait } from "../src/lead.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
+import { blockOrder, claimAttempt, createOrder, openDb, setLeadWaits, waitsFor } from "../../src/db.ts";
+import { runLead } from "../../src/lead-pi.ts";
+import lead, { type LeadContext, type LeadWait } from "../../src/lead.ts";
+import { fakeModel, withoutPi } from "../fake.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "churn-lead-"));
 after(() => rmSync(temp, { recursive: true }));

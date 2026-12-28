@@ -2,7 +2,7 @@
 // model, and stub workers. The starter's workers are Claude Code, so the test swaps in the test factory and approves it.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -11,10 +11,10 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadUserConfig } from "@churn/definition";
-import { agentDir } from "../src/pi.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { landed, pending, waking } from "./wait-state.ts";
+import { agentDir } from "../../src/pi.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { landed, pending, waking } from "../wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [realpathSync(repo)]: { hasTrustDialogAccepted: true } } }));
@@ -48,7 +48,7 @@ function rows(sql: string, ...values: string[]): any[] {
 }
 
 test("an ordinary order lands through the new home", { timeout: TEST_LIMIT_MS }, async () => {
-  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const main = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
   // The adaptation order's lead and wake would run the starter's models.
   const idle = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.exit(0);`;
   const onboarded = spawnSync(process.execPath, [main, "onboard", repo, "--id", "t", "--yes"], {

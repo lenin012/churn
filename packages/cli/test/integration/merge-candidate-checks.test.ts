@@ -1,17 +1,17 @@
 // The gate for a change of the declared checks (ADR 0062): the owner's merge proves the commit that lands.
-import { finished, git, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until } from "./env.ts";
+import { finished, git, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
-import { logName } from "../src/checks.ts";
-import { addMerge, fileProof, newestAttempt, recordProof } from "../src/db.ts";
-import { mergeRun } from "../src/merge.ts";
+import { logName } from "../../src/checks.ts";
+import { addMerge, fileProof, newestAttempt, recordProof } from "../../src/db.ts";
+import { mergeRun } from "../../src/merge.ts";
 import {
   blocked, deliver, enroll, ledger, mainHead, merged, model, options, orderOf, rows, slice, withDb,
-} from "./feature-landing-env.ts";
+} from "../feature-landing-env.ts";
 
 type Checks = Record<string, Partial<CheckSpec>>;
 

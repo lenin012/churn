@@ -8,8 +8,8 @@ import { statePaths } from "@churn/journal";
 import {
   addInput, addTask, claimTask, createOrder, finishAttempt, openDb, recordMergeFailure, recordProof, recordResult,
   setHeadCommit, setMerged, settleLost,
-} from "../src/db.ts";
-import { page } from "../src/memory.ts";
+} from "../../src/db.ts";
+import { page } from "../../src/memory.ts";
 
 const state = mkdtempSync(join(tmpdir(), "churn-memory-"));
 after(() => rmSync(state, { recursive: true, force: true }));

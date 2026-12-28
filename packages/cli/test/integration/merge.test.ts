@@ -4,12 +4,12 @@ import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wtDriver } from "@churn/wt";
-import { finished, git, hc, PROJECT_STATE_DIR, repo, churn, started, until } from "./env.ts";
+import { finished, git, hc, PROJECT_STATE_DIR, repo, churn, started, until } from "../env.ts";
 import {
   commitOnMain, hasBranch, head, idle, merge, mergeLog, model, move, options, order, proofs, refused, rosterOrder, script,
   sql, task, toolNames, worktree,
-} from "./merge-env.ts";
-import { drained } from "./wait-state.ts";
+} from "../merge-env.ts";
+import { drained } from "../wait-state.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
   await task("clean", "clean-a");

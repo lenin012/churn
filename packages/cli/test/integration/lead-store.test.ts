@@ -9,11 +9,11 @@ import {
   addInput, addTask, blockOrder, claimAttempt, claimLeadRun, claimTask, createOrder, createRequest, endLeadRun, handIn,
   heldForLead, leadRuns, migrations, openDb, passLeadRun, queueDigest, queuedCandidates, releasedOrders, setLeadWaits, setMerged, setNotStarted,
   settleEvent, waitsFor,
-} from "../src/db.ts";
-import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, merging, pending, waking } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, merging, pending, waking } from "../wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.

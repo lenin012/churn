@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { protectedChanges } from "../src/merge.ts";
-import { agentRunning, finished, git, hc, repo, root, until } from "./env.ts";
-import { type Call } from "./fake.ts";
+import { protectedChanges } from "../../src/merge.ts";
+import { agentRunning, finished, git, hc, repo, root, until } from "../env.ts";
+import { type Call } from "../fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
   merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script, sql,
   task, toolNames, unchecked, underAuto, withFull, worktree,
-} from "./merge-env.ts";
-import { merging } from "./wait-state.ts";
+} from "../merge-env.ts";
+import { merging } from "../wait-state.ts";
 
 test("with policy auto an order goes from churn order to merged with no other command", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");

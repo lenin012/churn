@@ -5,16 +5,16 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { openDb, setMerged } from "../src/db.ts";
-import { agentRunning, cli, finished, git, hc, PROJECT_STATE_DIR, repo, root, churn, started, until } from "./env.ts";
-import { type Call } from "./fake.ts";
+import { openDb, setMerged } from "../../src/db.ts";
+import { agentRunning, cli, finished, git, hc, PROJECT_STATE_DIR, repo, root, churn, started, until } from "../env.ts";
+import { type Call } from "../fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, failSuite, hasBranch, head, heldAuto, heldMerges, hold, idle,
   ledger, merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script,
   slow, sql, task, unchecked, underAuto, withFull, worktree,
-} from "./merge-env.ts";
-import * as state from "./wait-state.ts";
-import { exited, merging, waking } from "./wait-state.ts";
+} from "../merge-env.ts";
+import * as state from "../wait-state.ts";
+import { exited, merging, waking } from "../wait-state.ts";
 
 const waits = (slug: string) => mergeLog(slug).match(/waiting for the merges of /g)?.length ?? 0;
 

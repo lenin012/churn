@@ -4,10 +4,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
-import { finished, hc, makeRepo, repo, PROJECT_STATE_DIR, root, CHURN_STATE_DIR, churn, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { merging, pending, waking } from "./wait-state.ts";
+import { finished, hc, makeRepo, repo, PROJECT_STATE_DIR, root, CHURN_STATE_DIR, churn, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "../env.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { merging, pending, waking } from "../wait-state.ts";
 
 // Before anything starts hc, so that every process of this file finds the fake first.
 const bin = join(root, "bin");
