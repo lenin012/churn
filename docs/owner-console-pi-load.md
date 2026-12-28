@@ -23,7 +23,7 @@ The owner's delegated driver ran it and reported the results; the author of this
 - **Command:**
 
   ```sh
-  cd packages/cli && node --import tsx --test --test-name-pattern="the real pi shows" test/owner-console-launch.test.ts
+  cd packages/cli && node --import tsx --test --test-name-pattern="the real pi shows" test/integration/owner-console-launch.test.ts
   ```
 
 - **Result:** exit 0, one pass, zero failures, zero skips. The test took 27083.845625 ms; the whole run took 28058.538041 ms.

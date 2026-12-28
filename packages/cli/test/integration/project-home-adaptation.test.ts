@@ -2,7 +2,7 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
   worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,11 +10,11 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { order } from "../src/order.ts";
-import { agentDir } from "../src/pi.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { landed, pending, waking } from "./wait-state.ts";
+import { order } from "../../src/order.ts";
+import { agentDir } from "../../src/pi.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { landed, pending, waking } from "../wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 
@@ -176,7 +176,7 @@ test("a legacy adaptation order still lands", options, async () => {
   commitFiles(repo, foremanFactory());
   register();
   script("legacy", `write fixed yes\nwrite .factory/notes.md adapted\n${done}`);
-  const goal = fileURLToPath(new URL("../assets/adapt-factory.md", import.meta.url));
+  const goal = fileURLToPath(new URL("../../assets/adapt-factory.md", import.meta.url));
   const made = churn(["order", "--title", "legacy", "--goal-file", goal, "--direct"]);
   assert.equal(made.status, 0, made.stderr);
   await until(

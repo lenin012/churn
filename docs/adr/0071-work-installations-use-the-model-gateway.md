@@ -31,7 +31,7 @@ A side (0068) says which repositories an installation runs, but not where their 
 - Claude workers keep the model names of their roles, which the gateway must serve. Churn does not check that.
 - This guards against mistakes. It is not OS-level isolation: a process of the same user can still read the other side's sign-ins.
 - A model that `models.json` does not list, and whose whole name a provider built into `pi` also has, passes the check and then fails in `pi`. It has no credential for that provider, so nothing is sent.
-- The accepted shapes rest on how `pi` behaves. `packages/cli/test/profile-pi.test.ts` runs the real `pi` on them against a local server, and checks that the bearer token arrives. It is skipped where `pi` is not installed, so a new `pi` needs that test.
+- The accepted shapes rest on how `pi` behaves. `packages/cli/test/integration/profile-pi.test.ts` runs the real `pi` on them against a local server, and checks that the bearer token arrives. It is skipped where `pi` is not installed, so a new `pi` needs that test.
 
 ## Alternatives considered
 

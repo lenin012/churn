@@ -1,11 +1,11 @@
 // Which repositories an installation with a side admits.
-import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, configure, git, makeRepo, repo, root, terminals } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, configure, git, makeRepo, repo, root, terminals } from "../env.ts";
 import assert from "node:assert/strict";
 import { existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { admission } from "../src/admission.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { admission } from "../../src/admission.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 

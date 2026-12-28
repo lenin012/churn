@@ -1,7 +1,7 @@
 // `churn console` in an hc terminal. A stand-in takes the place of pi, and records what it was started with.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -14,14 +14,14 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Role, UserConfig } from "@churn/contracts";
-import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, extensionFiles, fingerprint, TOOLS } from "../assets/owner-console/binding.ts";
-import { GUIDANCE } from "../assets/owner-console/briefing.ts";
-import { withoutPi } from "./fake.ts";
-import type { ForemanContext } from "../src/foreman.ts";
-import { assertGuardBuilt, assertOwnSessions, consoleFolder, consoleRoute } from "../src/owner-console-launch.ts";
-import { piArgs } from "../src/pi.ts";
-import { foremanFactory, foremanWorker } from "./foreman-factory.ts";
+import { attach, type Context, type Model, type Pi, type Provider } from "../../assets/owner-console/attach.ts";
+import { type Binding, extensionFiles, fingerprint, TOOLS } from "../../assets/owner-console/binding.ts";
+import { GUIDANCE } from "../../assets/owner-console/briefing.ts";
+import { withoutPi } from "../fake.ts";
+import type { ForemanContext } from "../../src/foreman.ts";
+import { assertGuardBuilt, assertOwnSessions, consoleFolder, consoleRoute } from "../../src/owner-console-launch.ts";
+import { piArgs } from "../../src/pi.ts";
+import { foremanFactory, foremanWorker } from "../foreman-factory.ts";
 
 const codex = "openai-codex/gpt-test";
 const astra = "openai-codex/gpt-6.3-astra";

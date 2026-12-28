@@ -15,7 +15,7 @@ Two runs of one test, recorded in [the real Pi load check](owner-console-pi-load
 
 ## Smoke test with the real Pi
 
-Three tests in `packages/cli/test/owner-console-launch.test.ts`, whose names start with `the real pi opens a personal console`, `the real pi reads, and applies` and `the real pi sends nothing to an unapproved model`, launch `churn console` in a test hc session and press keys in it. They need `hc` and `pi` on the `PATH`, and a `pi` whose catalog has `openai-codex/gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`. **Without `pi` they are skipped, and a skipped test proves nothing:** check that `pi --version` works where they run.
+Three tests in `packages/cli/test/integration/owner-console-launch.test.ts`, whose names start with `the real pi opens a personal console`, `the real pi reads, and applies` and `the real pi sends nothing to an unapproved model`, launch `churn console` in a test hc session and press keys in it. They need `hc` and `pi` on the `PATH`, and a `pi` whose catalog has `openai-codex/gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`. **Without `pi` they are skipped, and a skipped test proves nothing:** check that `pi --version` works where they run.
 
 - **Personal**, with a made-up sign-in and no prompt: the console opens on Astra, `/model` selects Sol, and an unapproved model gives the refusal.
 - **Work, direct edit**, against a local Anthropic server with scripted replies: the tools of the request, a scripted read, scripted `bash` and `write` calls that change nothing, a direct edit that Cancel drops and one that is applied, and a New request that is left.

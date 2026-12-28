@@ -1,5 +1,5 @@
 // pi runs on the sign-in of the factory's account. A stand-in pi takes the place of the model.
-import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, HOME, makeRepo, repo, root, TEST_LIMIT_MS } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, HOME, makeRepo, repo, root, TEST_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -12,18 +12,18 @@ import { test } from "node:test";
 import type { Role } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { curateRun } from "../src/curate.ts";
-import { runCurator } from "../src/curator-pi.ts";
+import { curateRun } from "../../src/curate.ts";
+import { runCurator } from "../../src/curator-pi.ts";
 import {
   createOrder, createRequest, type Db, finishRequest, holdOrder, once, openDb, orderById,
-} from "../src/db.ts";
-import type { ForemanContext } from "../src/foreman.ts";
-import { runLead } from "../src/lead-pi.ts";
-import { leadRun } from "../src/lead-run.ts";
-import { agentDir, piAccess, piSignIn, runPi, spawnPi } from "../src/pi.ts";
-import { wakeRun } from "../src/wake.ts";
-import { withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import type { ForemanContext } from "../../src/foreman.ts";
+import { runLead } from "../../src/lead-pi.ts";
+import { leadRun } from "../../src/lead-run.ts";
+import { agentDir, piAccess, piSignIn, runPi, spawnPi } from "../../src/pi.ts";
+import { wakeRun } from "../../src/wake.ts";
+import { withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 const piRole = "---\nharness:\n  type: pi\n  model: a/b\n  reasoningLevel: high\n---\nDo it.\n";
 makeRepo({
@@ -149,7 +149,7 @@ test("a pi that cannot be started fails the run, and nothing keeps the process a
   const url = (specifier: string) => JSON.stringify(import.meta.resolve(specifier));
   const context = { state: paths().root, slug: "missing", merge: false };
   const script = `
-    const { runPi } = await import(${url("../src/pi.ts")});
+    const { runPi } = await import(${url("../../src/pi.ts")});
     const { statePaths } = await import(${url("@churn/journal")});
     const run = runPi(${JSON.stringify(role)}, ${JSON.stringify(context)}, statePaths(process.env, "t"), "prompt", {
       command: ${JSON.stringify(join(root, "no-such-pi"))},

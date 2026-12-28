@@ -1,18 +1,18 @@
 // What is said about refused repositories, and that their work is left alone. No model runs.
 import {
   CHURN_CONFIG_DIR, churn, git, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { readFloor } from "../src/dashboard-data.ts";
+import { readFloor } from "../../src/dashboard-data.ts";
 import {
   addMerge, claimAttempt, createOrder, type Db, holdOrder, openDb, orderById, setTerminal,
-} from "../src/db.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 // One worker, so that the queued start needs the place of a dead attempt.
 const files = Object.entries(foremanFactory())

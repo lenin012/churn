@@ -1,7 +1,7 @@
 // A home lands under the approved commit, and only its proofs count. The real hc, wt and pi, and stub workers.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -10,11 +10,11 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { createOrder, fileProof, hasPassingProof, migrations, openDb } from "../src/db.ts";
-import { agentDir } from "../src/pi.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { landed, pending, waking } from "./wait-state.ts";
+import { createOrder, fileProof, hasPassingProof, migrations, openDb } from "../../src/db.ts";
+import { agentDir } from "../../src/pi.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { landed, pending, waking } from "../wait-state.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);

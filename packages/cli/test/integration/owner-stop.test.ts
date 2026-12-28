@@ -11,13 +11,13 @@ import {
   markStopped, migrations, openDb, orderById, orderHistory, pendingStops, recordPass, recordProof, recordResult,
   setAttemptGroup, setHeadCommit, setNotStarted, setPreTurn, settleLost, settleNotStarted, settleStopped, settleUnbegun,
   type StopCause, unfinishedAttempts, unstartedAttempt,
-} from "../src/db.ts";
-import { finishStop, reconcile } from "../src/reconcile.ts";
-import { type Factory, launchAttempt, loadFactory } from "../src/start.ts";
-import { pathsForNew } from "../src/state.ts";
-import { agentRunning, finished, hc, json, makeRepo, processes, repo, root, churn, TEST_LIMIT_MS, until } from "./env.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { exited } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { finishStop, reconcile } from "../../src/reconcile.ts";
+import { type Factory, launchAttempt, loadFactory } from "../../src/start.ts";
+import { pathsForNew } from "../../src/state.ts";
+import { agentRunning, finished, hc, json, makeRepo, processes, repo, root, churn, TEST_LIMIT_MS, until } from "../env.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { exited } from "../wait-state.ts";
 
 // A check that says which process group it is, and then waits until a test lets it end.
 const checkGroup = join(root, "check-group");

@@ -1,14 +1,14 @@
 // The owner console's recovery of its inbox (ADR 0075): the monitor over scripted floors, and its life inside Pi with
 // a stand-in. No `churn` runs and no model is called.
-import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, root, until } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, root, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
-import type { Floor } from "../assets/owner-console/client.ts";
-import { monitor } from "../assets/owner-console/monitor.ts";
+import { attach, type Context, type Pi, type Provider } from "../../assets/owner-console/attach.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
+import type { Floor } from "../../assets/owner-console/client.ts";
+import { monitor } from "../../assets/owner-console/monitor.ts";
 
 type Event = Floor["outbox"]["events"][number];
 

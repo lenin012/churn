@@ -1,7 +1,7 @@
 // What a worker and the installed command get on an installation with a side. No model runs.
 import {
   CHURN_CONFIG_DIR, churn, git, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,9 +10,9 @@ import { test } from "node:test";
 import { launchEnvironment } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { claimAttempt, openDb, setTerminal } from "../src/db.ts";
-import { writeShim } from "../src/start.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { claimAttempt, openDb, setTerminal } from "../../src/db.ts";
+import { writeShim } from "../../src/start.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 
