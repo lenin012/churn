@@ -18,6 +18,7 @@ function detach(paths: StatePaths, dir: string, command: string[], logName: stri
   const log = openSync(join(dir, logName), "a", 0o600);
   // The new process is not the program of this terminal, and is an automatic wake only if `extra` says so.
   const { HC_TERMINAL_ID: _, CHURN_AUTO_WAKE: __, ...env } = process.env;
+  // The child's `main.ts` goes on as the selected release by `execve`, so it keeps the pid that the database records.
   const main = fileURLToPath(new URL("./main.ts", import.meta.url));
   const child = spawn(process.execPath, [main, ...command], {
     cwd: paths.root,

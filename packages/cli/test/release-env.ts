@@ -1,0 +1,60 @@
+// Churn trees in folders, to be run as releases or as other checkouts.
+import assert from "node:assert/strict";
+import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { mainOf, runtimeDir, writeSelection } from "../src/release-state.ts";
+
+const source = fileURLToPath(new URL("../../../", import.meta.url));
+
+/** What a tree's `main.ts` records of each run of its own code. */
+export interface Ran {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+const ranFile = (tree: string) => join(tree, "ran.jsonl");
+export const ran = (tree: string): Ran[] =>
+  readFileSync(ranFile(tree), "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+
+/** Changes the text that `--help` shows for the tree. */
+export function mark(tree: string, marker: string) {
+  const main = mainOf(tree);
+  const text = readFileSync(main, "utf8");
+  const marked = text.replace(/const usage = `usage:.*\n/, () => `const usage = \`usage: ${marker}\n`);
+  assert.notEqual(marked, text);
+  writeFileSync(main, marked);
+}
+
+export function churnTree(tree: string, marker: string): string {
+  for (const part of ["packages/cli/src", "packages/cli/assets", "packages/cli/package.json", "skills", ".nvmrc"]) {
+    cpSync(join(source, part), join(tree, part), { recursive: true });
+  }
+  symlinkSync(join(source, "node_modules"), join(tree, "node_modules"));
+  mark(tree, marker);
+
+  const main = mainOf(tree);
+  const dispatched = "  dispatch(resolve(statePaths(process.env).top));\n";
+  const text = readFileSync(main, "utf8");
+  assert.ok(text.includes(dispatched));
+  const record = `  appendFileSync(${JSON.stringify(ranFile(tree))}, JSON.stringify({
+    argv: process.argv.slice(2), cwd: process.cwd(),
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(CHURN_|HC_SESSION$)/.test(name))),
+  }) + "\\n");\n`;
+  writeFileSync(main, `import { appendFileSync } from "node:fs";\n${text.replace(dispatched, () => dispatched + record)}`);
+  return tree;
+}
+
+/** Selects the release `id` of the state folder `top`, whether or not its tree is there. */
+export function select(top: string, id: string) {
+  const release = { id, commit: `commit-of-${id}`, takenAt: new Date().toISOString(), schema: [] };
+  return writeSelection(top, { version: 1, source, current: release, previous: null, backup: null });
+}
+
+/** Builds the release `id` and selects it. Returns its folder. */
+export async function pin(top: string, id: string, marker: string): Promise<string> {
+  const tree = churnTree(runtimeDir(top, id), marker);
+  await select(top, id);
+  return tree;
+}

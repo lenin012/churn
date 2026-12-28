@@ -116,7 +116,7 @@ export function testForemanPi(env: NodeJS.ProcessEnv = process.env): string | un
  * `<state>/bin/churn`: finds these directories and the hc session whatever environment it is called with (ADR 0022
  * and 0068).
  */
-export function writeShim(path: string) {
+export function writeShim(path: string, main = fileURLToPath(new URL("./main.ts", import.meta.url))) {
   const script = [
     "#!/bin/sh",
     // A terminal need not inherit the caller's environment. Only tests set the commit limit, the stopped grace, the
@@ -129,7 +129,7 @@ export function writeShim(path: string) {
       .map((name) => `export ${name}=${quoted(process.env[name]!)}`),
     // A caller's session never takes the place of the factory's, and none is the default one.
     process.env.HC_SESSION === undefined ? "unset HC_SESSION" : `export HC_SESSION=${quoted(process.env.HC_SESSION)}`,
-    `exec ${quoted(process.execPath)} ${quoted(fileURLToPath(new URL("./main.ts", import.meta.url)))} "$@"`,
+    `exec ${quoted(process.execPath)} ${quoted(main)} "$@"`,
     "",
   ].join("\n");
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

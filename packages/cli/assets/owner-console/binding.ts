@@ -74,6 +74,8 @@ export function fingerprint(binding: Omit<Binding, "fingerprint">, path = proces
 
   file(join(binding.config, "config.yaml"));
   file(binding.churn);
+  // Which release of Churn runs.
+  file(join(binding.state, "releases/current.json"));
   const found = firstChurn(path);
   add("churn on PATH", () => found ?? "\0missing");
   if (found !== undefined) file(found);
