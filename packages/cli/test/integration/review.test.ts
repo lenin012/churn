@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { addMerge, latestReview, openDb } from "../../src/db.ts";
+import { addMerge, createRequest, latestReview, openDb, setOneOrderFeature } from "../../src/db.ts";
 import { mergeRun } from "../../src/merge.ts";
 import { changeId, reviewRole, verdicts, verifyRole } from "../../src/review.ts";
 import { type Call, fakeModel } from "../fake.ts";
@@ -122,6 +122,7 @@ test("a review reads the goal, the plan, and the whole diff, and records its ver
   for (const added of ["+yes", "+``` first hunk", "+second hunk"]) assert.ok(brief.includes(`\n${added}\n`), added);
   assert.doesNotMatch(brief, /only-on-dev|COMMIT/);
   assert.match(brief, /`OUTCOME: approve`, `OUTCOME: changes_requested`, `OUTCOME: needs_input`, `OUTCOME: failed`\./);
+  assert.doesNotMatch(brief, /## The previous review|## The fix diff/);
 
   const record = json(approved, "attempt.json");
   assert.deepEqual(record.checks, []);
@@ -138,11 +139,26 @@ test("a review reads the goal, the plan, and the whole diff, and records its ver
   const done = await run("reviewer", "say OUTCOME: done");
   assert.deepEqual(taskOf(done), { state: "failed", head_commit: null, outcome: null, result: "no_report" });
   assert.equal(review()!.attemptId, json(changes, "attempt.json").id);
+  const repeated = readFileSync(join(done, "brief.md"), "utf8");
+  assert.ok(repeated.includes("## The previous review"), repeated);
+  assert.ok(repeated.includes(`Nothing changed between \`${head}\` and \`${head}\`.`), repeated);
 
   assert.equal(git(worktree, "rev-parse", "HEAD"), head);
   assert.deepEqual(ledger(), before);
 
+  // A commit that is no longer in the repository gives no baseline.
+  const gone = "1".repeat(40);
+  const db = database();
+  try {
+    db.prepare("UPDATE attempts SET base_commit = ? WHERE attempt_id = ?").run(gone, json(changes, "attempt.json").id);
+  } finally {
+    db.close();
+  }
   const wrote = await run("reviewer", "write sneaky x\nsay OUTCOME: approve");
+  const lost = readFileSync(join(wrote, "brief.md"), "utf8");
+  assert.ok(lost.includes(`It read the commit \`${gone}\`.`), lost);
+  assert.match(lost, /The fix diff is unavailable/);
+  assert.match(lost, /\n````diff\ndiff --git /);
   assert.equal(taskOf(wrote).state, "failed");
   assert.equal(review()!.attemptId, json(changes, "attempt.json").id);
   assert.equal(git(worktree, "rev-parse", "HEAD"), head);
@@ -194,10 +210,12 @@ test("only the approved change lands, through a clean rebase of it", { timeout: 
   refusedBoth("gate", "the change has no review");
   await run("reviewer", "say No.\\nOUTCOME: changes_requested", "gate");
   refusedBoth("gate", "the latest review asked for changes");
-  await approve("gate");
+  const first = await approve("gate");
+  assert.match(readFileSync(join(first, "brief.md"), "utf8"), /\n## The previous review\n/);
   await implement("gate", "gate-b");
   refusedBoth("gate", "a task ran after the latest review");
-  await approve("gate");
+  const second = await approve("gate");
+  assert.doesNotMatch(readFileSync(join(second, "brief.md"), "utf8"), /## The previous review|## The fix diff/);
 
   // A commit by hand runs no task, so only the merge itself can see it.
   const worktree = worktreeOf("gate");
@@ -285,6 +303,7 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
   for (const other of ["implementer/1", "reviewer/1", "reviewer/2"]) {
     assert.doesNotMatch(briefs[other]!, /## The review asked for changes/);
   }
+  assert.ok(briefs["reviewer/2"]!.includes(findings), briefs["reviewer/2"]);
 
   const prompts = model.prompts.fixes!;
   assert.match(prompts[0]!, /^Review: none yet$/m);
@@ -347,6 +366,32 @@ test("a rejected change is fixed, read again, approved, and merged by the forema
   assert.doesNotMatch(briefOf("loop/reviewer/1"), /loop-2/);
   assert.match(briefOf("loop/reviewer/2"), /\n\+\+\+ b\/loop-2\n/);
   assert.equal(git(repo, "show", "dev:loop-2"), "yes");
+
+  assert.doesNotMatch(briefOf("loop/reviewer/1"), /## The previous review|## The fix diff/);
+  const firstRun = String(rows("SELECT run_dir FROM attempts WHERE attempt_id = 'loop/reviewer/1'")[0]!.run_dir);
+  const repeated = briefOf("loop/reviewer/2");
+  assert.ok(repeated.includes("Finding 1."), repeated);
+  assert.ok(repeated.includes(`It read the commit \`${json(firstRun, "attempt.json").base}\`.`), repeated);
+  const [whole, fix] = repeated.split("## The fix diff");
+  for (const file of ["b/loop-1", "b/loop-2"]) assert.ok(whole!.includes(file), file);
+  assert.ok(fix!.includes("b/loop-2"), fix);
+  assert.ok(!fix!.includes("b/loop-1"), fix);
+});
+
+test("the one review of a one-order feature gets nothing of an earlier one", loopOptions, async () => {
+  await implement("single", "single-file");
+  const db = database();
+  try {
+    const requestId = createRequest(db, { repo, text: "Add a feature." });
+    setOneOrderFeature(db, "t/single", requestId,{ reviewer: "reviewer", verifier: "tester-fixer" });
+  } finally {
+    db.close();
+  }
+  await run("reviewer", "say No.\\nOUTCOME: changes_requested", "single");
+  const second = await run("reviewer", "say OUTCOME: approve", "single");
+  const brief = readFileSync(join(second, "brief.md"), "utf8");
+  assert.match(brief, /`OUTCOME: too_large`/);
+  assert.doesNotMatch(brief, /## The previous review|## The fix diff/);
 });
 
 test("the third rejection blocks without asking the model, and churn say counts anew", loopOptions, async () => {

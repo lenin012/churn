@@ -215,7 +215,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     // Shared by every log excerpt of the brief.
     const logChars = Math.floor(LOG_CHARS / (attempt.failedChecks.length + mergeChecks.length));
     const whole = oneOrderFeature(db, order.orderId);
-    // The reviewer that reads the fix judges it anew.
+    // The reviewer gets no findings here: `launchAttempt` gives it the previous report.
     // The tester-fixer of a one-order feature has the whole review in its own section.
     const findings = role !== reviewRole(factory.definition) && !whole ? attempt.findings : undefined;
     const directions = role === reviewRole(factory.definition) ? undefined : ownerDirections(db, order.orderId);

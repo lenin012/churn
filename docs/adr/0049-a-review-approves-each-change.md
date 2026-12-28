@@ -7,7 +7,7 @@
   - Of [0027](0027-intake-wakes-and-the-foremans-three-tools.md): "The foreman cannot ... review. Those need new tools". The foreman delegates a review to the reviewer and never performs one.
   - Of [0028](0028-a-merge-lands-the-proved-commit.md): "No reviewer exists. Under `auto`, checks are the only sign-off."
   - Of [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md): "Checks are the only sign-off until a reviewer exists", and that `merge_failed` has two causes.
-- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
+- Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed) and [0086](0086-follow-up-reviews-check-findings-and-fixes.md) (proposed).
 
 ## Context
 

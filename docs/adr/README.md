@@ -47,6 +47,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined. |
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
+| fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
 | allowance | A provider subscription's usage windows: how much of each is used, and when it resets. |
 | allowance hold | The factory's stop on new starts because the allowance is used up to `holdPercent`, or rejected an attempt. It is distinct from the owner's hold of an order. |
@@ -203,3 +204,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |
 | [0084](0084-layered-checks.md) | With layered checks, an ordinary merge leaves out the `full` checks | proposed |
 | [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair | proposed |
+| [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix | proposed |

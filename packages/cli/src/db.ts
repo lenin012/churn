@@ -4899,10 +4899,12 @@ function endingRefusal(
   return undefined;
 }
 
-/** What the newest completed review of the order said. */
-export function reviewReport(db: Db, orderId: string): { outcome: string; summary: string } | undefined {
+/** What the newest completed review of the order said, and the commit that it read. */
+export function reviewReport(db: Db, orderId: string):
+  | { outcome: string; summary: string; commit: string | null }
+  | undefined {
   const review = latestReview(db, orderId);
   if (!review) return undefined;
-  const row = db.prepare("SELECT summary FROM attempts WHERE attempt_id = ?").get(review.attemptId)!;
-  return { outcome: review.outcome, summary: (row.summary as string | null) ?? "" };
+  const row = db.prepare("SELECT summary, base_commit AS commitId FROM attempts WHERE attempt_id = ?").get(review.attemptId)!;
+  return { outcome: review.outcome, summary: (row.summary as string | null) ?? "", commit: row.commitId as string | null };
 }

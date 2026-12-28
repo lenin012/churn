@@ -25,7 +25,8 @@ import { exportHome, homeSection } from "./home-patch.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
-  changeId, featureSections, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
+  changeId, featureSections, fixDiff, repeatReviewSection, reviewOutcomes, reviewRole, reviewSections,
+  wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew } from "./state.ts";
@@ -418,6 +419,13 @@ export async function launchAttempt(
       if (reviewed) section += wholeReviewSection(reviewed);
     }
     if (reviewing) {
+      const previous = whole ? undefined : reviewReport(db, orderId);
+      if (previous?.outcome === "changes_requested") {
+        // Without the commit there is no baseline, and none is guessed.
+        const read = previous.commit && (await wtDriver.resolve(worktree.path, previous.commit));
+        const diff = read ? fixDiff(worktree.path, read, base) : undefined;
+        section += repeatReviewSection({ ...previous, head: base, diff });
+      }
       review = { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
