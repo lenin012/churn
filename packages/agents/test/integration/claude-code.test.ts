@@ -177,7 +177,7 @@ test("renders guidance, MCP servers, and skills", async () => {
   const read = (name: string) => readFileSync(join(request.runDir, name), "utf8");
 
   assert.equal(
-    read("instructions.md"),
+    read("instructions.md").split("\n\n# Shell commands")[0],
     `# AGENTS.md\n\nUse tabs.\n\n${full.instructions}\n\nDo not write files through the shell: redirects to a file, heredocs, \`tee\`, \`sed -i\`, and the like are refused. Use the Edit and Write tools from the start.\n\nDelete a file with \`churn rm <path>\`, one file at a time. Run it exactly as written, with no prefix such as \`cd ...\`.`,
   );
   assert.deepEqual(JSON.parse(read("mcp.json")).mcpServers, {
@@ -297,7 +297,65 @@ test("warns only a dontAsk role not to write files through the shell", async () 
   ] as const) {
     const { request, adapter } = sandbox({ ...full, permissions: { access, unlisted, allow: [], deny: [] } });
     await adapter.prepare(request);
-    assert.equal(readFileSync(join(request.runDir, "instructions.md"), "utf8"), expected, `${access} ${unlisted}`);
+    const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
+    assert.equal(instructions.split("\n\n# Shell commands")[0], expected, `${access} ${unlisted}`);
+  }
+});
+
+/** The shell rules that a launch's instructions list, and those that its settings hold. */
+function shellRulesOf(runDir: string) {
+  const section = readFileSync(join(runDir, "instructions.md"), "utf8").split("\n\n# Shell commands\n\n")[1]!;
+  const quoted = (line: string) => [...line.matchAll(/`(Bash\(.*?\))`/g)].map((match) => match[1]!);
+  const lines = section.split("\n");
+  const { permissions } = JSON.parse(readFileSync(join(runDir, "settings.json"), "utf8"));
+  const shell = (rules: string[]) => rules.filter((rule) => rule.startsWith("Bash("));
+  return {
+    section,
+    listed: {
+      allow: lines.filter((line) => line.startsWith("- ")).flatMap(quoted),
+      deny: lines.filter((line) => line.startsWith("Refused,")).flatMap(quoted),
+    },
+    settings: { allow: shell(permissions.allow), deny: shell(permissions.deny) },
+  };
+}
+
+test("shows each live role the shell rules of its launch, with those added at launch", async () => {
+  for (const name of ["implementer", "reviewer", "tester-fixer", "spiker"]) {
+    for (const namesFilesOf of [undefined, "unit" as const]) {
+      const { request, adapter } = sandbox(liveRoles[name]!);
+      await adapter.prepare({ ...request, ...(namesFilesOf && { namesFilesOf }) });
+      const { listed, settings } = shellRulesOf(request.runDir);
+      assert.deepEqual(listed, settings, name);
+      assert.ok(listed.deny.includes("Bash(hc *)"), name);
+      if (namesFilesOf) assert.ok(listed.allow.includes("Bash(churn check unit *)"), name);
+    }
+  }
+});
+
+test("follows a change of a role's shell rules in both files", async () => {
+  const launchedWith = async (allow: string[], deny: string[]) => {
+    const { request, adapter } = sandbox({ ...roles.reviewer!, permissions: { access: "read", unlisted: "deny", allow, deny } });
+    await adapter.prepare(request);
+    return shellRulesOf(request.runDir);
+  };
+  for (const [allow, deny] of [["Bash(npm ci)", "Bash(npm publish *)"], ["Bash(ls *)", "Bash(rm *)"]] as const) {
+    const { listed, settings } = await launchedWith(["Read", allow], [deny]);
+    assert.deepEqual(listed, settings);
+    assert.deepEqual(listed.allow, [allow]);
+    assert.equal(listed.deny[0], deny);
+  }
+  assert.ok((await launchedWith([], [])).section.includes("Allowed: none."));
+});
+
+test("says what happens to a command that no shell rule names", async () => {
+  for (const [unlisted, said] of [
+    ["deny", "Any other command is refused, except some read-only ones"],
+    ["auto", "Claude Code's classifier decides on any other command."],
+    ["ask", "Any other command may wait for approval."],
+  ] as const) {
+    const { request, adapter } = sandbox({ ...full, permissions: { access: "read", unlisted, allow: [], deny: [] } });
+    await adapter.prepare(request);
+    assert.ok(shellRulesOf(request.runDir).section.includes(said), unlisted);
   }
 });
 

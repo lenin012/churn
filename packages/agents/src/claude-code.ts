@@ -36,6 +36,26 @@ function shellWriteWarning({ access, unlisted }: Role["permissions"]) {
   return [access === "write" ? `${warning} Use the Edit and Write tools from the start.` : warning];
 }
 
+const unlistedCommands: Record<Role["permissions"]["unlisted"], string> = {
+  deny: "Any other command is refused, except some read-only ones that Claude Code runs without a rule, such as `cat` and `grep`. The refusals above still hold for those.",
+  auto: "Claude Code's classifier decides on any other command.",
+  ask: "Any other command may wait for approval.",
+};
+
+/** The launch's own shell rules, so that a worker need not find them out by being refused. */
+function shellRules({ allow, deny }: { allow: string[]; deny: string[] }, unlisted: Role["permissions"]["unlisted"]) {
+  const shell = (rules: string[]) => rules.filter((rule) => rule.startsWith("Bash(")).map((rule) => `\`${rule}\``);
+  const allowed = shell(allow);
+  return [
+    "# Shell commands",
+    "These are this launch's shell rules. `*` stands for any text; type the rest of a rule exactly.",
+    ...(allowed.length ? ["Allowed:", allowed.map((rule) => `- ${rule}`).join("\n")] : ["Allowed: none."]),
+    `Refused, even where an allowed rule matches: ${shell(deny).join(", ")}`,
+    unlistedCommands[unlisted],
+    "A pipe or chain (`|`, `&&`, `||`, `;`, `&`, a new line) is judged part by part. If one part may not run, none of it runs.",
+  ].join("\n\n");
+}
+
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
@@ -116,8 +136,9 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
 
   // A check may outlast Claude Code's shell timeouts. The wrapper ends the attempt at this limit anyway.
   const shellTimeout = String(role.limits.minutes * 60_000);
+  const rules = permissions(request, runDir, brief, configDir);
   const settings = json("settings.json", {
-    permissions: permissions(request, runDir, brief, configDir),
+    permissions: rules,
     autoMemoryEnabled: false,
     disableBundledSkills: true,
     env: {
@@ -142,6 +163,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
       ...(role.permissions.access === "write"
         ? ["Delete a file with `churn rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`."]
         : []),
+      shellRules(rules, role.permissions.unlisted),
     ].join("\n\n"),
   );
   const plugin = join(runDir, "plugin");
