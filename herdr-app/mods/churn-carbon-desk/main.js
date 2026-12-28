@@ -27,10 +27,11 @@ import {
   isBlocked,
   isReady,
   isSettled,
+  mailboxRow,
   needsYouCard,
   requestCard,
+  requestSubject,
   settledOrderRow,
-  slugId,
 } from "./rows.js";
 import { workspaceRepo } from "./workspace.js";
 
@@ -88,7 +89,8 @@ export default class FactoryDesk extends View {
     this.workspacePath = null;
     this.expanded = new Map();
     this.openOrders = new Set();
-    this.openSettled = new Set();
+    this.mailFolder = null;
+    this.messageId = null;
     this.refused = new Map();
 
     this.composing = false;
@@ -533,6 +535,9 @@ export default class FactoryDesk extends View {
       } else if (this.composing) {
         this.closeComposer(cx);
         cx.stop_propagation();
+      } else if (this.messageId) {
+        this.closeMessage(cx);
+        cx.stop_propagation();
       }
       return;
     }
@@ -721,83 +726,89 @@ export default class FactoryDesk extends View {
       );
   }
 
-  renderInbox(repoObj, t, liveTerminals, expandSettledDefault) {
-    const activeOrders = repoObj.orders.filter(isActiveOpen);
-    const requests = this.requests.filter((r) => r.repo === repoObj.repo);
-    const settledOrders = repoObj.orders.filter(isSettled);
-    const mergedCount = settledOrders.filter((o) => o.state === "merged").length;
-    const cancelledCount = settledOrders.length - mergedCount;
-    const settledOpen = expandSettledDefault
-      ? !this.openSettled.has(`closed:${repoObj.repo}`)
-      : this.openSettled.has(repoObj.repo);
-    // A reply nobody read must not hide in the fold on the day of the merge.
-    const shownSettled = settledOpen
-      ? settledOrders
-      : settledOrders.filter((o) => o.unreadReply && Date.now() - Date.parse(o.updatedAt) < DAY);
+  closeMessage(cx) {
+    this.messageId = null;
+    if (this.replyingKey) this.closeReply(cx);
+    cx.notify();
+  }
 
-    const settledParts = [];
-    if (mergedCount) settledParts.push(`${mergedCount} merged`);
-    if (cancelledCount) settledParts.push(`${cancelledCount} cancelled`);
-    const latestMerged = settledOrders.find((o) => o.state === "merged" && o.mergedCommit);
+  renderMailbox(repo, t, liveTerminals) {
+    const inbox = [];
+    const attention = [];
+    const history = [];
+    for (const order of repo.orders) {
+      const settled = isSettled(order);
+      const blocked = isBlocked(order);
+      const ready = isReady(order);
+      const running = order.tasks.find((task) => task.state === "running");
+      const [status, tone] = blocked ? ["Blocked", "blocked"]
+        : ready ? ["Ready", "done"]
+        : order.state === "merged" ? ["Merged", "done"]
+        : settled ? ["Cancelled", "muted"]
+        : order.hold ? ["Held", "muted"]
+        : running || order.foreman || order.merge ? ["Working", "working"]
+        : ["Waiting", "muted"];
+      // A reply nobody read must still surface on the day its order settles.
+      const lateReply = order.unreadReply && Date.now() - Date.parse(order.updatedAt) < DAY;
+      const row = {
+        id: `order:${order.order}`,
+        order,
+        subject: order.title || order.slug,
+        preview: lateReply ? "Reply not read" : order.reason?.split("\n")[0] || running?.title || order.mergedCommit ||
+          (order.tasks.length ? `${order.tasks.length} ${order.tasks.length === 1 ? "stage" : "stages"}` : ""),
+        status, tone, updatedAt: order.updatedAt, attention: blocked || ready || lateReply,
+      };
+      (settled ? history : inbox).push(row);
+      if (row.attention) attention.push(row);
+    }
+    for (const request of this.requests) {
+      if (request.repo !== repo.repo) continue;
+      inbox.push({ id: `request:${request.request}`, request, subject: requestSubject(request),
+        preview: "Curator is working", status: "Curating", tone: "working", updatedAt: request.updatedAt });
+    }
 
-    return v_flex()
-      .gap(7)
-      .child(
-        h_flex()
-          .gap(6)
-          .items_center()
-          .text_size(11)
-          .font_semibold()
-          .text_color(t.muted)
-          .child("INBOX")
-          .child(String(activeOrders.length + requests.length)),
-      )
-      .children(requests.map((r) => requestCard(r, t)))
-      .children(activeOrders.map((o) => activeOrderCard(this, o, repoObj.repo, t, liveTerminals)))
-      .when(activeOrders.length === 0 && requests.length === 0, (el) =>
-        el.child(
-          div()
-            .px(10)
-            .text_size(11.5)
-            .text_color(t.dim)
-            .child("No active work orders"),
-        ),
-      )
-      .when(settledOrders.length > 0, (el) =>
-        el
-          .child(
-            h_flex()
-              .id(`settled-toggle-${slugId(repoObj.repo)}`)
-              .px(10)
-              .py(4)
-              .gap(6)
-              .items_center()
-              .rounded(6)
-              .cursor_pointer()
-              .text_size(11.5)
-              .text_color(t.dim)
-              .hover((s) => s.bg(t.hover).text_color(t.muted))
-              .on_click((_e, cx) => {
-                const token = expandSettledDefault ? `closed:${repoObj.repo}` : repoObj.repo;
-                if (!this.openSettled.delete(token)) this.openSettled.add(token);
-                cx.notify();
-              })
-              .child(settledOpen ? "▾" : "▸")
-              .child(`History · ${settledParts.join(" · ")}`)
-              .when(!settledOpen && Boolean(latestMerged), (row) =>
-                row.child(div().text_color(t.dim).child(`· latest ${latestMerged.mergedCommit}`)),
-              ),
-          )
-          .when(shownSettled.length > 0, (s) =>
-            s.child(
-              v_flex()
-                .gap(4)
-                .children(
-                  shownSettled.map((o) => settledOrderRow(this, o, repoObj.repo, t, liveTerminals)),
-                ),
-            ),
-          ),
-      );
+    const folders = [
+      { id: "inbox", title: "Inbox", rows: inbox, empty: "No active work orders" },
+      { id: "attention", title: "Needs you", rows: attention, empty: "Nothing needs your attention" },
+      { id: "history", title: "History", rows: history, empty: "No merged or cancelled work orders" },
+    ];
+    const folder = folders.find((item) => item.id === (this.mailFolder ?? (layoutOptions().settled_orders ? "history" : "inbox")));
+    const message = inbox.find((row) => row.id === this.messageId) ?? history.find((row) => row.id === this.messageId);
+    if (this.messageId && !message) this.messageId = null;
+
+    const toolbar = h_flex().h(38).px(8).gap(4).items_center().flex_none().border_b(1).border_color(t.border);
+    if (message) {
+      const order = message.order;
+      const body = message.request ? requestCard(message.request, t)
+        : isSettled(order) ? settledOrderRow(this, order, repo.repo, t, liveTerminals)
+        : isActiveOpen(order) ? activeOrderCard(this, order, repo.repo, t, liveTerminals)
+        : needsYouCard(this, order, repo.repo, t, liveTerminals);
+      return v_flex().flex_1().min_h(0)
+        .child(toolbar.child(div().id("mail-back").px(8).py(4).rounded(5).cursor_pointer().text_color(t.muted)
+          .hover((el) => el.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.closeMessage(cx)).child(`← ${folder.title}`)))
+        .child(v_flex().id("mail-message-scroll").flex_1().min_h(0).overflow_y_scrollbar().p(12).child(body));
+    }
+
+    return v_flex().flex_1().min_h(0)
+      .child(toolbar.children(folders.map((item) =>
+        h_flex().id(`mail-folder-${item.id}`).h(27).px(10).gap(7).items_center().rounded(6).cursor_pointer()
+          .when(item === folder, (el) => el.bg(t.selected).font_semibold())
+          .text_color(item === folder ? t.foreground : t.muted)
+          .hover((el) => el.bg(item === folder ? t.selected : t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.mailFolder = item.id; cx.notify(); })
+          .child(item.title)
+          .child(div().text_size(10.5).text_color(t.dim).child(String(item.rows.length))),
+      )))
+      .child(v_flex().id(`mail-list-${folder.id}`).flex_1().min_h(0).overflow_y_scrollbar()
+        .when(!folder.rows.length, (el) => el.child(div().p(16).text_color(t.dim).child(folder.empty)))
+        .children(folder.rows.toSorted((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")).map((row) =>
+          mailboxRow(row, t, (_e, cx) => {
+            this.messageId = row.id;
+            if (row.order) this.openOrders.add(`order:${repo.repo} ${row.order.order}`);
+            cx.notify();
+          }),
+        )));
   }
 
   render(cx) {
@@ -814,6 +825,8 @@ export default class FactoryDesk extends View {
     if (this.workspaceId !== (space?.id ?? null) || this.workspacePath !== (repo?.repo ?? null)) {
       this.workspaceId = space?.id ?? null;
       this.workspacePath = repo?.repo ?? null;
+      this.mailFolder = null;
+      this.messageId = null;
       if (this.composing) this.closeComposer(cx);
       if (this.replyingKey) this.closeReply(cx);
       this.composeRepo = null;
@@ -831,11 +844,6 @@ export default class FactoryDesk extends View {
 
     const t = theme();
     const liveTerminals = new Set(terminals().map((term) => term.address).filter(Boolean));
-    const expandSettledDefault = layoutOptions().settled_orders === true;
-
-    const blockedItems = repo?.orders.filter(isBlocked) ?? [];
-    const readyItems = repo?.orders.filter(isReady) ?? [];
-    const needsYou = [...blockedItems, ...readyItems];
 
     let emptyNote = null;
     if (!this.repos && !this.error) emptyNote = "Loading factory roster…";
@@ -885,50 +893,8 @@ export default class FactoryDesk extends View {
                 .child(this.requestsError),
             ),
           )
-          .child(
-            v_flex()
-              .id("churn-carbon-scroll")
-              .flex_1()
-              .min_h(0)
-              .overflow_y_scrollbar()
-              .p(12)
-              .gap(16)
-              .when(Boolean(emptyNote), (el) =>
-                el.child(div().text_color(t.muted).child(emptyNote)),
-              )
-              .when(needsYou.length > 0, (el) =>
-                el.child(
-                  v_flex()
-                    .gap(8)
-                    .child(
-                      h_flex()
-                        .gap(6)
-                        .items_center()
-                        .child(
-                          div()
-                            .text_size(11)
-                            .font_semibold()
-                            .text_color(blockedItems.length > 0 ? t.blocked : t.done)
-                            .child("NEEDS YOU"),
-                        )
-                        .child(
-                          div()
-                            .px(5)
-                            .rounded(4)
-                            .bg(blockedItems.length > 0 ? `${t.blocked}22` : `${t.done}22`)
-                            .text_size(10.5)
-                            .font_semibold()
-                            .text_color(blockedItems.length > 0 ? t.blocked : t.done)
-                            .child(String(needsYou.length)),
-                        ),
-                    )
-                    .children(
-                      needsYou.map((order) => needsYouCard(this, order, repo.repo, t, liveTerminals)),
-                    ),
-                ),
-              )
-              .when(Boolean(repo), (el) => el.child(this.renderInbox(repo, t, liveTerminals, expandSettledDefault))),
-          ),
+          .when(Boolean(emptyNote), (el) => el.child(div().p(12).text_color(t.muted).child(emptyNote)))
+          .when(Boolean(repo), (el) => el.child(this.renderMailbox(repo, t, liveTerminals))),
       );
   }
 }

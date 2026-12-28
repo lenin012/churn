@@ -110,8 +110,37 @@ function mergeFailureLine(order, t) {
   return div().text_size(11.5).whitespace_normal().text_color(t.blocked).child(`The merge failed: ${why}`);
 }
 
+export const requestSubject = (request) => request.text.trim().split("\n")[0] || "Untitled request";
+
+export function mailboxRow({ id, subject, preview, status, tone, updatedAt, attention }, t, onClick) {
+  return h_flex()
+    .id(`mail-${slugId(id)}`)
+    .h(36)
+    .flex_none()
+    .px(12)
+    .gap(10)
+    .items_center()
+    .border_b(1)
+    .border_color(t.border)
+    .bg(attention ? t.surface : t.background)
+    .cursor_pointer()
+    .tooltip(subject)
+    .hover((el) => el.bg(t.hover))
+    .on_click(onClick)
+    .child(div().size(6).flex_none().rounded_full().when(attention, (el) => el.bg(t[tone])))
+    .child(div().w(76).flex_none().truncate().text_size(11).text_color(t[tone]).child(status))
+    .child(
+      h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
+        .child(div().min_w(0).truncate().text_color(t.foreground).when(attention, (el) => el.font_semibold()).child(subject))
+        .when(Boolean(preview), (el) =>
+          el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`— ${preview}`)),
+        ),
+    )
+    .child(div().flex_none().text_size(11).text_color(t.dim).child(endedLabel(updatedAt)));
+}
+
 export function requestCard(request, t) {
-  const title = request.text.trim().split("\n")[0];
+  const title = requestSubject(request);
   return v_flex()
     .p(10)
     .gap(6)
@@ -141,7 +170,8 @@ export function requestCard(request, t) {
         .text_size(11.5)
         .text_color(t.working)
         .child(`The curator is working · ${secondsSince(request.updatedAt)} s`),
-    );
+    )
+    .child(div().whitespace_normal().text_color(t.muted).child(request.text));
 }
 
 function logBlock(lines, t, truncateLines) {

@@ -119,7 +119,7 @@
     },
     "settled_orders": {
       "kind": "switch",
-      "label": "Expand merged orders",
+      "label": "Open History by default",
       "description": "Show merged and cancelled work orders unfolded under each repository.",
       "default": false
     }

@@ -27,7 +27,7 @@
     },
     "settled_orders": {
       "kind": "switch",
-      "label": "Expand merged orders",
+      "label": "Open History by default",
       "default": false
     }
   },
