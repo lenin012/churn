@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import { authorityFrom } from "../src/admission.ts";
-import { type Db, openDb } from "../src/db.ts";
+import { type Db, linkWork, openDb, orderRevision, workOf } from "../src/db.ts";
 import {
-  adjustGrant, type DelegationCode, DelegationError, type GrantInput, issueGrant, liveGrant, pauseGrant, resumeGrant,
-  revokeGrant,
+  act, adjustGrant, confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, liveGrant,
+  type Operation, pauseGrant, resumeGrant, revokeGrant,
 } from "../src/delegation.ts";
 
 const account = { env: { ROUTE: "a" }, secretEnv: { TOKEN: "mine" } };
@@ -120,6 +120,146 @@ test("a repeated key applies once, and a changed input is refused", () => {
   const paused = pauseGrant(db, authority, "2", first.grantId, before);
   assert.deepEqual(pauseGrant(db, authority, "2", first.grantId, before), paused);
   refused("key_reused", () => revokeGrant(db, authority, "2", first.grantId, before));
+});
+
+const addOrder = (db: Db, id: string, repo = "/repo", state = "open") =>
+  db.prepare(
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+     VALUES (?, 't', ?, ?, 't', 'g', ?, 'b', 'h', 'now', 'now')`,
+  ).run(id, repo, id, state);
+
+const records = (db: Db) =>
+  ["orders", "requests"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+
+const operation = (db: Db, grantId: string, changes: Partial<Operation> = {}): Operation => ({
+  id: "op",
+  grantId,
+  actor: "assistant",
+  action: "land",
+  target: "t/a",
+  revision: orderRevision(db, "t/a")!,
+  input: { words: "secret words" },
+  ...changes,
+});
+
+/** A database with an order and a grant, and an effect that changes the order and counts its runs. */
+function gated(changes: Partial<GrantInput> = {}) {
+  const db = newDb();
+  addOrder(db, "t/a");
+  const { grantId } = issueGrant(db, authority, "issue", input(changes), before);
+  const runs = { n: 0 };
+  const effect = () => {
+    runs.n++;
+    db.prepare("UPDATE orders SET reason = 'acted' WHERE order_id = 't/a'").run();
+    return runs.n;
+  };
+  return { db, grantId, runs, effect };
+}
+
+test("a refused operation runs no effect and changes no order or request", () => {
+  type Setup = ReturnType<typeof gated>;
+  const cases: [DelegationCode, (setup: Setup) => [Partial<Operation>, typeof authority?, Date?], Partial<GrantInput>?][] = [
+    ["unknown_grant", () => [{ grantId: "none" }]],
+    ["expired", () => [{}, authority, after]],
+    ["paused", ({ db, grantId }) => (pauseGrant(db, authority, "p", grantId, before), [{}])],
+    ["revoked", ({ db, grantId }) => (revokeGrant(db, authority, "r", grantId, before), [{}])],
+    ["repo", ({ db }) => (addOrder(db, "t/else", "/else"), [{ target: "t/else", revision: orderRevision(db, "t/else")! }])],
+    ["repo", () => [{}, authorityFrom("/else", config, { account: "main" })]],
+    ["route", () => [{}, { ...authority, route: "changed" }]],
+    ["action", () => [{ action: "merge" }]],
+    ["revision", () => [{ revision: "old" }]],
+    ["revision", () => [{ revision: null }]],
+    ["over_limit", () => [{ action: "hand_in" }], { limits: { ...limits, concurrent: 0 } }],
+  ];
+  for (const [code, arrange, changes] of cases) {
+    const setup = gated(changes);
+    const { db, grantId, runs, effect } = setup;
+    const [altered, of = authority, now = before] = arrange(setup);
+    const asked = operation(db, grantId, altered);
+    const unchanged = records(db);
+    refused(code, () => act(db, asked, of, effect, now));
+    assert.equal(runs.n, 0, code);
+    assert.deepEqual(records(db), unchanged, code);
+    const rows = db.prepare("SELECT * FROM operations WHERE outcome = 'refused'").all();
+    assert.equal(rows.length, 1, code);
+    assert.notEqual(rows[0]!.operation_id, "op");
+    assert.equal(rows[0]!.result, JSON.stringify({ code }));
+    assert.ok(!JSON.stringify(rows).includes("secret words"));
+  }
+});
+
+test("a true replay runs the effect once, and a mismatched one is refused", () => {
+  const { db, grantId, runs, effect } = gated();
+  const asked = operation(db, grantId);
+  assert.deepEqual(act(db, asked, authority, effect, before), { result: 1, repeated: false });
+  assert.deepEqual(act(db, asked, authority, effect, before), { result: 1, repeated: true });
+  const unchanged = records(db);
+  refused("replay", () => act(db, { ...asked, input: "else" }, authority, effect, before));
+  refused("replay", () => act(db, { ...asked, session: "s" }, authority, effect, before));
+  assert.equal(runs.n, 1);
+  assert.deepEqual(records(db), unchanged);
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM operations WHERE actor != 'owner'").all()).includes("secret words"));
+});
+
+test("an expiry seen by a refused operation survives its rollback", () => {
+  const { db, grantId, runs, effect } = gated();
+  refused("expired", () => act(db, operation(db, grantId), authority, effect, after));
+  refused("expired", () => act(db, operation(db, grantId), authority, effect, before));
+  refused("expired", () => live(db, grantId, before));
+  assert.equal(runs.n, 0);
+});
+
+test("linked work counts against concurrent until it is finished", () => {
+  const { db, grantId, effect } = gated({ limits: { ...limits, concurrent: 1 } });
+  addOrder(db, "t/b");
+  linkWork(db, { subjectId: "t/b", repo: "/repo", kind: "order", grantId, scope: { paths: [], leave: [] } });
+  assert.equal(workOf(db, "t/b")!.grantId, grantId);
+  const asked = operation(db, grantId, { action: "hand_in" });
+  refused("over_limit", () => act(db, asked, authority, effect, before));
+  db.prepare("UPDATE orders SET state = 'merged' WHERE order_id = 't/b'").run();
+  assert.equal(act(db, asked, authority, effect, before).repeated, false);
+});
+
+test("a confirmation allows one exact action once", () => {
+  const { db, runs, effect } = gated();
+  const asked = operation(db, "", { grantId: undefined });
+  const confirm = () => confirmAction(db, authority, asked, before).confirmationId;
+  const confirmationId = confirm();
+  const unchanged = records(db);
+  for (const altered of [{ action: "merge" }, { input: "else" }, { target: "t/b", revision: null }]) {
+    refused("confirmation_mismatch", () => act(db, { ...asked, ...altered, confirmationId }, authority, effect, before));
+  }
+  refused("confirmation_mismatch", () =>
+    act(db, { ...asked, confirmationId }, { ...authority, route: "changed" }, effect, before));
+  assert.equal(runs.n, 0);
+  assert.deepEqual(records(db), unchanged);
+
+  act(db, { ...asked, confirmationId }, authority, effect, before);
+  refused("confirmation_used", () => act(db, { ...asked, id: "again", confirmationId }, authority, effect, before));
+  const late = confirm();
+  refused("confirmation_expired", () => act(db, { ...asked, id: "late", confirmationId: late }, authority, effect, after));
+  refused("confirmation_used", () => act(db, { ...asked, id: "late", confirmationId: late }, authority, effect, before));
+  assert.equal(runs.n, 1);
+});
+
+test("a revoke stops an operation only when it commits first", () => {
+  for (const revokeFirst of [true, false]) {
+    const path = join(mkdtempSync(join(root, "delegation-")), "churn.sqlite");
+    const [owner, assistant] = [openDb(path), openDb(path)];
+    addOrder(owner, "t/a");
+    const { grantId } = issueGrant(owner, authority, "issue", input(), before);
+    const asked = operation(assistant, grantId);
+    const run = () => act(assistant, asked, authority, () => "done", before);
+    if (revokeFirst) {
+      revokeGrant(owner, authority, "r", grantId, before);
+      refused("revoked", run);
+    } else {
+      run();
+      revokeGrant(owner, authority, "r", grantId, before);
+    }
+    const committed = owner.prepare("SELECT 1 FROM operations WHERE operation_id = 'op' AND outcome = 'committed'").all();
+    assert.equal(committed.length, revokeFirst ? 0 : 1);
+  }
 });
 
 test("a bad path pattern is refused", () => {

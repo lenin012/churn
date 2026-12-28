@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
-import type { Grant } from "./delegation.ts";
+import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { FeatureDraft } from "./draft.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -3308,23 +3308,144 @@ export function updateGrant(db: Db, grant: Grant): void {
     .run(grant.state, grant.version, JSON.stringify(grant.limits), grant.expiresAt, grant.updatedAt, grant.grantId);
 }
 
-export function operationByKey(db: Db, repo: string, key: string): { inputHash: string; result: unknown } | undefined {
-  const row = db.prepare("SELECT input_hash, result FROM operations WHERE repo = ? AND operation_id = ?").get(repo, key);
-  return row && { inputHash: row.input_hash as string, result: JSON.parse(row.result as string) };
+/** A row of the audit of operations: ids, codes and hashes, and what the effect returned. */
+export interface StoredOperation {
+  id: string;
+  repo: string;
+  grantId: string | null;
+  confirmationId: string | null;
+  actor: string;
+  model: string | null;
+  action: string;
+  target: string;
+  revision: string | null;
+  inputHash: string;
+  outcome: "committed" | "refused";
+  result: unknown;
 }
 
-/** A committed operation of the owner on a grant. */
-export function insertOwnerOperation(
-  db: Db,
-  operation: { key: string; action: string; inputHash: string; result: Grant },
-): void {
-  const { key, action, inputHash, result } = operation;
+export function operationById(db: Db, repo: string, id: string): StoredOperation | undefined {
+  const row = db.prepare("SELECT * FROM operations WHERE repo = ? AND operation_id = ?").get(repo, id);
+  return row && {
+    id,
+    repo,
+    grantId: row.grant_id as string | null,
+    confirmationId: row.confirmation_id as string | null,
+    actor: row.actor as string,
+    model: row.model as string | null,
+    action: row.action as string,
+    target: row.target as string,
+    revision: row.revision as string | null,
+    inputHash: row.input_hash as string,
+    outcome: row.outcome as StoredOperation["outcome"],
+    result: JSON.parse(row.result as string),
+  };
+}
+
+export function insertOperation(db: Db, operation: StoredOperation): void {
+  const { id, repo, grantId, confirmationId, actor, model, action, target, revision, inputHash, outcome, result } = operation;
   db.prepare(
-    `INSERT INTO operations (operation_id, repo, grant_id, actor, action, target, revision, input_hash, outcome, result, at)
-     VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, 'committed', ?, ?)`,
+    `INSERT INTO operations (operation_id, repo, grant_id, confirmation_id, actor, model, action, target, revision,
+       input_hash, outcome, result, at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
-    key, result.repo, result.grantId, action, result.grantId, String(result.version), inputHash, JSON.stringify(result),
-    now());
+    id, repo, grantId, confirmationId, actor, model, action, target, revision, inputHash, outcome,
+    JSON.stringify(result ?? null), now());
+}
+
+export function insertConfirmation(db: Db, confirmation: Confirmation): void {
+  const { confirmationId, repo, action, target, revision, inputHash, side, account, route, expiresAt } = confirmation;
+  db.prepare(
+    `INSERT INTO confirmations (confirmation_id, repo, action, target, revision, input_hash, side, account, route, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(confirmationId, repo, action, target, revision ?? "", inputHash, side, account, route, expiresAt);
+}
+
+export function confirmationById(db: Db, confirmationId: string): (Confirmation & { used: boolean }) | undefined {
+  const row = db.prepare("SELECT * FROM confirmations WHERE confirmation_id = ?").get(confirmationId);
+  return row && {
+    confirmationId,
+    repo: row.repo as string,
+    action: row.action as string,
+    target: row.target as string,
+    // The column takes no NULL, and no revision is empty.
+    revision: (row.revision as string) || null,
+    inputHash: row.input_hash as string,
+    side: row.side as Confirmation["side"],
+    account: row.account as string,
+    route: row.route as string,
+    expiresAt: row.expires_at as string,
+    used: row.used_at !== null,
+  };
+}
+
+export function useConfirmation(db: Db, confirmationId: string, at: Date): void {
+  db.prepare("UPDATE confirmations SET used_at = ? WHERE confirmation_id = ?").run(at.toISOString(), confirmationId);
+}
+
+export function orderRevision(db: Db, orderId: string): string | undefined {
+  const row = db.prepare("SELECT state, reason, updated_at FROM orders WHERE order_id = ?").get(orderId);
+  if (!row) return;
+  const event = db.prepare("SELECT event_id FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId);
+  const seen = JSON.stringify([orderId, row.state, row.reason, row.updated_at, event?.event_id ?? null]);
+  return createHash("sha256").update(seen).digest("hex");
+}
+
+/** The work order or request that an operation names, or nothing for one that does not exist yet. */
+export function targetOf(db: Db, id: string): { repo: string; revision?: string; requestId?: string } | undefined {
+  const order = db.prepare("SELECT repo FROM orders WHERE order_id = ?").get(id);
+  if (order) {
+    const made = db.prepare("SELECT request_id FROM request_orders WHERE order_id = ?").get(id);
+    return { repo: order.repo as string, revision: orderRevision(db, id), requestId: made?.request_id as string | undefined };
+  }
+  const request = requestRows(db).find((row) => row.requestId === id);
+  return request && { repo: request.repo, revision: requestRevision(request), requestId: id };
+}
+
+/** A request or work order that was delegated under a grant. */
+export interface DelegatedWork {
+  subjectId: string;
+  repo: string;
+  kind: "request" | "order";
+  grantId: string;
+  scope: Scope;
+}
+
+export function workOf(db: Db, subjectId: string): DelegatedWork | undefined {
+  const row = db.prepare("SELECT * FROM delegated_work WHERE subject_id = ? AND released_at IS NULL").get(subjectId);
+  return row && {
+    subjectId,
+    repo: row.repo as string,
+    kind: row.kind as DelegatedWork["kind"],
+    grantId: row.grant_id as string,
+    scope: JSON.parse(row.scope as string),
+  };
+}
+
+/** A subject has one unreleased link, so one under another grant is refused. */
+export function linkWork(db: Db, { subjectId, repo, kind, grantId, scope }: DelegatedWork): void {
+  transaction(db, () => {
+    const linked = workOf(db, subjectId);
+    if (linked && linked.grantId !== grantId) throw new Error(`${subjectId} is already delegated under another grant`);
+    db.prepare(
+      `INSERT INTO delegated_work (subject_id, repo, kind, grant_id, scope) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (subject_id, grant_id) DO UPDATE SET scope = excluded.scope, released_at = NULL`,
+    ).run(subjectId, repo, kind, grantId, JSON.stringify(scope));
+  });
+}
+
+/** How much of a grant's work is neither released nor finished, not counting `except`. */
+export function unfinishedWork(db: Db, grantId: string, except: string): number {
+  const row = db
+    .prepare(
+      `SELECT count(*) AS n FROM delegated_work work
+       LEFT JOIN orders ON work.kind = 'order' AND orders.order_id = work.subject_id
+       LEFT JOIN requests ON work.kind = 'request' AND requests.request_id = work.subject_id
+       WHERE work.grant_id = ? AND work.released_at IS NULL AND work.subject_id != ?
+         AND coalesce(orders.state, '') NOT IN ('merged', 'cancelled') AND coalesce(requests.state, '') != 'handed_in'`,
+    )
+    .get(grantId, except);
+  return row!.n as number;
 }
 
 /** The work orders and request ids of a repository. `sharedSlug` says that another repository's order has the slug too. */

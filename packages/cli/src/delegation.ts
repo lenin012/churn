@@ -1,9 +1,11 @@
-// Outcome grants and the project and session bounds that narrow them (ADR 0078).
+// Outcome grants, the project and session bounds that narrow them, and the gate of every delegated effect (ADR 0078).
 import { randomUUID } from "node:crypto";
 import { type Authority, digest } from "./admission.ts";
 import {
-  boundGrants, type Db, grantById, insertGrant, insertOwnerOperation, operationByKey, transaction, updateGrant,
+  boundGrants, confirmationById, type Db, grantById, insertConfirmation, insertGrant, insertOperation, operationById,
+  type StoredOperation, targetOf, transaction, unfinishedWork, updateGrant, useConfirmation,
 } from "./db.ts";
+import { canonical } from "./project-home.ts";
 
 export interface Criterion {
   id: string;
@@ -52,7 +54,8 @@ export interface Grant extends Authority, Pick<GrantInput, "level" | "criteria" 
 
 export type DelegationCode =
   | "unknown_grant" | "not_outcome" | "repo" | "side" | "account" | "route" | "paused" | "revoked" | "expired"
-  | "not_paused" | "bad_path" | "bad_input" | "key_reused";
+  | "not_paused" | "bad_path" | "bad_input" | "key_reused" | "replay" | "action" | "request" | "revision" | "over_limit"
+  | "unconfirmed" | "confirmation_mismatch" | "confirmation_used" | "confirmation_expired";
 
 export class DelegationError extends Error {
   readonly code: DelegationCode;
@@ -106,13 +109,16 @@ function once(db: Db, authority: Authority, key: string, action: string, input: 
   if (!key) throw new DelegationError("bad_input", "a key is required");
   const inputHash = digest([action, input]);
   return transaction(db, () => {
-    const first = operationByKey(db, authority.repo, key);
+    const first = operationById(db, authority.repo, key);
     if (first) {
       if (first.inputHash !== inputHash) throw new DelegationError("key_reused", `the key ${key} was used for other input`);
       return first.result as Grant;
     }
     const result = work();
-    insertOwnerOperation(db, { key, action, inputHash, result });
+    insertOperation(db, {
+      id: key, repo: result.repo, grantId: result.grantId, confirmationId: null, actor: "owner", model: null, action,
+      target: result.grantId, revision: String(result.version), inputHash, outcome: "committed", result,
+    });
     return result;
   });
 }
@@ -269,4 +275,153 @@ export function liveGrant(
     if (state !== "active") throw new DelegationError(state, `grant ${id} is ${state}`);
   }
   return bounds.reduce(narrow, grant);
+}
+
+/** The owner's one-time yes to one exact action. */
+export interface Confirmation extends Authority {
+  confirmationId: string;
+  action: string;
+  target: string;
+  /** null for a new submission, which has none. */
+  revision: string | null;
+  inputHash: string;
+  expiresAt: string;
+}
+
+const CONFIRMATION_MS = 5 * 60_000;
+
+/** Owner-only. */
+export function confirmAction(
+  db: Db,
+  authority: Authority,
+  { action, target, revision, input }: { action: string; target: string; revision: string | null; input: unknown },
+  now = new Date(),
+): Confirmation {
+  const confirmation: Confirmation = {
+    confirmationId: randomUUID(),
+    ...authority,
+    action,
+    target,
+    revision,
+    inputHash: digest(input ?? null),
+    expiresAt: new Date(now.getTime() + CONFIRMATION_MS).toISOString(),
+  };
+  insertConfirmation(db, confirmation);
+  return confirmation;
+}
+
+export interface Operation {
+  /** Chosen by the caller, which repeats it to repeat the operation. */
+  id: string;
+  /** Exactly one of the two is named. */
+  grantId?: string;
+  confirmationId?: string;
+  actor: "assistant" | "supervision";
+  model?: string;
+  action: string;
+  /** A request, a work order, or for a new submission an id that is neither yet. */
+  target: string;
+  revision: string | null;
+  input: unknown;
+  session?: string;
+}
+
+/** The actions that count against a grant's `concurrent`. */
+const STARTS_WORK = ["submit", "hand_in"];
+
+/** Throws unless the operation's grant or confirmation covers it now. Call inside the transaction of the effect. */
+function authorize(db: Db, operation: Operation, authority: Authority, now: Date) {
+  const { grantId, confirmationId, actor, action, target, revision, input, session } = operation;
+  if (!operation.id || !["assistant", "supervision"].includes(actor) || !grantId === !confirmationId) {
+    throw new DelegationError("bad_input", "an operation has an id, a delegated actor, and a grant or a confirmation");
+  }
+  let grant: Grant | undefined;
+  if (grantId) {
+    grant = liveGrant(db, grantId, authority, { session, now });
+    if (!grant.actions.includes(action)) throw new DelegationError("action", `grant ${grantId} does not allow ${action}`);
+  } else {
+    const confirmed = confirmationById(db, confirmationId!);
+    if (!confirmed) throw new DelegationError("unconfirmed", `no confirmation ${confirmationId}`);
+    if (confirmed.used) throw new DelegationError("confirmation_used", `confirmation ${confirmationId} is used`);
+    if (confirmed.expiresAt <= now.toISOString()) {
+      throw new DelegationError("confirmation_expired", `confirmation ${confirmationId} has expired`);
+    }
+    const asked = { ...authority, action, target, revision, inputHash: digest(input ?? null) };
+    if (Object.entries(asked).some(([field, value]) => confirmed[field as keyof typeof asked] !== value)) {
+      throw new DelegationError("confirmation_mismatch", `confirmation ${confirmationId} is of something else`);
+    }
+    useConfirmation(db, confirmationId!, now);
+  }
+
+  const found = targetOf(db, target);
+  if (found && canonical(found.repo) !== authority.repo) {
+    throw new DelegationError("repo", `${target} is of another repository`);
+  }
+  if (grant?.requestId && found?.requestId !== grant.requestId) {
+    throw new DelegationError("request", `grant ${grantId} is only for request ${grant.requestId}`);
+  }
+  // One that exists and has no revision, such as a running request, matches none.
+  if (found ? found.revision === undefined || found.revision !== revision : revision !== null) {
+    throw new DelegationError("revision", `${target} is not at that revision`);
+  }
+  if (grant && STARTS_WORK.includes(action) && unfinishedWork(db, grant.grantId, target) >= grant.limits.concurrent) {
+    throw new DelegationError("over_limit", `grant ${grantId} has its ${grant.limits.concurrent} pieces of work at once`);
+  }
+}
+
+/**
+ * Runs `effect` once for an operation that is allowed, in one transaction with the check and the audit row, so that a
+ * revoke lands wholly before or after. A refusal leaves only an audit row, under another id.
+ */
+export function act<T>(
+  db: Db,
+  operation: Operation,
+  authority: Authority,
+  effect: () => T,
+  now = new Date(),
+): { result: T; repeated: boolean } {
+  // Inside another transaction, a refusal would not roll back by itself.
+  if (db.isTransaction) throw new Error("an operation needs its own transaction");
+  const { id, grantId, confirmationId, actor, model, action, target, revision, input, session } = operation;
+  const bound = {
+    repo: authority.repo,
+    grantId: grantId ?? null,
+    confirmationId: confirmationId ?? null,
+    actor,
+    model: model ?? null,
+    action,
+    target,
+    revision,
+    inputHash: digest([session ?? null, input ?? null]),
+  };
+  try {
+    return transaction(db, () => {
+      const first = operationById(db, authority.repo, id);
+      if (first) {
+        const same = first.outcome === "committed" &&
+          Object.entries(bound).every(([field, value]) => first[field as keyof StoredOperation] === value);
+        if (!same) throw new DelegationError("replay", `operation ${id} was used for something else`);
+        return { result: first.result as T, repeated: true };
+      }
+      authorize(db, operation, authority, now);
+      const result = effect();
+      insertOperation(db, { ...bound, id, outcome: "committed", result });
+      return { result, repeated: false };
+    });
+  } catch (error) {
+    if (!(error instanceof DelegationError)) throw error;
+    transaction(db, () => {
+      // The rollback took the expiries that were seen with it, so they are stored again.
+      if (grantId) {
+        try {
+          liveGrant(db, grantId, authority, { session, now });
+        } catch (refused) {
+          if (!(refused instanceof DelegationError)) throw refused;
+        }
+      }
+      if (error.code === "confirmation_expired") useConfirmation(db, confirmationId!, now);
+      insertOperation(db, { ...bound, id: randomUUID(), outcome: "refused", result: { code: error.code } });
+    });
+    throw error;
+  }
 }
