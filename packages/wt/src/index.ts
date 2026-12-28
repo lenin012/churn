@@ -271,7 +271,7 @@ const remove: WtDriver["remove"] = async (repo, branch) => {
 };
 
 const diffSince = (worktree: string, base: string, ...flags: string[]) =>
-  git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", ...flags, `${base}...HEAD`, "--");
+  git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...flags, `${base}...HEAD`, "--");
 
 export const wtDriver: WtDriver = {
   ensure,
@@ -284,7 +284,8 @@ export const wtDriver: WtDriver = {
   remove,
   resolve,
   isAncestor,
+  // A moved file changes both of its paths. The diff shows it as one rename, so that a move adds only its edited lines.
   changedPaths: async (worktree, base) =>
-    (await diffSince(worktree, base, "--name-only", "-z")).split("\0").filter(Boolean),
-  diff: (worktree, base) => diffSince(worktree, base),
+    (await diffSince(worktree, base, "--no-renames", "--name-only", "-z")).split("\0").filter(Boolean),
+  diff: (worktree, base) => diffSince(worktree, base, "--find-renames"),
 };

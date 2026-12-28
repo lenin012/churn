@@ -15,6 +15,8 @@ x-churn:
       - "Bash(git status *)"
       - "Bash(git log *)"
       - "Bash(ls *)"
+      - "Bash(git mv *)"
+      - "Bash(mkdir -p packages/*)"
       - mcp__ai-memory__memory_query
       - mcp__ai-memory__memory_read_page
       - mcp__ai-memory__memory_recent

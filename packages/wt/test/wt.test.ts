@@ -339,6 +339,18 @@ test("resolve, isAncestor, changedPaths, and diff read the branch", async () => 
   assert.match(await wt.diff(path, "main"), /^\+c$/m);
 });
 
+test("a moved file is one rename in the diff and two changed paths", async () => {
+  const { path } = await makeBranch();
+  mkdirSync(join(path, "dir"));
+  git(path, "mv", "a.txt", "dir/a.txt");
+  git(path, "commit", "-qm", "move");
+  const diff = await wt.diff(path, "main");
+  assert.match(diff, /^rename from a\.txt$/m);
+  assert.match(diff, /^rename to dir\/a\.txt$/m);
+  assert.doesNotMatch(diff, /^[-+]base$/m);
+  assert.deepEqual(await wt.changedPaths(path, "main"), ["a.txt", "dir/a.txt"]);
+});
+
 test("creation hooks come from the base, not from the checkout wt is called in", async () => {
   const marker = join(TMP, "from-base");
   const stray = join(TMP, "from-checkout");
