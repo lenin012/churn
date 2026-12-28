@@ -133,6 +133,12 @@ export function dismiss(draft) {
   return { ...draft, submit: { state: "editing" } };
 }
 
+// A dialog that opens says nothing of an earlier send. An unknown outcome stays, for its retry.
+export function reopened(draft) {
+  const { state } = draft.submit;
+  return state === "sent" || state === "refused" ? { ...draft, submit: { state: "editing" } } : draft;
+}
+
 // Sends the draft of `target`. `store` is `{ get, set }` over `churn.studio.drafts`. `again` is the owner's explicit
 // repeat of an unknown order, which has no key. Nothing throws: the draft's `submit` says what happened.
 export async function submit({ exec, store }, target, { again = false } = {}) {

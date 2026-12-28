@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  chooseOrigin, dismiss, draftOf, editDraft, emptyDraft, looksPasted, originOf, refreshed, restoreDrafts, resultOf,
+  chooseOrigin, dismiss, draftOf, editDraft, emptyDraft, looksPasted, originOf, refreshed, reopened, restoreDrafts, resultOf,
   routeOf, setKind, submit, validate, withDraft,
 } from "./intake.js";
 
@@ -140,4 +140,15 @@ test("the printed ids", () => {
   assert.deepEqual(resultOf('{"request":"r"}'), { id: "r" });
   assert.deepEqual(resultOf('{"order":"a/b","slug":"b","event":1}'), { id: "a/b", slug: "b" });
   assert.throws(() => resultOf("{}"));
+});
+
+test("a dialog that opens shows nothing of an earlier send, but keeps an unknown one", () => {
+  for (const state of ["sent", "refused"]) {
+    const draft = { ...typed(), submit: { state, id: "r1", message: "no" } };
+    assert.deepEqual(reopened(draft), { ...draft, submit: { state: "editing" } });
+  }
+  for (const state of ["editing", "sending", "unknown"]) {
+    const draft = { ...typed(), submit: { state, key: "k" } };
+    assert.equal(reopened(draft), draft);
+  }
 });

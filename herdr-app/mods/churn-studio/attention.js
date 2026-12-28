@@ -65,6 +65,18 @@ function lateReply({ order }, now) {
   };
 }
 
+const SENT = {
+  Merge: "Merged",
+  Release: "Released",
+  Reply: "Reply sent for",
+  Answer: "Answer sent for",
+  Retry: "Retry sent for",
+  "Hand in": "Handed in",
+};
+
+// `what` may end with its own full stop.
+export const sentMessage = (action, what) => `${SENT[action]} “${what.replace(/[.\s]+$/, "")}”.`;
+
 // In the order they are listed.
 const ORDER_RULES = [blocked, ready, patch];
 const LATER_ORDER_RULES = [release, lateReply];

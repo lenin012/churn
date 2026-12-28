@@ -149,7 +149,7 @@ function formFor(action, record) {
 export function openItem(view, item, cx) {
   const project = view.projects.find((p) => p.repo === item.repo);
   if (!project) return;
-  view.flash = "";
+  view.flash = null;
   openDialog("action", { item, target: lockTarget(project) });
   cx.notify();
 }

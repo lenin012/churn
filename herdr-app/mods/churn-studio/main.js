@@ -3,7 +3,7 @@ import { h_flex, InputState, v_flex } from "gpui-base";
 import { checking, exec, panes, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { readProjects, sendAction } from "./actions.js";
 import { actionDialog, initAction, openItem, outcomeMessage, overview } from "./attention-view.js";
-import { attentionOf, badgeOf } from "./attention.js";
+import { attentionOf, badgeOf, sentMessage } from "./attention.js";
 import { ASK, DRAFTS, openDialog, RESULT } from "./host.js";
 import { restoreDrafts, submit } from "./intake.js";
 import { closeWork, initWork, workDialog } from "./intake-view.js";
@@ -105,7 +105,7 @@ export default class ChurnStudio extends View {
     // The text filter of the work list: the factory view's own.
     this.query = null;
     this.action = null;
-    this.flash = "";
+    this.flash = null;
     this.onboard = null;
     const role = props()?.role;
     // The strip needs its handles before the first draw, also under `herdr-app check`.
@@ -239,10 +239,12 @@ export default class ChurnStudio extends View {
     // `submit` saves the draft as "sending", with its key, before its first await.
     const sending = submit({ exec, store }, target, { again });
     cx.spawn(async (cx) => {
-      const { state } = (await sending).submit;
+      const { state, message } = (await sending).submit;
       this.stale = true;
       if (state === "sent" || state === "unknown") setShared("churn.sent", Date.now());
-      this.answer(token, state, cx);
+      const unheard = state === "sent" ? { text: "New Work was handed in." }
+        : state === "refused" && { text: message, failed: true };
+      this.answer(token, state, cx, unheard);
       cx.notify();
     });
   }
@@ -252,12 +254,13 @@ export default class ChurnStudio extends View {
       let result = await sendAction(exec, open, text);
       this.stale = true;
       if (result.status === "sent" || result.status === "unknown") setShared("churn.sent", Date.now());
-      if (result.status === "sent") this.flash = `Sent: ${open.action} “${what}”.`;
+      if (result.status === "sent") this.flash = { text: sentMessage(open.action, what) };
       if (result.status === "changed") {
         const item = attentionOf(result.projects, Date.now()).find((i) => i.repo === open.target.repo && i.id === open.id);
         result = { status: "changed", record: result.record, item };
       }
-      this.answer(token, result, cx, result.status !== "sent" && `${what}: ${outcomeMessage(open, result)}`);
+      const failure = result.status !== "sent" && { text: `${what}: ${outcomeMessage(open, result)}`, failed: true };
+      this.answer(token, result, cx, failure);
       cx.notify();
     });
   }
@@ -460,7 +463,8 @@ export default class ChurnStudio extends View {
       .gap(12)
       .when(!needsYou, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
       .when(old, (el) => el.child(this.staleBanner(t)))
-      .when(!old && (Boolean(this.flash) || this.state === "stale"), (el) => el.child(this.statusLine(t)));
+      .when(this.state === "ready" && Boolean(this.flash), (el) => el.child(this.flashStrip(t)))
+      .when(!old && this.state === "stale", (el) => el.child(this.statusLine(t)));
     const why = () => div().flex_none().whitespace_normal().line_height(1.5).text_size(13).text_color(t.muted)
       .child(`The last read failed: ${this.problem()}. Your terminals still work.`);
     if (needsYou) return body.child(overview(this, t, items, view)).when(old, (el) => el.child(why()));
@@ -543,6 +547,16 @@ export default class ChurnStudio extends View {
       .child(raisedButton(t, "stale-refresh", "Refresh", (cx) => this.refresh(cx, true), { icon: path("refresh") }));
   }
 
+  // What came of the last action.
+  flashStrip(t) {
+    const { text: message, failed } = this.flash;
+    const color = failed ? t.blocked : t.done;
+    return h_flex().flex_none().px(12).py(10).gap(8).items_center().rounded(8).border(1)
+      .border_color(tint(color, "66")).bg(tint(color, "17"))
+      .child(icon(failed ? "alert" : "check", 14, color))
+      .child(div().flex_1().min_w(0).whitespace_normal().text_size(13).child(message));
+  }
+
   onboardingNote(t, project) {
     return h_flex().flex_none().h(40).pl(12).pr(8).gap(8).items_center().rounded(8).border(1)
       .border_color(t.border).bg(t.surface)
@@ -573,7 +587,7 @@ export default class ChurnStudio extends View {
         .when(this.loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.muted).spin(900))))
       .child(div().flex_1().min_w(0).whitespace_normal().text_size(11)
         .text_color(problem ? t.blocked : t.muted)
-        .child((this.state === "ready" ? this.flash : this.notice()) ?? ""));
+        .child(this.notice() ?? ""));
   }
 
   notice() {

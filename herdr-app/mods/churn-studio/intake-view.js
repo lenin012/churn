@@ -5,7 +5,7 @@ import { exec, props, run, setShared, shared, theme } from "herdr";
 import { readProjects } from "./actions.js";
 import * as C from "./controls.js";
 import { ask, closeSelf, DRAFTS, RESULT } from "./host.js";
-import { chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, setKind, withDraft } from "./intake.js";
+import { chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, reopened, setKind, withDraft } from "./intake.js";
 import { OPEN, SUMMARY } from "./native.js";
 import { lockTarget } from "./project.js";
 import { backdrop, dialogButton, dialogHead, icon, label, MONO, path, radio, sheet, text } from "./ui.js";
@@ -72,7 +72,8 @@ function lockWork(view, project, cx) {
   syncDraft(view, cx);
   flush(view);
   const target = lockTarget(project);
-  const draft = stored(target.repo);
+  const draft = reopened(stored(target.repo));
+  save(draft);
   const fields = {
     title: InputState.new({ placeholder: "A title of one line", value: draft.title }),
     text: TextareaState.new({ rows: 4, placeholder: "What you want", value: draft.text }),

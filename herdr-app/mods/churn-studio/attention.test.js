@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attentionOf, badgeOf, sameRecord } from "./attention.js";
+import { attentionOf, badgeOf, sameRecord, sentMessage } from "./attention.js";
 import { groupOf } from "./work.js";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
@@ -124,4 +124,10 @@ test("every unsettled order in the list is in Needs you", () => {
   for (const item of unsettled) {
     assert.equal(groupOf(item.record, all.find((p) => p.repo === item.repo).orders), "Needs you", item.id);
   }
+});
+
+test("the confirmation is one sentence with one full stop", () => {
+  assert.equal(sentMessage("Reply", "Rate-limit the webhook receiver"), "Reply sent for “Rate-limit the webhook receiver”.");
+  assert.equal(sentMessage("Hand in", "Limit how many times a check is retried."),
+    "Handed in “Limit how many times a check is retried”.");
 });
