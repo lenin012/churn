@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
+import { logName } from "../../src/checks.ts";
 import {
   addMerge, createOrder, createRequest, fileProof, finishRequest, linkWork, newestAttempt, openDb, recordMergeFailure,
   recordProof, requestRevision, requestRows, setMerged,
@@ -101,9 +102,21 @@ async function attempt(role: string, slug: string, script: string) {
   await finished(terminal);
 }
 
-/** A reviewed work order of the lane `docs`, on a main that declares `checks` with the switch at `enabled`. */
-async function reviewed(slug: string, { enabled = true, branch }: { enabled?: boolean; branch?: () => void } = {}) {
-  commitChecks(repo, checks, enabled);
+/** Declares the lane `docs` in the factory of the main checkout, unless it is there. The next commit takes it. */
+function declareLanes() {
+  const path = join(repo, factoryFile);
+  const yaml = readFileSync(path, "utf8");
+  if (yaml.includes("\n    docs:\n")) return;
+  writeFileSync(path, yaml.replace("\nblueprint:\n", () => `\n${lanes}blueprint:\n`));
+}
+
+/** A reviewed work order of the lane `docs`, on a main that declares `declared` with the switch at `enabled`. */
+async function reviewed(
+  slug: string,
+  { enabled = true, declared = checks, branch }: { enabled?: boolean; declared?: Checks; branch?: () => void } = {},
+) {
+  declareLanes();
+  commitChecks(repo, declared, enabled);
   mkdirSync(PROJECT_STATE_DIR, { recursive: true });
   withDb((db) => {
     const { orderId } = createOrder(db, {
@@ -218,8 +231,6 @@ test("a landed enabled order is not reported as lacking a full check", limit, as
 });
 
 test("an ordinary merge runs all but the full checks, with the lane's additions", limit, async () => {
-  const path = join(repo, factoryFile);
-  writeFileSync(path, readFileSync(path, "utf8").replace("\nblueprint:\n", () => `\n${lanes}blueprint:\n`));
   for (const [slug, merge] of [["ordinary", ownerMerge], ["foreman", foremanMerge]] as const) {
     await reviewed(slug);
     const head = headOf(slug);
@@ -264,6 +275,130 @@ test("without the switch every check runs", limit, async () => {
 
   assertLanded("off", head);
   assert.deepEqual(ran(), lines(head, everything));
+});
+
+// A `full` check with `runFiles`, whose files a merge runs when the landing changes them (ADR 0094). No stage runs it, so
+// it is not `required`.
+const slowFiles = `check() { echo "slow-files $(git rev-parse HEAD) $*" >> ${ledger}; ! grep -q broken "$@"; }; check`;
+const withSlow: Checks = {
+  ...checks,
+  slow: { run: command("slow"), required: false, level: "full", runFiles: { run: slowFiles, files: "slow/*.txt" } },
+};
+
+function onMain(file: string) {
+  mkdirSync(join(repo, "slow"), { recursive: true });
+  commitOnMain(file);
+}
+
+function commitIn(slug: string, files: Record<string, string>) {
+  mkdirSync(join(worktree(slug), "slow"), { recursive: true });
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(worktree(slug), file), `${text}\n`);
+  git(worktree(slug), "add", "-A");
+  git(worktree(slug), "commit", "-q", "-m", `change ${Object.keys(files).join(", ")}`);
+}
+
+test("a changed file of a full check runs before landing, and a failing one stops it", limit, async () => {
+  onMain("slow/old.txt");
+  onMain("slow/kept.txt");
+  await reviewed("slow", {
+    declared: withSlow,
+    branch: () => commitIn("slow", { "slow/old.txt": "edited", "slow/new.txt": "broken" }),
+  });
+  const main = mainHead();
+  const broken = headOf("slow");
+  const files = ["slow/new.txt", "slow/old.txt"];
+  await ownerMerge("slow");
+
+  assert.equal(orderOf("slow").reason, `merge: slow failed on ${broken.slice(0, 7)}`);
+  assert.equal(mainHead(), main);
+  const log = join(PROJECT_STATE_DIR, "orders", "slow", "merge", broken.slice(0, 7), logName("slow", files));
+  assert.match(readFileSync(log, "utf8"), /^files \["slow\/new\.txt","slow\/old\.txt"\]\n/);
+
+  commitIn("slow", { "slow/new.txt": "fixed" });
+  await attempt("reviewer", "slow", "stub reviewer:\nsay OUTCOME: approve");
+  clearLedger();
+  const head = headOf("slow");
+  await ownerMerge("slow");
+
+  assertLanded("slow", head);
+  assert.deepEqual(ran(), [...lines(head, layered), `slow-files ${head} ${files.join(" ")}`]);
+  const proofs = rows(`SELECT name FROM proofs WHERE order_id = 't/slow' AND commit_sha = '${head}' ORDER BY name`)
+    .map(({ name }) => name);
+  assert.deepEqual(proofs.filter((name) => name!.startsWith("slow")), files.map((file) => fileProof("slow", file)));
+  assert.ok(!proofs.includes("integration"));
+});
+
+test("a changed file that the command cannot take literally stops the merge before any check", limit, async () => {
+  await reviewed("pattern", { declared: withSlow, branch: () => commitIn("pattern", { "slow/[x].txt": "yes" }) });
+  const main = mainHead();
+  await ownerMerge("pattern");
+
+  assert.equal(orderOf("pattern").state, "blocked");
+  assert.match(orderOf("pattern").reason!, /^merge: slow cannot run "slow\/\[x\]\.txt"/);
+  assert.equal(mainHead(), main);
+  assert.deepEqual(ran(), []);
+});
+
+test("a repeated merge of a commit runs only the files that it has no proof of", limit, async () => {
+  await reviewed("repeated", {
+    declared: withSlow,
+    branch: () => commitIn("repeated", { "slow/a.txt": "yes", "slow/b.txt": "yes" }),
+  });
+  const head = headOf("repeated");
+  writeFileSync(failing("unit"), "");
+  try {
+    await ownerMerge("repeated");
+  } finally {
+    rmSync(failing("unit"));
+  }
+  assert.equal(orderOf("repeated").reason, `merge: unit failed on ${head.slice(0, 7)}`);
+  assert.deepEqual(ran(), [...lines(head, layered), `slow-files ${head} slow/a.txt slow/b.txt`]);
+
+  withDb((db) => db.prepare("DELETE FROM proofs WHERE order_id = 't/repeated' AND name = ?")
+    .run(fileProof("slow", "slow/b.txt")));
+  clearLedger();
+  await ownerMerge("repeated");
+
+  assertLanded("repeated", head);
+  // The lane's own check runs again in every merge.
+  assert.deepEqual(ran(), [...lines(head, ["unit", "links"]), `slow-files ${head} slow/b.txt`]);
+});
+
+test("an ordinary merge with no changed file of a full check runs nothing more", limit, async (t) => {
+  onMain("slow/untouched.txt");
+  await reviewed("untouched", { declared: withSlow });
+  const head = headOf("untouched");
+  const start = performance.now();
+  await foremanMerge("untouched");
+  t.diagnostic(`foreman merge took ${Math.round(performance.now() - start)} ms`);
+
+  assertLanded("untouched", head);
+  assert.deepEqual(ran(), lines(head, layered));
+});
+
+test("with every check full, a merge needs a changed file to prove it", limit, async () => {
+  declareLanes();
+  const path = join(repo, factoryFile);
+  const before = readFileSync(path, "utf8");
+  const links = (level: string) => JSON.stringify({ run: command("links"), level });
+  writeFileSync(path, before.replace(links("merge"), () => links("full")));
+  const full = Object.fromEntries(Object.entries(withSlow).map(([name, spec]) => [name, { ...spec, level: "full" as const }]));
+  try {
+    await reviewed("unproved", { declared: full });
+    await foremanMerge("unproved");
+    assert.equal(orderOf("unproved").state, "blocked");
+    assert.match(orderOf("unproved").reason!, /no check proved it/);
+    assert.deepEqual(ran(), []);
+
+    await reviewed("proved", { declared: full, branch: () => commitIn("proved", { "slow/proved.txt": "yes" }) });
+    const head = headOf("proved");
+    await foremanMerge("proved");
+    assertLanded("proved", head);
+    assert.deepEqual(ran(), [`slow-files ${head} slow/proved.txt`]);
+  } finally {
+    writeFileSync(path, readFileSync(path, "utf8").replace(links("full"), () => links("merge")));
+    git(repo, "commit", "-q", "--allow-empty", "-am", "restore links");
+  }
 });
 
 const changes: [slug: string, was: boolean, is: boolean, declared: Checks, reason: RegExp][] = [

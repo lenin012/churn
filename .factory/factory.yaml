@@ -45,7 +45,8 @@ x-churn:
   layeredChecks:
     enabled: true
   # Checks run in the hc core's shell, whose default node may be too old.
-  # A check's level is the first gate that runs it: an ordinary merge runs all but `full` (ADR 0084).
+  # A check's level is the first gate that runs all of it: an ordinary merge runs all but `full` (ADR 0084), and of a
+  # `full` check with `runFiles` the files that the landing changes (ADR 0094).
   checks:
     install:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
@@ -102,7 +103,7 @@ x-churn:
             prompt:
               file: stages/implement.md
             x-churn:
-              checks: [typecheck, unit]
+              checks: [typecheck, unit, integration]
             to: review
 
           # No edge leads here: the foreman gives an order of kind spike to this worker.

@@ -66,6 +66,11 @@ export interface AttemptRecord {
   testLine?: true;
   /** Only of the integration worker (ADR 0085): its check `integration` takes a turn whatever its level. */
   integrating?: true;
+  /**
+   * Only of another implementer that has `integration` (ADR 0094): it runs only named files of it that the order adds or
+   * changes, each time in the test line, and never proves them.
+   */
+  changedOnly?: true;
   /** Only with `layeredChecks` enabled: only a check of level `full` takes a turn in the test line. */
   layered?: true;
   /** The commit of the project home that the attempt's factory was read at; null without a home. */
@@ -348,14 +353,15 @@ export async function launchAttempt(
     });
     // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test. With
     // layered checks it also proves the files of "unit". The integration worker instead runs files of "integration",
-    // as diagnostics (ADR 0085).
+    // as diagnostics (ADR 0085), and an implementer of a lane may too, of files that the order changes (ADR 0094).
     const layered = definition.layeredChecks?.enabled || undefined;
     const integrating =
       (layered && role.kind === "implement" && role.name === "integration" && current.lane === "integration") ||
       undefined;
-    const selected = integrating ? "integration" : "unit";
+    const selected: ("unit" | "integration")[] =
+      integrating ? ["integration"] : current.lane !== null ? ["unit", "integration"] : ["unit"];
     const run = role.kind !== "implement" ? declared : declared.filter((check) =>
-      check.name === "typecheck" || (layered && check.name === selected && check.runFiles));
+      check.name === "typecheck" || (layered && selected.some((name) => name === check.name) && check.runFiles));
     const own = ownChecks(factory.shared, definition);
     const checks = withEvidence(run, own, { db, paths, order: current, definition });
     // With no check left, the attempt would pass with no proof.
@@ -438,6 +444,9 @@ export async function launchAttempt(
     if (session.why) console.error(`attempt ${id} ${session.why}`);
     const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
 
+    const named = role.kind === "implement"
+      ? selected.filter((name) => checks.some((check) => check.name === name))
+      : [];
     const launch = await adapter.prepare({
       runId: id,
       role,
@@ -450,7 +459,7 @@ export async function launchAttempt(
       churnPath: paths.churn,
       account,
       home: factory.home,
-      namesFilesOf: role.kind === "implement" && checks.some((check) => check.name === selected) ? selected : undefined,
+      namesFilesOf: named.length ? named : undefined,
     });
     const record: AttemptRecord = {
       id,
@@ -480,6 +489,7 @@ export async function launchAttempt(
       review,
       testLine: role.kind === "verify" || integrating || undefined,
       integrating,
+      changedOnly: (!integrating && named.includes("integration")) || undefined,
       layered,
       homeCommit: factory.homeCommit,
       target: definition.merge.target,

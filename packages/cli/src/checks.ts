@@ -97,6 +97,29 @@ export function assertNamed(check: Check, worktree: string, tree: string, files:
   assertFiles(check, files, (file) => eligible.has(file) && literalFile(worktree, file));
 }
 
+/** The files of a `runFiles` check that landing `to` on `from` adds or changes. One that it cannot take stops it. */
+export function landingFiles(check: Check, worktree: string, from: string, to: string): string[] {
+  const files = changedFiles(worktree, from, to, check.runFiles!.files).sort();
+  assertFiles(check, files, (file) => literalFile(worktree, file));
+  return files;
+}
+
+/**
+ * The files that a worker names of a check that it may run only on what its order adds or changes since it left
+ * `target`, all refused at once unless each one is such a file of `tree`.
+ */
+export function changedNamed(check: Check, worktree: string, target: string, tree: string, files: string[]): string[] {
+  const base = git(worktree, "merge-base", "HEAD", `refs/heads/${target}`).trim();
+  const changed = new Set(changedFiles(worktree, base, tree, check.runFiles!.files));
+  const refused = files.filter((file) => !changed.has(file) || !literalFile(worktree, file));
+  if (refused.length) {
+    throw new Error(`${check.name} cannot run ${refused.map((file) => JSON.stringify(file)).join(", ")}: \
+the order has to add or change the file, a regular one that matches ${check.runFiles!.files}, named by its path from \
+the repository root`);
+  }
+  return [...new Set(files)].sort();
+}
+
 /** For an attempt whose record names no target. */
 async function checkoutTarget(repo: string): Promise<string> {
   const loaded = await loadDefinition(directorySource(repo));

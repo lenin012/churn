@@ -1,7 +1,7 @@
 // With layered checks, only a check of level `full` waits in the test line, and an implementer also runs unit files.
 import { churn, finished, git, hc, json, makeRepo, PROJECT_STATE_DIR, repo, root, started, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -73,12 +73,12 @@ const asked = (runDir: string, ...names: string[]) =>
   churn(["check", ...names], { CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) });
 
 /** `churn start` in a factory with lanes needs a lane for a new order, so each order is made first, with none. */
-function start(role: string, order: string, script: string) {
+function start(role: string, order: string, script: string, lane?: string) {
   mkdirSync(PROJECT_STATE_DIR, { recursive: true });
   const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
   try {
     const { orderId } = createOrder(db, {
-      factory: "t", repo, slug: order, title: order, goal: "g", direct: true, definitionHash: "",
+      factory: "t", repo, slug: order, title: order, goal: "g", direct: true, definitionHash: "", lane,
     });
     // Without its input the order is worked by hand, so no attempt's end wakes the foreman.
     db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
@@ -88,9 +88,9 @@ function start(role: string, order: string, script: string) {
   return started(role, order, `${script}\nsay Done.\\nOUTCOME: done`);
 }
 
-async function run(role: string, order: string, script: string) {
+async function run(role: string, order: string, script: string, lane?: string) {
   clearLedger();
-  const attempt = start(role, order, script);
+  const attempt = start(role, order, script, lane);
   return { ...attempt, done: await finished(attempt.terminal) };
 }
 
@@ -187,10 +187,10 @@ test("a reviewer has no check to run", async () => {
   assert.match(asked(runDir, "unit").stderr, /the task of this attempt has no checks/);
 });
 
-test("an implementer may name files only for its one check with files", async () => {
+test("an implementer may name files only for its checks with files", async () => {
   const loaded = await loadDefinition(directorySource(repo));
   assert.ok(loaded.ok);
-  const allowed = async (namesFilesOf?: "unit" | "integration") => {
+  const allowed = async (namesFilesOf?: ("unit" | "integration")[]) => {
     const runDir = mkdtempSync(join(root, "adapter-"));
     const briefPath = join(runDir, "brief.md");
     writeFileSync(briefPath, "# Run\n");
@@ -204,8 +204,107 @@ test("an implementer may name files only for its one check with files", async ()
   };
 
   assert.deepEqual(await allowed(), ["Bash(churn check)"]);
-  for (const name of ["unit", "integration"] as const) {
-    assert.deepEqual(await allowed(name), ["Bash(churn check)", `Bash(churn check ${name})`, `Bash(churn check ${name} *)`]);
+  const rules = (name: string) => [`Bash(churn check ${name})`, `Bash(churn check ${name} *)`];
+  for (const names of [["unit"], ["integration"], ["unit", "integration"]] as const) {
+    assert.deepEqual(await allowed([...names]), ["Bash(churn check)", ...names.flatMap(rules)]);
+  }
+});
+
+const lane = (id: string, checks: string) => `    ${id}:
+      goal: Change ${id}.
+      blueprint:
+        worker: foreman
+        start: { to: ${id}-work }
+        stages:
+          ${id}-work: { worker: coder, prompt: Do it., x-churn: { checks: [${checks}] }, to: end }
+`;
+
+/**
+ * Commits `integration` with files, at `level`, two such files, the lane `build`, whose implementer has it, and the lane
+ * `plain`, whose implementer has not.
+ */
+function withBuildLane(level = "full") {
+  const path = join(repo, ".factory/factory.yaml");
+  const runFiles = { files: "test/integration/*.t", run: files.run };
+  let yaml = readFileSync(path, "utf8")
+    .replace(/    integration: \{"run".*\n/, () => check("integration", level, { runFiles }));
+  if (!yaml.includes("\n    build:\n")) {
+    const lanes = lane("build", "typecheck, unit, integration") + lane("plain", "typecheck, unit");
+    yaml = yaml.replace("  lanes:\n", () => `  lanes:\n${lanes}`);
+  }
+  writeFileSync(path, yaml);
+  mkdirSync(join(repo, "test/integration"), { recursive: true });
+  for (const name of ["old", "changed"]) writeFileSync(join(repo, `test/integration/${name}.t`), `${name}\n`);
+  git(repo, "add", ".factory", "test");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "a build lane");
+}
+
+const worktree = (slug: string) => `${repo}.churn-${slug}`;
+const changed = "test/integration/changed.t";
+
+for (const level of ["full", "merge"]) {
+  test(`an implementer of a lane runs named integration files that it changed, in the line, at level ${level}`, async () => {
+    withBuildLane(level);
+    const slug = `diagnosed-${level}`;
+    let runDir = "";
+    await held(async (inLine, release) => {
+      clearLedger();
+      const attempt = start("coder", slug, [
+        `write ${changed} after`,
+        "write test/integration/a.t a",
+        "churn check",
+        `churn check integration test/integration/a.t ${changed}`,
+      ].join("\n"), "build");
+      runDir = attempt.runDir;
+      await until(() => inLine() === 2, "the integration check to join the test line");
+      assert.deepEqual(ran(), ["typecheck"]);
+
+      release();
+      const done = await finished(attempt.terminal);
+      assert.equal(done.labels["churn.proofs"], "passed", await hc.read(attempt.terminal, 50));
+      assert.deepEqual(ran(), ["typecheck", `files test/integration/a.t ${changed}`]);
+      assert.deepEqual(proofs(slug), ["typecheck"]);
+    });
+
+    clearLedger();
+    writeFileSync(join(worktree(slug), "test/integration/new.t"), "new\n");
+    const named = asked(runDir, "integration", changed, "test/integration/new.t");
+    assert.equal(named.status, 0, named.stderr);
+    assert.deepEqual(ran(), [`files ${changed} test/integration/new.t`]);
+
+    clearLedger();
+    for (const names of [[], ["test/integration/old.t"], [changed, "test/integration/old.t"], ["test/unit/old.t"]]) {
+      const refused = asked(runDir, "integration", ...names);
+      assert.equal(refused.status, 1, `${names.join(" ")}: ${refused.stdout}`);
+    }
+    assert.deepEqual(ran(), []);
+    const selections = join(runDir, "selected-files.json");
+    assert.ok(!existsSync(selections) || !("integration" in json(runDir, "selected-files.json")));
+  });
+}
+
+test("a named integration file that is deleted during the wait is refused, and nothing runs", async () => {
+  withBuildLane();
+  await held(async (inLine, release) => {
+    clearLedger();
+    const attempt = start("coder", "deleted", [
+      "write test/integration/gone.t gone",
+      "churn check integration test/integration/gone.t",
+    ].join("\n"), "build");
+    await until(() => inLine() === 2, "the integration check to join the test line");
+
+    rmSync(join(worktree("deleted"), "test/integration/gone.t"));
+    release();
+    await finished(attempt.terminal);
+    assert.deepEqual(ran(), ["typecheck"]);
+  });
+});
+
+test("an implementer of another lane, or of none, has no integration check", async () => {
+  withBuildLane();
+  for (const [slug, inLane] of [["in-plain", "plain"], ["in-none", undefined]] as const) {
+    const { runDir } = await run("coder", slug, "churn check", inLane);
+    assert.match(asked(runDir, "integration", "test/integration/old.t").stderr, /unknown check "integration"/);
   }
 });
 
@@ -218,4 +317,8 @@ test("without the switch, an implementer runs only the typecheck and no attempt 
   assert.equal(json(runDir, "attempt.json").layered, undefined);
   assert.deepEqual(proofs("plain"), ["typecheck"]);
   assert.match(asked(runDir, "unit").stderr, /unknown check "unit"/);
+
+  withBuildLane();
+  const built = await run("coder", "built", "churn check", "build");
+  assert.match(asked(built.runDir, "integration", "test/integration/old.t").stderr, /unknown check "integration"/);
 });

@@ -266,12 +266,12 @@ git -C "$REPO" log --oneline -3
 
 A factory can leave its slow checks out of ordinary merges ([ADR 0084](adr/0084-layered-checks.md), proposed). With `x-churn.layeredChecks.enabled: true`, each check declares a `level`: `station`, `merge` or `full`. The starter declares the switch as `false`, and then every merge runs every check.
 
-**What an ordinary merge then no longer proves:** any check of level `full`. A change can land and break one. A full run after every few landings finds that, and drafts a repair ([ADR 0085](adr/0085-periodic-full-checks-and-integration-repairs.md), proposed).
+**What an ordinary merge then no longer proves:** any whole check of level `full`. Of one with `runFiles`, it still runs the files that the landing adds or changes ([ADR 0094](adr/0094-run-changed-full-check-files-before-landing.md), proposed). A change can land and break the rest. A full run after every few landings finds that, and drafts a repair ([ADR 0085](adr/0085-periodic-full-checks-and-integration-repairs.md), proposed).
 
 | Runs | Checks | What it decides |
 |---|---|---|
 | Station diagnostics | the typecheck, and the test files that the worker's role may run | whether the worker's work goes on; they land nothing by themselves |
-| Merge gate | every declared check of level `station` and `merge`; every level at your merge of a change to the switch, a level or a check | whether the commit lands |
+| Merge gate | every declared check of level `station` and `merge`, and the changed files of each `full` check with `runFiles`; every level at your merge of a change to the switch, a level or a check | whether the commit lands |
 | Full run | every declared check, of every level, on one exact commit | Last pass, Failing since and the repair draft |
 | `churn update` | every declared check on the exact release candidate | whether the runtime switches to it: it does not on a failure |
 

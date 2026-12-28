@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
-import { assertNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection } from "./checks.ts";
-import { lock, openDb, orderOfAttempt } from "./db.ts";
+import {
+  assertNamed, changedNamed, filesTree, passOrRun, pickFiles, readSelections, saveSelection,
+} from "./checks.ts";
+import { featureOf, lock, openDb, orderOfAttempt } from "./db.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
 import { takeTurn } from "./test-line.ts";
@@ -16,13 +18,17 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   if (!runDir || !checkEnv) throw new Error("`churn check` works only inside an attempt");
   const record: AttemptRecord = JSON.parse(readFileSync(join(runDir, "attempt.json"), "utf8"));
   if (!record.checks.length) throw new Error("the task of this attempt has no checks");
+  /** Such a check runs only when it is asked for with its files, which are not kept (ADR 0094). */
+  const onlyNamed = (check: string) => record.changedOnly === true && check === "integration";
   const checks = record.checks.filter((check) =>
-    name === undefined ? check.workerDefault !== false : check.name === name,
+    name === undefined ? check.workerDefault !== false && !onlyNamed(check.name) : check.name === name,
   );
   if (name !== undefined && !checks.length) {
     throw new Error(`unknown check "${name}"; the checks of this task are: ${record.checks.map((c) => c.name).join(", ")}`);
   }
   if (files.length && !checks[0]!.runFiles) throw new Error(`${name} takes no files`);
+  const changedOnly = name !== undefined && onlyNamed(name);
+  if (changedOnly && !files.length) throw new Error(`name the files of ${name} that this order adds or changes`);
   const env: NodeJS.ProcessEnv = JSON.parse(checkEnv);
   await assertAttemptAdmitted(record);
 
@@ -33,7 +39,7 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
   let turn: Awaited<ReturnType<typeof takeTurn>> | undefined;
   try {
     // Before anything runs, so that the attempt's end has the selection even when this call is cut off.
-    if (name !== undefined && checks[0]!.runFiles) {
+    if (name !== undefined && checks[0]!.runFiles && !changedOnly) {
       if (files.length) assertNamed(checks[0]!, record.worktree, filesTree(record.worktree, runDir), files);
       await saveSelection(runDir, name, files);
     }
@@ -44,15 +50,19 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       };
       const look = async () => {
         const tree = filesTree(record.worktree, runDir);
-        const picked = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
+        // A slice compares with its feature branch, so that it cannot name a sibling's files.
+        const picked = changedOnly
+          ? changedNamed(check, record.worktree,
+            featureOf(db, orderOfAttempt(db, record.id).orderId)?.target ?? record.target!, tree, files)
+          : check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
         return { tree, picked };
       };
       // Before the tree, which may change during the wait, and before the check's time limit starts.
       if (!record.layered && record.testLine && check.name !== "typecheck") await wait();
       let { tree, picked } = await look();
-      // With layered checks only a `full` check waits, and the integration worker's own, and not one without a file to
-      // run.
-      const waits = check.level === "full" || (record.integrating && check.name !== "typecheck");
+      // With layered checks only a `full` check waits, and the `integration` of an implementer, and not one without a
+      // file to run.
+      const waits = check.level === "full" || changedOnly || (record.integrating && check.name !== "typecheck");
       if (record.layered && waits && (!picked || picked.length)) {
         await wait();
         ({ tree, picked } = await look());

@@ -204,8 +204,9 @@ test("its checks wait for the line, run only selected files, and prove only the 
 });
 
 test("the role in another lane, an ordinary implementer and a reviewer keep their limits", options, async () => {
-  for (const [role, order, inLane] of [
-    ["integration", "elsewhere", "other"], ["implementer", "ordinary", null],
+  for (const [role, order, inLane, names] of [
+    ["integration", "elsewhere", "other", ["typecheck", "unit", "integration"]],
+    ["implementer", "ordinary", null, ["typecheck", "unit"]],
   ] as const) {
     await held(async (inLine) => {
       const { done, runDir } = await run(role, order, "write test/integration/b.t b\nchurn check", inLane);
@@ -213,7 +214,7 @@ test("the role in another lane, an ordinary implementer and a reviewer keep thei
       const record = json(runDir, "attempt.json");
       assert.equal(record.integrating, undefined);
       assert.equal(record.testLine, undefined);
-      assert.deepEqual(record.checks.map((c: { name: string }) => c.name), ["typecheck", "unit"]);
+      assert.deepEqual(record.checks.map((c: { name: string }) => c.name), names);
       assert.equal(asked(runDir, "integration").status, 1);
       assert.deepEqual(ran(), ["typecheck"]);
       assert.equal(inLine(), 1);

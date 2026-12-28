@@ -30,6 +30,8 @@ x-churn:
     - "**/*secret*"
     - "**/*credential*"
   # Turning this on also needs a lane `integration` whose build stage uses the role `integration`.
+  # With this on, an ordinary merge leaves out the checks of level `full`, but runs the files that the landing changes
+  # of one with `runFiles`.
   layeredChecks: { enabled: false }
   # Replace each PLACEHOLDER with a command of this project. Until then, a pass proves nothing.
   checks:

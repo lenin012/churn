@@ -6,6 +6,7 @@
   - Of [0048](0048-named-tests-at-the-station-full-checks-at-merge.md): that a merge runs every declared check, and which worker runs take the test line's turn.
   - Of [0051](0051-an-implementer-runs-only-the-typecheck.md): that an implementer's only check is `typecheck`.
 - Changed in part by [0085](0085-periodic-full-checks-and-integration-repairs.md) (proposed).
+- Changed in part by [0094](0094-run-changed-full-check-files-before-landing.md) (proposed).
 - Related: [0050](0050-each-project-has-one-test-line.md), [0062](0062-prove-check-changes-from-the-landing-commit.md), [0070](0070-home-approval-and-landing-proofs.md), [0082](0082-installations-run-owner-selected-releases.md)
 
 ## Context

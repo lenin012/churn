@@ -361,8 +361,11 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
       setAttemptGroup(db, record.id, group);
       if (isStopped(db, record.id)) throw new Error(`attempt ${record.id} was stopped by the owner`);
     };
-    // What a verifier's `churn check` ran besides the typecheck is diagnostics, never a proof.
-    const proved = record.testLine ? record.checks.filter((check) => check.name === "typecheck") : record.checks;
+    // What a verifier's `churn check` ran besides the typecheck is diagnostics, never a proof, and so is what an
+    // implementer ran of `integration`.
+    const proved = record.testLine
+      ? record.checks.filter((check) => check.name === "typecheck")
+      : record.checks.filter((check) => !(record.changedOnly && check.name === "integration"));
     for (const check of proved) {
       // One that the worker's bare `churn check` leaves out is proved only if the worker asked for it.
       if (check.workerDefault === false) {

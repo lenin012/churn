@@ -35,7 +35,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | task | One piece of a work order, small enough for one session: a role, a brief, limits, and required proofs. |
 | attempt | One run of a task in one hc terminal, counted from 1. It runs in a new session, or resumes that of the step before it (ADR 0063). |
 | check | A declared command judged only by its exit code. |
-| check level | With layered checks, the earliest gate that runs a check: `station`, `merge` or `full` (ADR 0084). |
+| check level | With layered checks, the earliest gate that runs the whole check: `station`, `merge` or `full` (ADR 0084). |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
 | full run | One run of every declared check, of every level, on one commit of the default branch (ADR 0085). |
 | failing period | The time from the first full run that failed to the next that passes. It has one repair draft (ADR 0085). |
@@ -214,3 +214,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) | A reply to an order that waits for the owner's merge sends it back | proposed |
 | [0092](0092-the-owner-can-discard-an-unhanded-request.md) | The owner can discard a request that is not handed in | proposed |
 | [0093](0093-the-owner-confirms-feature-cancellation.md) | The owner cancels a whole feature after confirming it | proposed |
+| [0094](0094-run-changed-full-check-files-before-landing.md) | A merge runs the changed files of each `full` check | proposed |

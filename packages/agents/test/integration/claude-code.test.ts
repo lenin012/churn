@@ -520,13 +520,13 @@ function shellRulesOf(runDir: string) {
 
 test("shows each live role the shell rules of its launch, with those added at launch", async () => {
   for (const name of ["implementer", "reviewer", "tester-fixer", "spiker"]) {
-    for (const namesFilesOf of [undefined, "unit" as const]) {
+    for (const namesFilesOf of [undefined, ["unit" as const, "integration" as const]]) {
       const { request, adapter } = sandbox(liveRoles[name]!);
       await adapter.prepare({ ...request, ...(namesFilesOf && { namesFilesOf }) });
       const { listed, settings } = shellRulesOf(request.runDir);
       assert.deepEqual(listed, settings, name);
       assert.ok(listed.deny.includes("Bash(hc *)"), name);
-      if (namesFilesOf) assert.ok(listed.allow.includes("Bash(churn check unit *)"), name);
+      for (const check of namesFilesOf ?? []) assert.ok(listed.allow.includes(`Bash(churn check ${check} *)`), name);
     }
   }
 });

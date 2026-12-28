@@ -25,6 +25,8 @@ Whether layered checks are on is `x-churn.layeredChecks.enabled` in `.factory/fa
 
 With them on, `churn check` also runs the unit test files that you add or change, and you may run `churn check unit <file>...`, naming other unit files as paths from the repository root. Hand off once `churn check` passes. Run no other check or test command; the other tests run later.
 
+The one exception: with layered checks on, if your shell rules list `churn check integration *`, you may run `churn check integration <file>...`. Name only integration files that this order adds or changes, as paths from the repository root. It waits for the test line and proves nothing at the merge. It is for reproducing a failure, and you need not run it to hand off. The merge runs the changed files of each full check that has `runFiles`; a full run runs the whole layer.
+
 An ADR's number is provisional until the ADR lands. If a check reports a duplicate number, compare `docs/adr/` with the default branch, give the order's own unlanded ADR the next unused number, and update its index row and every link or mention in the order's changes. Never renumber a landed ADR. If reading a file is refused, report the refusal and continue; do not infer that the file is missing.
 
 Do not commit; the worker does not commit.

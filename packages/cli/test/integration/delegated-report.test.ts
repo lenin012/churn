@@ -8,8 +8,8 @@ import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
 import {
-  createOrder, createRequest, discardRequest, finishRequest, grantById, linkWork, openDb, operationById, pendingIntents,
-  requestById, requestEntries, requestRevision, requestRows, setMerged,
+  createOrder, createRequest, discardRequest, fileProof, finishRequest, grantById, linkWork, openDb, operationById,
+  pendingIntents, requestById, requestEntries, requestRevision, requestRows, setMerged,
 } from "../../src/db.ts";
 import { resolveIntent } from "../../src/delegated-blockers.ts";
 import { handInDelegated } from "../../src/delegated-hand-in.ts";
@@ -131,6 +131,39 @@ test("a passed proof on another commit does not verify", async () => {
   prove(made.db, made.orderId, "0".repeat(40));
   setMerged(made.db, made.orderId, commit);
   assert.equal(made.report().work[0]!.criteria![0]!.status, "unverified");
+});
+
+test("a merge's proof of one file of a full check verifies a criterion, and no other proof does", async () => {
+  const made = await setUp();
+  prove(made.db, made.orderId, commit);
+  setMerged(made.db, made.orderId, commit);
+  const test: CheckSpec = { run: "t", timeoutMinutes: 1, required: true };
+  const slow: CheckSpec = { ...test, run: "s", level: "full", runFiles: { run: "s", files: "**/*.test.ts" } };
+  let declared: Record<string, CheckSpec> = { test, slow };
+  const judged = () =>
+    delegatedReport(made.db, authority.repo, new Date(), () => declared).grants[0]!.work[0]!.criteria![0];
+  const reason = "no passed check is known to run src/a.test.ts";
+  const unverified = { criterion: "o1", status: "unverified", reason };
+  const insert = ({ file = "src/a.test.ts", at = commit, passed = 1, log = "/merge/slow.log" } = {}) =>
+    made.db.prepare(
+      `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out,
+         log_path, output_sha256, ran_at) VALUES (?, ?, ?, 'task', 'attempt', 's', 0, ?, 0, ?, 'h', ?)`,
+    ).run(made.orderId, fileProof("slow", file), at, passed, log, new Date().toISOString());
+
+  assert.deepEqual(judged(), unverified);
+  for (const wrong of [{ passed: 0 }, { file: "src/b.test.ts" }, { at: "0".repeat(40) }, { log: "/run/slow.log" }]) {
+    insert(wrong);
+    assert.deepEqual(judged(), unverified, JSON.stringify(wrong));
+    made.db.prepare("DELETE FROM proofs WHERE name LIKE 'slow%'").run();
+  }
+  insert();
+  assert.deepEqual(judged(), { criterion: "o1", status: "verified" });
+
+  made.db.prepare("UPDATE tasks SET checks = '[]'").run();
+  declared = { slow };
+  assert.deepEqual(judged(), { criterion: "o1", status: "verified" });
+  made.db.prepare("DELETE FROM proofs WHERE name LIKE 'slow%'").run();
+  assert.deepEqual(judged(), { ...unverified, reason: "no check is required of it" });
 });
 
 test("one follow-up is submitted for a missing proof, once no other work of the grant is unfinished", async () => {

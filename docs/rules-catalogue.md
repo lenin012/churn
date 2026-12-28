@@ -4,10 +4,10 @@ This is the inventory of the rules that Churn promises: what an ADR or the code 
 
 ## What the ordinary gate proves
 
-`.factory/factory.yaml` gives the `unit` and `rules` checks the level `station` and the `integration` check the level `full`. [ADR 0084](adr/0084-layered-checks.md) leaves the checks of level `full` out of an ordinary merge (`packages/cli/src/merge.ts:135-216`). So:
+`.factory/factory.yaml` gives the `unit` and `rules` checks the level `station` and the `integration` check the level `full`. [ADR 0084](adr/0084-layered-checks.md) leaves the checks of level `full` out of an ordinary merge, and [ADR 0094](adr/0094-run-changed-full-check-files-before-landing.md) (proposed) runs only their changed files there (`packages/cli/src/merge.ts:139-240`). So:
 
 - A rule covered by a file in a `test/unit/` or `test/rules/` folder is proved again at every ordinary merge.
-- A rule covered only by files in a `test/integration/` folder is **not** proved by an ordinary merge. A change can break it and still land. It is proved when every declared check runs: at the owner's merge of a change to a check, a level or the switch, and when `churn update` prepares a release. The periodic full run after every N landings ([ADR 0085](adr/0085-periodic-full-checks-and-integration-repairs.md), proposed) also runs it, but finds a break only after the change has landed. `churn full-check` runs it on one commit when asked. Neither run is proof for a merge; with layered checks on, both store a result that can change the status of the default branch (landing-24, landing-38).
+- A rule covered only by files in a `test/integration/` folder is **not** proved again by an ordinary merge, which runs only the integration files that the landing adds or changes. A change can break an unchanged one and still land. Every one is proved when every declared check runs: at the owner's merge of a change to a check, a level or the switch, and when `churn update` prepares a release. The periodic full run after every N landings ([ADR 0085](adr/0085-periodic-full-checks-and-integration-repairs.md), proposed) also runs it, but finds a break only after the change has landed. `churn full-check` runs it on one commit when asked. Neither run is proof for a merge; with layered checks on, both store a result that can change the status of the default branch (landing-24, landing-38).
 - A rule with a gap is proved by neither.
 
 In the counts, an entry with both kinds of coverage counts as covered by unit or rules tests.
@@ -74,55 +74,55 @@ When `limits.workers` tasks run, a start that the foreman asks for queues; an or
 ### orders-10
 Queued starts that nothing else holds back fill free places in the order in which they queued, when an attempt ends and at a wake.
 - ADR: `docs/adr/0031-a-work-order-waits-for-a-free-worker.md`
-- Code: `packages/cli/src/db.ts:3596-3607`, `packages/cli/src/attempt.ts:503`, `packages/cli/src/wake.ts:364`
+- Code: `packages/cli/src/db.ts:3596-3607`, `packages/cli/src/attempt.ts:572`, `packages/cli/src/wake.ts:364`
 - Tests: `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`
 
 ### orders-11
 The foreman, curator, lead and driver are never started as workers.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0037-a-lead-orders-the-queue.md`, `docs/adr/0047-the-project-driver-runs-in-hc.md`
-- Code: `packages/cli/src/start.ts:220-225`
+- Code: `packages/cli/src/start.ts:226-231`
 - Tests: `packages/cli/test/integration/wake.test.ts`
 
 ### orders-12
 An attempt that is not a review passes its task only if the worker reported `done` and every proof of its role passed.
 - ADR: `docs/adr/0007-checks-gates-transitions.md`, `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`
-- Code: `packages/cli/src/attempt.ts:463-490`
+- Code: `packages/cli/src/attempt.ts:525-560`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/wake.test.ts`
 
 ### orders-13
 An attempt that goes over its minutes or its changed lines, or gives no report, gets no commit and no proof run, and fails its task unless it never began a turn or the allowance ended it.
 - ADR: `docs/adr/0026-the-foreman-is-pi-run-per-event.md` for the minutes, `docs/adr/0045-a-worker-deletes-a-file-with-sf-rm.md` for the changed lines; none states the whole rule.
-- Code: `packages/cli/src/attempt.ts:411-412`, `packages/cli/src/attempt.ts:463-490`
+- Code: `packages/cli/src/attempt.ts:472-473`, `packages/cli/src/attempt.ts:525-560`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/sf.test.ts`, `packages/cli/test/integration/review.test.ts`
 
 ### orders-14
 An implementer step of a one-order feature stops above 1,200 changed lines.
 - ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
-- Code: `packages/cli/src/start.ts:88-89`, `packages/cli/src/start.ts:455-457`
+- Code: `packages/cli/src/start.ts:94-95`, `packages/cli/src/start.ts:472-474`
 - Tests: `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### orders-15
-An implementer proves only the typecheck; with layered checks it also proves the unit files that its change adds or edits or that it names, except that the integration worker, the role `integration` in the lane `integration`, gets `integration` files instead and its runs of them prove nothing; a task that names checks but no typecheck does not start.
-- ADR: `docs/adr/0051-an-implementer-runs-only-the-typecheck.md`, `docs/adr/0084-layered-checks.md`, `docs/adr/0085-periodic-full-checks-and-integration-repairs.md` for the integration worker
-- Code: `packages/cli/src/start.ts:348-364`, `packages/cli/src/start.ts:470-471`, `packages/cli/src/attempt.ts:306-307`
+An implementer proves only the typecheck; with layered checks it also proves the unit files that its change adds or edits or that it names, except that the integration worker, the role `integration` in the lane `integration`, gets `integration` files instead and its runs of them prove nothing, and that another implementer in a named lane whose task has `integration` with `runFiles` may run files of it that its order adds or changes, which proves nothing either; a task that names checks but no typecheck does not start.
+- ADR: `docs/adr/0051-an-implementer-runs-only-the-typecheck.md`, `docs/adr/0084-layered-checks.md`, `docs/adr/0085-periodic-full-checks-and-integration-repairs.md` for the integration worker, `docs/adr/0094-run-changed-full-check-files-before-landing.md` for the other implementer
+- Code: `packages/cli/src/start.ts:354-371`, `packages/cli/src/start.ts:490-492`, `packages/cli/src/check.ts:20-34`, `packages/cli/src/attempt.ts:364-368`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`, `packages/agents/test/integration/claude-code.test.ts`
 
 ### orders-16
 A reviewer runs no check.
 - ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0051-an-implementer-runs-only-the-typecheck.md`
-- Code: `packages/cli/src/start.ts:343-344`
+- Code: `packages/cli/src/start.ts:349-350`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/agents/test/integration/claude-code.test.ts`
 
 ### orders-17
 A tester-fixer needs a typecheck, except in an order for a patch of a project home, and proves only it at the station.
 - ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`; none states the need for a typecheck.
-- Code: `packages/cli/src/start.ts:365-367`, `packages/cli/src/attempt.ts:306-307`
+- Code: `packages/cli/src/start.ts:372-374`, `packages/cli/src/attempt.ts:366-367`
 - Tests: `packages/cli/test/integration/check.test.ts`; the refusal without a typecheck has no test.
 
 ### orders-18
 A pass is proof only for the exact tree and command; a failure is run again, and a check that changes files leaves no pass.
 - ADR: `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`
-- Code: `packages/cli/src/checks.ts:187-239`, `packages/cli/src/db.ts:1089-1115`
+- Code: `packages/cli/src/checks.ts:210-262`, `packages/cli/src/db.ts:1089-1115`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### orders-19
@@ -134,7 +134,7 @@ A pass of picked or named files is never proof of the whole check.
 ### orders-20
 A worker names only test files that match its check and exist in its worktree; picked files are those the branch or worktree adds or changes.
 - ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
-- Code: `packages/cli/src/checks.ts:85-98`, `packages/cli/src/checks.ts:111-124`
+- Code: `packages/cli/src/checks.ts:85-98`, `packages/cli/src/checks.ts:134-147`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`
 
 ### orders-21
@@ -260,7 +260,7 @@ A run of pi that passes its time limit is killed; the foreman's limit is 3 minut
 ### orders-41
 An order keeps the approved home commit that it was made under, and its starts, retries and named checks use that commit.
 - ADR: `docs/adr/0069-project-homes-pin-declarations.md`
-- Code: `packages/cli/src/db.ts:1575-1581`, `packages/cli/src/start.ts:550-552`, `packages/cli/src/wake.ts:206`
+- Code: `packages/cli/src/db.ts:1575-1581`, `packages/cli/src/start.ts:567-569`, `packages/cli/src/wake.ts:206`
 - Tests: `packages/cli/test/integration/project-home-pins.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### orders-42
@@ -308,7 +308,7 @@ The tools of a foreman run whose wake has ended do nothing.
 ### orders-49
 A check runs with the wrapper's environment, without the agent's secrets and the worker's mark.
 - ADR: none states it; `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md` says the opposite about the mark.
-- Code: `packages/cli/src/checks.ts:267-288`, `packages/agents/src/launch.ts:120-135`
+- Code: `packages/cli/src/checks.ts:290-311`, `packages/agents/src/launch.ts:120-135`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/agents/test/integration/launch.test.ts`
 - Defect: see [D-08](#defects).
 
@@ -426,7 +426,7 @@ A task has at most `limits.attempts` charged attempts; one that did not start, w
 ### retries-02
 An order may have `limits.attempts` failed merges since the owner's last input; the next one blocks it.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
-- Code: `packages/cli/src/db.ts:2718-2735`, `packages/cli/src/merge.ts:559-565`
+- Code: `packages/cli/src/db.ts:2718-2735`, `packages/cli/src/merge.ts:646-652`
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`
 
 ### retries-03
@@ -450,13 +450,13 @@ A one-order feature has one review, whose report goes to one tester-fixer whethe
 ### retries-06
 A review completes only if the change it read is still there, committed and clean, when it ends, and it reported `approve`, `changes_requested` or `too_large`.
 - ADR: `docs/adr/0049-a-review-approves-each-change.md` for the first two outcomes, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md` for findings too large for one task; none states that the change must still be there.
-- Code: `packages/cli/src/review.ts:157-165`, `packages/cli/src/attempt.ts:456-462`
+- Code: `packages/cli/src/review.ts:157-165`, `packages/cli/src/attempt.ts:518-524`
 - Tests: `packages/cli/test/integration/review.test.ts`
 
 ### retries-07
 An approval covers one change: it survives a clean rebase and is lost by any edit.
 - ADR: `docs/adr/0023-an-approval-covers-one-change.md`, `docs/adr/0049-a-review-approves-each-change.md`
-- Code: `packages/cli/src/review.ts:57-92`, `packages/cli/src/merge.ts:449-455`, `packages/cli/src/db.ts:2659-2666`
+- Code: `packages/cli/src/review.ts:57-92`, `packages/cli/src/merge.ts:509-515`, `packages/cli/src/db.ts:2659-2666`
 - Tests: `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 - Defect: see [D-07](#defects).
 
@@ -511,19 +511,19 @@ An implementer step of a standalone order or a one-order feature, or the tester-
 ### retries-16
 A task that proves something starts on the current target, unless its worktree is dirty or already holds a conflict; a conflict stays in the worktree for the worker, and a file that still holds a marker is not committed.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
-- Code: `packages/cli/src/start.ts:384-395`, `packages/wt/src/index.ts:184-195`
+- Code: `packages/cli/src/start.ts:390-401`, `packages/wt/src/index.ts:184-195`
 - Tests: `packages/cli/test/integration/conflict.test.ts`, `packages/wt/test/integration/wt.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/merge-2.test.ts`
 
 ### retries-17
 A review does not start on an unresolved conflict or on uncommitted changes.
 - ADR: none states it.
-- Code: `packages/cli/src/start.ts:385-388`
+- Code: `packages/cli/src/start.ts:392-395`
 - Tests: `packages/cli/test/integration/review.test.ts`; the refusal on a conflict has no test.
 
 ### retries-18
 A check that passes its time limit fails, and its whole process group is killed.
 - ADR: `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`; none states that the group is killed.
-- Code: `packages/cli/src/checks.ts:290`, `packages/cli/src/checks.ts:309-345`, `packages/cli/src/checks.ts:376`
+- Code: `packages/cli/src/checks.ts:313`, `packages/cli/src/checks.ts:328-369`, `packages/cli/src/checks.ts:399`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/release-prepare.test.ts`
 
 ### retries-19
@@ -545,7 +545,7 @@ An order merges only when it is open, has a task, and every task has passed or i
 ### landing-02
 In a factory with a review stage, a standalone order or a slice merges only if its latest review approves and no later task committed.
 - ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
-- Code: `packages/cli/src/db.ts:2652-2667`, `packages/cli/src/merge.ts:449-455`
+- Code: `packages/cli/src/db.ts:2652-2667`, `packages/cli/src/merge.ts:509-515`
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/release.test.ts`
 - Defect: see [D-07](#defects).
 
@@ -558,104 +558,104 @@ An order has at most one merge under way.
 ### landing-04
 What lands is exactly the commit that was rebased and proved, by a fast-forward, and only if the worktree did not change during the checks.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`; none states the part about the worktree.
-- Code: `packages/cli/src/merge.ts:397-496`
+- Code: `packages/cli/src/merge.ts:445-562`
 - Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/wt/test/integration/wt.test.ts`; a worktree that changes during the checks has no test.
 
 ### landing-05
 When the target moves during a merge, the merge rebases and proves again.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
-- Code: `packages/cli/src/merge.ts:398-413`, `packages/cli/src/merge.ts:468`, `packages/cli/src/merge.ts:493`
+- Code: `packages/cli/src/merge.ts:445-460`, `packages/cli/src/merge.ts:528`, `packages/cli/src/merge.ts:558`
 - Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### landing-06
 A merge gives up after the target moved during four tries.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
-- Code: `packages/cli/src/merge.ts:35`, `packages/cli/src/merge.ts:398`, `packages/cli/src/merge.ts:499`
+- Code: `packages/cli/src/merge.ts:38`, `packages/cli/src/merge.ts:445`, `packages/cli/src/merge.ts:564`
 - Tests: gap
 
 ### landing-07
 A worktree with uncommitted changes or an unresolved conflict does not land.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md` for a conflict; none states the part about uncommitted changes.
-- Code: `packages/cli/src/merge.ts:388-389`
+- Code: `packages/cli/src/merge.ts:435-436`
 - Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-08
 In an order that has a foreman, a merge that a conflict, a failed check or a needed review stops becomes an event with its cause, as long as failed merges are left; every other failure, and every one without a foreman, blocks the order.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0049-a-review-approves-each-change.md`
-- Code: `packages/cli/src/merge.ts:549-567`, `packages/cli/src/merge.ts:588-596`
+- Code: `packages/cli/src/merge.ts:634-655`, `packages/cli/src/merge.ts:678-685`
 - Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`
 
 ### landing-09
 Only the owner's merge lands a change to a protected path, by the patterns of the main checkout's definition or, with a project home, of its approved commit.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/merge.ts:337-346`, `packages/cli/src/merge.ts:414-420`
+- Code: `packages/cli/src/merge.ts:385-393`, `packages/cli/src/merge.ts:474-480`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
 
 ### landing-10
 Without a project home, only the owner's merge lands a change to the declared checks on the default branch, and every check then runs afresh, as the commit declares it, with the removed ones as the target declares them.
 - ADR: `docs/adr/0062-prove-check-changes-from-the-landing-commit.md`
-- Code: `packages/cli/src/merge.ts:286-335`, `packages/cli/src/merge.ts:432-445`, `packages/cli/src/checks.ts:139-155`
+- Code: `packages/cli/src/merge.ts:305-356`, `packages/cli/src/merge.ts:491-505`, `packages/cli/src/checks.ts:161-178`
 - Tests: `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 
 ### landing-11
-With layered checks, an ordinary merge runs every declared check except those of level `full`, whatever a task names.
-- ADR: `docs/adr/0084-layered-checks.md`
-- Code: `packages/cli/src/merge.ts:135-180`
+With layered checks, an ordinary merge runs every declared check except those of level `full`, whatever a task names, and of a `full` check with `runFiles` only the files that the landing adds or changes, each with a proof of its own on the commit that lands.
+- ADR: `docs/adr/0084-layered-checks.md`, `docs/adr/0094-run-changed-full-check-files-before-landing.md`
+- Code: `packages/cli/src/merge.ts:169-240`, `packages/cli/src/checks.ts:100-105`
 - Tests: `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`
 
 ### landing-12
 Without a project home, a change of the switch or of a check's level reaches the default branch only by the owner's merge, with every check run, those of level `full` too.
 - ADR: `docs/adr/0084-layered-checks.md`
-- Code: `packages/cli/src/checks.ts:139-155`, `packages/cli/src/merge.ts:432-445`
+- Code: `packages/cli/src/checks.ts:161-178`, `packages/cli/src/merge.ts:491-505`
 - Tests: `packages/cli/test/integration/layered-merge.test.ts`
 
 ### landing-13
 Without layered checks, a merge into the default branch in a factory with worker-limited checks runs every declared check on the landing commit, and a worker's pass does not count.
 - ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
-- Code: `packages/cli/src/merge.ts:160-191`, `packages/cli/src/db.ts:2856-2874`
+- Code: `packages/cli/src/merge.ts:161-200`, `packages/cli/src/db.ts:2856-2874`
 - Tests: `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 ### landing-14
 The foreman lands no order that no check can prove; only the owner may.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`
-- Code: `packages/cli/src/merge.ts:165-171`
+- Code: `packages/cli/src/merge.ts:174-179`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-15
 At the foreman's merge, an order whose tasks name no check is proved by every declared check, and a check that failed once stays required, except one of level `full` with layered checks or one of another lane.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0084-layered-checks.md`; none states the part about another lane.
-- Code: `packages/cli/src/merge.ts:165-180`
+- Code: `packages/cli/src/merge.ts:174-188`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
 
 ### landing-16
 Without a project home, a check that a task names and the factory no longer declares stops the merge; with one, it is dropped.
 - ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/merge.ts:151-152`, `packages/cli/src/merge.ts:206`, `packages/cli/src/merge.ts:317-318`
+- Code: `packages/cli/src/merge.ts:155-157`, `packages/cli/src/merge.ts:221`, `packages/cli/src/merge.ts:336-337`
 - Tests: gap
 
 ### landing-17
 A slice lands on its feature's branch only with an approved review, and runs no check there.
 - ADR: `docs/adr/0052-slices-land-on-a-feature-branch.md`
-- Code: `packages/cli/src/merge.ts:348-366`, `packages/cli/src/merge.ts:456-464`
+- Code: `packages/cli/src/merge.ts:395-413`, `packages/cli/src/merge.ts:516-526`
 - Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 ### landing-18
 The whole feature passes the full gate when it lands on the default branch.
 - ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
-- Code: `packages/cli/src/merge.ts:157-163`
+- Code: `packages/cli/src/merge.ts:161-167`
 - Tests: `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 
 ### landing-19
 When a merge killed after its fast-forward runs again, it records the order as merged at the commit that landed: a slice from its own record while its branch and the feature branch allow, and an order that lands on the default branch from the record made just before the fast-forward, however far the target has advanced, if the order is not cancelled, the recorded attempt is still its newest, its branch is still at the recorded commit and the target still exists and holds that commit. That second recovery runs no rebase or check and asks for no approval, because it finishes a landing and authorizes none.
 - ADR: `docs/adr/0052-slices-land-on-a-feature-branch.md:31` for a slice; `docs/adr/0089-record-default-branch-merge-recovery.md` (proposed) for the default branch; `docs/adr/0040-a-dead-merge-is-started-again.md:26` for finishing without the owner.
-- Code: `packages/cli/src/merge.ts:419-425` and `packages/cli/src/merge.ts:522-523` for a slice; `packages/cli/src/merge.ts:524-528`, `packages/cli/src/merge.ts:549-562`, `packages/cli/src/merge.ts:601-602` and `packages/cli/src/db.ts:1701-1719` for the default branch
+- Code: `packages/cli/src/merge.ts:437-443` and `packages/cli/src/merge.ts:540-541` for a slice; `packages/cli/src/merge.ts:542-546`, `packages/cli/src/merge.ts:567-580`, `packages/cli/src/merge.ts:619-620` and `packages/cli/src/db.ts:1701-1719` for the default branch
 - Tests: `packages/cli/test/integration/feature-branch.test.ts` for a slice. `packages/cli/test/integration/feature-whole-review.test.ts` for the default branch: "a standalone merge killed after main moves is finished by reconcile, target unmoved", the same with "target advanced", "a one-order feature merge killed after main moves is finished by reconcile, target unmoved", the same with "target advanced", "a fast-forward that fails after main moved keeps its record for the next merge", the control "a merge killed before main moves takes the guarded path again", and the same with ", also when the recorded target is gone". Owner-gated orders, legacy landing orders and layered checks share this path but have no direct crash test.
 - Defect: see [D-10](#defects).
 
 ### landing-20
 Merges into the default branch take turns in the project's test line in the order in which they were asked; a slice takes no turn.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0050-each-project-has-one-test-line.md`
-- Code: `packages/cli/src/db.ts:2610-2633`, `packages/cli/src/db.ts:2758-2759`, `packages/cli/src/merge.ts:526-533`, `packages/cli/src/test-line.ts:164-180`
+- Code: `packages/cli/src/db.ts:2610-2633`, `packages/cli/src/db.ts:2758-2759`, `packages/cli/src/merge.ts:604-613`, `packages/cli/src/test-line.ts:164-180`
 - Tests: `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
 
 ### landing-21
@@ -665,9 +665,9 @@ Each project has its own test line with one turn at a time, and a dead runner gi
 - Tests: `packages/cli/test/integration/test-line.test.ts`
 
 ### landing-22
-A tester-fixer's `churn check` takes a turn in the test line, except for the typecheck; with layered checks only a check of level `full` does, for any worker, and the integration worker's `integration` check at any level.
-- ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`, which replaces that part of 0050, `docs/adr/0084-layered-checks.md`, and `docs/adr/0085-periodic-full-checks-and-integration-repairs.md` for the integration worker
-- Code: `packages/cli/src/check.ts:42-69`, `packages/cli/src/start.ts:470-471`
+A tester-fixer's `churn check` takes a turn in the test line, except for the typecheck; with layered checks only a check of level `full` does, for any worker, and `integration` at any level for the integration worker and for another implementer that runs named files of it.
+- ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`, which replaces that part of 0050, `docs/adr/0084-layered-checks.md`, `docs/adr/0085-periodic-full-checks-and-integration-repairs.md` for the integration worker, and `docs/adr/0094-run-changed-full-check-files-before-landing.md` for the other implementer
+- Code: `packages/cli/src/check.ts:47-70`, `packages/cli/src/start.ts:490-492`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/integration-worker.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
 
 ### landing-23
@@ -685,7 +685,7 @@ With the merge policy `manual`, a finished order waits for the owner to merge it
 ### landing-25
 In a genuinely empty merge, one with no recorded landing to finish, an order whose rebased head is the target runs no check at a full gate, and ends as merged only if every approval of the exact change that it needs, by its review or at its owner gate, was of an empty change.
 - ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0049-a-review-approves-each-change.md:26` for the approval; none states the case of an empty change. The order that lands a feature and a one-order feature need no review of the exact change.
-- Code: `packages/cli/src/merge.ts:166`, `packages/cli/src/merge.ts:398-412`, `packages/cli/src/merge.ts:488-497`, `packages/cli/src/merge.ts:524-528`, `packages/cli/src/review.ts:57-63`
+- Code: `packages/cli/src/merge.ts:168`, `packages/cli/src/merge.ts:416-429`, `packages/cli/src/merge.ts:506-515`, `packages/cli/src/merge.ts:542-546`, `packages/cli/src/review.ts:57-63`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/periodic-full-check-run.test.ts`, all for an order that needs no review. `packages/cli/test/integration/feature-whole-review.test.ts` for a reviewed standalone order with no record of a landing: the control "a branch that main already holds, with no landing of its merge, is refused on review". An empty merge at an owner gate has no test.
 - Defect: see [D-10](#defects), for an order whose own commit had already landed.
 
@@ -698,13 +698,13 @@ When an order waits for the owner's merge, a reply is no approval: it sends the 
 ### landing-27
 With a project home, a merge runs under the home's approved commit as it is at the landing; when the approval moves during the checks, the merge proves again under the new one.
 - ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/merge.ts:183-204`, `packages/cli/src/merge.ts:405-408`, `packages/cli/src/merge.ts:470-471`
+- Code: `packages/cli/src/merge.ts:192-209`, `packages/cli/src/merge.ts:452-457`, `packages/cli/src/merge.ts:529-531`
 - Tests: `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`
 
 ### landing-28
 With a project home whose approved merge policy is manual, a merge that the foreman asked for earlier does not land.
 - ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/merge.ts:426-429`
+- Code: `packages/cli/src/merge.ts:486-489`
 - Tests: gap
 
 ### landing-29
@@ -716,7 +716,7 @@ An order that returns a patch of a project home lands nothing: it ends with the 
 ### landing-30
 The foreman lands a delegated order only while its grant is live and every changed path is inside the grant; else only the owner merges it.
 - ADR: `docs/adr/0078-delegated-factory-authority.md`
-- Code: `packages/cli/src/delegated-hand-in.ts:41-59`, `packages/cli/src/merge.ts:421-425`, `packages/cli/src/merge.ts:473-476`
+- Code: `packages/cli/src/delegated-hand-in.ts:41-59`, `packages/cli/src/merge.ts:481-485`, `packages/cli/src/merge.ts:532-536`
 - Tests: `packages/cli/test/integration/delegated-hand-in.test.ts`
 
 ### landing-31
@@ -728,13 +728,13 @@ After the first, the owner approves a commit of a project home only by an intera
 ### landing-32
 After a landing, the branch is deleted only if all its commits landed.
 - ADR: none states it.
-- Code: `packages/cli/src/merge.ts:502-510`, `packages/cli/src/merge.ts:584-588`
+- Code: `packages/cli/src/merge.ts:582-590`, `packages/cli/src/merge.ts:671-675`
 - Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/onboard-landing.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/project-home-adaptation.test.ts`, `packages/wt/test/integration/wt.test.ts`; only the last covers a branch that is kept.
 
 ### landing-33
 With layered checks on, only Churn's own landing that moves the default branch counts toward a full run, and once: a slice's landing, an order that lands nothing, a failed merge, an outside commit and a replay do not count, and one whose merge was killed counts if the branch holds its commit.
 - ADR: `docs/adr/0085-periodic-full-checks-and-integration-repairs.md`; none states the case of a killed merge.
-- Code: `packages/cli/src/merge.ts:483-491`, `packages/cli/src/merge.ts:575-583`, `packages/cli/src/periodic-full-checks.ts:24-42`, `packages/cli/src/db.ts:2904-2930`, `packages/cli/src/db.ts:3129-3130`
+- Code: `packages/cli/src/merge.ts:548-556`, `packages/cli/src/merge.ts:662-670`, `packages/cli/src/periodic-full-checks.ts:24-42`, `packages/cli/src/db.ts:2904-2930`, `packages/cli/src/db.ts:3129-3130`
 - Tests: `packages/cli/test/integration/periodic-full-check-run.test.ts`
 
 ### landing-34
@@ -783,7 +783,7 @@ Each failing period gets one repair draft, an external request in the lane `inte
 ### landing-41
 Without a project home, only the owner's merge lands the order of a lane definition, which the draft that was handed in for it says it is, even when no protected path changes.
 - ADR: `docs/adr/0087-author-lane-definitions-through-intake.md`
-- Code: `packages/cli/src/merge.ts:442-455`, `packages/cli/src/db.ts:3837-3849`
+- Code: `packages/cli/src/merge.ts:461-473`, `packages/cli/src/db.ts:3837-3849`
 - Tests: `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 **Counts:** 41 entries. Covered by unit or rules tests: 2. Covered only by integration tests: 36. Gaps: 3 (landing-06, landing-16, landing-28).
@@ -841,7 +841,7 @@ The stored allowance is private to the user, holds only known fields and keeps e
 ### allowance-09
 On hold no new worker that the held window applies to starts: the foreman's start queues without blocking its order, and a direct start is refused and leaves nothing.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/db.ts:770-781`, `packages/cli/src/db.ts:809-811`, `packages/cli/src/db.ts:3524-3533`, `packages/cli/src/start.ts:597-602`
+- Code: `packages/cli/src/db.ts:770-781`, `packages/cli/src/db.ts:809-811`, `packages/cli/src/db.ts:3524-3533`, `packages/cli/src/start.ts:614-620`
 - Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/allowance-rejection-wrapper.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
 ### allowance-10
@@ -895,7 +895,7 @@ The third time since the owner's last input that the allowance ends a task block
 ### allowance-18
 The next attempt finds the unfinished work of the one that the allowance ended, not rebased, and gets the event that started that one.
 - ADR: `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`
-- Code: `packages/cli/src/db.ts:1218-1244`, `packages/cli/src/start.ts:389`, `packages/cli/src/start.ts:402-403`, `packages/cli/src/wake.ts:209`
+- Code: `packages/cli/src/db.ts:1218-1244`, `packages/cli/src/start.ts:396`, `packages/cli/src/start.ts:409-410`, `packages/cli/src/wake.ts:209`
 - Tests: `packages/cli/test/integration/allowance-rejection.test.ts`
 
 ### allowance-19
@@ -923,7 +923,7 @@ In a factory with lanes, new work names a declared lane, except an order for a p
 ### lanes-02
 An order keeps the lane it was made with, and a start that names another is refused.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/cli/src/db.ts:802-805`, `packages/cli/src/start.ts:552-556`
+- Code: `packages/cli/src/db.ts:802-805`, `packages/cli/src/start.ts:570-574`
 - Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### lanes-03
@@ -947,32 +947,32 @@ A foreman sees only its lane's stages, roles and checks, and the worker of a tas
 ### lanes-06
 An order in a lane works by the definition it is pinned to, and lands by its lane as the current definition declares it.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/cli/src/wake.ts:206`, `packages/cli/src/project-home.ts:133-155`, `packages/cli/src/merge.ts:53-69`, `packages/cli/src/merge.ts:404-407`
+- Code: `packages/cli/src/wake.ts:206`, `packages/cli/src/project-home.ts:133-155`, `packages/cli/src/merge.ts:56-73`, `packages/cli/src/merge.ts:452-455`
 - Tests: `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 - Defect: see [D-09](#defects).
 
 ### lanes-07
 An order whose lane was removed lands by no other route: its merge is blocked until the lane is back.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/cli/src/merge.ts:53-82`
+- Code: `packages/cli/src/merge.ts:56-85`
 - Tests: `packages/cli/test/integration/lane-landing.test.ts`
 
 ### lanes-08
-An order in a named lane passes the full gate into the default branch: every factory-wide check and the lane's own, and of another lane only a check that the order changes, except that layered checks leave out level `full` when no check changes.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0084-layered-checks.md`; none states the part about another lane's check.
-- Code: `packages/cli/src/merge.ts:149-180`, `packages/cli/src/merge.ts:218-223`, `packages/cli/src/merge.ts:268-284`
+An order in a named lane passes the full gate into the default branch: every factory-wide check and the lane's own, and of another lane only a check that the order changes, except that layered checks leave out level `full` when no check changes, but for the files of a `full` check with `runFiles` that the landing adds or changes.
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0084-layered-checks.md`, `docs/adr/0094-run-changed-full-check-files-before-landing.md`; none states the part about another lane's check.
+- Code: `packages/cli/src/merge.ts:164-199`, `packages/cli/src/merge.ts:242-247`, `packages/cli/src/merge.ts:298-314`
 - Tests: `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
 
 ### lanes-09
 A pass of a lane's own check is never reused, because it may read the order's evidence, which is outside the commit.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/merge.ts:181-191`, `packages/cli/src/checks.ts:210-214`
+- Code: `packages/cli/src/merge.ts:189-200`, `packages/cli/src/checks.ts:233-237`
 - Tests: `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-10
 Only a lane's own check sees the evidence directory and the plan of the order.
 - ADR: none states it; `docs/adr/0083-owner-gates-for-reviewed-changes.md` says only that a lane's own check may read the evidence.
-- Code: `packages/cli/src/checks.ts:22-39`, `packages/cli/src/checks.ts:268-288`
+- Code: `packages/cli/src/checks.ts:22-39`, `packages/cli/src/checks.ts:291-311`
 - Tests: `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-11
@@ -1002,13 +1002,13 @@ No one, the owner included, merges an order in a gated lane without the affirmat
 ### lanes-15
 What lands is what the owner approved: a changed diff, evidence file or mockup stops the landing, and a clean rebase does not.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/merge.ts:369-382`, `packages/cli/src/merge.ts:446-448`, `packages/cli/src/merge.ts:477-479`
+- Code: `packages/cli/src/merge.ts:416-429`, `packages/cli/src/merge.ts:506-508`, `packages/cli/src/merge.ts:537-539`
 - Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-16
 The owner's approval at a gate replaces no other condition: every check of the gate still runs, and a hold still defers the merge.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/wake.ts:388-434`, `packages/cli/src/db.ts:2674-2699`, `packages/cli/src/merge.ts:456-462`
+- Code: `packages/cli/src/wake.ts:388-434`, `packages/cli/src/db.ts:2674-2699`, `packages/cli/src/merge.ts:516-522`
 - Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-17
@@ -1191,18 +1191,18 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 
 These were read in the code and the ADRs, and not reproduced by a run. None is fixed here.
 
-- **D-01 (orders-07).** A direct `churn start` can run a second task of an order beside a running one. `claimAttempt` (`packages/cli/src/db.ts:784-834`) looks only for a waiting or running task of the same role, else adds a task, and `start` (`packages/cli/src/start.ts:570-573`) looks only for a terminal of the same role. `docs/adr/0025-no-daemon-tables-events-herdr-app.md:34` says that the tasks of a work order run one at a time.
+- **D-01 (orders-07).** A direct `churn start` can run a second task of an order beside a running one. `claimAttempt` (`packages/cli/src/db.ts:784-834`) looks only for a waiting or running task of the same role, else adds a task, and `start` (`packages/cli/src/start.ts:588-591`) looks only for a terminal of the same role. `docs/adr/0025-no-daemon-tables-events-herdr-app.md:34` says that the tasks of a work order run one at a time.
 - **D-02 (orders-09).** A direct `churn start` is not counted against `limits.workers`: `claimAttempt` (`packages/cli/src/db.ts:784-834`) never compares the running tasks with it. `docs/adr/0031-a-work-order-waits-for-a-free-worker.md:10` says that the limit bounds how many tasks run at once, but its decision speaks only of `start_attempt`.
 - **D-03 (holds-09).** A direct `churn start` on an existing order checks for a cancelled order, a hold and a pending stop, but not for a merged or blocked order or an unmerged dependency (`packages/cli/src/db.ts:784-834`). `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md:59` says that an order waits until the ones it depends on have merged.
 - **D-04 (orders-02).** A command that takes no key, such as `churn order`, accepts `--key` and ignores it (`packages/cli/src/main.ts:234`, `packages/cli/src/main.ts:276-278`), so a caller that repeats it makes a second order. `docs/adr/0044-a-key-makes-a-command-run-once.md` names the commands that take a key and does not say what the others do.
 - **D-05 (releases-13).** Narrowed to the text of the ADRs. `docs/adr/0082-installations-run-owner-selected-releases.md:20` says that every command holds the guard except the dashboard and `update`. The code also lets `churn full-check` leave it (`packages/cli/src/main.ts:264-266`), and a periodic run once it knows its commit and checks (`packages/cli/src/full-check.ts:278-281`). Each write of a recorded run takes the guard again and refuses another schema (`packages/cli/src/periodic-full-checks.ts:71-103`), and `docs/adr/0085-periodic-full-checks-and-integration-repairs.md:22` says that `churn update` does not wait for a full run, so that part is intended. No ADR says that a full run leaves the guard, or gives the exception for `churn full-check` with layered checks off, when it writes nothing.
-- **D-06 (landing-22).** Withdrawn, not a defect: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md:11` replaces the sentence of ADR 0050 that keeps tester-fixer runs out of the test line, and the code does what 0053 says (`packages/cli/src/check.ts:42-59`).
-- **D-07 (retries-07, landing-02).** `docs/adr/0049-a-review-approves-each-change.md:18` says that the runtime does not enforce the review gate yet. The code enforces it (`packages/cli/src/db.ts:2652-2667`, `packages/cli/src/merge.ts:449-455`).
-- **D-08 (orders-49).** `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md:37` says that checks also run with the worker's mark. The code removes `CHURN_WORKER` from a check's environment and sets `CHURN_CHECK` (`packages/cli/src/checks.ts:269`, `packages/cli/src/checks.ts:288`), which only `churn full-check` and `churn update` refuse (`packages/cli/src/main.ts:261-263`, `packages/cli/src/release-update.ts:11`).
+- **D-06 (landing-22).** Withdrawn, not a defect: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md:11` replaces the sentence of ADR 0050 that keeps tester-fixer runs out of the test line, and the code does what 0053 says (`packages/cli/src/check.ts:47-70`).
+- **D-07 (retries-07, landing-02).** `docs/adr/0049-a-review-approves-each-change.md:18` says that the runtime does not enforce the review gate yet. The code enforces it (`packages/cli/src/db.ts:2652-2667`, `packages/cli/src/merge.ts:509-515`).
+- **D-08 (orders-49).** `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md:37` says that checks also run with the worker's mark. The code removes `CHURN_WORKER` from a check's environment and sets `CHURN_CHECK` (`packages/cli/src/checks.ts:292`, `packages/cli/src/checks.ts:311`), which only `churn full-check` and `churn update` refuse (`packages/cli/src/main.ts:261-263`, `packages/cli/src/release-update.ts:11`).
 - **D-09 (lanes-06).** `docs/adr/0081-one-factory-can-declare-lanes.md:22` says that an order runs the stages of the definition that it was made with. Only an order of a factory with a project home is pinned: without one, `sourceFor` reads the checkout as it is now (`packages/cli/src/project-home.ts:133-142`), so an edit of a lane's stages reaches its open orders.
 - **D-10 (landing-19, landing-25).** Reproduced by a run, and changed by `docs/adr/0089-record-default-branch-merge-recovery.md` (proposed). A merge into the default branch that was killed after its fast-forward did not always finish when it ran again, though `docs/adr/0040-a-dead-merge-is-started-again.md:26` says that an interrupted merge finishes without the owner: only a slice recorded its commit before its target moved and returned early on it.
   - Baseline, on the unchanged runtime at `c93e8dd`, in `packages/cli/test/integration/feature-whole-review.test.ts`: 10 tests, 7 passed and 3 failed. "a standalone merge killed after main moves is finished by reconcile, target unmoved" and the same with "target advanced" blocked the order instead of merging it. "a one-order feature merge killed after main moves is finished by reconcile, target advanced" recorded the later tip of `main`. The one-order feature with "target unmoved" did not reproduce the defect. Both controls, "a merge killed before main moves takes the guarded path again" and "a branch that main already holds, with no landing of its merge, is refused on review", passed, as did the four other tests.
   - Change: a merge now records its landing before the fast-forward, and a later merge finishes from that record ([landing-19](#landing-19)). A merge killed under the earlier code has no record and is not recovered.
   - Verification: with the change, the owner ran `packages/cli/test/integration/feature-whole-review.test.ts` and `packages/cli/test/integration/move.test.ts` together: 32 passed and 0 failed across the two, with no count for each file. The three cases that failed on the baseline passed. "a fast-forward that fails after main moved keeps its record for the next merge", "a merge killed before main moves takes the guarded path again, also when the recorded target is gone" and "a database from before the landing records keeps its orders and gains the table" are newer than the baseline and have no baseline result. Owner-gated orders, legacy landing orders and layered checks have no direct crash test.
-- **D-11 (landing-39).** `docs/adr/0085-periodic-full-checks-and-integration-repairs.md:20` says that the opt-in tip is the default branch's tip when Churn first sees the switch on. When that is at the repeated merge of an order that landed earlier, the code opts in at that order's own commit (`packages/cli/src/merge.ts:575-579`, `packages/cli/src/periodic-full-checks.ts:33-39`), which can be older than the tip.
+- **D-11 (landing-39).** `docs/adr/0085-periodic-full-checks-and-integration-repairs.md:20` says that the opt-in tip is the default branch's tip when Churn first sees the switch on. When that is at the repeated merge of an order that landed earlier, the code opts in at that order's own commit (`packages/cli/src/merge.ts:662-666`, `packages/cli/src/periodic-full-checks.ts:33-39`), which can be older than the tip.
 

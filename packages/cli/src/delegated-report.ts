@@ -66,7 +66,8 @@ type Gap = string | { unknown: string };
 
 /**
  * Why the test files are not proved to have run on the landed commit. Every required check must have passed on exactly
- * that commit, and one of them must have taken each file: by its `runFiles` glob, or in a run of that file alone.
+ * that commit, and each file must have been taken: by the `runFiles` glob of one of them, or in a run of a declared
+ * check on that file.
  */
 function unproved(db: Db, repo: string, orderId: string, files: string[], checksOf: ChecksOf): Gap | undefined {
   const { commit, home, lane } = landedFacts(db, orderId)!;
@@ -81,17 +82,20 @@ function unproved(db: Db, repo: string, orderId: string, files: string[], checks
   const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
     // A project home drops a check that it no longer declares.
     .filter((name) => home === null || Object.hasOwn(declared, name))
-    // An ordinary merge of layered checks runs no `full` one, so it answers only where a merge did run it.
+    // An ordinary merge of layered checks runs no whole `full` one, so it answers only where a merge did run it.
     .filter((name) => declared[name]?.level !== "full" || passed(name, name, declared[name]!.run));
-  if (!required.length) return { unknown: "no check is required of it" };
+  /** Whether a merge ran this file alone, also for a `full` check that is not required. */
+  const ranAlone = (file: string) =>
+    Object.entries(declared).some(([name, { runFiles }]) =>
+      runFiles && passed(name, fileProof(name, file), runFiles.run));
+  if (!required.length && !files.some(ranAlone)) return { unknown: "no check is required of it" };
   const failed = required.find((name) => !passed(name, name, declared[name]?.run));
   if (failed !== undefined) return `check ${failed} has no passed proof on the landed commit`;
   for (const file of files) {
     if (!isFile(repo, commit!, file)) return `${file} is not a file at the landed commit`;
-    const ran = required.some((name) => {
+    const ran = ranAlone(file) || required.some((name) => {
       const runFiles = declared[name]?.runFiles;
-      return runFiles &&
-        (eligibleFiles(repo, commit!, runFiles.files).has(file) || passed(name, fileProof(name, file), runFiles.run));
+      return runFiles && eligibleFiles(repo, commit!, runFiles.files).has(file);
     });
     if (!ran) return { unknown: `no passed check is known to run ${file}` };
   }

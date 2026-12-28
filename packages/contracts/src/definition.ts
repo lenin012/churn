@@ -42,7 +42,7 @@ export interface CheckSpec {
   timeoutMinutes: number;
   required: boolean;
   workerDefault?: boolean;
-  level?: "station" | "merge" | "full"; // the earliest gate that runs the check
+  level?: "station" | "merge" | "full"; // the earliest gate that runs the whole check
   runFiles?: {
     run: string; // shell command; each file is added after it as one literal argument
     // Of the files it takes. A git glob from the repository root: "*" and "?" stop at "/", "**/" spans directories,
