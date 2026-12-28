@@ -1,7 +1,6 @@
 // How an attempt that the allowance ended is stored (ADR 0060), and what its retry finds: a stand-in `claude` is both
 // the usage probe and a worker that ends on the limit, and the real pi is the foreman against a fake model.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +17,7 @@ import {
 } from "./env.ts";
 import { fakeModel, type Reply, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, waking } from "./wait-state.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-rejection-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -308,15 +308,17 @@ function project<T>(run: (db: Db) => T): T {
 const attemptsOf = (slug: string) =>
   project((db) => rows(db, `SELECT * FROM attempts WHERE order_id = 't/${slug}' ORDER BY rowid`)) as any[];
 const orderRow = (slug: string) => project((db) => rows(db, `SELECT * FROM orders WHERE order_id = 't/${slug}'`))[0] as any;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const runFile = (attempt: any, name: string) => readFileSync(join(attempt.run_dir, name), "utf8");
 const worktreeOf = (attempt: any) => JSON.parse(runFile(attempt, "attempt.json")).worktree as string;
 
 /** Waits for the order's `n`th attempt to end on the limit, and for what follows it. */
 async function rejectedAttempt(slug: string, n: number) {
-  await until(() => attemptsOf(slug)[n - 1]?.allowance && !waking(slug), `attempt ${n} of ${slug} to be rejected`);
-  for (const { address, labels } of await terminals()) if (labels["churn.order"] === slug) await finished(address);
-  await until(() => !waking(slug), `the wake of ${slug} to end`);
+  const attempt = await until(() => {
+    const found = attemptsOf(slug)[n - 1];
+    return found?.allowance && found.terminal && found;
+  }, `attempt ${n} of ${slug} to be rejected`);
+  await finished(attempt.terminal);
+  await until(() => !waking(`t/${slug}`), `the wake of ${slug} to end`);
 }
 
 test("a direct start is told of the unfinished work that the allowance left", options, async () => {
@@ -343,7 +345,7 @@ test("a rejected retry keeps the work and the failed merge check, and the third 
   writeFileSync(goal, "The goal of merged.\n");
   const ordered = churn(["order", "--title", "merged", "--goal-file", goal, "--direct"]);
   assert.equal(ordered.status, 0, ordered.stderr);
-  await until(() => orderRow("merged")?.state === "blocked" && !waking("merged"), "the order to have its task");
+  await until(() => orderRow("merged")?.state === "blocked" && !waking("t/merged"), "the order to have its task");
 
   const logPath = join(envRoot, "merge.log");
   writeFileSync(logPath, "MERGE-CHECK-FAILED-HERE\n");
@@ -366,7 +368,7 @@ test("a rejected retry keeps the work and the failed merge check, and the third 
   for (const n of [2, 3]) {
     // Before the reset, nothing starts.
     assert.equal(churn(["reconcile"]).status, 0);
-    await until(() => !waking("merged"), "the wake to end");
+    await drained("main.ts wake-run t/merged$");
     assert.equal(attemptsOf("merged").length, n - 1);
 
     passReset();
@@ -386,7 +388,7 @@ test("a rejected retry keeps the work and the failed merge check, and the third 
   assert.equal(JSON.parse(orderRow("merged").owner_action).action.kind, "fix");
   passReset();
   assert.equal(churn(["reconcile"]).status, 0);
-  await until(() => !waking("merged"), "the wake to end");
+  await drained("main.ts wake-run t/merged$");
   assert.equal(attemptsOf("merged").length, 3);
 
   const text = join(envRoot, "said.txt");

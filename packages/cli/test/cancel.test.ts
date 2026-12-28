@@ -12,10 +12,11 @@ import {
 } from "../src/db.ts";
 import { reconcile } from "../src/reconcile.ts";
 import {
-  hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
+  hc, HOME, makeRepo, PROJECT_STATE_DIR, processes, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
 } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { exited, waking } from "./wait-state.ts";
 
 makeRepo(foremanFactory());
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -270,7 +271,6 @@ const of = (table: "tasks" | "attempts" | "queued_starts", orderId: string) =>
   rows(`SELECT * FROM ${table} WHERE order_id = '${orderId}'`) as any[];
 const unsettled = (orderId: string) => rows(`SELECT 1 FROM events WHERE order_id = '${orderId}' AND settled_at IS NULL`);
 const stateOf = (orderId: string) => withDb((db) => orderById(db, orderId).state);
-const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
 
 /** A brief whose stub worker does this and reports done. */
 const stubBrief = (...lines: string[]) => `Do it.\n\nstub:\n${[...lines, "say Did it.\\nOUTCOME: done"].join("\n")}`;
@@ -316,7 +316,11 @@ test("cancelling a running order ends its terminal, charges no retry, and nothin
       () => existsSync(join(`${repo}.churn-cli-running`, "kept")) && !waking(orderId),
       "the worker to write its file",
     );
+    // The wrapper and the agent, which leads its group.
+    const pids = processes(of("attempts", orderId)[0].run_dir).map(Number);
+    assert.equal(pids.length, 2);
     cancel(orderId, "cli-running");
+    await exited(pids);
     await until(() => of("attempts", orderId)[0].ended_at, "the stop to settle");
     await until(
       async () =>

@@ -2,7 +2,6 @@
 // cached reading of the allowance is fresh and open, and the real pi is the foreman against a fake model.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -15,6 +14,7 @@ import {
 } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { waking } from "./wait-state.ts";
 
 const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
 const resetsAt = new Date(resetSeconds * 1000).toISOString();
@@ -86,7 +86,6 @@ const queued = (slug: string) => project("SELECT * FROM queued_starts WHERE orde
 const attemptsOf = (slug: string) => project("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
 const terminalsOf = async (slug: string) => (await terminals()).filter((t) => t.labels["churn.order"] === slug);
 const launches = () => (existsSync(join(root, "launches")) ? readFileSync(join(root, "launches"), "utf8") : "");
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 
 test("only an unreported Claude Code attempt has a confirmed rejection", () => {
   const rejection = { window: "session", resetsAt } as const;
@@ -141,7 +140,7 @@ test("the foreman's rejected attempt queues its retry, which the hold keeps back
   writeFileSync(goal, "The goal of handed.\n");
   const ordered = churn(["order", "--title", "handed", "--goal-file", goal, "--direct"]);
   assert.equal(ordered.status, 0, ordered.stderr);
-  await until(() => queued("handed").length && !waking("handed"), "the retry of handed to be queued");
+  await until(() => queued("handed").length && !waking("t/handed"), "the retry of handed to be queued");
   const [terminal] = await terminalsOf("handed");
   await finished(terminal!.address);
   const reconciled = churn(["reconcile"]);

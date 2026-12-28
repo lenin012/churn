@@ -21,6 +21,7 @@ import {
 } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { pending, waking } from "./wait-state.ts";
 
 // Before the first test: the tests made before an `await` can all end during it, and then the root is removed.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -325,8 +326,6 @@ const attemptsOf = (slug: string) => project("SELECT * FROM attempts WHERE order
 const running = () => project("SELECT order_id FROM tasks WHERE state = 'running'").length;
 const terminalsOf = async (slug: string) => (await terminals()).filter((t) => t.labels["churn.order"] === slug);
 const launches = () => (existsSync(join(root, "launches")) ? readFileSync(join(root, "launches"), "utf8") : "");
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
-const unsettled = (slug: string) => project("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 /** `churn reconcile`, or another command that must succeed. */
 const run = (args = ["reconcile"]) => {
   const result = churn(args);
@@ -342,7 +341,7 @@ async function handIn(slug: string, role = "implementer") {
   const goal = join(root, `${slug}.goal`);
   writeFileSync(goal, `The goal of ${slug}.\n`);
   run(["order","--title", slug, "--goal-file", goal, "--direct"]);
-  await until(() => !waking(slug) && unsettled(slug) === 0, `the foreman on ${slug}`);
+  await until(() => !pending(`t/${slug}`) && !waking(`t/${slug}`), `the foreman on ${slug}`);
 }
 
 async function assertQueued(slug: string) {
@@ -356,7 +355,7 @@ const settled = (slug: string) =>
   until(
     () => !queuedRow(slug) && attemptsOf(slug).some((a) => a.result === "reported") && !project(
       "SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`,
-    ).length && unsettled(slug) === 0 && !waking(slug),
+    ).length && !pending(`t/${slug}`) && !waking(`t/${slug}`),
     `${slug} to settle`,
   );
 

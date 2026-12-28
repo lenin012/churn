@@ -15,6 +15,7 @@ import { statePaths } from "@churn/journal";
 import { claimAttempt, openDb, setTerminal } from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, exited, waking } from "./wait-state.ts";
 
 const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
 const resetsAt = new Date(resetSeconds * 1000).toISOString();
@@ -97,7 +98,6 @@ function project(sql: string, ...values: string[]): any[] {
 const queued = (slug: string) => project("SELECT * FROM queued_starts WHERE order_id = ?", `t/${slug}`);
 const attemptsOf = (slug: string) => project("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
 const launches = () => (existsSync(join(root, "launches")) ? readFileSync(join(root, "launches"), "utf8") : "");
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const runs = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -120,11 +120,12 @@ async function lostWrapper(slug: string, transcript: string) {
   writeFileSync(goal, `The goal of ${slug}.\n`);
   const ordered = churn(["order", "--title", slug, "--goal-file", goal, "--direct"]);
   assert.equal(ordered.status, 0, ordered.stderr);
-  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") && !waking(slug), `the agent of ${slug}`);
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8") && !waking(`t/${slug}`), `the agent of ${slug}`);
   const agent = Number(readFileSync(pidFile, "utf8"));
   const [{ run_dir: runDir }] = attemptsOf(slug);
   const wrapper = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.trim();
   process.kill(Number(wrapper), "SIGKILL");
+  await exited([Number(wrapper)]);
   const [terminal] = (await terminals()).filter((t) => t.labels["churn.order"] === slug);
   await finished(terminal!.address);
   assert.ok(runs(agent));
@@ -140,7 +141,7 @@ test("an uncertain ending of a lost wrapper is charged and wakes the foreman", o
   const { agent } = await lostWrapper("unsure", record({ error: "rate_limit" }));
   try {
     reconcile();
-    await until(() => model.prompts.unsure!.length === 2 && !waking("unsure"), "the foreman to hear of the lost attempt");
+    await until(() => model.prompts.unsure!.length === 2 && !waking("t/unsure"), "the foreman to hear of the lost attempt");
 
     const [attempt] = attemptsOf("unsure");
     assert.equal(attempt.result, "lost");
@@ -179,7 +180,8 @@ test("a lost gateway attempt is charged, and its error holds no window", { timeo
   assert.equal(attempt.result, "lost");
   assert.equal(attempt.allowance, null);
   assert.deepEqual(holds(), [otherHold]);
-  await until(() => !waking("gateway"), "the wake of the order");
+  // A wake that reconcile started may not be at its lock yet.
+  await drained("main.ts wake-run t/gateway$");
 });
 
 test("reconcile stops the agent of a lost wrapper and settles its rejection once", options, async () => {
