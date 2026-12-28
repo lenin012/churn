@@ -36,6 +36,15 @@ import {
 import { workspaceRepo } from "./workspace.js";
 
 const DAY = 24 * 60 * 60_000;
+
+function hasLateReply(order) {
+  return order.unreadReply && Date.now() - Date.parse(order.updatedAt) < DAY;
+}
+
+function needsAttention(order) {
+  return isBlocked(order) || isReady(order) || hasLateReply(order);
+}
+
 const STATE = 'state="${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const PRINT_STATE = `${STATE}; printf %s "$state"`;
 const CHURN = `${STATE}; churn="\${CHURN_COMMAND:-$state/bin/churn}"`;
@@ -87,6 +96,7 @@ export default class FactoryDesk extends View {
 
     this.workspaceId = null;
     this.workspacePath = null;
+    this.showProjects = false;
     this.expanded = new Map();
     this.openOrders = new Set();
     this.mailFolder = null;
@@ -556,6 +566,36 @@ export default class FactoryDesk extends View {
     }
   }
 
+  renderProjects(t) {
+    const list = v_flex().id("desk-projects").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(4)
+      .child(div().p(8).text_color(t.muted).child("Projects in open local workspaces"));
+    let count = 0;
+    for (const space of spaces()) {
+      const repo = this.activeRepo(space);
+      if (!repo) continue;
+      count++;
+      const needs = repo.orders.filter(needsAttention).length;
+      list.child(v_flex().id(`desk-project-${space.id}`).flex_none().p(8).gap(4).rounded(6)
+        .cursor_pointer().tooltip(repo.repo)
+        .when(space.active, (el) => el.bg(t.selected))
+        .hover((el) => el.bg(t.hover))
+        .on_click((_e, cx) => {
+          this.showProjects = false;
+          if (!space.active) run("space.select", { id: space.id });
+          cx.notify();
+        })
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(repo.name))
+          .when(space.active, (el) => el.child(div().text_color(t.muted).child("Current")))
+          .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`Needs you · ${needs}`))))
+        .child(div().truncate().text_color(t.muted).child(space.name))
+        .child(div().whitespace_normal().text_color(t.muted).child(repo.repo)));
+    }
+    if (!count) list.child(div().p(8).whitespace_normal().text_color(t.muted)
+      .child("Open a registered repository in a local workspace to see it here."));
+    return list;
+  }
+
   renderHeader(repo, t) {
     const totalRunning = repo ? (repo.running || 0) + repo.orders.filter(foremanOnly).length : 0;
     const subtitle =
@@ -588,7 +628,14 @@ export default class FactoryDesk extends View {
       .items_center()
       .border_b(1)
       .border_color(t.border)
-      .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(repo?.name ?? "Factory"))
+      .child(h_flex().id("desk-project-switcher").min_w(0).h(26).px(5).gap(4).rounded(5).items_center()
+        .tooltip(this.composing || this.replyingKey ? "Finish or close your draft before switching projects" : repo ? `Switch projects · ${repo.repo}` : "Switch projects")
+        .when(Boolean(this.repos) && !this.composing && !this.replyingKey, (el) => el.cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.showProjects = !this.showProjects; cx.notify(); })
+          .child(svg(`mods/workspace-chrome/chevron-${this.showProjects ? "down" : "right"}.svg`).size(10).flex_none()))
+        .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground)
+          .child(this.showProjects ? "Projects" : repo?.name ?? "Projects")))
       .child(
         div()
           .flex_1()
@@ -749,14 +796,14 @@ export default class FactoryDesk extends View {
         : running || order.foreman || order.merge ? ["Working", "working"]
         : ["Waiting", "muted"];
       // A reply nobody read must still surface on the day its order settles.
-      const lateReply = order.unreadReply && Date.now() - Date.parse(order.updatedAt) < DAY;
+      const lateReply = hasLateReply(order);
       const row = {
         id: `order:${order.order}`,
         order,
         subject: order.title || order.slug,
         preview: lateReply ? "Reply not read" : order.reason?.split("\n")[0] || running?.title || order.mergedCommit ||
           (order.tasks.length ? `${order.tasks.length} ${order.tasks.length === 1 ? "stage" : "stages"}` : ""),
-        status, tone, updatedAt: order.updatedAt, attention: blocked || ready || lateReply,
+        status, tone, updatedAt: order.updatedAt, attention: needsAttention(order),
       };
       (settled ? history : inbox).push(row);
       if (row.attention) attention.push(row);
@@ -823,6 +870,7 @@ export default class FactoryDesk extends View {
     const space = spaces().find((s) => s.active);
     const repo = this.activeRepo(space);
     if (this.workspaceId !== (space?.id ?? null) || this.workspacePath !== (repo?.repo ?? null)) {
+      this.showProjects = false;
       this.workspaceId = space?.id ?? null;
       this.workspacePath = repo?.repo ?? null;
       this.mailFolder = null;
@@ -845,6 +893,7 @@ export default class FactoryDesk extends View {
     const t = theme();
     const liveTerminals = new Set(terminals().map((term) => term.address).filter(Boolean));
 
+    if (this.composing || this.replyingKey || !this.repos) this.showProjects = false;
     let emptyNote = null;
     if (!this.repos && !this.error) emptyNote = "Loading factory roster…";
     else if (this.repos && !repo) emptyNote = "No factory for this workspace. Open a registered repository workspace.";
@@ -893,8 +942,9 @@ export default class FactoryDesk extends View {
                 .child(this.requestsError),
             ),
           )
-          .when(Boolean(emptyNote), (el) => el.child(div().p(12).text_color(t.muted).child(emptyNote)))
-          .when(Boolean(repo), (el) => el.child(this.renderMailbox(repo, t, liveTerminals))),
+          .when(this.showProjects, (el) => el.child(this.renderProjects(t)))
+          .when(!this.showProjects && Boolean(emptyNote), (el) => el.child(div().p(12).text_color(t.muted).child(emptyNote)))
+          .when(!this.showProjects && Boolean(repo), (el) => el.child(this.renderMailbox(repo, t, liveTerminals))),
       );
   }
 }
