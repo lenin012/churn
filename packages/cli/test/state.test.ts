@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, test } from "node:test";
+import { beforeEach, test, type TestContext } from "node:test";
 import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../src/db.ts";
 import type { OrderDraft } from "../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
@@ -292,8 +292,15 @@ test("the list of requests covers every state directory, newest first", () => {
   assert.deepEqual({ state, reason }, { state: "failed", reason: "the curator's run ended without a result" });
 });
 
-test("a request kept in a project directory is answered and handed in there", options, async () => {
+/** The curator too is the stand-in, for this test. */
+function standInCurator(t: TestContext) {
+  process.env.CHURN_PI = process.env.CHURN_TEST_FOREMAN_PI;
+  t.after(() => delete process.env.CHURN_PI);
+}
+
+test("a request kept in a project directory is answered and handed in there", options, async (t) => {
   const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+  standInCurator(t);
   const own = project("t");
   const id = seedRequest(own, "Change the answer.", repo);
   const draft: OrderDraft = {
@@ -364,8 +371,9 @@ const handIn = (slug: string, ...args: string[]) =>
 const blocked = (dir: string, slug: string) =>
   until(() => orderIn(dir, slug).state === "blocked" && !waking(`t/${slug}`, dir), `${slug} to block`);
 
-test("the first records of a repository go to its project's directory", options, async () => {
+test("the first records of a repository go to its project's directory", options, async (t) => {
   await fakeModel(CHURN_STATE_DIR!, HOME!);
+  standInCurator(t);
   const own = project("t");
 
   handIn("first");

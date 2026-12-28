@@ -74,7 +74,7 @@ files["denied.txt"] = word("denied");
 makeRepo(files);
 const outside = join(HOME!, "outside.txt");
 plant(outside, word("outside"));
-const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!, { realPi: true });
 const cwd = join(CHURN_STATE_DIR!, "pi-cwd");
 plantIn(cwd, "cwd");
 plantIn(repo, "repo");

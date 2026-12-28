@@ -1,20 +1,38 @@
-// A scripted OpenAI-compatible model on this machine, which the real pi talks to. It costs nothing.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+// A scripted OpenAI-compatible model on this machine, which pi or its stand-in talks to. It costs nothing.
+import { accessSync, constants, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export const withoutPi = spawnSync("pi", ["--version"]).error ? "pi is not installed" : false;
+const onPath = process.env.PATH!.split(delimiter).some((dir) => {
+  try {
+    accessSync(join(dir, "pi"), constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+});
+export const withoutPi = onPath ? false : "pi is not installed";
+
+const standIn = fileURLToPath(new URL("./foreman-stand-in.ts", import.meta.url));
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export type Call = [tool: string, args: object];
 /** The tool calls of one reply, or "fail" for a model error. */
 export type Reply = Call[] | "fail";
 
-export async function fakeModel(stateDir: string, home: string) {
+/** The foreman of this process's `churn` runs is the stand-in, unless `realPi` asks for pi. */
+export async function fakeModel(stateDir: string, home: string, { realPi = false } = {}) {
   // The foreman's auth.json is a link to the owner's, and pi fails on a link that leads nowhere.
   mkdirSync(join(home, ".pi/agent"), { recursive: true });
   writeFileSync(join(home, ".pi/agent/auth.json"), "{}");
+  if (realPi) delete process.env.CHURN_TEST_FOREMAN_PI;
+  else {
+    const wrapper = join(home, "foreman-stand-in");
+    writeFileSync(wrapper, `#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(standIn)} "$@"\n`, { mode: 0o700 });
+    process.env.CHURN_TEST_FOREMAN_PI = wrapper;
+  }
   const bodies: string[] = [];
   const prompts: Record<string, string[]> = {}; // by slug
   const scripts: Record<string, (prompt: string) => Reply | Promise<Reply>> = {};

@@ -18,6 +18,7 @@ export const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 export const root = realpathSync(mkdtempSync("/tmp/sfs-"));
 // Nothing of the caller's hc terminal, factory directories, or worker mark may come along.
 for (const name of Object.keys(process.env)) if (/^(HC_|SF_|XDG_)/.test(name)) delete process.env[name];
+delete process.env.CHURN_TEST_FOREMAN_PI;
 Object.assign(process.env, {
   HOME: join(root, "h"),
   HC_SESSION: `sfs${randomBytes(3).toString("hex")}`,

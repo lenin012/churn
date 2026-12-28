@@ -25,7 +25,7 @@ import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { reviewRole, verifyRole } from "./review.ts";
-import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName } from "./start.ts";
+import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName, testForemanPi } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
 
@@ -80,7 +80,8 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   try {
     const spend = spendOn(db, { launchId: randomUUID(), subjectId: order.orderId, kind: "foreman" },
       () => currentAuthority(order.repo, definition));
-    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, { ...access, spend });
+    // Never `CHURN_PI`: only an isolated test takes pi's place.
+    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, { ...access, spend, command: testForemanPi() });
   } finally {
     removeForemanRun(db, order.orderId);
   }

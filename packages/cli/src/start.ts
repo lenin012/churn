@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync,readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync,readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, gatewayProblem, stubAdapter } from "@churn/agents";
 import {
@@ -84,6 +85,31 @@ export const mainCheckout = (dir: string) =>
 
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
+/** The real path, also of a path whose last parts do not exist yet. */
+function realOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realOf(parent), basename(path));
+  }
+}
+
+/**
+ * The stand-in foreman of an isolated test. Undefined outside a test with its own hc session and temporary directories,
+ * so that nothing in the environment can take the place of pi where the owner's records are.
+ */
+export function testForemanPi(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const { CHURN_TEST_FOREMAN_PI: command, CHURN_STATE_DIR, CHURN_CONFIG_DIR } = env;
+  if (!command || !env.NODE_TEST_CONTEXT || !env.HC_SESSION) return undefined;
+  const given = ["/tmp", tmpdir()];
+  const real = given.map(realOf);
+  const under = (path: string, dirs: string[]) => dirs.some((dir) => path.startsWith(resolve(dir) + sep));
+  const temporary = (dir: string | undefined) =>
+    dir !== undefined && under(resolve(dir), [...given, ...real]) && under(realOf(resolve(dir)), real);
+  return temporary(CHURN_STATE_DIR) && temporary(CHURN_CONFIG_DIR) ? command : undefined;
+}
+
 /**
  * `<state>/bin/churn`: finds these directories and the hc session whatever environment it is called with (ADR 0022
  * and 0068).
@@ -91,9 +117,12 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 export function writeShim(path: string) {
   const script = [
     "#!/bin/sh",
-    // A terminal need not inherit the caller's environment. Only tests set the commit limit, the stopped grace, and the
-    // last-status wait.
-    ...["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "CHURN_COMMIT_LIMIT_MS", "CHURN_STOPPED_GRACE_MS", "CHURN_LAST_STATUS_MS"]
+    // A terminal need not inherit the caller's environment. Only tests set the commit limit, the stopped grace, the
+    // last-status wait, and the stand-in foreman.
+    ...[
+      "CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "CHURN_COMMIT_LIMIT_MS", "CHURN_STOPPED_GRACE_MS", "CHURN_LAST_STATUS_MS",
+      ...(testForemanPi() ? ["CHURN_TEST_FOREMAN_PI", "NODE_TEST_CONTEXT"] : []),
+    ]
       .filter((name) => process.env[name] !== undefined)
       .map((name) => `export ${name}=${quoted(process.env[name]!)}`),
     // A caller's session never takes the place of the factory's, and none is the default one.
