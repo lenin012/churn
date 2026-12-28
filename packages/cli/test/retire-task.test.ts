@@ -393,7 +393,9 @@ test("after the owner retires a superseded task, a real review and the checks la
     assert.equal(roster.status, 0, roster.stderr);
     const shown = JSON.parse(roster.stdout).repos.flatMap((r: any) => r.orders)
       .find((o: any) => o.order === "t/retire");
-    for (const t of shown.tasks) assert.deepEqual(Object.keys(t), ["n", "role", "state", "attempts", "proofs"]);
+    for (const t of shown.tasks) {
+      assert.deepEqual(Object.keys(t), ["n", "role", "title", "state", "attempts", "proofs"]);
+    }
   });
 
 test("retiring a task of a manual order emits no event and starts no wake", { timeout: TEST_LIMIT_MS }, async () => {
