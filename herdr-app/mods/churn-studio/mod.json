@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Churn Studio",
+  "overlay": { "width": 300, "height": 380 },
+  "palette": [
+    { "title": "Show factory", "command": "layout.show", "args": { "id": "factory" }, "words": "churn studio" },
+    { "title": "Show terminals", "command": "layout.show", "args": { "id": "sheet" }, "words": "churn studio shell" },
+    { "title": "Show sidebar", "command": "layout.show", "args": { "id": "sidebar" }, "words": "churn studio workspaces agents" },
+    { "title": "Machines", "command": "app.settings", "args": { "section": "machines" }, "words": "churn studio remote ssh reconnect" },
+    { "title": "Switch to Churn Studio", "command": "layout.switch", "args": { "name": "churn-studio" }, "words": "layout factory" }
+  ]
+}

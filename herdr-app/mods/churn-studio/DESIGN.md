@@ -74,9 +74,17 @@ From `AGENTS.md` and `herdr.d.ts` as installed; not observed at run time.
 - `.on_size_change((size, cx) => …)` on a root element, `checking()`.
 - `Button.new(id)` from `gpui-base` is an unstyled control.
 - Not checked against the installed version (from published docs):
-  `cx.write_to_clipboard(text)`; that `Button` handles focus, Enter and Space, and
-  has `.disabled()`, `.selected()` and `.accessibility_label()`. Look them up in
-  `gpui-kit.d.ts` before use.
+  `cx.write_to_clipboard(text)`; that `Button` handles Enter and Space, and has
+  `.disabled()` and `.selected()`. Look them up in `gpui-kit.d.ts` before use.
+- Seen in the shipped `sheet-tabs` mod: `Button.new(id)` with `.on_click`, `.tooltip`,
+  `.accessibility_label`, `.hover` and `.focus`. Studio uses only these, and shows a
+  selected control by its background and its label.
+
+## Views
+
+The mode comes from the `hidden` flags: `sheet` hidden is Factory; otherwise
+`factory` hidden is Terminal, else Split. The Sidebar toggle is separate. New
+terminal and Open folder show `sheet` first, so the new terminal is seen.
 
 ## Shared keys
 
