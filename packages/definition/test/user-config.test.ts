@@ -81,6 +81,30 @@ test("a side loads, and another word is refused", async (t) => {
   await assert.rejects(loadUserConfig(dir), /\/side /);
 });
 
+test("the console's models load, and an absent console stays absent", async (t) => {
+  const dir = await temporary(t);
+  const set = { defaultModel: "openai-codex/a", allowedModels: ["openai-codex/a", "openai-codex/b"] };
+  await writeFile(join(dir, "config.yaml"), JSON.stringify({ console: set }));
+  assert.deepEqual((await loadUserConfig(dir)).console, set);
+  await writeFile(join(dir, "config.yaml"), "maxWorkers: 2\n");
+  assert.ok(!("console" in (await loadUserConfig(dir))));
+});
+
+test("bad console models are refused", async (t) => {
+  const dir = await temporary(t);
+  const cases: [console: string, diagnostic: RegExp][] = [
+    ["{ allowedModels: [] }", /\/console\/allowedModels /],
+    ["{ allowedModels: [a/b, a/b] }", /\/console\/allowedModels /],
+    ["{ allowedModels: [gpt] }", /\/console\/allowedModels\/0 /],
+    ["{ defaultModel: gpt }", /\/console\/defaultModel /],
+    ["{ fallbackModel: a/b }", /\/console\/fallbackModel unknown key/],
+  ];
+  for (const [console_, diagnostic] of cases) {
+    await writeFile(join(dir, "config.yaml"), `console: ${console_}\n`);
+    await assert.rejects(loadUserConfig(dir), diagnostic, console_);
+  }
+});
+
 test("an account's pi sign-in directory is expanded", async (t) => {
   const dir = await temporary(t);
   await writeFile(join(dir, "config.yaml"), "accounts: { personal: { piSignInDir: ~/pi } }\n");

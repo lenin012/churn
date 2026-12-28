@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 
 /** The one way the console may reach a model. Model names are `<provider>/<id>`. */
 export type Route =
-  | { kind: "personal"; model: string }
+  | { kind: "personal"; model: string; models: string[] }
   | { kind: "work"; model: string; models: string[]; baseUrl: string }
   | { kind: "none"; reason: string };
 

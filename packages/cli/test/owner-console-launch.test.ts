@@ -10,16 +10,18 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import type { Role } from "@churn/contracts";
+import type { Role, UserConfig } from "@churn/contracts";
 import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
 import { type Binding, extensionFiles, fingerprint } from "../assets/owner-console/binding.ts";
 import { withoutPi } from "./fake.ts";
 import type { ForemanContext } from "../src/foreman.ts";
-import { assertGuardBuilt, assertOwnSessions, consoleFolder } from "../src/owner-console-launch.ts";
+import { assertGuardBuilt, assertOwnSessions, consoleFolder, consoleRoute } from "../src/owner-console-launch.ts";
 import { piArgs } from "../src/pi.ts";
 import { foremanFactory, foremanWorker } from "./foreman-factory.ts";
 
 const codex = "openai-codex/gpt-test";
+const astra = "openai-codex/gpt-6.3-astra";
+const sol = "openai-codex/gpt-6.2-sol";
 const factory = (account = "personal") => {
   const files = foremanFactory();
   return {
@@ -146,13 +148,14 @@ test("a console runs in the main checkout, with the account's sign-in and nothin
     "--no-extensions", "-e", seen.extension,
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
     "--agent-dir", seen.agent, "--session-dir", join(folder, "sessions"),
-    "--model", codex,
+    "--model", astra, "--models", `${astra},${sol}`,
   ]);
   assert.ok(seen.extension.startsWith(join(folder, "snapshot")));
   assert.ok(seen.agent.startsWith(folder));
   assert.equal(readlinkSync(join(seen.agent, "auth.json")), join(signIn, "auth.json"));
   assert.equal(JSON.parse(readFileSync(join(seen.agent, "settings.json"), "utf8")).cacheWarming, "off");
-  assert.deepEqual(seen.binding.route, { kind: "personal", model: codex });
+  // The fixture's foreman runs another model, which the console does not follow.
+  assert.deepEqual(seen.binding.route, { kind: "personal", model: astra, models: [astra, sol] });
   assert.deepEqual([seen.binding.repo, seen.binding.side, seen.binding.factory], [repo, "personal", "t"]);
   for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GH_TOKEN", "CHURN_PI"]) {
     assert.equal(seen.env[name], undefined, name);
@@ -188,6 +191,56 @@ test("a work console has the gateway's token and models, and no sign-in", { time
   assert.equal(readFileSync(join(seen.agent, "models.json"), "utf8"), MODELS);
   assert.deepEqual(readdirSync(workDir).sort(), ["auth.json", "models.json", "settings.json"]);
   assert.equal(readFileSync(join(workDir, "settings.json"), "utf8"), "{}");
+});
+
+test("the route's models follow the side and the console settings", async () => {
+  const signedIn = { env: {}, secretEnv: {}, piSignInDir: signIn };
+  const work = {
+    env: { ANTHROPIC_BASE_URL: GATEWAY },
+    secretEnv: { ANTHROPIC_AUTH_TOKEN: "tok" },
+    piSignInDir: workDir,
+    piModels: { default: "anthropic/claude-test", foreman: "anthropic/claude-lead" },
+  };
+  const route = async (side: "personal" | "work", set?: UserConfig["console"]) => {
+    const config: UserConfig = {
+      side,
+      factories: [],
+      trees: [],
+      maxWorkers: 3,
+      allowance: { claude: { slowPercent: 80, holdPercent: 95 } },
+      accounts: { personal: signedIn, work },
+      secrets: { tok: { command: ["/bin/echo", "sesame"] } },
+      ...(set && { console: set }),
+    };
+    return (await consoleRoute(config, side)).route;
+  };
+  const chosen = async (side: "personal" | "work", set?: UserConfig["console"]) => {
+    const found = await route(side, set);
+    assert.ok(found.kind !== "none", JSON.stringify(found));
+    return [found.model, found.models];
+  };
+  const reason = async (side: "personal" | "work", set: UserConfig["console"]) => {
+    const found = await route(side, set);
+    assert.ok(found.kind === "none", JSON.stringify(found));
+    return found.reason;
+  };
+
+  const extra = "openai-codex/extra";
+  assert.deepEqual(await chosen("personal"), [astra, [astra, sol]]);
+  assert.deepEqual(await chosen("personal", { defaultModel: extra }), [extra, [astra, sol, extra]]);
+  assert.deepEqual(await chosen("personal", { defaultModel: sol, allowedModels: [sol] }), [sol, [sol]]);
+  assert.match(await reason("personal", { defaultModel: "anthropic/x" }), /^console\.defaultModel names "anthropic\/x"/);
+  assert.match(await reason("personal", { allowedModels: [astra, "a/b"] }), /^console\.allowedModels names "a\/b"/);
+
+  const [base, lead] = ["anthropic/claude-test", "anthropic/claude-lead"];
+  assert.deepEqual(await chosen("work"), [lead, [base, lead]]);
+  assert.deepEqual(await chosen("work", { defaultModel: base, allowedModels: [base] }), [base, [base]]);
+  for (const set of [{ defaultModel: "anthropic/other" }, { allowedModels: [lead, "anthropic/other"] }]) {
+    assert.match(await reason("work", set), /"anthropic\/other".*accounts\.work\.piModels.*only narrows/);
+  }
+
+  assert.match(await reason("personal", { allowedModels: [sol] }), /gpt-6\.3-astra.*set console\.defaultModel to one of/);
+  assert.match(await reason("work", { allowedModels: [base] }), /claude-lead.*set console\.defaultModel to one of/);
 });
 
 test("without a side, or without a sign-in, the console opens with no model", { timeout: TEST_LIMIT_MS }, async () => {
@@ -342,7 +395,7 @@ function bound(route: Binding["route"], sessionCwd?: string, outage?: Error) {
   return { binding, dir, sessions, session, sent, providers, handlers, commands, shown, context };
 }
 
-const personal = { kind: "personal", model: "openai-codex/gpt-test" } as const;
+const personal: Binding["route"] = { kind: "personal", model: codex, models: [codex] };
 const approvedModel = { provider: "openai-codex", id: "gpt-test", baseUrl: PERSONAL_URL };
 
 /** Calls every request method of the registered provider of `model`, and counts what got through. */
@@ -386,6 +439,53 @@ test("a changed config or shim, and no route, send nothing", () => {
   assert.equal(tryAll(none, approvedModel), 0);
   assert.deepEqual(none.handlers.get("input")!({}, none.context()), { action: "handled" });
   assert.deepEqual(none.shown, ["churn: no inference: no side is declared"]);
+});
+
+test("every allowed model sends, and a restored model that is not allowed sends nothing", () => {
+  const console = bound({ kind: "personal", model: codex, models: [codex, "openai-codex/other"] });
+  const second = { ...approvedModel, id: "other" };
+  const stranger = { ...approvedModel, id: "stranger" };
+  const events = (model: Model) => [
+    console.handlers.get("input")!({}, console.context(model)),
+    console.handlers.get("session_before_compact")!({}, console.context(model)),
+    console.handlers.get("session_before_tree")!({ preparation: { userWantsSummary: true } }, console.context(model)),
+  ];
+  assert.equal(tryAll(console, second), METHODS.length);
+  assert.deepEqual(events(second), [undefined, undefined, undefined]);
+  assert.equal(tryAll(console, stranger), 0);
+  assert.deepEqual(events(stranger), [{ action: "handled" }, { cancel: true }, { cancel: true }]);
+
+  console.shown.length = 0;
+  console.handlers.get("model_select")!({ model: stranger }, console.context(stranger));
+  assert.match(console.shown.join("\n"), /stranger is not one of this console's models: .*\/model/);
+
+  appendFileSync(join(console.dir, "config.yaml"), "# changed\n");
+  assert.equal(tryAll(console, approvedModel), 0);
+  assert.equal(tryAll(console, second), 0);
+});
+
+test("an allowed model that this Pi does not list has its own message", async () => {
+  const absent = { ...approvedModel, id: "absent" };
+  const console = bound({ kind: "personal", model: codex, models: [codex, "openai-codex/absent"] });
+  assert.equal(tryAll(console, absent), 0);
+  console.handlers.get("input")!({}, console.context(absent));
+  assert.match(console.shown.join("\n"), /allowed but not in this Pi's model catalog: update `pi`/);
+  console.shown.length = 0;
+  await console.handlers.get("session_start")!({}, console.context(approvedModel));
+  assert.match(console.shown.join("\n"), /allowed: .*openai-codex\/absent \(not in this Pi's catalog\)/);
+});
+
+test("a refused request at the provider is explained, and nothing is sent again", () => {
+  const console = bound(personal);
+  const end = (message: object) => console.handlers.get("message_end")!({ message }, console.context(approvedModel));
+  end({ role: "assistant", stopReason: "error", errorMessage: "403 Forbidden" });
+  assert.match(console.shown.join("\n"), /nothing was sent to another model: sign in again/);
+  console.shown.length = 0;
+  end({ role: "assistant", stopReason: "error", errorMessage: "ECONNREFUSED" });
+  end({ role: "assistant", stopReason: "stop" });
+  end({ role: "user" });
+  assert.deepEqual(console.shown, []);
+  assert.deepEqual(console.sent, []);
 });
 
 test("a personal console resolves no API key, and a failed refresh sends nothing", async () => {

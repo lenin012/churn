@@ -11,7 +11,7 @@ import { configDir } from "./admission.ts";
 import { assertInCheckout, driverProject } from "./driver-project.ts";
 import { agentDir, assertPiRoute, piEnvironment, piSignIn, workPiModels } from "./pi.ts";
 import { canonical } from "./project-home.ts";
-import { loadFactory, writeShim } from "./start.ts";
+import { writeShim } from "./start.ts";
 
 const assetsDir = fileURLToPath(new URL("../assets/owner-console/", import.meta.url));
 
@@ -31,31 +31,61 @@ interface Access {
   models?: string;
 }
 
+const PERSONAL_MODEL = "openai-codex/gpt-6.3-astra";
+const PERSONAL_MODELS = [PERSONAL_MODEL, "openai-codex/gpt-6.2-sol"];
+
+/** The configured names, each with the setting that names it. */
+const configured = ({ console: set }: UserConfig): [setting: string, model: string][] => [
+  ...(set?.defaultModel === undefined ? [] : [["console.defaultModel", set.defaultModel] as [string, string]]),
+  ...(set?.allowedModels ?? []).map((model): [string, string] => ["console.allowedModels", model]),
+];
+
+/** The model that the console opens on and those that it may use (ADR 0076). */
+function chosen(config: UserConfig, fallback: string, allowed: string[]) {
+  const model = config.console?.defaultModel ?? fallback;
+  const models = config.console?.allowedModels ?? allowed;
+  if (!models.includes(model)) {
+    throw new Error(
+      `the default model ${model} is not in console.allowedModels: set console.defaultModel to one of ` +
+        `${models.join(", ")} in ${join(configDir(), "config.yaml")}`,
+    );
+  }
+  return { model, models };
+}
+
 /** The model route of the factory's account. What is missing for one gives none, with its remedy. */
-export async function consoleRoute(repo: string, config: UserConfig, account: string): Promise<Access> {
+export async function consoleRoute(config: UserConfig, account: string): Promise<Access> {
   try {
     if (config.side === undefined) {
       throw new Error(`no side is declared: set "side: work" or "side: personal" in ${join(configDir(), "config.yaml")}`);
     }
     if (config.side === "personal") {
-      const { definition } = await loadFactory(repo);
-      const { model } = definition.roles[definition.foreman]!.harness;
-      if (!model.startsWith("openai-codex/")) {
-        throw new Error(`the foreman role runs model "${model}": set an openai-codex/<model> in its worker.md`);
+      for (const [setting, model] of configured(config)) {
+        if (!model.startsWith("openai-codex/")) {
+          throw new Error(`${setting} names "${model}": set only openai-codex/<model> in ${join(configDir(), "config.yaml")}`);
+        }
       }
-      return { route: { kind: "personal", model }, auth: piSignIn(config, account) };
+      const fallback = config.console?.defaultModel;
+      const allowed = [...new Set([...PERSONAL_MODELS, ...(fallback === undefined ? [] : [fallback])])];
+      return {
+        route: { kind: "personal", ...chosen(config, PERSONAL_MODEL, allowed) },
+        auth: piSignIn(config, account),
+      };
     }
-    const models = workPiModels(config, account);
+    const roles = workPiModels(config, account);
     const remedy = `set accounts.${account}.piModels to anthropic/<model> IDs in ${join(configDir(), "config.yaml")}`;
-    assertPiRoute(config, account, models, remedy);
+    assertPiRoute(config, account, roles, remedy);
+    const permitted = [...new Set(Object.values(roles))];
+    for (const [setting, model] of configured(config)) {
+      if (!permitted.includes(model)) {
+        throw new Error(
+          `${setting} names "${model}", which is not in accounts.${account}.piModels: console only narrows those models`,
+        );
+      }
+    }
     const { env, piSignInDir } = config.accounts[account]!;
     return {
-      route: {
-        kind: "work",
-        model: models.foreman,
-        models: [...new Set(Object.values(models))],
-        baseUrl: env.ANTHROPIC_BASE_URL!.trim(),
-      },
+      route: { kind: "work", ...chosen(config, roles.foreman, permitted), baseUrl: env.ANTHROPIC_BASE_URL!.trim() },
       token: gatewayToken(config, account),
       models: join(piSignInDir!, "models.json"),
     };
@@ -160,7 +190,7 @@ export async function ownerConsole(dir = process.cwd(), options: { continue?: bo
   }
   assertGuardBuilt();
 
-  const access = await consoleRoute(repo, config, account);
+  const access = await consoleRoute(config, account);
   const top = statePaths(process.env).top;
   const folder = privateDir(consoleFolder(top, repo));
   const sessions = privateDir(join(folder, "sessions"));
@@ -195,7 +225,8 @@ export async function ownerConsole(dir = process.cwd(), options: { continue?: bo
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
     "--agent-dir", agent,
     "--session-dir", sessions,
-    ...(access.route.kind === "none" ? [] : ["--model", access.route.model]),
+    // `--models` scopes `/model` and Ctrl+P. The request guard is what refuses.
+    ...(access.route.kind === "none" ? [] : ["--model", access.route.model, "--models", access.route.models.join(",")]),
     ...(options.continue ? ["--continue"] : []),
   ];
   process.chdir(repo);

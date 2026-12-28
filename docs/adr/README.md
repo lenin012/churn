@@ -147,3 +147,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0073](0073-interactive-approval-of-home-patches.md) | The owner takes a home patch with one yes | proposed |
 | [0074](0074-account-mcp-servers-for-claude-code-workers.md) | An account may give its Claude Code workers MCP servers | proposed |
 | [0075](0075-a-pi-owner-console-is-a-client.md) | A Pi owner console is a client of the factory | proposed |
+| [0076](0076-the-owner-console-chooses-its-models.md) | The [owner console](0075-a-pi-owner-console-is-a-client.md) has its own guarded models | proposed |

@@ -106,6 +106,14 @@
         }
       }
     },
+    "console": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "defaultModel": { "$ref": "#/$defs/model" },
+        "allowedModels": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/model" } }
+      }
+    },
     "secrets": {
       "type": "object",
       "additionalProperties": {

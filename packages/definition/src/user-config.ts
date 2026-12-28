@@ -100,6 +100,7 @@ function toUserConfig(text: string, path: string): UserConfig {
     ),
     secrets: raw.secrets ?? {},
     ...(raw.driver === undefined ? {} : { driver: raw.driver }),
+    ...(raw.console === undefined ? {} : { console: raw.console }),
   };
 }
 

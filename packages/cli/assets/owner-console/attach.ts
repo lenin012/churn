@@ -94,16 +94,20 @@ const unchanged = (binding: Binding) => fingerprint(binding) === binding.fingerp
 
 const normal = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).href.replace(/\/+$/, "") : url);
 
-/** The provider of the route, and whether a model is one that the route allows. */
+const catalog = (provider: Provider) => provider.getAllModels?.() ?? provider.getModels();
+
+/** A failure of the sign-in, of access or of the model's name, as providers word it. */
+const ACCESS_FAILURE =
+  /\b40[134]\b|unauthori[sz]ed|forbidden|authenticat|permission|access denied|not have access|not[ _-]found|unknown model|model\b[^.]*\b(does not exist|not supported|not available)|invalid[ _-](api[ _-]key|token)|token\b[^.]*\bexpired|sign[ -]?in\b|log ?in\b/i;
+
+/** The provider of the route, and why a model is not one that the route allows. */
 function approval(binding: Binding, providers: Provider[]) {
   const { route } = binding;
   if (route.kind === "none") return undefined;
   const id = route.kind === "personal" ? "openai-codex" : "anthropic";
   const base = providers.find((provider) => provider.id === id);
   if (!base) return undefined;
-  const names = route.kind === "personal" ? [route.model] : route.models;
-  const address = (model: Model) =>
-    route.kind === "work" ? route.baseUrl : (base.getAllModels?.() ?? base.getModels()).find((m) => m.id === model.id)?.baseUrl;
+  const listed = (model: string) => catalog(base).find((m) => `${id}/${m.id}` === model);
   // Only the sign-in of a subscription, or only the gateway's token.
   let auth: Provider["auth"] | undefined;
   if (route.kind === "personal") {
@@ -127,9 +131,23 @@ function approval(binding: Binding, providers: Provider[]) {
   return {
     base,
     auth,
-    allows: (model: Model) =>
-      model.provider === id && names.includes(`${id}/${model.id}`) && model.baseUrl !== undefined &&
-      normal(model.baseUrl) === normal(address(model)),
+    /** The allowed models that this Pi does not list. A work route's come from the account, so none of them. */
+    unlisted: route.kind === "personal" ? route.models.filter((model) => !listed(model)) : [],
+    refusal(model: Model): string | undefined {
+      const name = `${model.provider}/${model.id}`;
+      if (model.provider !== id || !route.models.includes(name)) {
+        return `${name} is not one of this console's models: select one of ${route.models.join(", ")} with /model`;
+      }
+      if (route.kind === "personal" && !listed(name)) {
+        return `${name} is allowed but not in this Pi's model catalog: update \`pi\`, pick another with /model, ` +
+          "or set console.defaultModel";
+      }
+      const address = route.kind === "work" ? route.baseUrl : listed(name)!.baseUrl;
+      if (model.baseUrl === undefined || normal(model.baseUrl) !== normal(address)) {
+        return `${name} would go to another address: check models.json`;
+      }
+      return undefined;
+    },
   };
 }
 
@@ -141,10 +159,7 @@ function withheld(binding: Binding, providers: Provider[], model: Model | undefi
   const approved = approval(binding, providers);
   if (!approved) return `this Pi has no safe way to reach ${route.model}`;
   if (!model) return `Pi has no model: sign in for ${route.model}, or select it with /model`;
-  if (!approved.allows(model)) {
-    return `${model.provider}/${model.id} is not this console's model: select ${route.model} with /model`;
-  }
-  return undefined;
+  return approved.refusal(model);
 }
 
 /**
@@ -156,7 +171,8 @@ function guard(binding: Binding, base: Provider, approved: ReturnType<typeof app
   const check = (model: Model) => {
     if (!open) throw new Error(`churn console: ${base.id} is not this console's provider`);
     if (!unchanged(binding)) throw new Error("churn console: Churn changed since this console started; restart it");
-    if (!open.allows(model)) throw new Error(`churn console: ${model.provider}/${model.id} is not approved`);
+    const why = open.refusal(model);
+    if (why !== undefined) throw new Error(`churn console: ${why}`);
   };
   const provider: Provider = {
     id: base.id,
@@ -237,7 +253,27 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
     return withheld(binding, providers, ctx.model);
   };
 
-  pi.on("model_select", (event: { model: Model }) => seal(event.model));
+  pi.on("model_select", (event: { model: Model }, ctx) => {
+    seal(event.model);
+    const why = withheld(binding, providers, event.model);
+    if (why !== undefined) ctx.ui.notify(`churn: no inference: ${why}`, "warning");
+  });
+
+  // Only explains: nothing is sent again, and no other model is selected.
+  pi.on("message_end", (event: { message: { role?: string; stopReason?: string; errorMessage?: string } }, ctx) => {
+    const { role, stopReason, errorMessage = "" } = event.message;
+    const { route } = binding;
+    if (role !== "assistant" || stopReason !== "error" || route.kind === "none") return;
+    if (!ACCESS_FAILURE.test(errorMessage)) return;
+    const remedy = route.kind === "work"
+      ? `check the gateway token of account "${binding.account}"`
+      : `sign in again in the piSignInDir of account "${binding.account}"`;
+    ctx.ui.notify(
+      `churn: the model request failed for sign-in or access, and nothing was sent to another model: ${remedy}, ` +
+        `or pick another of ${route.models.join(", ")} with /model`,
+      "warning",
+    );
+  });
   pi.on("session_tree", (_event, ctx) => seal(ctx.model));
 
   // Compaction, and the summary of a left branch, send without any input.
@@ -280,7 +316,17 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
     return [
       `churn: ${basename(dirname(binding.repo))}/${basename(binding.repo)} · side ${binding.side ?? "none"}`,
       why === undefined ? `model: ${ctx.model!.provider}/${ctx.model!.id}` : `inference is off: ${why}`,
+      ...allowedLine(),
     ];
+  };
+
+  const allowedLine = (): string[] => {
+    const { route } = binding;
+    if (route.kind === "none") return [];
+    const names = route.models.map((model) =>
+      approved?.unlisted.includes(model) ? `${model} (not in this Pi's catalog)` : model,
+    );
+    return [`allowed: ${names.join(", ")} · /model switches; account access is not checked until a message is sent`];
   };
   const floor = controls(pi, binding, widths, head);
   const briefed = briefing(pi, binding, floor.read);

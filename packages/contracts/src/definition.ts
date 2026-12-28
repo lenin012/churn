@@ -181,4 +181,6 @@ export interface UserConfig {
   allowance: { claude: { slowPercent: number; holdPercent: number } }; // percent of the allowance used; defaults 80 and 95
   /** What the owner adds to a driver session (ADR 0072). */
   driver?: { model?: string; settings?: Record<string, unknown>; env?: Record<string, string> };
+  /** The models of the owner console (ADR 0076), as `<provider>/<id>`. */
+  console?: { defaultModel?: string; allowedModels?: string[] };
 }
