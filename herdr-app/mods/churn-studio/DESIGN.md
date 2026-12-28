@@ -103,15 +103,22 @@ before it runs passes the read state to `checkTarget` or `checkOrder`, so older
 data is only looked at. `callChurn` errors carry `kind`: `missing`, `refused` or
 `unknown`.
 
-It also holds `filter` (a station), `groups` and `open` (which sections and orders
-are open) and `more` (how far the settled lists go).
+It also holds `filter` (a station), `groups` and `open` (which groups and orders
+are open), `more` (`{ Completed: true }` once all completed orders show), `listSort` (`newest` or `oldest`,
+of the work list) and `sort` (of the "Needs you" page). The text of "Filter orders" is in no shared key: it is
+the factory view's own field.
 
 ## Work view
 
-A station button shows the orders there now; selecting it filters to orders with
-recorded work there, settled ones too. Orders record no request station, so that
-filter lists the curator's requests. With no project, the welcome and the notice
-are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu.
+- `workList` in `work.js` makes the groups and every count around them. An order under "Needs you" is not
+  listed again in another group. A request the curator is working on is listed under "In progress".
+- The station filter keeps the open work that is at that station now, as its card counts it, so settled
+  orders are hidden. It is one filter: the card, the stations dropdown and the chip all set `filter`.
+- From a panel width of 860 (`WIDE` in `factory-view.js`) the groups are full tables with a header, and the
+  station cards list two ids. Below it, rows are compact.
+- Under a station or text filter, empty groups are not drawn.
+- With no project, the welcome and the notice are centred in the factory panel. A copy with no `role`
+  (`mod.open`) is the menu.
 
 ## Dialogs and popovers
 
@@ -261,9 +268,11 @@ After a Herdr release, check against the shipped `sheet-tabs` and `sheet-pane`: 
 
 ## Fonts
 
-herdr-app 0.1.21 bundles one face of Geist, Regular (400), so every heavier weight draws as Regular under
-`ui_font: "Geist"`. Studio keeps asking for the mockup's weights. Static Geist Medium, SemiBold and Bold
-files (OFL) in `mods/churn-studio/fonts/` would give them; Herdr loads a mod's `fonts/` folder.
+herdr-app 0.1.21 bundles one face of Geist, Regular (400). `fonts/` holds Geist Medium, SemiBold and Bold
+(OFL, see `NOTICE`), which Herdr loads with the mod. They join the family "Geist", so ask for a weight
+(`font_medium`, `font_semibold`, `font_bold`) and name no family: another chosen interface font keeps its own
+weights. Their legacy names ("Geist Medium", "Geist SemiBold") do not resolve. A new font file is read only
+after Herdr restarts. Because the family is shared, Herdr's own text gets the weights too.
 
 ## Capability gaps
 

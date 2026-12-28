@@ -23,3 +23,7 @@ Copyright 2026 Stefano Ginella, licensed under the Apache License, Version 2.0
 - icons/zoom.svg and icons/unzoom.svg are copies from packages/hide-names/mods/pane-names/ (commit 95cf11b).
 
 Herdr Power Tools includes files derived from Herdr (https://herdr.dev), also under the Apache License, Version 2.0.
+
+fonts/Geist-Medium.ttf, fonts/Geist-SemiBold.ttf and fonts/Geist-Bold.ttf are Geist 1.800,
+Copyright The Geist Project Authors (https://github.com/vercel/geist-font), licensed under the SIL Open Font
+License, Version 1.1. The license is in fonts/OFL.txt.

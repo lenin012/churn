@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, InputState, v_flex } from "gpui-base";
 import { checking, exec, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { readProjects, sendAction } from "./actions.js";
 import { actionDialog, initAction, openItem, outcomeMessage, overview } from "./attention-view.js";
@@ -34,7 +34,7 @@ const LIST = { factories: "factories", roster: "repos", requests: "requests" };
 const SHOW = "churn.studio.show";
 
 // `project`: a repo path, "all", or null while the owner has chosen nothing.
-const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, sort: "oldest", ...shared(VIEW) });
+const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, sort: "oldest", listSort: "newest", ...shared(VIEW) });
 const changeView = (change) => setShared(VIEW, { ...viewState(), ...change });
 
 function age(since) {
@@ -87,7 +87,9 @@ export default class ChurnStudio extends View {
     this.tails = new Map();
     this.checks = new Map();
     this.unfolded = new Set();
-    this.sortOpen = false;
+    this.openList = null;
+    // The text filter of the work list: the factory view's own.
+    this.query = null;
     this.action = null;
     this.flash = "";
     this.onboard = null;
@@ -109,6 +111,8 @@ export default class ChurnStudio extends View {
     }
     if (role !== "factory") return;
 
+    this.query = InputState.new({ placeholder: "Filter orders" });
+    this.query.on("change", (_e, cx) => cx.notify());
     this.sent = shared("churn.sent");
     // A send that a restart cut off is not known to have failed or arrived.
     setShared(DRAFTS, restoreDrafts(shared(DRAFTS)));

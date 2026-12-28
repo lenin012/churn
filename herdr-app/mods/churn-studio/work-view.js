@@ -33,7 +33,8 @@ function when(iso) {
 export function heading(view, t, id, title, count, open, action) {
   return view
     .row(t, id, `${open ? "Hide" : "Show"} ${title}, ${count}`, false, action)
-    .child(div().flex_1().min_w(0).font_semibold().text_color(t.muted).child(`${open ? "▾" : "▸"} ${title}`))
+    .child(icon(open ? "chevron-down" : "chevron-right", 14, t.muted))
+    .child(div().flex_1().min_w(0).pl(6).font_semibold().text_color(t.muted).child(title))
     .child(div().flex_none().text_color(t.muted).child(`${count}`));
 }
 
@@ -260,8 +261,11 @@ async function logTail(path) {
 
 function proofBlock(view, t, proof, id) {
   const passed = proof.passed && !proof.timedOut;
-  const label = `${passed ? "✓" : "✗"} ${proof.name}${proof.timedOut ? " (timeout)" : ""}`;
-  if (passed) return div().flex_none().px(8).text_color(t.done).child(label);
+  const label = `${proof.name}${proof.timedOut ? " (timeout)" : ""}`;
+  const mark = (color) => h_flex().gap(6).items_center()
+    .child(icon(passed ? "check-circle" : "x-circle", 14, color))
+    .child(div().text_color(color).child(label));
+  if (passed) return mark(t.done).flex_none().px(8);
   const lines = view.logs.get(id);
   return v_flex().flex_none().gap(4)
     .child(view
@@ -275,7 +279,7 @@ function proofBlock(view, t, proof, id) {
           cx.notify();
         });
       })
-      .child(div().text_color(t.blocked).child(`${label} ${lines ? "▴" : "▾"}`)))
+      .child(mark(t.blocked).child(icon(lines ? "chevron-up" : "chevron-down", 14, t.muted))))
     .when(Boolean(lines), (el) => el.child(v_flex().flex_none().p(8).rounded(8).bg(t.surface)
       .border(1).border_color(t.border).text_color(t.muted)
       .children(lines.map((line) => div().truncate().child(line || " ")))));

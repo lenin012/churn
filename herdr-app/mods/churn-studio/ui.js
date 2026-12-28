@@ -1,6 +1,6 @@
 // The brand's parts, drawn from the theme: icons, pills, chips and buttons.
 import { div, svg } from "gpui-kit";
-import { Button, h_flex } from "gpui-base";
+import { Button, h_flex, Popover } from "gpui-base";
 import { theme } from "herdr";
 import * as C from "./controls.js";
 
@@ -54,6 +54,20 @@ export const raisedButton = (t, id, label, action, o = {}) =>
 
 export const accentButton = (t, id, label, action) =>
   C.button(t, id, label, action, { kind: "primary", place: "panel" }).h(26).px(12).rounded(7).font_semibold();
+
+// A button that shows the choice and opens the list. `view.openList` holds which list is open.
+export const dropdown = (view, t, id, label, choices, value, pick) =>
+  Popover.new(id).anchor("top_right").open(view.openList === id)
+    .on_open_change((open, cx) => {
+      view.openList = open ? id : null;
+      cx.notify();
+    })
+    .trigger(C.dropdown(t, `${id}-button`, label, null, { open: view.openList === id })
+      .flex_none().h(31).px(12).rounded(8).border(1).border_color(t.input).text_size(13).font_semibold())
+    .content(C.choices(t, `${id}-list`, choices, value, (next, cx) => {
+      view.openList = null;
+      pick(next, cx);
+    }));
 
 // A dialog in the middle of the dimmed window. A press beside it closes it, as Escape does.
 export const backdrop = (view, id, close) =>

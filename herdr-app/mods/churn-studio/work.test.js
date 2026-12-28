@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checksOf, currentStation, explain, featureOf, groupOf, recordedStations, stagesOf, stationCounts, workGroups } from "./work.js";
+import {
+  afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
+  stagesOf, stationCounts, totalLine, workGroups, workList,
+} from "./work.js";
 
 const task = (role, state = "passed", attempts = []) => ({ role, state, attempts });
 const order = (id, fields = {}) => ({
@@ -104,18 +107,6 @@ test("a failed merge waits at the gate until a worker starts", () => {
   assert.deepEqual(recordedStations(failed), ["build", "test", "gate"]);
 });
 
-test("cancelled and long history stop at the limit", () => {
-  const merged = Array.from({ length: 5 }, (_, i) =>
-    order(`app/m${i}`, { state: "merged", updatedAt: `2026-01-0${i + 1}T00:00:00Z` }));
-  const cancelled = order("app/no", { state: "cancelled" });
-  const groups = workGroups([project([...merged, cancelled])], { limit: 2 });
-  assert.deepEqual(ids(groups, "Completed"), ["app/m4", "app/m3"]);
-  assert.equal(shown(groups, "Completed").left, 3);
-  assert.deepEqual(ids(groups, "Cancelled"), ["app/no"]);
-  assert.equal(currentStation(cancelled), null);
-  assert.equal(explain(cancelled), "Cancelled.");
-});
-
 test("station counts keep now apart from recorded", () => {
   const projects = [project(
     [order("app/a", { tasks: [task("implementer", "running")] }), order("app/b", { state: "merged", tasks: [task("implementer")] })],
@@ -125,15 +116,6 @@ test("station counts keep now apart from recorded", () => {
   assert.deepEqual(counts.build, { now: 1, recorded: 2 });
   assert.deepEqual(counts.request, { now: 1, recorded: 2 });
   assert.deepEqual(counts.gate, { now: 0, recorded: 1 });
-  const build = workGroups(projects, { station: "build", limit: { Completed: 0, Cancelled: 20 } });
-  assert.deepEqual(ids(build, "In progress"), ["app/a"]);
-  assert.equal(shown(build, "Completed").left, 1);
-});
-
-test("a station filter keeps the orders with recorded work there, also settled ones", () => {
-  const done = order("app/done", { state: "merged", tasks: [task("implementer"), task("reviewer")] });
-  assert.deepEqual(ids(workGroups([project([done])], { station: "review" }), "Completed"), ["app/done"]);
-  assert.deepEqual(ids(workGroups([project([done])], { station: "plan" }), "Completed"), []);
 });
 
 test("a refresh keeps the same keys", () => {
@@ -168,4 +150,71 @@ test("each check is listed once, with its latest proof and how often it failed",
   });
   assert.deepEqual(checksOf(checked).map((c) => [c.name, c.ok, c.failures, c.runs]),
     [["test", false, 1, 2], ["lint", true, 0, 1]]);
+});
+
+const at = (day) => `2026-01-0${day}T00:00:00Z`;
+const blockedOrder = order("app/limit", {
+  state: "blocked", title: "Rate-limit the receiver", slug: "limit", updatedAt: at(2), tasks: [task("tester-fixer", "failed")],
+});
+const listed = () => {
+  const merged = Array.from({ length: 5 }, (_, i) => order(`app/m${i}`, { state: "merged", updatedAt: at(i + 1) }));
+  const projects = [project(
+    [
+      blockedOrder,
+      order("app/test", { slug: "flaky", title: "Fix a test", updatedAt: at(3), tasks: [task("tester-fixer", "running")] }),
+      order("app/build", { slug: "queue", title: "Show the depth", updatedAt: at(4), tasks: [task("implementer", "running")] }),
+      ...merged,
+    ],
+    { requests: [{ request: "r-001", state: "running", text: "Time each attempt.\nMore.", updatedAt: at(1) }] },
+  )];
+  const needs = [{ key: "n", kind: "order", repo: "/work/app", id: "app/limit", what: "Rate-limit the receiver", record: blockedOrder }];
+  return { projects, needs };
+};
+const names = (list, group) => list.groups.find((g) => g.group === group).rows.map((row) => row.name);
+const group = (list, name) => list.groups.find((g) => g.group === name);
+
+test("the work list shows the newest completed orders, and the rest on request", () => {
+  const { projects, needs } = listed();
+  const list = workList(projects, needs);
+  assert.deepEqual(names(list, "Completed"), ["app/m4", "app/m3", "app/m2"]);
+  assert.equal(group(list, "Completed").count, 5);
+  assert.equal(group(list, "Completed").left, 2);
+  assert.equal(group(workList(projects, needs, { expanded: true }), "Completed").left, 0);
+  assert.deepEqual(names(workList(projects, needs, { sort: "oldest" }), "Completed"), ["app/m2", "app/m3", "app/m4"]);
+  assert.deepEqual(names(list, "In progress"), ["queue", "flaky", "REQ-001"]);
+  assert.equal(totalLine(list), "9 orders");
+});
+
+test("a station filter lists the open work there now and counts what it hides", () => {
+  const { projects, needs } = listed();
+  const list = workList(projects, needs, { station: "test" });
+  assert.deepEqual(names(list, "Needs you"), ["limit"]);
+  assert.deepEqual(names(list, "In progress"), ["flaky"]);
+  assert.deepEqual(names(list, "Completed"), []);
+  assert.equal(shownLine(list), "2 of 4 open orders");
+  assert.deepEqual(names(workList(projects, needs, { station: "request" }), "In progress"), ["REQ-001"]);
+  assert.deepEqual(atStation(workList(projects, needs), "test").map((row) => [row.name, row.group]),
+    [["limit", "Needs you"], ["flaky", "In progress"]]);
+});
+
+test("the text filter reads names and titles", () => {
+  const { projects, needs } = listed();
+  assert.deepEqual(names(workList(projects, needs, { query: " RATE " }), "Needs you"), ["limit"]);
+  const list = workList(projects, needs, { query: "queue" });
+  assert.deepEqual(names(list, "In progress"), ["queue"]);
+  assert.equal(totalLine(list), "1 of 9 orders");
+  assert.equal(group(workList(projects, needs, { query: "app/m" }), "Completed").left, 0);
+});
+
+test("counts are worded for one and for many", () => {
+  assert.equal(hiddenLine(1), "1 order at other stations is hidden by this filter.");
+  assert.equal(hiddenLine(7), "7 orders at other stations are hidden by this filter.");
+  assert.equal(shownLine({ open: { shown: 1, all: 1 } }), "1 of 1 open order");
+  assert.equal(totalLine({ found: 1, total: 1 }), "1 order");
+});
+
+test("a waiting order names what it comes after", () => {
+  assert.equal(afterOf(order("app/a")), "");
+  assert.equal(afterOf(order("app/a", { waitsFor: [{ slug: "first" }] })), "After first");
+  assert.equal(afterOf(order("app/a", { waitsFor: [{ slug: "first" }, { slug: "next" }] })), "After first +1");
 });

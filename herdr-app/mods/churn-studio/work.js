@@ -93,19 +93,109 @@ export function groupOf(order, orders = []) {
   return "Waiting";
 }
 
-// Every group, also an empty one. `station` keeps the orders with recorded work there; `left` counts those past
-// `limit`, a number or one for each settled group.
-export function workGroups(projects, { station, limit = Infinity } = {}) {
-  const entries = entriesOf(projects)
-    .filter((entry) => !station || recordedStations(entry.order).includes(station))
-    .sort((a, b) => (b.order.updatedAt ?? "").localeCompare(a.order.updatedAt ?? ""));
-  return GROUPS.map((group) => {
-    const all = entries.filter((entry) => groupOf(entry.order, entry.project.orders) === group);
-    const cap = typeof limit === "number" ? limit : limit[group];
-    const shown = group === "Completed" || group === "Cancelled" ? all.slice(0, cap) : all;
-    return { group, entries: shown, left: all.length - shown.length };
-  });
+// Every group, also an empty one.
+export function workGroups(projects) {
+  const entries = entriesOf(projects);
+  return GROUPS.map((group) => ({
+    group,
+    entries: entries.filter((entry) => groupOf(entry.order, entry.project.orders) === group),
+  }));
 }
+
+export const shortId = (request) => `REQ-${request.slice(-3)}`;
+// How many completed orders show before "Show more".
+const COMPLETED_SHOWN = 3;
+const OPEN_GROUPS = ["Needs you", "In progress", "Waiting"];
+
+const newest = (a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+const distinct = (rows) => new Set(rows.map((row) => row.key)).size;
+
+const orderRow = ({ key, repo, project, order }) => ({
+  key, repo, project, order, item: null,
+  name: order.slug ?? order.order,
+  title: order.title || order.slug,
+  station: currentStation(order),
+  updatedAt: order.updatedAt,
+});
+
+function needRow(item, projects) {
+  const order = item.kind === "order" ? item.record : null;
+  return {
+    key: `${item.repo}\n${item.id}`,
+    repo: item.repo,
+    project: projects.find((project) => project.repo === item.repo),
+    order,
+    item,
+    name: order ? order.slug ?? item.id : shortId(item.id),
+    title: item.what,
+    station: order ? currentStation(order) : "request",
+    updatedAt: item.record.updatedAt,
+  };
+}
+
+// A request that the curator is working on is work in progress too.
+const curating = (project) => project.requests.filter((request) => request.state === "running").map((request) => ({
+  key: `${project.repo}\n${request.request}`,
+  repo: project.repo,
+  project,
+  order: null,
+  item: null,
+  name: shortId(request.request),
+  title: (request.text ?? "").trim().split("\n")[0] || "Untitled request",
+  station: "request",
+  updatedAt: request.updatedAt,
+}));
+
+// The work list: its groups under a station filter and a text filter, and the counts around them.
+// `needs`: the attention items of the same projects. An order listed there is not listed again.
+export function workList(projects, needs, { station = null, query = "", sort = "newest", expanded = false } = {}) {
+  const needRows = needs.map((item) => needRow(item, projects));
+  const listed = new Set(needRows.map((row) => row.key));
+  const grouped = workGroups(projects).map(({ group, entries }) => {
+    if (group === "Needs you") return { group, rows: needRows };
+    const rows = entries.filter((entry) => !listed.has(entry.key)).map(orderRow);
+    return { group, rows: group === "In progress" ? [...rows, ...projects.flatMap(curating)] : rows };
+  });
+
+  const wanted = query.trim().toLowerCase();
+  const matches = (row) => !wanted || [row.name, row.title].some((value) => value?.toLowerCase().includes(wanted));
+  const there = (row) => !station || row.station === station;
+  const all = grouped.flatMap(({ rows }) => rows);
+  const open = grouped.filter(({ group }) => OPEN_GROUPS.includes(group)).flatMap(({ rows }) => rows.filter(matches));
+
+  return {
+    total: distinct(all),
+    found: distinct(all.filter(matches)),
+    open: { shown: distinct(open.filter(there)), all: distinct(open) },
+    groups: grouped.map(({ group, rows }) => {
+      let shown = rows.filter((row) => matches(row) && there(row)).sort(newest);
+      const count = shown.length;
+      if (group === "Completed" && !wanted && !expanded) shown = shown.slice(0, COMPLETED_SHOWN);
+      if (sort === "oldest") shown.reverse();
+      return { group, rows: shown, count, left: count - shown.length };
+    }),
+  };
+}
+
+// The first rows of a station's open work, for its card.
+export function atStation(list, station, limit = 2) {
+  const rows = list.groups
+    .filter(({ group }) => OPEN_GROUPS.includes(group))
+    .flatMap(({ group, rows }) => rows.filter((row) => row.station === station).map((row) => ({ ...row, group })));
+  return [...new Map(rows.map((row) => [row.key, row])).values()].slice(0, limit);
+}
+
+export function afterOf(order) {
+  const [first, ...rest] = order.waitsFor ?? [];
+  return first ? `After ${first.slug}${rest.length ? ` +${rest.length}` : ""}` : "";
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+export const totalLine = ({ found, total }) =>
+  found === total ? plural(total, "order") : `${found} of ${plural(total, "order")}`;
+export const shownLine = ({ open }) => `${open.shown} of ${plural(open.all, "open order")}`;
+export const hiddenLine = (count) =>
+  `${plural(count, "order")} at other stations ${count === 1 ? "is" : "are"} hidden by this filter.`;
 
 const sentence = (text) => {
   const line = text.trim().split("\n")[0];

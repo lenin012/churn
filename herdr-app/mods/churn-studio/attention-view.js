@@ -1,6 +1,6 @@
 // What waits for the owner, and the dialog that acts on one record. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
-import { h_flex, InputState, Popover, TextareaState, v_flex } from "gpui-base";
+import { h_flex, InputState, TextareaState, v_flex } from "gpui-base";
 import { exec, props, run, setShared, shared, theme } from "herdr";
 import { answerText, isKeyed, newKey, readRequest } from "./actions.js";
 import * as C from "./controls.js";
@@ -8,10 +8,10 @@ import { ask, closeSelf, openDialog, RESULT } from "./host.js";
 import { OPEN } from "./native.js";
 import { lockTarget } from "./project.js";
 import {
-  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, icon, iconTile, label, MONO, path, radio, raisedButton, sheet,
-  text, tint,
+  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, dropdown, icon, iconTile, label, MONO, path, radio,
+  raisedButton, sheet, text, tint,
 } from "./ui.js";
-import { checksOf, explain } from "./work.js";
+import { checksOf, explain, shortId } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
 
@@ -27,8 +27,6 @@ const KINDS = {
   Release: ["Hold that cannot end", "clock"],
 };
 const SORTS = [["oldest", "Oldest first"], ["newest", "Newest first"]];
-
-export const shortId = (request) => `REQ-${request.slice(-3)}`;
 
 // A card holds the first sentence of a reason: the rest says how, and the panel shows it whole.
 const sentence = (value) => {
@@ -46,6 +44,7 @@ function happened(item) {
 function showOrder(view, item, cx) {
   const state = shared("churn.studio.view");
   setShared(OPEN, false);
+  view.query?.set_value("");
   view.change({
     project: item.repo,
     filter: null,
@@ -79,22 +78,6 @@ function needCard(view, t, item) {
       .child(fact("What to do next", item.next)));
 }
 
-function sortMenu(view, t, sort) {
-  const label = SORTS.find(([value]) => value === sort)[1];
-  const lifted = { ...t, raised: t.surface };
-  return Popover.new("needs-sort").anchor("top_right").open(view.sortOpen)
-    .on_open_change((open, cx) => {
-      view.sortOpen = open;
-      cx.notify();
-    })
-    .trigger(C.dropdown(lifted, "needs-sort-button", label, null, { open: view.sortOpen })
-      .h(31).px(12).rounded(8).border(1).border_color(t.input).text_size(13).font_semibold())
-    .content(C.choices(t, "needs-sort-list", SORTS, sort, (value, cx) => {
-      view.sortOpen = false;
-      view.change({ sort: value }, cx);
-    }));
-}
-
 export function overview(view, t, items, state) {
   const sorted = items.toSorted((a, b) => (a.record.updatedAt ?? "").localeCompare(b.record.updatedAt ?? ""));
   if (state.sort === "newest") sorted.reverse();
@@ -116,7 +99,8 @@ export function overview(view, t, items, state) {
         .child(items.length
           ? `Every decision that is yours, across ${projects} ${projects === 1 ? "project" : "projects"}.`
           : "Nothing needs you."))
-      .child(sortMenu(view, t, state.sort)))
+      .child(dropdown(view, { ...t, raised: t.surface }, "needs-sort", SORTS.find(([value]) => value === state.sort)[1], SORTS,
+        state.sort, (sort, cx) => view.change({ sort }, cx))))
     .child(v_flex().flex_none().gap(12).children(rows.map((row) =>
       h_flex().flex_none().gap(12).items_stretch()
         .children(row.map((item) => needCard(view, t, item)))
