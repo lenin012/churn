@@ -206,6 +206,55 @@ x-churn:
               action: merge
             to: end
 
+    integration:
+      goal: >-
+        Write or repair integration tests, or fix what a failed full check shows. Not for an ordinary fix or feature.
+      blueprint:
+        worker: foreman
+        start:
+          to: plan
+        stages:
+          plan:
+            worker: planner
+            outputs: A numbered plan with the files to change and how to check each step.
+            prompt:
+              file: stages/plan.md
+            to: implement
+
+          implement:
+            worker: integration
+            inputs: The plan, and any failed check or review findings.
+            outputs: A short summary of what changed and why.
+            prompt: >-
+              Carry out the plan: write or repair the integration tests, and the code they show to be wrong. If this is
+              a later attempt, fix the reported problem first.
+            x-churn:
+              checks: [typecheck, integration]
+            to: review
+
+          review:
+            worker: reviewer
+            inputs: The plan and the implementer's summary.
+            outputs: Findings, each with a file and line.
+            prompt:
+              file: stages/review.md
+            to:
+              - stage: implement
+                when: The reviewer asked for changes.
+                x-churn:
+                  outcomes: [changes_requested]
+              - stage: merge
+                when: The reviewer approved the change.
+                x-churn:
+                  outcomes: [approve]
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into main and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
+
     studio-layout:
       goal: >-
         Change the layouts, mods or themes of `herdr-app`, the look of Churn Studio. The owner looks at each changed

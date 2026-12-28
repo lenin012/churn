@@ -37,6 +37,9 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | check | A declared command judged only by its exit code. |
 | check level | With layered checks, the earliest gate that runs a check: `station`, `merge` or `full` (ADR 0084). |
 | proof | A record the factory writes of what ran, its result, and the commit it ran against. |
+| full run | One run of every declared check, of every level, on one commit of the default branch (ADR 0085). |
+| failing period | The time from the first full run that failed to the next that passes. It has one repair draft (ADR 0085). |
+| integration worker | The role `integration` in the lane `integration`, which writes and repairs integration tests (ADR 0085). |
 | one-order feature | A feature handed in as one work order, with one plan and one review (ADR 0063). It has no slices that land, no feature target and no landing order. |
 | feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
 | landing order | The work order that lands a whole feature target on the default branch, made with the feature's slices. |
@@ -199,3 +202,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0082](0082-installations-run-owner-selected-releases.md) | An installation runs the Churn release that its owner selects | proposed |
 | [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |
 | [0084](0084-layered-checks.md) | With layered checks, an ordinary merge leaves out the `full` checks | proposed |
+| [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair | proposed |
