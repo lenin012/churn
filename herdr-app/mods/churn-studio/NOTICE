@@ -1,10 +1,18 @@
 Churn Studio
 
-This mod includes a file from Herdr Power Tools (https://github.com/stefanoginella/herdr-powertools),
+This mod includes files from Herdr Power Tools (https://github.com/stefanoginella/herdr-powertools),
 Copyright 2026 Stefano Ginella, licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0):
 
 - controls.js is a copy of packages/database-explorer/mods/database-explorer/controls.js (commit 95cf11b),
   with a header that names its source.
+- side-view.js is ported from packages/hide-names/mods/side-names/main.js and sidebar.js (commit 95cf11b),
+  modified for Churn Studio.
+- side-spaces.js is ported from packages/hide-names/mods/side-names/spaces.js and main.js (commit 95cf11b),
+  modified for Churn Studio.
+- side-menus.js is ported from packages/hide-names/mods/side-names/menus.js (commit 95cf11b),
+  modified for Churn Studio.
+- side-orders.js and side-model.js hold parts ported from packages/hide-names/mods/side-names/agents.js, and
+  side-model.js parts of spaces.js (commit 95cf11b), modified for Churn Studio.
 
 Herdr Power Tools includes files derived from Herdr (https://herdr.dev), also under the Apache License, Version 2.0.

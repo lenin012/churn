@@ -57,7 +57,7 @@ export function showAsked(view) {
   else openMenu(view, asked.what === "guide");
 }
 
-function findNode(node, id) {
+export function findNode(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
     const found = findNode(child, id);
@@ -106,7 +106,7 @@ function newTerminal() {
   else run("space.new", { machine: "" });
 }
 
-function openFolder(_e, cx) {
+export function openFolder(_e, cx) {
   cx.spawn(async () => {
     try {
       const folder = await pickFolder({ prompt: "Open folder" });
@@ -120,6 +120,28 @@ function openFolder(_e, cx) {
 }
 
 export const openMachines = () => run("app.settings", { section: "machines" });
+
+export const SIDEBAR_WIDTH = 231;
+export const RAIL_WIDTH = 52;
+// Below this width the sidebar is its icon rail.
+const NARROW_WINDOW = 1000;
+const FOLDED_HERE = "churn.studio.side.narrow";
+
+export const sidebarWidth = () => findNode(layout(), "sidebar")?.size?.px ?? SIDEBAR_WIDTH;
+
+export const resizeSidebar = (px) => run("layout.resize", { id: "sidebar", px });
+
+// Folds the sidebar as the window gets narrow, and opens it again as it gets wide, but only if this folded it.
+export function fitSidebar(width) {
+  if (width < NARROW_WINDOW) {
+    if (shared(FOLDED_HERE) || sidebarWidth() <= RAIL_WIDTH) return;
+    setShared(FOLDED_HERE, true);
+    resizeSidebar(RAIL_WIDTH);
+  } else if (shared(FOLDED_HERE)) {
+    setShared(FOLDED_HERE, false);
+    resizeSidebar(SIDEBAR_WIDTH);
+  }
+}
 
 // Studio's one button: the caller adds what it holds. `on` is a picked state, shown by its background.
 export function button(t, id, label, action, { primary = false, on = false, tip } = {}) {
@@ -176,6 +198,7 @@ export function bar(view, t = theme()) {
       const width = size.width / view.zoom();
       if (width === view.width) return;
       view.width = width;
+      fitSidebar(width);
       cx.notify();
     })
     .child(h_flex().flex_none().gap(9).items_center()

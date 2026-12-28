@@ -88,8 +88,9 @@ terminal and Open folder show `sheet` first, so the new terminal is seen.
 
 ## Shared keys
 
-`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, each
-under the `churn.studio` prefix.
+`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, `.side.narrow`
+(the sidebar was folded because the window is narrow), each under the
+`churn.studio` prefix.
 
 `churn.studio.view` is `{ project, closed }`: `project` is a repository path,
 `"all"`, or null while nothing is chosen (only then is one suggested).
@@ -123,14 +124,15 @@ are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu
 - The project switcher reads `churn.studio.summary`, which lists the projects.
 - For screenshots, since a shell cannot click: `churn.studio.new` (a time) opens
   New Work, and `churn.studio.show` (`{ at, what }`) opens `projects`, `menu`,
-  `guide` or `action` (with `id` and `action`).
+  `guide`, `action` (with `id` and `action`) or `side-menu` (with `space` or
+  `machine`).
 
 ## Owner actions
 
 - The project switcher and New Work are in the bar. The welcome shows only while
   no project is registered.
 - `churn.studio.open` says whether the factory view shows what needs the owner;
-  the bar sets it. `churn.studio.summary` is `{ needs, at, work, byName, projects }`; the bar reads Churn
+  the bar sets it. `churn.studio.summary` is `{ needs, at, orders, projects }`; the bar reads Churn
   itself only when that is older than 60 s.
 - `actions.js` reads again and compares before every write. A request's revision
   comes from the same `driver-floor` read as the text the owner sees.
@@ -198,6 +200,36 @@ Not seen running, for whoever runs the latest build:
   Dragging the divider saves a click that may change this: verify it.
 - Keep the ids `sidebar`, `tabs`, `sheet`, `main`, `panel`, `panel-body`, `files`,
   `changes`, `sheet-left-margin` and `sheet-right-margin`: shipped mods use them.
+
+## Ported from Herdr Power Tools
+
+Power Tools commit `95cf11b`. Its `side-names` mod is a clone of Herdr's
+`sheet-side` (0.1.19 in its `mod.json`; its notes name 0.1.21).
+
+| Studio file | From `packages/hide-names/mods/side-names/` |
+|---|---|
+| `side-view.js` | `main.js` (parts, rail, foot, update dot), `sidebar.js` (folding) |
+| `side-spaces.js` | `spaces.js` (machine groups, rows, drag, keeping the shown one in view) |
+| `side-menus.js` | `menus.js` (space menu, its git check and keys) |
+| `side-orders.js`, `side-model.js` | `agents.js` (plain agent row, marks, ages, agent order); `spaces.js` |
+
+Studio's own: the factory order rows and the badges.
+
+Nothing is taken from `spaces-sidebar` or `mark-agents-unread`: what the mockups
+need of them is in `side-names` too.
+
+Left out: hidden names; folders of spaces; containers, stacks, stats and task
+lists; colour and letter marks; branch and ahead/behind after a name; worktrees
+nested under their checkout (it needs git reads for every space and rewrites the
+real space order); pins, helpers, unread marks and agent sections; reconnecting a
+rebuilt machine (Settings > Machines does it); key hints in menus.
+
+In the sidebar Tab reaches no control, as in Power Tools.
+
+After a Herdr release, check against the shipped `sheet-side`, `spaces` and
+`agents`: the `spaces()`, `agents()` and `machines()` fields; `space.move`
+indexes; the `hc machine ls --json` shape and states; the `worktree` and
+`machine-add` mods; the icon rail's width and `layout.resize`.
 
 ## Capability gaps
 

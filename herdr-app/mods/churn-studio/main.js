@@ -15,8 +15,9 @@ import { callChurn, joinProjects, readState } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
 import { heading } from "./work-view.js";
 import { header as factoryHeader, overviewBody } from "./factory-view.js";
-import { rail, sidebar } from "./side-view.js";
-import { currentStation, groupOf } from "./work.js";
+import { initSideMenu, sideMenu } from "./side-menus.js";
+import { sidebarOrders } from "./side-model.js";
+import { initSide, rail, sidebar } from "./side-view.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -53,24 +54,12 @@ function writeSummary(projects, at) {
     needs: badgeOf(items, p.repo),
     onboarding: p.orders.some((o) => o.slug === SLUG && (o.state === "open" || o.state === "blocked")),
   }));
+  // For the sidebar, which is a copy of its own.
+  const orders = sidebarOrders(projects, items);
   const last = shared(SUMMARY);
-  if (last?.needs === needs && last.work && at - last.at < SUMMARY_AGE / 2 &&
-    JSON.stringify(last.projects) === JSON.stringify(list)) return;
-  const station = (record) => {
-    const name = currentStation(record) ?? "gate";
-    return name[0].toUpperCase() + name.slice(1);
-  };
-  const running = (order) => {
-    const attempt = order.tasks.flatMap((task) => task.attempts).find((a) => a.result === "running");
-    return attempt ? `${Math.max(1, Math.floor((Date.now() - Date.parse(attempt.startedAt)) / 60_000))}m` : "";
-  };
-  const work = [
-    ...items.filter((i) => i.kind === "order").map((i) => ({ name: `${i.record.slug} · ${station(i.record)}`, needs: true, note: "Needs you" })),
-    ...projects.flatMap((p) => p.orders.filter((o) => groupOf(o, p.orders) === "In progress")
-      .map((o) => ({ name: `${o.slug} · ${station(o)}`, needs: false, note: running(o) }))),
-  ].slice(0, 7);
-  const byName = Object.fromEntries(projects.map((p) => [p.name, badgeOf(items, p.repo)]));
-  setShared(SUMMARY, { needs, at, work, byName, projects: list });
+  if (last?.needs === needs && at - last.at < SUMMARY_AGE / 2 &&
+    JSON.stringify([last.orders, last.projects]) === JSON.stringify([orders, list])) return;
+  setShared(SUMMARY, { needs, at, orders, projects: list });
 }
 
 export default class ChurnStudio extends View {
@@ -107,6 +96,8 @@ export default class ChurnStudio extends View {
     if (role === "switcher") initSwitcher(this, cx);
     if (role === "new-work") initWork(this, cx);
     if (role === "action") initAction(this, cx);
+    if (role === "side") initSide(this, cx);
+    if (role === "side-menu") initSideMenu(this, cx);
     if (role === "bar") {
       this.watchSummary(cx);
       cx.timer.every(200, () => showAsked(this));
@@ -310,11 +301,12 @@ export default class ChurnStudio extends View {
     const role = props()?.role;
     if (role === "bar") return bar(this);
     if (role === "factory") return this.factory(cx);
-    if (role === "side") return sidebar();
+    if (role === "side") return sidebar(this);
     if (role === "rail") return rail();
     if (role === "switcher") return switcher(this);
     if (role === "new-work") return workDialog(this);
     if (role === "action") return actionDialog(this);
+    if (role === "side-menu") return sideMenu(this);
     return menu(this);
   }
 
