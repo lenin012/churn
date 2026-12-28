@@ -168,9 +168,9 @@ A request keeps the origin it was created with, and only a drafted request can b
 - Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/delegated-intake.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
 
 ### orders-26
-A clean draft of the owner's own request is handed in by itself; an external request, a feature, a draft with an assumption, a draft that rests on a delegated answer and a draft with a lane wait for the owner's Hand in.
-- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`; none states the part about a delegated answer.
-- Code: `packages/cli/src/curate.ts:240-247`, `packages/cli/src/curate.ts:421-422`
+A clean draft of the owner's own request is handed in by itself; an external request, a feature, a draft with an assumption, a draft that rests on a delegated answer, a draft with a lane and a draft with a lane definition wait for the owner's Hand in.
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0086-author-lane-definitions-through-intake.md`; none states the part about a delegated answer.
+- Code: `packages/cli/src/curate.ts:257-267`, `packages/cli/src/curate.ts:470-471`
 - Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/full-check-repair-draft.test.ts`; the part about a delegated answer has no test.
 
 ### orders-27
@@ -915,9 +915,9 @@ A reservation is settled once, with known usage; unknown usage keeps all of it h
 ## Lanes
 
 ### lanes-01
-In a factory with lanes, new work names a declared lane, except an order for a patch of the project home, which names none; in one without, no lane may be named.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`; none states the exception.
-- Code: `packages/definition/src/lanes.ts:64-74`, `packages/cli/src/order.ts:41-42`, `packages/cli/src/draft.ts:222-233`
+In a factory with lanes, new work names a declared lane, except an order for a patch of the project home and the order of a lane definition, which name none; in one without, no lane may be named.
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0086-author-lane-definitions-through-intake.md`; none states the exception for a patch of the project home.
+- Code: `packages/definition/src/lanes.ts:64-74`, `packages/cli/src/order.ts:41-42`, `packages/cli/src/draft.ts:402-412`
 - Tests: `packages/cli/test/integration/curate.test.ts`, `packages/definition/test/integration/load.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/full-check-repair-draft.test.ts`
 
 ### lanes-02
@@ -1047,7 +1047,13 @@ With layered checks enabled, a factory must declare the lane `integration`, and 
 - Code: `packages/definition/src/load.ts:76-86`
 - Tests: `packages/definition/test/integration/periodic-full-check-definition.test.ts`
 
-**Counts:** 22 entries. Covered by unit or rules tests: 5. Covered only by integration tests: 17. Gaps: 0.
+### lanes-23
+The curator may draft a lane definition in every run but that of a repair request; it is told only names, kinds, descriptions, goals, stages, check names and the paths of the `.factory/` files that it may read, the owner names a lane to add, and Churn writes the preview and the orders that a removal affects.
+- ADR: `docs/adr/0086-author-lane-definitions-through-intake.md`
+- Code: `packages/cli/src/lane-authoring.ts:13-38`, `packages/cli/src/curate.ts:228-248`, `packages/cli/src/draft.ts:357-400`
+- Tests: `packages/cli/test/unit/lane-authoring.test.ts`, `packages/cli/test/rules/draft.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`
+
+**Counts:** 23 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 17. Gaps: 0.
 
 ## Releases
 
@@ -1177,9 +1183,9 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 | Retries and review limits | 19 | 0 | 19 | 0 |
 | Landing | 41 | 1 | 37 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
-| Lanes | 22 | 5 | 17 | 0 |
+| Lanes | 23 | 6 | 17 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **186** | **14** | **167** | **5** |
+| **Total** | **187** | **15** | **167** | **5** |
 
 ## Defects
 

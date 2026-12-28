@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
-import { KINDS } from "./draft.ts";
+import { type DefinitionFacts, KINDS } from "./draft.ts";
 import { isolation, type PiAccess, type Spend, spawnPi, withAgentDir } from "./pi.ts";
 import { reader } from "./reader.ts";
 
@@ -27,6 +27,15 @@ ${Object.entries(lanes).map(([id, goal]) => `- ${id}: ${goal.trim()}`).join("\n"
 
 A work order or a feature goes through exactly one of them. Propose it in \`lane\`, and say in \`lane_reason\` why the work belongs there. The owner may choose another.`;
 
+const definitionText = (definition: DefinitionFacts) => `The factory declares this now:
+
+${JSON.stringify(definition, null, 2)}
+
+- Use \`lane_definition\` in \`propose_order\` only when the owner asks to add, change or remove a lane, and leave out \`lane\` and \`lane_reason\` then.
+- Reuse a suitable role before adding one, and give the whole lane as it will be.
+- Ask with \`ask_owner\` about a missing name, goal, route, approval point or breaking choice.
+- Churn adds the preview and the affected orders itself.`;
+
 /** Runs the curator once on a request. Returns its checked draft or questions, or throws why there is none. */
 export async function runCurator(
   role: Role,
@@ -39,6 +48,8 @@ export async function runCurator(
     answers: string[];
     /** The goal of each declared lane, by id. */
     lanes?: Record<string, string>;
+    definition?: DefinitionFacts;
+    request?: string;
   } & PiAccess,
   { command, limitMs = LIMIT_MS, spend }: { command?: string; limitMs?: number; spend?: Spend } = {},
 ): Promise<CuratorResult> {
@@ -57,11 +68,14 @@ export async function runCurator(
     publicNames: rules.publicNames,
     answers: run.answers.join("\n"),
     lanes: run.lanes,
+    definition: run.definition,
+    request: run.request,
   };
   const appended = [
     ...role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`),
     ...(rules.mustAsk.length ? [mustAskText(rules.mustAsk)] : []),
     ...(run.lanes ? [lanesText(run.lanes)] : []),
+    ...(run.definition ? [definitionText(run.definition)] : []),
   ];
   const args = (agentDir: string) => [
     ...isolation(extension, TOOLS),

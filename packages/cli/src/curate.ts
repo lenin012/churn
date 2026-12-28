@@ -16,11 +16,12 @@ import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
 import { type FeatureDraft, operationProblem, type OrderDraft, type Questions } from "./draft.ts";
-import { laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
+import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
 import { REPAIR_LANE } from "./periodic-full-checks.ts";
 import { canonical, sourceFor } from "./project-home.ts";
+import { reader } from "./reader.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -224,11 +225,26 @@ export async function curateRun(requestId: string): Promise<void> {
       const repair = isRepairRequest(db, requestId);
       const offered = Object.entries(definition.lanes ?? {}).filter(([id]) => !repair || id === REPAIR_LANE);
       lanes = offered.length ? Object.fromEntries(offered.map(([id, { goal }]) => [id, goal])) : undefined;
-      const run = { paths, id: requestId, repo, prompt, answers, lanes, ...access };
+      let facts;
+      if (!repair) {
+        // With a home, of its approved commit.
+        const { source } = sourceFor(config, repo);
+        const files = await Promise.all(
+          (await source.list(".factory")).map(async (path) => [path, (await source.read(path))!] as const),
+        );
+        facts = definitionFacts(definition, Object.fromEntries(files), reader(repo, role.permissions.deny).hidden);
+      }
+      const request = origin === "owner" ? text : "";
+      const run = { paths, id: requestId, repo, prompt, answers, lanes, definition: facts, request, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
         () => currentAuthority(repo, definition));
       result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI, spend });
+      if (result.kind === "order" && result.order.lane_definition) {
+        const { operation, lane } = result.order.lane_definition;
+        const affected = operation === "remove" ? ordersInLane(db, repo, lane) : [];
+        result = { ...result, order: withPreview(result.order, affected) };
+      }
       finishRequest(db, requestId, result);
       log(`the curator ended with ${result.kind}`);
     } catch (error) {
@@ -242,7 +258,10 @@ export async function curateRun(requestId: string): Promise<void> {
     // is outside the `try`, whose `failRequest` would fail the run of an answer that came in meanwhile.
     // Nor does one that rests on an answer the owner did not write: they have not seen what it says.
     const delegated = requestEntries(db, requestId).some(delegatedOf);
-    if (!lanes && origin === "owner" && !delegated && result.kind === "order" && !result.order.assumptions.length) {
+    if (
+      !lanes && origin === "owner" && !delegated && result.kind === "order" && !result.order.assumptions.length &&
+      !result.order.lane_definition
+    ) {
       const orders = await handInDraft(paths, db, requestId, { automatic: true });
       if (orders.length) log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
     }

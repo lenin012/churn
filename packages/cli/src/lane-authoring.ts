@@ -1,7 +1,38 @@
-// What the owner reads of a lane definition before Hand in, and the goal of the order that writes it (ADR 0086).
+// What the curator is told of a factory's definition, what the owner reads of a lane definition before Hand in, and the
+// goal of the order that writes it (ADR 0086).
 import { readFileSync } from "node:fs";
-import type { LaneDefinitionDraft, OrderDraft } from "./draft.ts";
+import type { FactoryDefinition } from "@churn/contracts";
+import { parseFile } from "@churn/definition";
+import type { DefinitionFacts, LaneDefinitionDraft, OrderDraft } from "./draft.ts";
 import { HOME_COPY } from "./home-patch.ts";
+
+/**
+ * `files` are the texts of `.factory/` by their path from the repository root. Only names, kinds, descriptions, goals,
+ * stages and check names are passed on, and nothing of a file that `hidden` hides from the curator.
+ */
+export function definitionFacts(
+  definition: FactoryDefinition,
+  files: Record<string, string>,
+  hidden: (path: string) => string | undefined,
+): DefinitionFacts {
+  const shown = Object.keys(files).filter((path) => !hidden(path));
+  const description = (role: string): string => {
+    const path = `.factory/workers/${role}/worker.md`;
+    return shown.includes(path) ? String(parseFile(path, files[path]!).data.description ?? "") : "";
+  };
+  return {
+    lanes: Object.fromEntries(Object.entries(definition.lanes ?? {}).map(([id, { goal, stages, checks }]) => [id, {
+      goal,
+      stages: Object.values(stages).map(({ name, role, checks }) => ({ id: name, role, checks })),
+      checks: Object.keys(checks),
+    }])),
+    roles: Object.fromEntries(
+      Object.values(definition.roles).map(({ name, kind }) => [name, { kind, description: description(name) }]),
+    ),
+    checks: Object.keys(definition.checks),
+    files: shown,
+  };
+}
 
 const PREVIEW = "lane_definition.";
 

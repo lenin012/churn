@@ -344,7 +344,7 @@ The order that turns them on also brings the code that reads the new keys, and y
 
 ## 3. Change the factory later
 
-To add, change or remove a lane, follow [How to write a lane](../packages/cli/assets/write-lane.md).
+To add, change or remove a lane, you can [ask the curator for it](#ask-for-a-lane). To write it by hand, follow [How to write a lane](../packages/cli/assets/write-lane.md) and these steps:
 
 1. Edit the files in the home, and commit them there.
 2. Run `churn home approve "$REPO"`. Without `--commit` it takes the home's newest commit. When the home is clean and at the approved commit, it offers a finished patch instead. With `--yes`, give `--commit` the full SHA that you reviewed; a patch cannot be approved with `--yes`.
@@ -632,7 +632,14 @@ A lane is a route of its own that a factory declares. This repository's factory 
 - `integration` writes or repairs integration tests, or fixes what a failed full check shows.
 - `rules-testing` writes the catalogue of the factory's rules, or tests catalogued rules with pure tests. You approve each order before it lands: answer `merge` or `revise`.
 
-To declare a lane of your own, or to change or remove one, follow [How to write a lane](../packages/cli/assets/write-lane.md).
+**Add, change or remove a lane.** Ask for it like any other work: `churn curate new --repo "$REPO" --text-file <file>`, also in a factory that has no lanes yet. Name the lane that you want to add; the curator asks about a name, goal, route or approval point that it cannot tell. The draft has a preview as its outcomes: the operation, the goal, each stage with its role and checks, the new roles, the added checks and your approval points. For a removal it lists the open and blocked orders in the lane, which cannot land until the lane is back.
+
+The draft always waits for your **Hand in** (`churn curate hand-in <request id>`, without `--lane`), and makes one order in no lane. How its change is approved depends on where the factory is:
+
+- In the repository, only your `churn merge <order id>` lands it.
+- In a project home, the order makes a patch, which you apply with `churn home approve "$REPO"`.
+
+You can also write the lane yourself: follow [How to write a lane](../packages/cli/assets/write-lane.md).
 
 To ask for work in a lane, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
 

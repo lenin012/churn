@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { FactoryDefinition } from "@churn/contracts";
 import type { LaneDefinitionDraft, OrderDraft } from "../../src/draft.ts";
-import { laneGuide, laneOrderGoal, withPreview } from "../../src/lane-authoring.ts";
+import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "../../src/lane-authoring.ts";
 
 const definition: LaneDefinitionDraft = {
   operation: "add",
@@ -71,6 +72,28 @@ test("the goal names the destination, and has the draft, the decisions and the g
     assert.ok(goal.endsWith("## The owner's decisions\n\n# The guide"));
     assert.ok(!goal.includes("lane_definition.1") && !goal.includes("affected_orders"), goal);
   }
+});
+
+test("the facts leave out hidden files, and hold no instructions or prompts", () => {
+  const role = (name: string) => ({ name, kind: "implement", instructions: "Secret instructions." });
+  const stage = { name: "write", role: "writer", prompt: "Secret prompt.", checks: ["links"] };
+  const factory = {
+    roles: { writer: role("writer"), private: role("private") },
+    checks: { test: { run: "secret command" } },
+    lanes: { docs: { goal: "Write docs.", stages: { write: stage }, checks: { test: {}, links: {} } } },
+  } as unknown as FactoryDefinition;
+  const worker = (description: string) => `---\ndescription: ${description}\n---\nSecret instructions.\n`;
+  const facts = definitionFacts(factory, {
+    ".factory/factory.yaml": "run: secret command\n",
+    ".factory/workers/writer/worker.md": worker("Writes."),
+    ".factory/workers/private/worker.md": worker("Hidden."),
+  }, (path) => (path.includes("private") ? "denied" : undefined));
+  assert.deepEqual(facts, {
+    lanes: { docs: { goal: "Write docs.", stages: [{ id: "write", role: "writer", checks: ["links"] }], checks: ["test", "links"] } },
+    roles: { writer: { kind: "implement", description: "Writes." }, private: { kind: "implement", description: "" } },
+    checks: ["test"],
+    files: [".factory/factory.yaml", ".factory/workers/writer/worker.md"],
+  });
 });
 
 test("the guide is read from the package's assets", () => {

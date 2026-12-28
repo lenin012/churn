@@ -1,7 +1,7 @@
 // The owner hands in the lane of new work (ADR 0081). The curator tests' repository, with two lanes.
 import {
-  blocked, clean, ended, handedIn, handIn, listed, model, newestOrder, orderCount, proposing, rows, settled, sliced,
-  submit, wakes,
+  answered, asking, blocked, clean, ended, handedIn, handIn, listed, model, newestOrder, orderCount, proposing, rows,
+  settled, sliced, submit, wakes,
 } from "../curate-env.ts";
 import { churn, configure, git, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { handInDraft } from "../../src/curate.ts";
 import type { CuratorResult } from "../../src/curator.ts";
 import { createRequest, finishRequest, openDb, ordersInLane } from "../../src/db.ts";
-import type { FeatureDraft, LaneDefinitionDraft } from "../../src/draft.ts";
+import type { FeatureDraft, LaneDefinitionDraft, OrderDraft } from "../../src/draft.ts";
 import { withPreview } from "../../src/lane-authoring.ts";
 import { order } from "../../src/order.ts";
 import { waking } from "../wait-state.ts";
@@ -357,4 +357,116 @@ test("with a home, the order gives a patch and leaves the approved home as it is
   } finally {
     configure();
   }
+});
+
+const release: LaneDefinitionDraft = {
+  operation: "add",
+  lane: "release",
+  goal: "Ship it.",
+  stages: [{ id: "release-work", role: "implementer", purpose: "Do it.", checks: ["fixed"] }],
+  new_roles: [],
+  checks: [],
+  approvals: [],
+};
+/** What the curator's model proposes; Churn adds the preview. */
+const laneProposal = (lane_definition: LaneDefinitionDraft, extra: Partial<OrderDraft> = {}) => proposing({
+  ...clean,
+  title: "Define a lane",
+  scope: { change: [".factory/factory.yaml"], add: [], leave: [] },
+  lane_definition,
+  ...extra,
+});
+const orderDrafted = (id: string): OrderDraft => listed(id).entries.at(-1).order;
+
+test("an added lane that the owner did not name is asked about, and then previewed", async () => {
+  commitFactory(withLanes);
+  // The stand-in reads the request as its script, so the name is escaped to keep the word out of the owner's text.
+  const file = join(root, "unnamed.json");
+  writeFileSync(file, JSON.stringify(laneProposal(release)).replaceAll('"release"', '"rel\\u0065ase"'));
+  const result = churn(["curate", "new", "--text-file", file]);
+  assert.equal(result.status, 0, result.stderr);
+  const id = JSON.parse(result.stdout).request;
+  const refused = await ended(id);
+  assert.equal(refused.state, "failed");
+  assert.match(refused.reason, /ask the owner/);
+
+  assert.equal((await answered(id, "Call it release.", laneProposal(release))).state, "drafted");
+  const shown = orderDrafted(id).outcome.map(({ text }) => text);
+  for (const text of [
+    'Add the lane "release".',
+    "Its goal: Ship it.",
+    "Stage release-work, by the role implementer: Do it. Checks: fixed.",
+  ]) assert.ok(shown.includes(text), shown.join("\n"));
+});
+
+test("a lane definition is never handed in by itself, and an external one waits too", async () => {
+  const before = orderCount();
+  for (const factory of [withLanes, laneFree]) {
+    commitFactory(factory);
+    const id = submit(laneProposal(release));
+    assert.equal((await settled(id)).state, "drafted");
+  }
+  commitFactory(withLanes);
+  const change = { ...release, operation: "change" as const, lane: "docs" };
+  assert.equal((await settled(submit(laneProposal(change), "--external"))).state, "drafted");
+  assert.equal(orderCount(), before);
+});
+
+test("a removal lists the real open and blocked orders, not those of the model", async () => {
+  commitFactory(withLanes);
+  const goal = join(root, "listed.md");
+  writeFileSync(goal, "A goal.\n");
+  const made = churn(["order", "--title", "Listed hotfix", "--goal-file", goal, "--lane", "hotfix"]);
+  assert.equal(made.status, 0, made.stderr);
+  await blocked(JSON.parse(made.stdout).slug);
+  const db = openDb(database);
+  const real = ordersInLane(db, repo, "hotfix");
+  db.close();
+
+  const removal = { ...release, operation: "remove" as const, lane: "hotfix", goal: "", stages: [] };
+  const invented = [{ order: "t/made-up", title: "Made up", state: "open" }];
+  const id = submit(laneProposal(removal, { affected_orders: invented }));
+  assert.equal((await settled(id)).state, "drafted");
+  const draft = orderDrafted(id);
+  assert.deepEqual(draft.affected_orders, real);
+  assert.ok(draft.outcome.some(({ text }) => text.includes("Listed hotfix")));
+  assert.ok(!draft.outcome.some(({ text }) => text.includes("Made up")));
+});
+
+test("an unknown role and a check that is factory-wide already are refused", async () => {
+  commitFactory(laneFree);
+  const stage = release.stages[0]!;
+  const refused: [LaneDefinitionDraft, RegExp][] = [
+    [{ ...release, stages: [{ ...stage, role: "nobody" }] }, /has role nobody, which is neither declared nor in new_roles/],
+    [{ ...release, checks: [{ name: "fixed", run: "true", why: "It is." }] }, /The added check fixed is factory-wide already/],
+  ];
+  for (const [definition, message] of refused) {
+    const request = await ended(submit(laneProposal(definition)));
+    assert.equal(request.state, "failed");
+    assert.match(request.reason, message);
+  }
+});
+
+test("with a home, the curator is told the definition of the approved commit", async () => {
+  commitFactory(withLanes);
+  const home = join(root, "facts-home");
+  git(root, "clone", "-q", repo, home);
+  const approved = git(home, "rev-parse", "HEAD");
+  commitFactory(laneFree);
+  configure(`factories:\n  - path: ${repo}\n    home: { path: ${home}, commit: "${approved}" }\n`);
+  try {
+    const id = submit(asking);
+    await settled(id);
+    const [, facts] = readFileSync(join(root, `${id}.system`), "utf8").split("The factory declares this now:");
+    assert.match(facts ?? "", /"goal": "Fix an urgent bug\."/);
+  } finally {
+    configure();
+  }
+});
+
+test("an ordinary draft still needs a lane in a factory with lanes", async () => {
+  commitFactory(withLanes);
+  const request = await ended(submit(proposing(clean)));
+  assert.equal(request.state, "failed");
+  assert.match(request.reason, /lane must be one of: docs, hotfix/);
 });

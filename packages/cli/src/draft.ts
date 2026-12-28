@@ -155,6 +155,15 @@ export function withLane<Schema extends ReturnType<typeof object>>(schema: Schem
   });
 }
 
+/** `schema` of a work order, which may also propose a lane definition. Such a draft has no `lane`. */
+export function withLaneDefinition<Schema extends ReturnType<typeof object>>(schema: Schema) {
+  return {
+    ...schema,
+    properties: { ...schema.properties, lane_definition: laneDefinitionDraft },
+    required: schema.required.filter((key) => key !== "lane" && key !== "lane_reason"),
+  };
+}
+
 export interface OrderDraft {
   /** Both only in a factory that declares lanes. The curator proposes; the owner may choose another lane. */
   lane?: string;

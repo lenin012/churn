@@ -2,8 +2,8 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  featureDraft, groundFeature, groundOrder, orderDraft, questions, type FeatureDraft, type OrderDraft,
-  type Questions, type Rules, withLane,
+  type DefinitionFacts, featureDraft, groundFeature, groundOrder, orderDraft, questions, type FeatureDraft,
+  type OrderDraft, type Questions, type Rules, withLane, withLaneDefinition,
 } from "./draft.ts";
 import { glob, reader } from "./reader.ts";
 
@@ -18,6 +18,10 @@ export interface CuratorContext {
   answers: string;
   /** The goal of each declared lane, by id; absent in a factory without lanes. */
   lanes?: Record<string, string>;
+  /** What the factory declares now; absent when this run may not propose a lane definition. */
+  definition?: DefinitionFacts;
+  /** The owner's own request text, or "" for an external request. */
+  request?: string;
 }
 
 export type CuratorResult =
@@ -162,9 +166,9 @@ export default function curator(pi: Pi) {
         return (error as Error).message;
       }
     });
-    const { mustAsk, publicNames, answers, lanes } = context;
+    const { mustAsk, publicNames, answers, lanes, definition, request } = context;
     const exists = (name: string) => files.some((file) => repo.contents(file).includes(name));
-    refuse(what, ground(draft, root, { mustAsk, publicNames, answers, exists, lanes }));
+    refuse(what, ground(draft, root, { mustAsk, publicNames, answers, exists, lanes, definition, request }));
   }
 
   const result = <Params>(name: string, description: string, parameters: object, make: (params: Params) => CuratorResult) =>
@@ -182,7 +186,9 @@ export default function curator(pi: Pi) {
       true,
     );
 
-  result("propose_order", "Propose one work order.", withLane(orderDraft, context.lanes), (order: OrderDraft) => {
+  const routed = withLane(orderDraft, context.lanes);
+  const orderSchema = context.definition ? withLaneDefinition(routed) : routed;
+  result("propose_order", "Propose one work order.", orderSchema, (order: OrderDraft) => {
     check("The work order is", order, [...order.scope.change, ...order.scope.add], groundOrder);
     return { kind: "order", order };
   });
