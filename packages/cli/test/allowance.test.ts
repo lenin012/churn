@@ -43,6 +43,13 @@ test("the thresholds are inclusive", () => {
   }
 });
 
+test("a report without a session window is whole", () => {
+  assert.equal(level(entry([weekly(10)])), "open");
+  assert.equal(level(entry([weekly(10), fable(10)]), "fable"), "open");
+  assert.deepEqual(evaluate(entry([weekly(80)])).level, "slow");
+  assert.deepEqual(evaluate(entry([weekly(95)])).level, "hold");
+});
+
 test("a one-model window and hold apply only to that model's family", () => {
   const scoped = entry([session(10), weekly(10), fable(96)]);
   assert.equal(level(scoped, "Fable"), "hold");
@@ -66,11 +73,11 @@ test("a reading is usable for five minutes", () => {
   assert.deepEqual(evaluate(entry([session(99), weekly(10)], at(-6))), { level: "slow" });
 });
 
-test("a missing entry, a missing window and an expired window are slow", () => {
+test("a missing entry, a missing weekly window and an expired window are slow", () => {
   assert.equal(level(undefined), "slow");
   assert.equal(level({ holds: [] }), "slow");
   assert.equal(level(entry([session(10)])), "slow");
-  assert.equal(level(entry([weekly(10)])), "slow");
+  assert.equal(level(entry([session(10), fable(10)]), "fable"), "slow");
   assert.equal(level(entry([session(99, at(0)), weekly(10)])), "slow");
   assert.equal(level(entry([session(10), weekly(99, at(-1))])), "slow");
   assert.equal(level(entry([session(10), weekly(10), fable(99, at(-1))]), "fable"), "slow");

@@ -128,7 +128,8 @@ export function evaluateAllowance(
   if (holds.length) return verdict("hold", holds);
   const slows = ending(slowPercent);
   if (slows.length) return verdict("slow", slows);
-  const whole = (["session", "weekly_all"] as const).every((window) => known.some((row) => row.window === window));
+  // The provider's report has no session window for some accounts, so only the weekly one is required.
+  const whole = known.some((row) => row.window === "weekly_all");
   return { level: whole && known.length === rows.length ? "open" : "slow" };
 }
 
