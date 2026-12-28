@@ -196,7 +196,7 @@ function orderRow(view, t, { key, project, order }, state, live, single, item, o
       .child(details(view, t, project, order, id, live)));
 }
 
-function details(view, t, project, order, id, live) {
+export function details(view, t, project, order, id, live) {
   const feature = featureOf(order, project);
   const facts = [
     feature && `Feature: ${feature}`,

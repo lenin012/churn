@@ -1,5 +1,5 @@
 // The parts of Studio that work without Churn: they use only Herdr's own commands.
-import { div, svg } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import {
   closeOverlay,
@@ -16,6 +16,8 @@ import {
   spaces,
   theme,
 } from "herdr";
+import * as C from "./controls.js";
+import { icon, path, press, text } from "./ui.js";
 
 const NARROW = 480;
 // Whether the factory view shows what needs the owner.
@@ -25,7 +27,6 @@ export const SUMMARY = "churn.studio.summary";
 export const SUMMARY_AGE = 60_000;
 // When the bar asked the factory view for New Work.
 export const NEW_WORK = "churn.studio.new";
-const icon = (name) => `mods/workspace-chrome/${name}.svg`;
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -50,9 +51,9 @@ function viewMode() {
 
 // Shows come before hides, so the work area is never empty in between. The sidebar has its own button.
 const MODES = [
-  { id: "terminals", label: "Terminals", icon: "terminal", tip: "Terminals only", show: ["sheet"], hide: ["factory"] },
-  { id: "factory", label: "Factory", icon: "layers", tip: "Factory in place of terminals", show: ["factory"], hide: ["sheet"] },
-  { id: "both", label: "Both", icon: "panel-right", tip: "Terminals and factory", show: ["sheet", "factory"], hide: [] },
+  { id: "terminals", label: "Terminals", icon: "terminal", tip: "Terminals only", show: ["sheet"], hide: ["factory", "rail"] },
+  { id: "both", label: "Both", icon: "columns", tip: "Terminals and factory", show: ["sheet", "factory"], hide: ["rail"] },
+  { id: "factory", label: "Factory", icon: "layout", tip: "Factory in place of terminals", show: ["factory", "rail"], hide: ["sheet"] },
 ];
 
 function setMode(mode, cx) {
@@ -89,7 +90,7 @@ function openFolder(_e, cx) {
   });
 }
 
-const openMachines = () => run("app.settings", { section: "machines" });
+export const openMachines = () => run("app.settings", { section: "machines" });
 
 // Studio's one button: the caller adds what it holds. `on` is a picked state, shown by its background.
 export function button(t, id, label, action, { primary = false, on = false, tip } = {}) {
@@ -122,29 +123,25 @@ function control(t, { id, label, tip = label, image, text = label, compact = fal
     .when(!compact || !image, (el) => el.child(text));
 }
 
-// It shares the tab row, so it names its views only while they fit.
+// The window's top bar.
 export function bar(view, t = theme()) {
-  // The factory panel has its own New Work, so the bar's shows only while that is hidden.
-  const newWork = !isShown("factory");
-  const compact = view.width !== undefined && view.width < (newWork ? NARROW : NARROW - 80);
+  const compact = view.width !== undefined && view.width < 1100;
   const mode = viewMode();
-  const space = activeSpace();
-  const name = space?.machine ?? null;
-  const state = machines().find((machine) => machine.name === name)?.layout;
-  const status = { loading: "Loading", unavailable: "Unavailable" }[state];
-  const machine = name ?? "This computer";
-  const machineLabel = status ? `${machine} · ${status}` : machine;
-  const needs = shared(SUMMARY)?.needs;
-  const needsLabel = needs === undefined ? "Needs you" : `Needs you ${needs}`;
+  const project = shared("churn.studio.view")?.project;
+  const name = !project || project === "all" ? "All projects" : project.split("/").at(-1);
+  const boxed = (id, label, action) =>
+    press(id, label, action).h(31).rounded(8).border(1).border_color(t.input).bg(t.surface)
+      .hover((s) => s.bg(t.hover)).justify_center().gap(8);
 
   return h_flex()
     .id("churn-studio-bar")
     .size_full()
     .min_w(0)
-    .px(8)
-    .gap(4)
+    // The system draws its window buttons at the left.
+    .pl(78)
+    .pr(8)
+    .gap(10)
     .items_center()
-    .justify_end()
     .overflow_hidden()
     .on_size_change((size, cx) => {
       const width = size.width / view.zoom();
@@ -152,71 +149,36 @@ export function bar(view, t = theme()) {
       view.width = width;
       cx.notify();
     })
-    .children(MODES.map((item) => control(t, {
-      id: `studio-mode-${item.id}`,
-      label: item.label,
-      tip: item.tip,
-      image: icon(item.icon),
-      compact,
-      on: mode === item.id,
-      action: (_e, cx) => setMode(item, cx),
-    })))
-    .child(div().w(1).h(16).mx(4).flex_none().bg(t.border))
-    .child(control(t, {
-      id: "studio-new-terminal",
-      label: "New terminal",
-      tip: `New terminal on ${machineName(space)}`,
-      image: icon("plus"),
-      compact: true,
-      action: newTerminal,
-    }))
-    .child(control(t, {
-      id: "studio-open-folder",
-      label: "Open folder",
-      tip: "Open a folder on this computer as a new workspace",
-      image: "mods/files/file.svg",
-      compact: true,
-      action: openFolder,
-    }))
-    .when(newWork, (el) => el.child(control(t, {
-      id: "studio-bar-new-work",
-      label: "New Work",
-      tip: "Hand new work to the factory",
-      primary: true,
-      action: (_e, cx) => {
-        run("layout.show", { id: "factory" });
-        setShared(NEW_WORK, Date.now());
-        cx.notify();
-      },
-    })))
-    .child(control(t, {
-      id: "studio-bar-needs-you",
-      label: needsLabel,
-      tip: `${needsLabel}: show what waits for you in the factory`,
-      text: div().text_color(needs ? t.blocked : t.muted).child(needsLabel),
-      action: (_e, cx) => {
-        run("layout.show", { id: "factory" });
-        setShared(OPEN, true);
-        cx.notify();
-      },
-    }))
-    // The sidebar already names this computer; say more only when that is not enough.
-    .when(!isShown("sidebar") || name !== null || Boolean(status), (el) => el.child(control(t, {
-      id: "studio-machine",
-      label: machineLabel,
-      tip: `${machineLabel}: open Settings > Machines`,
-      image: icon(name === null ? "monitor" : "server"),
-      text: div().max_w(120).truncate().when(Boolean(status), (el) => el.text_color(state === "unavailable" ? t.blocked : t.muted)).child(machineLabel),
-      compact: compact && !status,
-      action: openMachines,
-    })))
-    .child(control(t, {
-      id: "studio-more",
-      label: "More",
-      tip: "Commands, help, appearance, settings and layouts",
-      text: "⋯",
-      action: () => openOverlay({ mod: "churn-studio", kind: "popup", width: 300, height: 380, props: { role: "menu" } }),
-    }));
+    .child(h_flex().flex_none().gap(9).items_center()
+      .child(image("mods/churn-studio/icons/mark.svg").size(22).flex_none())
+      .when(!compact, (el) => el.child(h_flex().gap(4)
+        .child(text("Churn", 13.5).font_bold())
+        .child(text("Studio", 13.5, t.muted)))))
+    .child(boxed("bar-project", `Project ${name}`, () => {
+      run("layout.show", { id: "factory" });
+      setShared("churn.studio.picker", Date.now());
+    }).px(11)
+      .child(icon("folder", 15, t.muted))
+      .child(text(name, 13).font_semibold())
+      .child(icon("chevron-down", 13, t.muted)))
+    .child(h_flex().flex_1().min_w(0).justify_center()
+      .child(boxed("bar-search", "Search or run a command", () => run("app.palette"))
+        .w_full().max_w(340).px(11).justify_start().overflow_hidden()
+        .child(icon("search", 15, t.muted))
+        .child(text("Search or run a command", 13, t.muted).min_w(0).truncate())))
+    .child(C.segmented({ ...t, background: t.surface, raised: t.selected }, "studio-mode",
+      MODES.map((item) => [item.id, compact ? "" : item.label, { icon: path(item.icon), tip: item.tip, name: item.tip }]),
+      mode, (id, cx) => setMode(MODES.find((item) => item.id === id), cx)).h(31).items_center().rounded(9))
+    .child(C.button(t, "studio-bar-new-work", "New Work", (cx) => {
+      run("layout.show", { id: "factory" });
+      setShared(NEW_WORK, Date.now());
+      cx.notify();
+    }, { kind: "primary", icon: path("plus") }).h(31).font_semibold().text_size(13))
+    .child(C.button({ ...t, raised: t.surface }, "studio-new-terminal", "Terminal", newTerminal,
+      { icon: path("plus"), name: "New terminal" }).h(31).px(13).font_semibold().text_size(13))
+    .child(press("studio-more", "More", () => openOverlay({ mod: "churn-studio", kind: "popup", width: 300, height: 380, props: { role: "menu" } }))
+      .size(28).rounded(6).justify_center().hover((s) => s.bg(t.hover))
+      .child(icon("ellipsis", 16, t.muted)));
 }
 
 export function menu(view, t = theme()) {

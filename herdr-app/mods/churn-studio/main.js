@@ -1,14 +1,17 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, exec, panes, props, run, setShared, settings, shared, spaces, theme, watchFolder, window } from "herdr";
+import { checking, exec, panes, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { readProjects } from "./actions.js";
-import { actionPanel, openItem, overview } from "./attention-view.js";
+import { actionPanel, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
 import { closeWork, guideRows, loadDrafts, openWork, syncDraft, toggleGuide, workPanel } from "./intake-view.js";
 import { bar, button, menu, NEW_WORK, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
 import { chooseRepository, onboardPanel } from "./onboard-view.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
-import { accordion, heading, stationRow } from "./work-view.js";
+import { heading } from "./work-view.js";
+import { header as factoryHeader, overviewBody } from "./factory-view.js";
+import { rail, sidebar } from "./side-view.js";
+import { currentStation, groupOf } from "./work.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -31,9 +34,26 @@ function age(since) {
 }
 
 // Writes only a new count or a newer time, as each write redraws every mod.
-function writeSummary(needs, at) {
+function writeSummary(projects, at) {
+  const items = attentionOf(projects, Date.now());
+  const needs = badgeOf(items);
   const last = shared(SUMMARY);
-  if (last?.needs !== needs || at - last.at >= SUMMARY_AGE / 2) setShared(SUMMARY, { needs, at });
+  if (last?.needs === needs && last.work && at - last.at < SUMMARY_AGE / 2) return;
+  const station = (record) => {
+    const name = currentStation(record) ?? "gate";
+    return name[0].toUpperCase() + name.slice(1);
+  };
+  const running = (order) => {
+    const attempt = order.tasks.flatMap((task) => task.attempts).find((a) => a.result === "running");
+    return attempt ? `${Math.max(1, Math.floor((Date.now() - Date.parse(attempt.startedAt)) / 60_000))}m` : "";
+  };
+  const work = [
+    ...items.filter((i) => i.kind === "order").map((i) => ({ name: `${i.record.slug} · ${station(i.record)}`, needs: true, note: "Needs you" })),
+    ...projects.flatMap((p) => p.orders.filter((o) => groupOf(o, p.orders) === "In progress")
+      .map((o) => ({ name: `${o.slug} · ${station(o)}`, needs: false, note: running(o) }))),
+  ].slice(0, 7);
+  const byName = Object.fromEntries(projects.map((p) => [p.name, badgeOf(items, p.repo)]));
+  setShared(SUMMARY, { needs, at, work, byName });
 }
 
 function projectState(project, items) {
@@ -119,7 +139,7 @@ export default class ChurnStudio extends View {
       this.readAt = now;
       cx.spawn(async (cx) => {
         try {
-          writeSummary(badgeOf(attentionOf(await readProjects(exec), Date.now())), Date.now());
+          writeSummary(await readProjects(exec), Date.now());
         } catch {
           // The factory view says why a read fails.
         }
@@ -190,7 +210,7 @@ export default class ChurnStudio extends View {
         this.state = readState(this.projects, Object.values(this.errors)[0]);
       }
       cx.notify();
-      if (current && this.projects) writeSummary(badgeOf(attentionOf(this.projects, Date.now())), this.dataAt);
+      if (current && this.projects) writeSummary(this.projects, this.dataAt);
     });
   }
 
@@ -202,6 +222,8 @@ export default class ChurnStudio extends View {
     const role = props()?.role;
     if (role === "bar") return bar(this);
     if (role === "factory") return this.factory();
+    if (role === "side") return sidebar();
+    if (role === "rail") return rail();
     return menu(this);
   }
 
@@ -229,7 +251,11 @@ export default class ChurnStudio extends View {
       .id("churn-studio-factory")
       .size_full()
       .min_h(0)
-      .pl(8)
+      .px(20)
+      .pt(17)
+      .pb(12)
+      .bg(t.canvas)
+      .text_color(t.foreground)
       .text_size(12)
       .track_focus(this.focus)
       .on_key_down((e, cx) => {
@@ -264,23 +290,24 @@ export default class ChurnStudio extends View {
     const items = attentionOf(this.projects, Date.now());
     const needsYou = Boolean(shared(OPEN));
     const gone = view.project !== null && view.project !== ALL && !scope.length;
+    const project = this.projects.find((p) => p.repo === view.project);
     const body = root
-      .gap(8)
-      .child(this.header(t, view, items, needsYou))
-      .child(this.statusLine(t))
+      .gap(12)
+      .child(factoryHeader(this, t, project, project?.label ?? "All projects"))
+      .when(Boolean(this.flash) || this.state === "stale" || this.state === "unavailable", (el) => el.child(this.statusLine(t)))
       .when(Boolean(card), (el) => el.child(card));
     if (this.work) return body.child(workPanel(this, t));
     if (this.onboard) return body.child(onboardPanel(this, t));
     if (this.action) return body.child(actionPanel(this, t));
     if (needsYou) return body.child(overview(this, t, items));
+    const picked = shared("churn.studio.picker");
+    if (picked && Date.now() - picked < 30_000) this.switcher = true;
+    const live = new Set(terminals().map((terminal) => terminal.address));
     return body
       .when(this.switcher, (el) => el.child(this.projectList(t, view, items)))
       .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
         .child(`The selected project is no longer listed: ${view.project}`)))
-      .child(stationRow(this, t, scope, view, items))
-      .child(accordion(this, t, scope, view, items, (item, cx) => openItem(this, item, cx)))
-      .child(this.commandList(t, view))
-      .child(this.workspaceList(t, view));
+      .children(overviewBody(this, scope, view, items, live));
   }
 
   // Collapsed until asked for. It is for the selected project, so another selection closes it.
@@ -406,6 +433,7 @@ export default class ChurnStudio extends View {
     const suggested = view.project === null ? suggestProject(space, this.projects, cwd) : null;
     const select = (project) => (_e, cx) => {
       this.switcher = false;
+      setShared("churn.studio.picker", null);
       changeView({ project });
       cx.notify();
     };

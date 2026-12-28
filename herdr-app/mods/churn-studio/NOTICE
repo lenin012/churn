@@ -1,0 +1,10 @@
+Churn Studio
+
+This mod includes a file from Herdr Power Tools (https://github.com/stefanoginella/herdr-powertools),
+Copyright 2026 Stefano Ginella, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0):
+
+- controls.js is a copy of packages/database-explorer/mods/database-explorer/controls.js (commit 95cf11b),
+  with a header that names its source.
+
+Herdr Power Tools includes files derived from Herdr (https://herdr.dev), also under the Apache License, Version 2.0.
