@@ -183,6 +183,8 @@ export async function handInDelegated(
   let result!: HandedIn;
   await handInDraft(paths, db, requestId, {
     wake,
+    // Without a grant, `act` has verified the owner's confirmation of this revision.
+    by: grantId ? "grant_hand_in" : "owner_hand_in",
     commit: (hand, { protectedPaths, lanes }) => {
       ({ result, repeated } = act(db, operation, authority, () => {
         if (!grantId) return hand();

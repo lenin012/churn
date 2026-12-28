@@ -158,7 +158,7 @@ async function onboarded(dir: string, id: string, registered = dir, home = homeD
   const goal = await adaptationGoal();
   assert.deepEqual(records(id), {
     orders: [{ order_id: orderId, title: "Adapt the factory to this repository", goal }],
-    intake: [{ order_id: orderId, payload: JSON.stringify({ text: goal, direct: false }) }],
+    intake: [{ order_id: orderId, payload: JSON.stringify({ text: goal, direct: false, provenance: "owner_order" }) }],
   });
   const db = new DatabaseSync(statePaths(process.env, id).db, { readOnly: true });
   const patches = db.prepare("SELECT order_id, base_commit FROM home_patches").all().map((row) => ({ ...row }));

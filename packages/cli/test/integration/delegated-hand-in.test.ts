@@ -10,9 +10,10 @@ import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { handInDraft } from "../../src/curate.ts";
 import {
-  createRequest, type Db, finishRequest, linkWork, openDb, packetRows, releaseWork, requestById, requestEntries,
-  requestRevision, requestRows, workOf,
+  createRequest, type Db, finishRequest, linkWork, nextEvent, openDb, orderHistory, packetRows, releaseWork, requestById,
+  requestEntries, requestRevision, requestRows, workOf,
 } from "../../src/db.ts";
+import { eventPrompt } from "../../src/prompt.ts";
 import { resolveIntent } from "../../src/delegated-blockers.ts";
 import { project } from "../../src/supervision-state.ts";
 import { compareDraft, handInDelegated, inScope } from "../../src/delegated-hand-in.ts";
@@ -74,6 +75,19 @@ function setUp(order: OrderDraft = draft) {
   return { db, paths, grantId, requestId, woken, wake, by, revision, orders, intake: { db, paths, authority, wake } };
 }
 
+/** The `Hand in:` lines that the foreman of an order is shown, and when its request was handed in. */
+function handInOf(db: Db, orderId: string) {
+  const prompt = eventPrompt(orderHistory(db, orderId), nextEvent(db, orderId)!, { roles: [], attempts: 3 });
+  const lines = prompt.split("\n").filter((line) => line.startsWith("Hand in:"));
+  const { at } = db.prepare(
+    "SELECT updated_at AS at FROM request_orders JOIN requests USING (request_id) WHERE order_id = ?",
+  ).get(orderId)!;
+  return { lines, at };
+}
+
+const explicitLine = (at: unknown, lane = "default route") =>
+  `Hand in: explicit, by the owner, at ${at}; request origin: external; lane: ${lane}`;
+
 const refused = (code: DelegationCode) => (error: unknown) => error instanceof DelegationError && error.code === code;
 
 test("a draft that fits makes its linked order once, and is woken only when linked", async () => {
@@ -87,6 +101,11 @@ test("a draft that fits makes its linked order once, and is woken only when link
   assert.deepEqual(again.orders, first.orders);
   assert.deepEqual(made.woken, [[first.orders[0]!.order, made.grantId]]);
   assert.equal(requestById(made.db, made.requestId).state, "handed_in");
+  const { lines, at: handedIn } = handInOf(made.db, first.orders[0]!.order);
+  assert.deepEqual(lines, [
+    `Hand in: by the factory under the owner's grant, not by the owner, at ${handedIn}; ` +
+      "request origin: external; lane: default route",
+  ]);
 
   await assert.rejects(handInDelegated(made.intake, by, { ...at, revision: "other" }), refused("replay"));
 });
@@ -130,6 +149,8 @@ test("the owner's confirmation hands in the revision they saw, and links nothing
   const { orders } = await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
     { requestId: made.requestId, revision });
   assert.deepEqual(made.woken, [[orders[0]!.order, undefined]]);
+  const { lines, at } = handInOf(made.db, orders[0]!.order);
+  assert.deepEqual(lines, [explicitLine(at)]);
 });
 
 test("a reworded criterion is corrected with fixed sentences, and nothing else is", async () => {
@@ -207,6 +228,8 @@ test("a confirmation hands in the lane that the owner saw", () => withLane(async
   const { orders } = await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
     { requestId: made.requestId, revision });
   assert.equal(made.db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(orders[0]!.order)!.lane, "docs");
+  const { lines, at } = handInOf(made.db, orders[0]!.order);
+  assert.deepEqual(lines, [explicitLine(at, "docs")]);
 }));
 
 test("only a confirmation hands in a lane definition, also in a factory without lanes", async () => {

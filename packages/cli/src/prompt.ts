@@ -1,8 +1,26 @@
 import type { FactoryDefinition } from "@churn/contracts";
-import { type Event, type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory, type Provenance, REJECTIONS } from "./db.ts";
 import { ownerGate } from "./owner-gate.ts";
 
 const OLD_SUMMARY_LINES = 3;
+
+/** Whether and how the order was handed in, from what is recorded and nothing else. */
+function handInLine({ order, provenance, createdAt, request }: ReturnType<typeof orderHistory>): string {
+  const lane = `lane: ${(request ? request.lane : order.lane) ?? "default route"}`;
+  if (!request) {
+    return provenance === "owner_order"
+      ? `Hand in: none needed, the owner created this order directly at ${createdAt}; ${lane}`
+      : `Hand in: not recorded for this order; ${lane}`;
+  }
+  const actors: Partial<Record<Provenance, string>> = {
+    owner_hand_in: "explicit, by the owner,",
+    automatic_hand_in: "automatic, as a clean draft of the owner's own request,",
+    grant_hand_in: "by the factory under the owner's grant, not by the owner,",
+  };
+  const actor = provenance && actors[provenance];
+  const how = actor ? `${actor} at ${request.at}` : `done at ${request.at}, actor unknown (not recorded)`;
+  return `Hand in: ${how}; request origin: ${request.origin}; ${lane}`;
+}
 
 /** What the foreman is told about an event. The tables are the truth, not the model's memory. */
 export function eventPrompt(
@@ -38,6 +56,7 @@ export function eventPrompt(
   return [
     `Work order ${order.orderId}: ${order.title}`,
     `State: ${order.state}${order.reason ? ` (${order.reason})` : ""}`,
+    handInLine(history),
     `Direct: ${history.direct ? "yes" : "no"}`,
     `Goal:\n${indented(order.goal)}`,
     `Roles that may have a task: ${roles.join(", ")}`,

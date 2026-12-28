@@ -9,8 +9,9 @@ import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DelegatedAnswer, type DraftFeature, type DraftOrder, failRequest,
-  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, refreshDraft, requestById,
-  requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
+  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
+  requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner,
+  workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
@@ -455,10 +456,12 @@ export async function handInDraft(
   paths: StatePaths,
   db: Db,
   requestId: string,
-  { key, lane, automatic, committed, commit, wake = wakeDetached, ...guard }: Guard & {
+  { key, lane, automatic, by, committed, commit, wake = wakeDetached, ...guard }: Guard & {
     key?: string;
     lane?: string;
     automatic?: boolean;
+    /** Who asked for a hand-in that is not automatic. With neither, the orders record nobody. */
+    by?: "owner_hand_in" | "grant_hand_in";
     committed?: (result: HandedIn) => void;
     commit?: (hand: () => HandedIn, definition: FactoryDefinition) => HandedIn;
     wake?: typeof wakeDetached;
@@ -472,7 +475,8 @@ export async function handInDraft(
   const leadPid = definition.roles.lead ? process.pid : undefined;
   // Its lane and route are fixed here, in the transaction that makes its orders.
   const make = () => {
-    const made = { id: definition.id, hash, leadPid, homeCommit };
+    const provenance: Provenance | undefined = automatic ? "automatic_hand_in" : by;
+    const made = { id: definition.id, hash, leadPid, homeCommit, provenance };
     // No lane is chosen for one already handed in, so that a repeat neither fails nor changes it.
     if (requestById(db, requestId).state !== "drafted") return handIn(db, requestId, made, ordersOf);
     const laneDraft = laneDraftOf(requestEntries(db, requestId));
@@ -554,7 +558,7 @@ export async function curateHandIn(
   // Before the factory loads and the sign-in is checked, which a saved result does not need.
   const saved = key === undefined ? undefined : savedResult(db, "curate hand-in", key);
   if (saved !== undefined) print(saved);
-  else await handInDraft(paths, db, requestId, { ...guard, key, lane, committed: print });
+  else await handInDraft(paths, db, requestId, { ...guard, key, lane, by: "owner_hand_in", committed: print });
   db.close();
 }
 

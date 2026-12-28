@@ -5,14 +5,25 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { CuratorResult } from "../../src/curator.ts";
 import {
-  addAnswer, createRequest, failRequest, finishRequest, migrations, openDb, requestById, requestRows, setRunner,
+  addAnswer, createRequest, failRequest, finishRequest, migrations, nextEvent, openDb, orderHistory, requestById,
+  requestRows, setRunner,
 } from "../../src/db.ts";
 import { featureDraft, orderDraft, withLane } from "../../src/draft.ts";
+import { eventPrompt } from "../../src/prompt.ts";
 import {
-  answered, asking, blocked, blockedOrder, clean, curateNew, draft, ended, handedIn, handIn, list, listed, newestOrder,
-  noSecondRun, orderCount, prompts, proposing, rows, runEnded, said, settled, sliced, submit,
+  answered, asking, blocked, blockedOrder, clean, curateNew, draft, ended, handedIn, handIn, list, listed, model,
+  newestOrder, noSecondRun, orderCount, prompts, proposing, rows, runEnded, said, say, settled, sliced, submit,
 } from "../curate-env.ts";
-import { configure, repo, root, churn } from "../env.ts";
+import { configure, repo, root, churn, until } from "../env.ts";
+
+/** The one `Hand in:` line of a foreman prompt. */
+function handInOf(prompt: string): string {
+  const lines = prompt.split("\n").filter((line) => line.startsWith("Hand in:"));
+  assert.equal(lines.length, 1, prompt);
+  return lines[0]!;
+}
+
+const handedInAt = (id: string) => rows("SELECT updated_at AS at FROM requests WHERE request_id = ?", id)[0].at;
 
 const db = openDb(join(root, "requests.sqlite"));
 const create = (text: string) => createRequest(db, { repo, text });
@@ -230,13 +241,29 @@ test("a clean external draft waits for a hand-in, where the owner's own does not
   assert.deepEqual(handIn(id), []);
   assert.equal(orderCount(), before + 1);
   assert.equal(listed(id).origin, "external");
-  await blocked(orders[0]!.slug);
+  const { order, slug } = orders[0]!;
+  await blocked(slug);
+  const explicit =
+    `Hand in: explicit, by the owner, at ${handedInAt(id)}; request origin: external; lane: default route`;
+  assert.equal(handInOf(model.prompts[slug]![0]!), explicit);
+
+  assert.deepEqual(handIn(id), []);
+  assert.equal(say(order, "Go on.").status, 0);
+  await until(() => model.prompts[slug]!.length === 2, `a second prompt for ${slug}`);
+  await blocked(slug);
+  assert.equal(handInOf(model.prompts[slug]![1]!), explicit);
 
   const own = submit(proposing(clean));
   await handedIn(own);
   assert.equal(listed(own).origin, "owner");
   assert.equal(orderCount(), before + 2);
-  await blocked(newestOrder().slug);
+  const made = newestOrder().slug;
+  await blocked(made);
+  assert.equal(
+    handInOf(model.prompts[made]![0]!),
+    `Hand in: automatic, as a clean draft of the owner's own request, at ${handedInAt(own)}; ` +
+      "request origin: owner; lane: default route",
+  );
 });
 
 test("a clean external revision and a clean external feature wait too", async () => {
@@ -396,6 +423,62 @@ test("without lanes a draft that names one is refused", async () => {
   const { request } = await proposed(proposing({ ...draft, ...choice }));
   assert.equal(request.state, "failed");
   assert.match(request.reason, /declares no lanes/);
+});
+
+test("every order of a handed in feature shows the same Hand in line", async () => {
+  const id = submit({ calls: [["propose_feature", sliced]] }, "--external");
+  await settled(id);
+  const orders = handIn(id);
+  assert.equal(orders.length, 2);
+  for (const { slug } of orders) await blocked(slug);
+  const line = `Hand in: explicit, by the owner, at ${handedInAt(id)}; request origin: external; lane: default route`;
+  assert.deepEqual(orders.map(({ slug }) => handInOf(model.prompts[slug]![0]!)), [line, line]);
+});
+
+test("an order that the owner creates shows that it needed no Hand in, and separately how it runs", async () => {
+  const file = join(root, "goal.txt");
+  writeFileSync(file, "Do it.");
+  const result = churn(["order", "--title", "owner made", "--goal-file", file]);
+  assert.equal(result.status, 0, result.stderr);
+  const { order, slug } = JSON.parse(result.stdout);
+  await blocked(slug);
+  const [{ at }] = rows("SELECT created_at AS at FROM events WHERE order_id = ? AND kind = 'input'", order);
+  const prompt = model.prompts[slug]![0]!;
+  assert.equal(
+    handInOf(prompt),
+    `Hand in: none needed, the owner created this order directly at ${at}; lane: default route`,
+  );
+  assert.match(prompt, /^Direct: no$/m);
+});
+
+test("an order from before Hand in was recorded does not say who made it", () => {
+  const path = join(root, "before-provenance.sqlite");
+  const version = migrations.findIndex((migration) => migration.includes("ADD COLUMN lane"));
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of migrations.slice(0, version)) old.exec(migration);
+  old.prepare("INSERT INTO schema_version VALUES (?)").run(version);
+  old.prepare("INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run("done", repo, "text", "handed_in", null, 1, "created", "handed in at", "owner");
+  for (const slug of ["linked", "unlinked"]) {
+    old.prepare(
+      `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+       VALUES (?, 't', ?, ?, 't', 'g', 'open', ?, 'h', 'created', 'created')`,
+    ).run(`t/${slug}`, repo, slug, `churn/${slug}`);
+    old.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, 'created')")
+      .run(`input:${slug}`, `t/${slug}`, JSON.stringify({ text: "g", direct: false }));
+  }
+  old.prepare("INSERT INTO request_orders (order_id, request_id) VALUES ('t/linked', 'done')").run();
+  old.close();
+
+  const migrated = openDb(path);
+  const lines = ["t/linked", "t/unlinked"].map((id) =>
+    handInOf(eventPrompt(orderHistory(migrated, id), nextEvent(migrated, id)!, { roles: [], attempts: 3 })));
+  migrated.close();
+  assert.deepEqual(lines, [
+    "Hand in: done at handed in at, actor unknown (not recorded); request origin: owner; lane: default route",
+    "Hand in: not recorded for this order; lane: default route",
+  ]);
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

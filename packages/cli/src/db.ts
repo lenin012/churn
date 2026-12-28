@@ -1529,10 +1529,13 @@ export function hasRecords(db: Db, repo: string): boolean {
   return db.prepare(sql).get(repo, repo) !== undefined;
 }
 
+/** How an order came to be, kept in its first input. A missing value means unknown, and is never inferred. */
+export type Provenance = "owner_hand_in" | "automatic_hand_in" | "grant_hand_in" | "owner_order";
+
 function insertInput(
   db: Db,
   orderId: string,
-  payload: { text: string; direct?: boolean; delegated?: string } & Partial<GateInput>,
+  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string } & Partial<GateInput>,
 ): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
@@ -1560,6 +1563,7 @@ interface NewOrder {
   files?: string[];
   /** The process that is to run the lead before the order starts. */
   leadPid?: number;
+  provenance?: Provenance;
 }
 
 /**
@@ -1582,11 +1586,12 @@ function insertOrder(db: Db, order: NewOrder) {
   if (order.homePatch) db.prepare("INSERT INTO home_patches (order_id, base_commit) VALUES (?, ?)").run(orderId, order.homeCommit!);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
-  return { orderId, slug, eventId: insertInput(db, orderId, { text: order.goal, direct: order.direct }) };
+  const input = { text: order.goal, direct: order.direct, provenance: order.provenance };
+  return { orderId, slug, eventId: insertInput(db, orderId, input) };
 }
 
 export function createOrder(db: Db, order: NewOrder) {
-  return transaction(db, () => insertOrder(db, order));
+  return transaction(db, () => insertOrder(db, { ...order, provenance: "owner_order" }));
 }
 
 /** The files that a work order's draft named. */
@@ -1698,7 +1703,15 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 export function handIn(
   db: Db,
   requestId: string,
-  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null; lane?: string | null; homePatch?: boolean },
+  factory: {
+    id: string;
+    hash: string;
+    leadPid?: number;
+    homeCommit?: string | null;
+    lane?: string | null;
+    homePatch?: boolean;
+    provenance?: Provenance;
+  },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
   featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
 ): { orderId: string; slug: string; waits: boolean }[] {
@@ -1717,7 +1730,7 @@ export function handIn(
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
-        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch,
+        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch, provenance: factory.provenance,
       });
       made.set(id, orderId);
       if (feature) {
@@ -1730,6 +1743,7 @@ export function handIn(
       const { orderId, slug, eventId } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn: [...made.values()],
         kind: "feat", need: feature.brief.need, leadPid: factory.leadPid, homeCommit: factory.homeCommit, lane: factory.lane,
+        provenance: factory.provenance,
       });
       const n = addTask(db, orderId, { role, brief, checks });
       // Its first task starts once the slices have merged, without asking the foreman.
@@ -3691,7 +3705,17 @@ export function setStarter(db: Db, attemptId: string) {
 export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
   return transaction(db, () => {
     const first = db
-      .prepare("SELECT event_id, payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
+      .prepare("SELECT event_id, payload, created_at FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
+      .get(orderId);
+    const input = first
+      ? (JSON.parse(first.payload as string) as { direct?: boolean; provenance?: Provenance })
+      : undefined;
+    // A handed-in request is never updated again, so this is when it was handed in.
+    const request = db
+      .prepare(
+        `SELECT origin, updated_at AS at, requests.lane FROM request_orders JOIN requests USING (request_id)
+         WHERE order_id = ?`,
+      )
       .get(orderId);
     const attempts = db
       .prepare(
@@ -3703,7 +3727,10 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
     return {
       order: orderById(db, orderId),
       firstInput: first?.event_id as string | undefined,
-      direct: Boolean(first && JSON.parse(first.payload as string).direct),
+      direct: Boolean(input?.direct),
+      provenance: input?.provenance,
+      createdAt: first?.created_at as string | undefined,
+      request: request && ({ ...request } as { origin: Request["origin"]; at: string; lane: string | null }),
       tasks: db
         .prepare(
           `SELECT task_id, n, role, stage, state, brief, retired_by, retired_at, retired_reason FROM tasks
