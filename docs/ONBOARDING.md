@@ -622,6 +622,27 @@ A review sends findings back at most twice. The third request for changes since 
 
 `churn driver "$REPO"` starts a Claude Code session that also hands in your requests, watches the floor and brings you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
+### Production report
+
+`churn report [--repo <path>] [--days <n>] [--json]` only reads. It reports one project, as a whole and for each lane, over the last `n` × 24 hours (default 7), and shows `not recorded` (JSON null) where the records cannot prove a value. A group is a feature or a standalone order; it counts in the lane of its final landing order, else of its first order.
+
+- **Landed:** groups with no open or blocked order whose final landing is recorded in the window, not counting slices or home patches apart; a merge with no recorded landing time, last updated since the window began, makes this and the changed lines, lead time, time shares and first-pass yield not recorded.
+- **Cancelled:** groups with no open or blocked order, no final landing and a cancelled order, timed by that order's last update; not recorded if a stopped attempt leaves it uncertain whether the cancellation was in the window.
+- **Open now:** groups with an open or blocked order, whatever their age.
+- **Changed lines:** lines added plus deleted by the landed groups; not recorded if any group's diff cannot be identified.
+- **Lead time:** from Hand in, or from creation for an order with no request, to final landing, as the median (the midpoint of an even count) and the nearest-rank p90; not recorded if a Hand in is unknown.
+- **Time shares:** for each landed group, the union of a measure's intervals clipped to its lead time, summed and divided by the total lead time, so measures may overlap; none is recorded if a Hand in is unknown or the total is 0.
+- **Workers by role:** time with at least one attempt of the role running; not recorded if an attempt has no recorded end.
+- **Merge gate:** time in recorded merge checks only, not the rest of the merge or an owner gate; not recorded if a landed group has none.
+- **Waiting for the owner:** from a block to the owner's input, and from an owner gate's opening to its answer; not recorded for work from before the outbox, an unanswered gate, or a block that ended in another way than an input of the owner or of a grant (a grant adds no wait).
+- **Waiting for a worker, waiting for another order, held:** not recorded, because no complete history is kept.
+- **First-pass yield:** the part of landed groups with no review asking for changes, no failed merge and no retry of a task; not recorded if one group may hide a failed merge, as with a block without an owner gate or work from before the outbox.
+- **Review changes:** for each landed group, the reviews in its whole life that asked for changes or found it too large.
+- **Merge failures:** recorded failures in the window by cause; one at the attempts cap or of a direct order only blocks and is missing.
+- **Attempts by result:** attempts that ended in the window; abnormal ones are all but `reported`.
+- **Owner blocks:** the five most frequent kinds of block begun in the window, a count of those of unknown kind (a past block's kind is kept only if an owner gate opened with it), and every order blocked now with its recorded kind and age.
+- **Full runs:** periodic full runs asked for in the window, for the project only, each as running, passed, failed or interrupted; manual runs are left out.
+
 ### Ask for a lane
 
 A lane is a route of its own that a factory declares. This repository's factory declares five. The starter declares none.
