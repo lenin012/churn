@@ -2,7 +2,6 @@ import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
 } from "./env.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +13,7 @@ import { agentDir } from "../src/pi.ts";
 import { HomeError, sourceFor } from "../src/project-home.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { landed, pending, waking } from "./wait-state.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -241,11 +241,10 @@ async function land(slug: string, file: string, pin: string | null) {
       : [];
   const made = ordering(slug);
   assert.equal(made.status, 0, made.stderr);
-  const waking = () => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
   await until(() => {
     const [task] = rows("SELECT state FROM tasks WHERE order_id = ?", `t/${slug}`);
-    const open = rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
-    return orderRow(slug).state === "blocked" || (task?.state === "passed" && !open && !waking());
+    return orderRow(slug).state === "blocked" ||
+      (task?.state === "passed" && !pending(`t/${slug}`) && !waking(`t/${slug}`));
   }, `${slug} to pass`);
   assert.equal(orderRow(slug).state, "open", orderRow(slug).reason);
 
@@ -257,11 +256,9 @@ async function land(slug: string, file: string, pin: string | null) {
   const head = git(repo, "rev-parse", `refs/heads/churn/${slug}`);
   const merged = churn(["merge", `t/${slug}`]);
   assert.equal(merged.status, 0, merged.stderr);
-  await until(
-    () => orderRow(slug).state === "blocked" || git(repo, "branch", "--list", `churn/${slug}`) === "",
-    `${slug} to merge`,
-  );
+  await until(() => landed(`t/${slug}`), `${slug} to merge`);
   assert.equal(orderRow(slug).state, "merged", orderRow(slug).reason);
+  assert.equal(git(repo, "branch", "--list", `churn/${slug}`), "");
   assert.equal(git(repo, "rev-parse", "main"), head);
   assert.deepEqual(rows("SELECT passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, head), [{ passed: 1 }]);
   return head;

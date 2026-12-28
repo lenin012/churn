@@ -10,6 +10,7 @@ import type { OrderDraft } from "../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../src/state.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { exited, landed, requestEnded, requestRow, waking } from "./wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.
@@ -42,8 +43,6 @@ function rows(dir: string, sql: string, ...values: string[]): any[] {
   }
 }
 
-const running = (command: string, slug: string, factory = "t") =>
-  spawnSync("pgrep", ["-f", `main.ts ${command} ${factory}/${slug}$`]).status === 0;
 const orderIn = (dir: string, slug: string, factory = "t") =>
   rows(dir, "SELECT * FROM orders WHERE order_id = ?", `${factory}/${slug}`)[0];
 const unsettled = (dir: string, slug: string, factory = "t") =>
@@ -138,7 +137,7 @@ test("reconcile wakes an order kept in a project directory", options, async () =
   seed(own, "t", "lost", join(root, "no-such-repo"));
 
   ran(["reconcile"]);
-  await until(() => orderIn(own, "lost").state === "blocked" && !running("wake-run", "lost"), "the order to block");
+  await until(() => orderIn(own, "lost").state === "blocked" && !waking("t/lost", own), "the order to block");
   assert.ok(existsSync(join(own, "orders/lost/wake.log")));
   assert.ok(!existsSync(join(CHURN_STATE_DIR!, "orders/lost")));
 
@@ -173,7 +172,7 @@ test("a work order kept in a project directory runs to merged", options, async (
   const wakeLog = () => readFileSync(join(own, "orders/kept/wake.log"), "utf8");
 
   ran(["wake", "t/kept"]);
-  await until(() => orderIn(own, "kept").state === "blocked" && !running("wake-run", "kept"), "the order to block");
+  await until(() => orderIn(own, "kept").state === "blocked" && !waking("t/kept", own), "the order to block");
   assert.equal(orderIn(own, "kept").reason, "Which way?");
   // Stored with the block, so another process reads the same step.
   assert.equal(JSON.parse(orderIn(own, "kept").owner_action).action.kind, "reply");
@@ -189,7 +188,7 @@ test("a work order kept in a project directory runs to merged", options, async (
     () =>
       rows(own, "SELECT state FROM tasks WHERE order_id = 't/kept'")[0]?.state === "passed" &&
       unsettled(own, "kept") === 0 &&
-      !running("wake-run", "kept"),
+      !waking("t/kept", own),
     "the task to pass",
   );
 
@@ -203,7 +202,7 @@ test("a work order kept in a project directory runs to merged", options, async (
   git(repo, "add", "elsewhere");
   git(repo, "commit", "-q", "-m", "main: elsewhere");
   ran(["merge", "t/kept"]);
-  await until(() => !running("merge-run", "kept"), "the merge");
+  await until(() => landed("t/kept", own), "the merge");
 
   const merged = orderIn(own, "kept");
   assert.equal(merged.state, "merged", readFileSync(join(own, "orders/kept/merge.log"), "utf8"));
@@ -255,7 +254,7 @@ test("churn lead-run frees the orders kept in a project directory", options, asy
   const result = churn(["lead-run", gone]);
   assert.equal(result.status, 1, result.stderr);
   assert.equal(orderIn(own, "waiting").lead_pid, null);
-  await until(() => orderIn(own, "waiting").state === "blocked" && !running("wake-run", "waiting"), "the wake to end");
+  await until(() => orderIn(own, "waiting").state === "blocked" && !waking("t/waiting", own), "the wake to end");
   assert.ok(existsSync(join(own, "orders/waiting/wake.log")));
   assert.equal(existsSync(join(CHURN_STATE_DIR!, "churn.sqlite")), false);
 });
@@ -315,10 +314,11 @@ test("a request kept in a project directory is answered and handed in there", op
   const state = () => requests().find((request) => request.request === id).state;
 
   ran(["curate", "answer", id, "--text-file", file("answer", "43")]);
-  await until(() => state() === "drafted", "the draft");
+  await until(() => requestEnded(id, own), "the draft");
+  assert.equal(state(), "drafted");
   const [made] = JSON.parse(ran(["curate", "hand-in", id]).stdout).orders;
   assert.equal(made.order, `t/${made.slug}`);
-  await until(() => orderIn(own, made.slug).state === "blocked" && !running("wake-run", made.slug), "the order to block");
+  await until(() => orderIn(own, made.slug).state === "blocked" && !waking(made.order, own), "the order to block");
 
   assert.ok(existsSync(join(own, "orders", made.slug, "wake.log")));
   for (const name of ["curate.log", "runs"]) assert.ok(existsSync(join(own, "requests", id, name)), name);
@@ -362,7 +362,7 @@ const handIn = (slug: string, ...args: string[]) =>
   ran(["order", "--title", slug, "--slug", slug, "--goal-file", file("goal", "The goal.\n"), "--direct", ...args]);
 /** The fake model's foreman does nothing by default, which blocks the order. */
 const blocked = (dir: string, slug: string) =>
-  until(() => orderIn(dir, slug).state === "blocked" && !running("wake-run", slug), `${slug} to block`);
+  until(() => orderIn(dir, slug).state === "blocked" && !waking(`t/${slug}`, dir), `${slug} to block`);
 
 test("the first records of a repository go to its project's directory", options, async () => {
   await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -374,11 +374,7 @@ test("the first records of a repository go to its project's directory", options,
 
   const { request } = JSON.parse(ran(["curate", "new", "--text-file", file("ask", "Change it.")]).stdout);
   assert.equal(rows(own, "SELECT 1 FROM requests WHERE request_id = ?", request).length, 1);
-  await until(
-    () => rows(own, "SELECT state FROM requests WHERE request_id = ?", request)[0].state !== "running" &&
-      spawnSync("pgrep", ["-f", `main.ts curate-run ${request}$`]).status !== 0,
-    "the curator's run to end",
-  );
+  await exited([requestRow(request, own)!.runner_pid]);
   assert.equal(existsSync(join(CHURN_STATE_DIR!, "churn.sqlite")), false);
 
   quiet(CHURN_STATE_DIR!, "s", "elsewhere", "/s");
@@ -405,7 +401,7 @@ for (const [name, record] of Object.entries(sharedRecords)) {
     assert.equal(rows(CHURN_STATE_DIR!, "SELECT 1 FROM events WHERE event_id = ?", event).length, 1);
     assert.equal(existsSync(join(project("t"), "churn.sqlite")), false);
     await until(
-      () => unsettled(CHURN_STATE_DIR!, "other") === 0 && !running("wake-run", "other"),
+      () => unsettled(CHURN_STATE_DIR!, "other") === 0 && !waking("t/other", CHURN_STATE_DIR!),
       "the wake of the reply",
     );
   });
@@ -462,7 +458,7 @@ test("two projects run one slug at once, each with its own queue", options, asyn
       () =>
         rows(project(id), "SELECT state FROM tasks WHERE order_id = ?", `${id}/twin`)[0]?.state === "passed" &&
         unsettled(project(id), "twin", id) === 0 &&
-        !running("wake-run", "twin", id),
+        !waking(`${id}/twin`, project(id)),
       `the task of ${id}/twin to pass`,
     );
   }

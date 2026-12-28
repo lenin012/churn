@@ -12,6 +12,7 @@ import {
 } from "../src/db.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { waking } from "./wait-state.ts";
 
 makeRepo(foremanFactory());
 
@@ -419,10 +420,7 @@ test("a new work order after the move is stored in the project directory", { ski
     using(path, (db) => db.prepare("SELECT state FROM orders WHERE order_id = 't/new'").get()?.state);
   assert.ok(state(projectDb));
   assert.equal(state(inShared("churn.sqlite")), undefined);
-  await until(
-    () => state(projectDb) === "blocked" && spawnSync("pgrep", ["-f", "main.ts wake-run t/new$"]).status !== 0,
-    "the wake to end",
-  );
+  await until(() => state(projectDb) === "blocked" && !waking("t/new"), "the wake to end");
 });
 
 test("churn move-state creates no database for a repository without records", () => {

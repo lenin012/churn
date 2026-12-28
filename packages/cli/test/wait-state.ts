@@ -46,6 +46,13 @@ export function requestEnded(id: string, state = PROJECT_STATE_DIR): boolean {
   return row !== undefined && (row.state !== "running" || !alive(row.runner_pid));
 }
 
+export const orderState = (order: string, state = PROJECT_STATE_DIR) =>
+  (first(state, "SELECT state FROM orders WHERE order_id = ?", order) as { state: string } | undefined)?.state;
+
+/** Whether an asked merge is over: the order is blocked, or merged with its row gone, after its branch. */
+export const landed = (order: string, state = PROJECT_STATE_DIR) =>
+  orderState(order, state) === "blocked" || (orderState(order, state) === "merged" && !mergeRow(order, state));
+
 /** A killed merge leaves its row, so a row alone does not mean that it runs. */
 export function merging(order: string, state = PROJECT_STATE_DIR): boolean {
   const row = mergeRow(order, state);

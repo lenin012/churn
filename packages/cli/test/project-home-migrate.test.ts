@@ -14,6 +14,7 @@ import { createOrder, openDb } from "../src/db.ts";
 import { loadFactory } from "../src/start.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { orderState, waking } from "./wait-state.ts";
 
 // The foreman of a woken order talks to this, and does nothing. Before the first test: during an await between two, the
 // first could end the file, and `env.ts` would clean up.
@@ -207,7 +208,7 @@ test("a moved checkout is refused until the relink, and a clone is not a move", 
   const { terminal } = JSON.parse(started.stdout);
   await finished(terminal);
   await hc.rm(terminal);
-  await until(() => spawnSync("pgrep", ["-f", "main.ts wake-run t/after$"]).status !== 0, "the wake to end");
+  await until(() => orderState("t/after") === "blocked" && !waking("t/after"), "the wake to end");
 
   // Unfinished work holds the checkout where it is.
   const again = join(root, "again");

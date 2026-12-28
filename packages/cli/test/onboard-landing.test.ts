@@ -14,6 +14,7 @@ import { loadUserConfig } from "@churn/definition";
 import { agentDir } from "../src/pi.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { landed, pending, waking } from "./wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [realpathSync(repo)]: { hasTrustDialogAccepted: true } } }));
@@ -93,15 +94,16 @@ test("an ordinary order lands through the new home", { skip: withoutPi, timeout:
     () =>
       order().state === "blocked" ||
       (rows("SELECT 1 FROM tasks WHERE order_id = 't/scratch' AND state = 'passed'").length > 0 &&
-        !rows("SELECT 1 FROM events WHERE order_id = 't/scratch' AND settled_at IS NULL").length &&
-        spawnSync("pgrep", ["-f", "main.ts wake-run t/scratch$"]).status !== 0),
+        !pending("t/scratch") &&
+        !waking("t/scratch")),
     "scratch to pass",
   );
   assert.equal(order().state, "open", order().reason);
   const merged = churn(["merge", "t/scratch"]);
   assert.equal(merged.status, 0, merged.stderr);
-  await until(() => order().state === "blocked" || git(repo, "branch", "--list", "churn/scratch") === "", "scratch to land");
+  await until(() => landed("t/scratch"), "scratch to land");
   assert.equal(order().state, "merged", order().reason);
+  assert.equal(git(repo, "branch", "--list", "churn/scratch"), "");
   assert.ok(existsSync(join(repo, "fixed")));
   assert.equal(git(repo, "ls-files", ".factory"), "");
 });

@@ -14,6 +14,7 @@ import { createOrder, fileProof, hasPassingProof, migrations, openDb } from "../
 import { agentDir } from "../src/pi.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { landed, pending, waking } from "./wait-state.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
@@ -134,11 +135,10 @@ async function passed(slug: string) {
       : [];
   const made = churn(["order", "--title", slug, "--goal-file", goal, "--direct"]);
   assert.equal(made.status, 0, made.stderr);
-  const waking = () => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
   await until(() => {
     const [task] = rows("SELECT state FROM tasks WHERE order_id = ?", `t/${slug}`);
-    const open = rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
-    return orderRow(slug).state === "blocked" || (task?.state === "passed" && !open && !waking());
+    return orderRow(slug).state === "blocked" ||
+      (task?.state === "passed" && !pending(`t/${slug}`) && !waking(`t/${slug}`));
   }, `${slug} to pass`);
   assert.equal(orderRow(slug).state, "open", orderRow(slug).reason);
 }
@@ -148,11 +148,9 @@ async function merged(slug: string) {
   writeFileSync(ledger, "");
   const asked = churn(["merge", `t/${slug}`]);
   assert.equal(asked.status, 0, asked.stderr);
-  await until(
-    () => orderRow(slug).state === "blocked" || git(repo, "branch", "--list", `churn/${slug}`) === "",
-    `${slug} to merge`,
-  );
+  await until(() => landed(`t/${slug}`), `${slug} to merge`);
   assert.equal(orderRow(slug).state, "merged", orderRow(slug).reason);
+  assert.equal(git(repo, "branch", "--list", `churn/${slug}`), "");
   return { head: git(repo, "rev-parse", "main"), ran: readFileSync(ledger, "utf8") };
 }
 

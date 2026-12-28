@@ -14,6 +14,7 @@ import { order } from "../src/order.ts";
 import { agentDir } from "../src/pi.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { landed, pending, waking } from "./wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 
@@ -63,9 +64,7 @@ function rows(sql: string, ...values: string[]): any[] {
 }
 
 const orderRow = (slug: string) => rows("SELECT state, reason, merged_commit FROM orders WHERE slug = ?", slug)[0];
-const busy = (slug: string) =>
-  rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length > 0 ||
-  spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
+const busy = (slug: string) => pending(`t/${slug}`) || waking(`t/${slug}`);
 
 /** The foreman gives the implementer this stub script. */
 function script(slug: string, stub: string) {
@@ -95,11 +94,11 @@ test("a patch order settles with a patch of the home, and nothing lands", option
   const before = [history(repo), history(home)];
   await adapt("adapted", `write .churn-home/notes.md adapted\n${done}`);
   await until(
-    () => orderRow("adapted").state === "blocked" ||
-      (orderRow("adapted").state === "merged" && !busy("adapted") && git(repo, "branch", "--list", "churn/adapted") === ""),
+    () => orderRow("adapted").state === "blocked" || (orderRow("adapted").state === "merged" && !busy("adapted")),
     "the patch",
   );
   assert.deepEqual(orderRow("adapted"), { state: "merged", reason: null, merged_commit: null });
+  assert.equal(git(repo, "branch", "--list", "churn/adapted"), "");
   assert.deepEqual([history(repo), history(home)], before);
   assert.equal(git(home, "status", "--porcelain"), "");
   assert.match(readFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), "utf8"), new RegExp(approved));
@@ -180,11 +179,15 @@ test("a legacy adaptation order still lands", options, async () => {
   const goal = fileURLToPath(new URL("../assets/adapt-factory.md", import.meta.url));
   const made = churn(["order", "--title", "legacy", "--goal-file", goal, "--direct"]);
   assert.equal(made.status, 0, made.stderr);
-  await until(() => rows("SELECT 1 FROM tasks WHERE order_id = 't/legacy' AND state = 'passed'").length > 0 && !busy("legacy"),
-    "legacy to pass");
+  await until(
+    () => orderRow("legacy").state === "blocked" ||
+      (rows("SELECT 1 FROM tasks WHERE order_id = 't/legacy' AND state = 'passed'").length > 0 && !busy("legacy")),
+    "legacy to pass",
+  );
   const merged = churn(["merge", "t/legacy"]);
   assert.equal(merged.status, 0, merged.stderr);
-  await until(() => orderRow("legacy").state !== "open" && git(repo, "branch", "--list", "churn/legacy") === "", "legacy to merge");
+  await until(() => landed("t/legacy"), "legacy to merge");
   assert.equal(orderRow("legacy").state, "merged", orderRow("legacy").reason);
+  assert.equal(git(repo, "branch", "--list", "churn/legacy"), "");
   assert.ok(existsSync(join(repo, ".factory/notes.md")));
 });
