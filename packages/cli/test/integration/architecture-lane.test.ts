@@ -21,7 +21,7 @@ const failing = join(root, "fail");
 const lane = /^    architecture:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real("factory.yaml"))![0];
 const factory = readFileSync(join(repo, ".factory/factory.yaml"), "utf8")
   .replace("    target: main\n", "    target: main\n    policy: auto\n")
-  .replace(/fixed: \{ run: .*\}/, () => `fixed: { run: ${JSON.stringify(`test ! -e ${failing}`)} }\n    typecheck: { run: "true" }`)
+  .replace(/fixed: \{ run: .*\}/, () => `fixed: { run: ${JSON.stringify(`test ! -e ${failing}`)} }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`)
   .replace("checks: [fixed]", "checks: [fixed, typecheck]")
   .replace("\nblueprint:\n", () => `\n  lanes:\n${lane}blueprint:\n`);
 for (const [name, text] of Object.entries({
@@ -91,7 +91,7 @@ test("this repository declares the architecture lane beside its own blueprint", 
     [
       ["assess", "architect", "work", [], undefined],
       ["plan", "planner", "work", [], undefined],
-      ["implement", "implementer", "work", ["typecheck"], undefined],
+      ["implement", "implementer", "work", ["typecheck", "unit"], undefined],
       ["review", "reviewer", "work", [], undefined],
       ["merge", "foreman", "merge", [], undefined],
     ],

@@ -37,11 +37,11 @@ const live = await loadDefinition(directorySource(repo));
 assert.ok(live.ok);
 const { roles: liveRoles, checks: liveChecks } = live.definition;
 
-/** Runs the declared command of the test check on `files`, as `churn check` does. */
+/** Runs the declared command of the unit check on `files`, as `churn check` does. */
 function runFiles(cwd: string, files: string[]) {
   // A test run inside a test run would report to the outer one.
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-  const command = `${liveChecks.test!.runFiles!.run.trimEnd()} "$@"`;
+  const command = `${liveChecks.unit!.runFiles!.run.trimEnd()} "$@"`;
   return spawnSync("sh", ["-c", command, "sh", ...files], { cwd, env, encoding: "utf8", timeout: 60_000 });
 }
 
@@ -78,12 +78,15 @@ test("lets the live implementer run setup and the bare check, and no named check
   }
 });
 
-test("gives the live implement stage only the typecheck, and the spike every check", () => {
+test("gives the live implement stage the typecheck and the unit tests, and the spike every check", () => {
   const stage = (name: string) => Object.values(live.definition.stages).find((s) => s.name === name)!;
-  assert.deepEqual(stage("implement").checks, ["typecheck"]);
-  assert.deepEqual(stage("spike").checks, ["install", "typecheck", "test"]);
+  assert.deepEqual(stage("implement").checks, ["typecheck", "unit"]);
+  assert.deepEqual(stage("spike").checks, ["install", "typecheck", "unit", "rules", "integration"]);
   assert.equal(live.definition.limits.workers, 4);
-  for (const said of ["without running any test", "exactly `npm ci`", "exactly `churn check`", "Tests run at landing"]) {
+  for (const said of [
+    "exactly `npm ci`", "exactly `churn check`", "the typecheck and the changed unit files",
+    "Rules and integration tests run at landing",
+  ]) {
     assert.ok(stage("implement").prompt.includes(said), said);
   }
 });
@@ -114,20 +117,20 @@ test("lets the live spiker run every check form, on named files too", async () =
 });
 
 test("runs the declared test command on files of two packages", () => {
-  const run = runFiles(repo, ["packages/contracts/test/unit/unions.test.ts", "packages/journal/test/unit/brief.test.ts"]);
+  const run = runFiles(repo, ["packages/contracts/test/unit/unions.test.ts", testFile]);
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
 
 test("runs each package's files from its folder, and stops at the first run that fails", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-run-files-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  symlinkSync(join(repo, "node_modules"), join(root, "node_modules"));
+  for (const name of ["node_modules", "scripts"]) symlinkSync(join(repo, name), join(root, name));
   const write = (path: string, body: string) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), `import { writeFileSync } from "node:fs";\nimport { test } from "node:test";\n${body}\n`);
   };
-  const first = "packages/a/test/first $x.test.ts";
-  const second = "packages/b/test/deep/second.test.ts";
+  const first = "packages/a/test/unit/first $x.test.ts";
+  const second = "packages/b/test/unit/deep/second.test.ts";
   write(first, `test("first", () => writeFileSync("ran-a", ""));`);
   write(second, `test("second", () => writeFileSync("ran-b", ""));`);
 

@@ -42,39 +42,41 @@ x-churn:
     - turbo.json
     - "tsconfig*.json"
     - "**/*.pem"
+  layeredChecks:
+    enabled: true
   # Checks run in the hc core's shell, whose default node may be too old.
+  # A check's level is the first gate that runs it: an ordinary merge runs all but `full` (ADR 0084).
   checks:
     install:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
+      level: merge
       timeoutMinutes: 5
       workerDefault: false
     typecheck:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm run typecheck'
+      level: station
       timeoutMinutes: 5
-    test:
-      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm test'
-      timeoutMinutes: 15
-      # The spiker runs only its test files: one run for each package, in order, up to the first that fails.
-      # An implementer runs no test.
+    unit:
+      run: 'export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"; node scripts/test-layers.mjs placement && node scripts/test-layers.mjs run unit'
+      level: station
+      timeoutMinutes: 5
       runFiles:
-        files: "packages/*/test/**/*.test.ts"
-        run: |
-          export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
-          run() {
-            for package in packages/*; do
-              (
-                count=$#
-                while [ "$count" -gt 0 ]; do
-                  file=$1
-                  shift
-                  case $file in "$package"/*) set -- "$@" "${file#"$package"/}" ;; esac
-                  count=$((count - 1))
-                done
-                [ $# -eq 0 ] || { cd "./$package" && node --import tsx --test --test-concurrency=3 --test-reporter=dot "$@"; }
-              ) || return
-            done
-          }
-          run
+        files: "packages/*/test/unit/**/*.test.ts"
+        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files unit'
+    rules:
+      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs run rules'
+      level: station
+      timeoutMinutes: 5
+      runFiles:
+        files: "packages/*/test/rules/**/*.test.ts"
+        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files rules'
+    integration:
+      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs run integration'
+      level: full
+      timeoutMinutes: 15
+      runFiles:
+        files: "packages/*/test/integration/**/*.test.ts"
+        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files integration'
   # An order in a lane follows that lane's blueprint, not the one below (ADR 0081).
   lanes:
     build:
@@ -100,7 +102,7 @@ x-churn:
             prompt:
               file: stages/implement.md
             x-churn:
-              checks: [typecheck]
+              checks: [typecheck, unit]
             to: review
 
           # No edge leads here: the foreman gives an order of kind spike to this worker.
@@ -110,7 +112,7 @@ x-churn:
             outputs: A summary of the findings and the path of the report.
             prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
             x-churn:
-              checks: [install, typecheck, test]
+              checks: [install, typecheck, unit, rules, integration]
             to: review
 
           review:
@@ -136,7 +138,7 @@ x-churn:
             outputs: A short summary of what was fixed and why.
             prompt: Make the whole change pass its checks, without weakening a test.
             x-churn:
-              checks: [typecheck, test]
+              checks: [typecheck, unit, rules, integration]
             to: merge
 
           merge:
@@ -178,7 +180,7 @@ x-churn:
             prompt:
               file: stages/architecture-implement.md
             x-churn:
-              checks: [typecheck]
+              checks: [typecheck, unit]
             to: review
 
           review:
@@ -211,6 +213,7 @@ x-churn:
       checks:
         design:
           run: 'export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"; node --test herdr-app/test/studio-ui.test.js && node herdr-app/test/check-layout.mjs'
+          level: merge
           timeoutMinutes: 5
       blueprint:
         worker: foreman
@@ -232,7 +235,7 @@ x-churn:
             prompt:
               file: stages/layout-implement.md
             x-churn:
-              checks: [typecheck]
+              checks: [typecheck, unit]
             to:
               - stage: render
                 when: After any implementation. Render, then review.
@@ -300,7 +303,7 @@ blueprint:
       prompt:
         file: stages/implement.md
       x-churn:
-        checks: [typecheck]
+        checks: [typecheck, unit]
       to: review
 
     # No edge leads here: the foreman gives an order of kind spike to this worker.
@@ -310,7 +313,7 @@ blueprint:
       outputs: A summary of the findings and the path of the report.
       prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
       x-churn:
-        checks: [install, typecheck, test]
+        checks: [install, typecheck, unit, rules, integration]
       to: review
 
     review:
@@ -336,7 +339,7 @@ blueprint:
       outputs: A short summary of what was fixed and why.
       prompt: Make the whole change pass its checks, without weakening a test.
       x-churn:
-        checks: [typecheck, test]
+        checks: [typecheck, unit, rules, integration]
       to: merge
 
     merge:

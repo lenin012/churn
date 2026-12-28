@@ -468,7 +468,7 @@ test("this repository's factory turns the review and the verifier on", async () 
 
   assert.equal(verifyRole(definition), "tester-fixer");
   const finish = definition.stages.finish!;
-  assert.deepEqual(finish.checks, ["typecheck", "test"]);
+  assert.deepEqual(finish.checks, ["typecheck", "unit", "rules", "integration"]);
   assert.deepEqual(finish.to, [{ to: "merge", outcomes: ["done"] }]);
   assert.ok(Object.values(definition.stages).every((s) => s.to.every((edge) => edge.to !== "finish")));
   const { harness, limits, permissions } = definition.roles["tester-fixer"]!;

@@ -63,7 +63,7 @@ function factory(smoke = "smoke"): Record<string, string> {
           repair: { worker: writer, prompt: Repair., x-churn: { checks: [smoke] }, to: end }
 `;
   const files = foremanFactory();
-  const fixed = `fixed: { run: ${run(`${note("fixed")}; test ! -e ${failingFixed}`)} }\n    typecheck: { run: "true" }`;
+  const fixed = `fixed: { run: ${run(`${note("fixed")}; test ! -e ${failingFixed}`)} }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`;
   const yaml = files[".factory/factory.yaml"]!
     .replace(/fixed: \{ run: .*\}/, () => fixed)
     .replace("checks: [fixed]", "checks: [fixed, typecheck]")
@@ -250,7 +250,7 @@ test("this repository declares its lanes beside its own blueprint", async () => 
   assert.equal(lane.start, "plan");
   assert.deepEqual(Object.values(lane.stages).map((stage) => [stage.name, stage.role, stage.checks]), [
     ["plan", "planner", []],
-    ["implement", "implementer", ["typecheck"]],
+    ["implement", "implementer", ["typecheck", "unit"]],
     ["render", "layout-renderer", ["design"]],
     ["review", "reviewer", []],
     ["merge", "foreman", []],
@@ -421,6 +421,6 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
   // `design` is `studio-layout:design`, under the plain name that its own lane gives it.
   assert.deepEqual(
     rows("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, landed),
-    ["design", "fixed", "typecheck"].map((name) => ({ name, passed: 1 })),
+    ["design", "fixed", "typecheck", "unit"].map((name) => ({ name, passed: 1 })),
   );
 });

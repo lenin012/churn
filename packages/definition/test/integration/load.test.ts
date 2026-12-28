@@ -97,7 +97,7 @@ test("this repository's definition declares the spiker", async () => {
   assert.deepEqual(roles.spiker!.limits, { minutes: 120 });
   assert.deepEqual(
     Object.values(stages).filter((s) => s.role === "spiker").map((s) => s.checks),
-    [["install", "typecheck", "test"]],
+    [["install", "typecheck", "unit", "rules", "integration"]],
   );
   assert.equal(roles.implementer!.permissions.unlisted, "deny");
 });
