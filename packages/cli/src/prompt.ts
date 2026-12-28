@@ -74,7 +74,7 @@ function describe(
   if (kind === "input") {
     return eventId === history.firstInput
       ? "a new work order. Its goal is above."
-      : `the owner says:\n${payload.text.trim()}`;
+      : `${payload.delegated ? "the factory, under the owner's grant and not the owner, says" : "the owner says"}:\n${payload.text.trim()}`;
   }
   if (kind === "merge_failed") {
     const failure: MergeFailure = payload;

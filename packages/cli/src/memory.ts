@@ -59,7 +59,7 @@ export function page(db: Db, paths: StatePaths, orderId: string): string {
   const { order, tasks } = orderHistory(db, orderId);
   const { commit, mergedAt, events } = mergeRecord(db, orderId);
   // `createOrder` writes `direct` on the goal's event, and `addInput` never does.
-  const replies = events.filter((e) => e.kind === "input" && !("direct" in e.payload));
+  const replies = events.filter((e) => e.kind === "input" && !("direct" in e.payload) && !("delegated" in e.payload));
   const failures = events.filter((e) => e.kind === "merge_failed").map((e): MergeFailure => e.payload);
   // From the event, because a later proof of the same commit replaces the row in `proofs`.
   const failedChecks = (attemptId: string): string[] =>

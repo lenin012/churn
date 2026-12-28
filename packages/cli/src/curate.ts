@@ -146,13 +146,14 @@ const delegatedOf = (entry: RequestRow["entries"][number]) => entry.delegated as
 
 function answerIntro(delegated: DelegatedAnswer | undefined): string {
   if (!delegated) return "The owner answered:";
+  if (delegated.retry) return "Started again under the owner's grant, not by the owner:";
   return delegated.confirmationId
     ? "Written by the assistant and confirmed by the owner:"
     : "Answered under the owner's grant, not by the owner:";
 }
 
 /** What the owner approved for a delegated request, which a draft is later held to. */
-function approved(grant: Grant): string {
+export function approved(grant: Grant): string {
   return [
     "The owner approved the following for this request. These are the owner's words.",
     `Outcome:\n${grant.outcome}`,
@@ -211,7 +212,8 @@ export async function curateRun(requestId: string): Promise<void> {
       const { definition, config, role } = await curatorOf(repo);
       const access = piAccess(config, definition.account, role);
       const entries = requestEntries(db, requestId);
-      const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
+      const answers = entries.filter((entry) => entry.kind === "answer" && !delegatedOf(entry)?.retry)
+        .map((entry) => entry.text as string);
       const work = workOf(db, requestId);
       const prompt = promptFor(text, entries, origin, work && grantById(db, work.grantId));
       const run = { paths, id: requestId, repo, prompt, answers, ...access };
@@ -256,7 +258,8 @@ function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entrie
   // Questions go with the answer that follows them.
   let asked: string[] = [];
   for (const entry of entries) {
-    if (entry.kind === "answer") {
+    // A retry decided nothing.
+    if (entry.kind === "answer" && !delegatedOf(entry)?.retry) {
       const delegated = delegatedOf(entry);
       const answered = !delegated ? owner : delegated.confirmationId ? confirmed : granted;
       answered.push(...asked, entry.text as string);

@@ -1,8 +1,8 @@
 // Where each piece of delegated work stands, from the factory's records, and what is to be done about it (ADR 0079).
 import {
   addIntent, alive, type Db, delegatedSubjects, type DelegatedWork, dropSupervised, orderFacts, orderRevision,
-  outboxPage, requestRevision, requestRows, type RequestRow, setSupervisionCursor, staleIntents, storeSupervised,
-  supervisedRows, supervisionCursor, transaction,
+  outboxPage, requestRevision, requestRows, type RequestRow, setSupervisionCursor, staleIntents, stalePackets,
+  storeSupervised, supervisedRows, supervisionCursor, transaction, workOf,
 } from "./db.ts";
 
 export type State =
@@ -65,6 +65,7 @@ const ACTIONS: Partial<Record<State, string>> = {
   drafted: "hand_in",
   failed: "report",
   blocked: "report",
+  held: "report",
   ready: "report",
   landed: "report",
   cancelled: "report",
@@ -90,6 +91,15 @@ function read(db: Db, { subjectId, kind }: DelegatedWork, requests: Map<string, 
   const { lastAt, ...recorded } = facts;
   const snapshot: Snapshot = { kind, ...recorded, idleMinutes: minutes(lastAt, now) };
   return { snapshot, revision: orderRevision(db, subjectId)!, lastAt };
+}
+
+/** Where a delegated subject stands now, and the key and revision of that state; nothing for one that is not followed. */
+export function currentState(db: Db, subjectId: string, now = new Date()) {
+  const work = workOf(db, subjectId);
+  const found = work && read(db, work, new Map(requestRows(db).map((row) => [row.requestId, row])), now);
+  if (!work || !found) return;
+  const state = classify(found.snapshot);
+  return { work, state, stateKey: `${state}:${found.revision}`, revision: found.revision };
 }
 
 /**
@@ -123,6 +133,7 @@ export function project(db: Db, repo: string, now = new Date()): void {
       const since = before?.state === state ? before.since : now.toISOString();
       storeSupervised(db, { subjectId, repo, grantId, state, stateKey, since, due });
       staleIntents(db, subjectId, stateKey);
+      stalePackets(db, subjectId, stateKey);
       const kind = ACTIONS[state];
       if (kind) addIntent(db, { repo, subjectId, stateKey, kind, at: now.toISOString() });
     }
@@ -130,6 +141,7 @@ export function project(db: Db, repo: string, now = new Date()): void {
     for (const subjectId of stored.keys()) {
       dropSupervised(db, subjectId);
       staleIntents(db, subjectId, null);
+      stalePackets(db, subjectId, null);
     }
     setSupervisionCursor(db, repo, cursor);
   });

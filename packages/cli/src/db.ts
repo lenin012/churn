@@ -468,6 +468,21 @@ export const migrations = [
      at TEXT NOT NULL,
      UNIQUE (subject_id, state_key, kind)
    );`,
+  // Why an order is blocked, where the factory knows it, and what delegated work asks the owner (ADR 0079).
+  `ALTER TABLE orders ADD COLUMN block_cause TEXT;
+   CREATE TABLE packets (
+     id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     grant_id TEXT NOT NULL,
+     subject_id TEXT NOT NULL,
+     state_key TEXT NOT NULL,
+     body TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('open', 'resolved', 'stale')),
+     resolution TEXT,
+     created_at TEXT NOT NULL,
+     resolved_at TEXT,
+     UNIQUE (subject_id, state_key)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -881,7 +896,12 @@ export function setPreTurn(db: Db, attemptId: string, reason: string | null) {
  * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Returns
  * undefined if the attempt was not running, and names the repository whose order this newly blocked.
  */
-export function settleNotStarted(db: Db, attemptId: string, reason: string): { newlyBlocked?: string } | undefined {
+export function settleNotStarted(
+  db: Db,
+  attemptId: string,
+  reason: string,
+  cause: BlockCause = "not_started",
+): { newlyBlocked?: string } | undefined {
   return transaction(db, () => {
     const row = db
       .prepare("SELECT order_id, repo FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ? AND result = 'running'")
@@ -890,7 +910,7 @@ export function settleNotStarted(db: Db, attemptId: string, reason: string): { n
     const orderId = row.order_id as string;
     setNotStarted(db, attemptId, reason);
     const step = repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust");
-    return { newlyBlocked: block(db, orderId, reason, step) ? (row.repo as string) : undefined };
+    return { newlyBlocked: block(db, orderId, reason, step, cause) ? (row.repo as string) : undefined };
   });
 }
 
@@ -1083,7 +1103,7 @@ export function settleRejected(
         .prepare(
           `SELECT COUNT(*) AS endings FROM attempts JOIN events ON events.event_id = 'ended:' || attempts.attempt_id
            WHERE task_id = ?1 AND allowance IS NOT NULL
-           AND events.rowid > (SELECT MAX(rowid) FROM events WHERE order_id = ?2 AND kind = 'input')`,
+           AND events.rowid > (SELECT MAX(rowid) FROM events WHERE order_id = ?2 AND ${isOwnerInput})`,
         )
         .get(taskId, orderId)!;
       if (Number(endings) >= ALLOWANCE_ENDINGS) {
@@ -1235,7 +1255,7 @@ export function rosterRows(db: Db) {
   );
   // A merge holds wake.lock until it ends, so a reply settled after it landed was never put to the model.
   const lateReplies = db.prepare(
-    "SELECT event_id FROM events WHERE order_id = ? AND kind = 'input' AND (settled_at IS NULL OR settled_at > ?)",
+    `SELECT event_id FROM events WHERE order_id = ? AND ${isOwnerInput} AND (settled_at IS NULL OR settled_at > ?)`,
   );
   const lines = new Map<string, Ticket[]>();
   /** The order's lowest place in its repository's line, from 1. A ticket that a sweep would remove holds none. */
@@ -1302,6 +1322,12 @@ export interface OwnerStep {
   action: OwnerAction;
   next?: string;
 }
+
+/** Why the factory blocked an order, where it is one of these. No text decides it. */
+export type BlockCause = "foreman_run" | "not_started" | "grant";
+
+/** An input event that the owner wrote. One that the factory added under a grant is not their word (ADR 0079). */
+const isOwnerInput = "kind = 'input' AND json_extract(payload, '$.delegated') IS NULL";
 
 /** The step of a merge that stopped for a reason to be fixed, for whoever asked for it. */
 export function fixStep(orderId: string, by: Merger): OwnerStep {
@@ -1392,7 +1418,7 @@ export function hasRecords(db: Db, repo: string): boolean {
   return db.prepare(sql).get(repo, repo) !== undefined;
 }
 
-function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean }): string {
+function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean; delegated?: string }): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
     eventId, orderId, JSON.stringify(payload), now());
@@ -1858,6 +1884,23 @@ function reopenWithInput(db: Db, orderId: string, text: string): string {
   return insertInput(db, orderId, { text });
 }
 
+/**
+ * Reopens a blocked order under a grant. With no event left to handle, it adds one that names the grant. Returns that
+ * event, if it added one.
+ */
+export function reopenDelegated(db: Db, orderId: string, text: string, grantId: string): string | null {
+  return transaction(db, () => {
+    const row = db.prepare("SELECT order_id, repo, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId);
+    if (row?.state !== "blocked" || ownerStep(row)?.action.kind === "merge") {
+      throw new Error(`work order ${orderId} is not one that a grant reopens`);
+    }
+    db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+      .run(now(), orderId);
+    addOutbox(db, "order.reopened", { repo: row.repo as string, id: orderId, state: "open" });
+    return nextEvent(db, orderId) ? null : insertInput(db, orderId, { text, delegated: grantId });
+  });
+}
+
 /** Whether the row of `tasks` asks for no more work: it passed, or the owner retired it. */
 const isSettled = `(state = 'passed' OR retired_at IS NOT NULL)`;
 
@@ -2218,18 +2261,24 @@ export function recordDecision(
 }
 
 /** A merged or cancelled order stays as it is. Says whether the order was open before. */
-export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep): boolean {
-  return transaction(db, () => block(db, orderId, reason, step));
+export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep, cause?: BlockCause): boolean {
+  return transaction(db, () => block(db, orderId, reason, step, cause));
 }
 
 /** What `blockOrder` does. Call inside a transaction. */
-function block(db: Db, orderId: string, reason: string, step: OwnerStep = { action: { kind: "reply" } }): boolean {
+function block(
+  db: Db,
+  orderId: string,
+  reason: string,
+  step: OwnerStep = { action: { kind: "reply" } },
+  cause: BlockCause | null = null,
+): boolean {
   const order = db.prepare("SELECT repo, state FROM orders WHERE order_id = ?").get(orderId);
   db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
   db.prepare(
-    `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, updated_at = ?
+    `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, block_cause = ?, updated_at = ?
      WHERE order_id = ? AND state NOT IN ('merged', 'cancelled')`,
-  ).run(reason, JSON.stringify(step), now(), orderId);
+  ).run(reason, JSON.stringify(step), cause, now(), orderId);
   if (order?.state === "open") {
     addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
   }
@@ -2425,7 +2474,7 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
     const { n } = db
       .prepare(
         `SELECT COUNT(*) AS n FROM events WHERE order_id = ?1 AND kind = 'merge_failed'
-         AND rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND kind = 'input'), 0)`,
+         AND rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND ${isOwnerInput}), 0)`,
       )
       .get(orderId)!;
     if (Number(n) >= cap) return false;
@@ -2684,8 +2733,10 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
       setTaskState(db, claimed.task_id as string, "waiting");
     }
     db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
+    // Only a grant or spend refusal comes with a step of its own.
     block(db, orderId, reason,
-      step ?? repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
+      step ?? repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"),
+      step ? "grant" : "foreman_run");
   });
 }
 
@@ -2775,7 +2826,7 @@ export function addReviewedTask(
         .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND NOT ${isSettled} ORDER BY n`)
         .get(orderId, task.role);
       if (unfinished) return found(unfinished);
-      const kind = db.prepare("SELECT kind FROM events WHERE event_id = ?").get(eventId)?.kind;
+      const kind = eventKind(db, eventId);
       if (landing) {
         if (kind === "merge_failed" || kind === "input") return add();
         return { refused: `another ${task.role} task needs a failed merge or the owner's word` };
@@ -2822,7 +2873,7 @@ export function addReviewedTask(
     const asksAgain = db
       .prepare(
         `SELECT 1 FROM events WHERE event_id = ?
-         AND (kind = 'input' OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
+         AND (${isOwnerInput} OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
       )
       .get(eventId);
     if (covered && !asksAgain) {
@@ -2830,6 +2881,13 @@ export function addReviewedTask(
     }
     return add();
   });
+}
+
+/** The kind of an event, where an input that is not the owner's word is of a kind of its own. */
+function eventKind(db: Db, eventId: string): string | undefined {
+  const row = db.prepare("SELECT kind, json_extract(payload, '$.delegated') AS delegated FROM events WHERE event_id = ?")
+    .get(eventId);
+  return row && (row.delegated === null ? (row.kind as string) : "delegated");
 }
 
 /** The order's completed reviews, oldest first, and how many asked for changes since the owner's last input. */
@@ -2845,7 +2903,7 @@ function reviewState(db: Db, orderId: string) {
     .prepare(
       `SELECT COUNT(*) AS n FROM events JOIN attempts ON events.event_id = 'ended:' || attempts.attempt_id
        WHERE events.order_id = ?1 AND reviewed_change IS NOT NULL AND attempts.outcome = 'changes_requested'
-       AND events.rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND kind = 'input'), 0)`,
+       AND events.rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND ${isOwnerInput}), 0)`,
     )
     .get(orderId)!;
   return { reviews, rejections: Number(n) };
@@ -3212,6 +3270,8 @@ export interface DelegatedAnswer {
   operationId: string;
   questions?: { question: string; options: string[]; chosen: string }[];
   justification?: string;
+  /** A note that only starts a failed run again, which answers and decides nothing. */
+  retry?: true;
 }
 
 /**
@@ -3308,7 +3368,8 @@ export const recordTables: [table: string, where: string][] = [
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
-  ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents"]
+  ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents",
+    "packets"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
 
@@ -3629,6 +3690,107 @@ export function orderFacts(db: Db, orderId: string) {
     waiting: waitsFor(db, orderId).length > 0,
     unhandled: Boolean(nextEvent(db, orderId)),
     lastAt: lastAt !== null && lastAt > (row.updated_at as string) ? lastAt : (row.updated_at as string),
+  };
+}
+
+export interface Intent {
+  id: string;
+  repo: string;
+  subjectId: string;
+  stateKey: string;
+  kind: string;
+  state: "pending" | "done" | "stale" | "refused";
+}
+
+export function intentById(db: Db, id: string): Intent | undefined {
+  const row = db
+    .prepare("SELECT id, repo, subject_id AS subjectId, state_key AS stateKey, kind, state FROM intents WHERE id = ?")
+    .get(id);
+  return row && ({ ...row } as unknown as Intent);
+}
+
+export function setIntent(db: Db, id: string, state: Intent["state"]): void {
+  db.prepare("UPDATE intents SET state = ? WHERE id = ?").run(state, id);
+}
+
+export interface StoredPacket {
+  id: string;
+  repo: string;
+  grantId: string;
+  subjectId: string;
+  stateKey: string;
+  body: unknown;
+  state: "open" | "resolved" | "stale";
+  resolution: string | null;
+}
+
+/** One packet for a subject's state: a second one of the same is not stored. */
+export function addPacket(
+  db: Db,
+  packet: { repo: string; grantId: string; subjectId: string; stateKey: string; body: unknown },
+): void {
+  db.prepare(
+    `INSERT INTO packets (id, repo, grant_id, subject_id, state_key, body, state, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?) ON CONFLICT (subject_id, state_key) DO NOTHING`,
+  ).run(randomUUID(), packet.repo, packet.grantId, packet.subjectId, packet.stateKey, JSON.stringify(packet.body), now());
+}
+
+export function packetRows(db: Db, repo: string): StoredPacket[] {
+  return db
+    .prepare(
+      `SELECT id, repo, grant_id AS grantId, subject_id AS subjectId, state_key AS stateKey, body, state, resolution
+       FROM packets WHERE repo = ? ORDER BY rowid`,
+    )
+    .all(repo)
+    .map((row) => ({ ...row, body: JSON.parse(row.body as string) }) as unknown as StoredPacket);
+}
+
+export function packetById(db: Db, id: string): StoredPacket | undefined {
+  const repo = db.prepare("SELECT repo FROM packets WHERE id = ?").get(id)?.repo as string | undefined;
+  return repo === undefined ? undefined : packetRows(db, repo).find((packet) => packet.id === id);
+}
+
+export function closePacket(db: Db, id: string, state: "resolved" | "stale", resolution: string | null): void {
+  db.prepare("UPDATE packets SET state = ?, resolution = ?, resolved_at = ? WHERE id = ? AND state = 'open'")
+    .run(state, resolution, now(), id);
+}
+
+/** What is open of a subject and is not about `stateKey` is of a state that has passed. */
+export function stalePackets(db: Db, subjectId: string, stateKey: string | null): void {
+  db.prepare("UPDATE packets SET state = 'stale', resolved_at = ? WHERE subject_id = ? AND state = 'open' AND state_key IS NOT ?")
+    .run(now(), subjectId, stateKey);
+}
+
+/** How often the work of a subject has been retried under a grant. */
+export function countRetries(db: Db, subjectId: string, grantId: string): number {
+  return db
+    .prepare(
+      `SELECT count(*) AS n FROM operations WHERE target = ? AND grant_id = ? AND action = 'retry' AND outcome = 'committed'
+       AND json_extract(result, '$.counted')`,
+    )
+    .get(subjectId, grantId)!.n as number;
+}
+
+/** What a packet tells of a blocked order: recorded fields, and texts that are only data. */
+export function blockFacts(db: Db, orderId: string) {
+  const row = db.prepare("SELECT reason, block_cause FROM orders WHERE order_id = ?").get(orderId);
+  return {
+    cause: (row?.block_cause ?? null) as BlockCause | null,
+    reason: (row?.reason ?? null) as string | null,
+    attempts: db
+      .prepare(
+        `SELECT attempt_id AS attempt, result, outcome, summary FROM attempts WHERE order_id = ?
+         ORDER BY rowid DESC LIMIT 5`,
+      )
+      .all(orderId)
+      .map((attempt) => ({ ...attempt }) as { attempt: string; result: string; outcome: string | null; summary: string | null }),
+    failedChecks: db
+      .prepare(
+        `SELECT name, log_path AS log FROM proofs WHERE order_id = ? AND NOT passed
+         AND commit_sha = (SELECT commit_sha FROM proofs WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1)`,
+      )
+      .all(orderId)
+      .map((proof) => ({ ...proof }) as { name: string; log: string }),
   };
 }
 
@@ -4014,7 +4176,7 @@ function endingRefusal(
   eventId: string,
 ): string | undefined {
   const reviewed = Boolean(latestReview(db, orderId));
-  const kind = db.prepare("SELECT kind FROM events WHERE event_id = ?").get(eventId)?.kind;
+  const kind = eventKind(db, eventId);
   const asked = kind === "input";
   const unpassed = () => db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND role NOT IN (?, ?) AND NOT ${isSettled}`)
     .get(orderId, reviewer, verifier);

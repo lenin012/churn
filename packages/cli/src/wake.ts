@@ -169,7 +169,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const step = error instanceof DelegationError
       ? error.step
       : repairStep(order.orderId, "the factory, the worktree or the launcher");
-    blockOrder(db, order.orderId, reason, step);
+    blockOrder(db, order.orderId, reason, step, error instanceof DelegationError ? "grant" : "not_started");
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
     await wakeQueued(db, paths, { except: [order.orderId] });

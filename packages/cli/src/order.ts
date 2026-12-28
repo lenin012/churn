@@ -5,9 +5,11 @@ import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
 import {
-  addInput, cancelOrder, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb, orderById, ownerHold,
-  pendingStops, queuedCandidates, releaseOrder, retireTask,
+  addAnswer, addInput, cancelOrder, closePacket, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb,
+  orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
 } from "./db.ts";
+import { startRun } from "./curate.ts";
+import { currentState } from "./supervision-state.ts";
 import { releaseEnded, replyAuthority } from "./delegation.ts";
 import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
 import { assertPi, assertPiSignIn } from "./pi.ts";
@@ -78,6 +80,49 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   console.log(JSON.stringify(result));
   if (merging) console.error("A merge is running: this reply may not be read");
   if (!repeated) wakeDetached(paths, { orderId, slug: result.slug });
+}
+
+/**
+ * The owner's choice on a packet, for the owner's handlers only. The state is compared again: if anything changed, the
+ * packet is stale and nothing is done.
+ */
+export async function resolvePacket(
+  { db, paths, wake = wakeDetached, start = startRun, now = new Date() }:
+    { db: Db; paths: StatePaths; wake?: typeof wakeDetached; start?: typeof startRun; now?: Date },
+  packetId: string,
+  stateKey: string,
+  choice: string,
+): Promise<"resolved" | "stale"> {
+  const packet = packetById(db, packetId);
+  if (!packet) throw new Error(`no packet ${packetId}`);
+  const { choices } = packet.body as { choices: { id: string }[] };
+  if (!choices.some(({ id }) => id === choice)) throw new Error(`the packet lists no choice ${choice}`);
+  const authority = await replyAuthority(db, packet.subjectId);
+  let after: (() => void) | undefined;
+  const result = transaction(db, () => {
+    const current = currentState(db, packet.subjectId, now);
+    if (packetById(db, packetId)!.state !== "open" || packet.stateKey !== stateKey || current?.stateKey !== stateKey) {
+      closePacket(db, packetId, "stale", null);
+      return "stale";
+    }
+    const { subjectId } = packet;
+    if (choice === "take_over") releaseWork(db, subjectId);
+    if (choice === "retry") {
+      if (current.work.kind === "order") {
+        addInput(db, subjectId, "Try again.");
+        const { slug } = orderById(db, subjectId);
+        after = () => wake(paths, { orderId: subjectId, slug });
+      } else {
+        addAnswer(db, subjectId, "Try again.");
+        after = () => start(paths, db, subjectId);
+      }
+      releaseEnded(db, subjectId, authority, now);
+    }
+    closePacket(db, packetId, "resolved", choice);
+    return "resolved";
+  });
+  after?.();
+  return result;
 }
 
 export async function release(orderId: string): Promise<void> {

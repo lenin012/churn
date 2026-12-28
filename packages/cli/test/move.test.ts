@@ -120,6 +120,10 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "intents", {
     id: `${name}-intent`, repo, subject_id: order, state_key: "k", kind: "report", state: "pending", at,
   });
+  insert(db, "packets", {
+    id: `${name}-packet`, repo, grant_id: `${name}-grant`, subject_id: order, state_key: "k", body: "{}", state: "open",
+    created_at: at,
+  });
 }
 
 /** Every row of every table, without the outbox numbers. */

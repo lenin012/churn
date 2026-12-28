@@ -183,7 +183,7 @@ export function leadSpend(db: Db, authority: () => Promise<Authority>, boundFor 
         const launch = launchOf(orderId, randomUUID());
         const refusal = launchRefusal(db, launch, await authority(), { bound: boundFor(launch) });
         if (!refusal) continue;
-        blockOrder(db, orderId, refusal.message, refusal.step);
+        blockOrder(db, orderId, refusal.message, refusal.step, "grant");
         blocked = true;
       }
       return blocked;

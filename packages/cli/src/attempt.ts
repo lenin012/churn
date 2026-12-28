@@ -16,6 +16,7 @@ import {
   orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted, workOf,
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
+import { DelegationError } from "./delegation.ts";
 import { admittedOrders, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
 import { assertOnlyCopy, makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -362,7 +363,9 @@ export async function attempt(runDir: string): Promise<void> {
       db.close();
     }
   };
+  let ungranted = false;
   const ended = await runAgent(record, runDir, hc, note, grouped, claim).catch((error: Error): AgentEnd => {
+    ungranted = error instanceof DelegationError;
     console.error(error.message);
     const failure = startFailure(error);
     return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
@@ -409,7 +412,7 @@ export async function attempt(runDir: string): Promise<void> {
       return undefined;
     });
   } else if (notStarted) {
-    settled = settleNotStarted(db, record.id, notStarted);
+    settled = settleNotStarted(db, record.id, notStarted, ungranted ? "grant" : "not_started");
   }
   if (!(rejection || notStarted ? settled : recordResult(db, record.id, { ...summary, usage: direction }))) {
     // Stopped, or settled without this wrapper, which therefore adds nothing.
