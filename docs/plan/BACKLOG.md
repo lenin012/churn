@@ -8,8 +8,15 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 2. **Other sources of work.** A backlog file in the repository, then GitHub issues.
 3. **The push is the owner's gate.** `sf push <repo>` is the only command that pushes, and the roster shows how many commits the target is ahead of the remote and which work orders they are. It needs a remote first.
 4. **Work and personal profiles.** One machine holds both, and the factories share one memory server, one state directory and the model sign-ins. The owner deferred the design until the foundation is in use. Until then no work repository gets a factory or a memory marker.
+5. **Tests on a remote machine.** Parked by the owner on 2026-12-28, after the first two of seven slices. The request and ADR 0081 (proposed) are on the branch `churn-feature/run-factory-tests-on-a-registered-hc-mac-01c8cf53`; the six open orders are held. To take it up again, release `churn/add-isolated-hc-background-runs-for-comm` and answer its question. What is known:
+   - A runner definition for Linux loads (`aa12b20`). The spike's report is `spikes/hc-remote-tests/REPORT.md` on that branch.
+   - The remote machine does not shorten a run. The cli package took 509 s there with 19 test files at once, against 438 s at the Mac's gate. The gain is a free Mac and several runs at once.
+   - Still to prove before a remote run may count as a landing proof: the full suite on the landing commit, a timed-out run labelled as such, and a log that is final when it is hashed. In the probe, systemd runs `ExecStopPost` before it kills the rest of the unit, so the finalizer must end those processes itself; and a run's time limit must be enforced by the unit's main process, because `SERVICE_RESULT=timeout` also means a slow stop.
+   - ADR 0081 on that branch takes its number again from `main` when the feature is rebased, if another ADR has taken it.
 
 ## Known gaps
+
+- **A factory worker cannot reach another machine.** `Bash(hc *)` is denied to every role (ADR 0019), and a spiker's session refuses a script that calls `hc` too. A measurement on a remote machine has to be run from the owner's session and handed to the order as files.
 
 - **A kept hc terminal comes back as a shell unless its program reported a resume command.** hc follows the Program Resume Protocol (OSC 7577): it gives each terminal `OSC7577_TOKEN`, and a program reports the command and folder that bring it back, signed with that token, and clears the report on a normal quit. The driver does not report yet, so after a loss `sf driver start` must be run again. The npm package `osc7577` implements the report; it is three weeks old with one maintainer. The token must not reach child processes.
 - **Two orders written at the same time can pick the same ADR number.** The number is fixed when the order is written. In the 26-order queue one order was told 0038, which another had taken, and fell back to 0039, which a third held. The index itself merges by union (`.gitattributes`), so new rows no longer conflict.
