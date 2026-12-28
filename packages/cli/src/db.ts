@@ -2929,6 +2929,102 @@ export function dropPendingLanding(db: Db, orderId: string, commit: string) {
     .run(orderId, commit);
 }
 
+export function fullCheckProject(db: Db, repo: string) {
+  const row = db
+    .prepare("SELECT opted_in_commit, status_commit, last_pass_commit FROM full_check_projects WHERE repo = ?")
+    .get(repo);
+  return row && {
+    optedInCommit: row.opted_in_commit as string,
+    statusCommit: row.status_commit as string | null,
+    lastPassCommit: row.last_pass_commit as string | null,
+  };
+}
+
+function runningFullRun(db: Db, repo: string) {
+  const row = db
+    .prepare(
+      `SELECT run_id, source, commit_sha, pid, started, group_pid, group_started, asked_at FROM full_check_runs
+       WHERE repo = ? AND state = 'running'`,
+    )
+    .get(repo);
+  return row && {
+    runId: row.run_id as string,
+    source: row.source as "periodic" | "manual",
+    commit: row.commit_sha as string | null,
+    lives: row.started !== null && startTime(row.pid as number) === row.started,
+    group: row.group_pid as number | null,
+    groupStarted: row.group_started as string | null,
+    askedAt: row.asked_at as string,
+  };
+}
+
+/** Starts a full run and records it, unless the repository has one. */
+export function claimRun(
+  db: Db,
+  { repo, source, commit, start }:
+    { repo: string; source: "periodic" | "manual"; commit: string | null; start: () => number | undefined },
+): string {
+  return transaction(db, () => {
+    const running = runningFullRun(db, repo);
+    if (running) {
+      // A manual run whose process and check are gone is over. A periodic one is for a reconcile to restart.
+      if (running.lives || running.source !== "manual" || groupState(running) !== "ended") {
+        throw new Error(`a full run of ${repo} is under way, of ${running.commit ?? "a commit not yet resolved"} \
+since ${running.askedAt}`);
+      }
+      endRun(db, running.runId, { state: "interrupted", reason: "its process died", failures: [] });
+    }
+    const pid = start();
+    if (pid === undefined) throw new Error("the full run did not start");
+    const runId = randomUUID();
+    db.prepare(
+      `INSERT INTO full_check_runs (run_id, repo, source, commit_sha, state, pid, started, asked_at)
+       VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,
+    ).run(runId, repo, source, commit, pid, startTime(pid) ?? null, now());
+    return runId;
+  });
+}
+
+export function setRunGroup(db: Db, runId: string, group: number) {
+  db.prepare("UPDATE full_check_runs SET group_pid = ?, group_started = ? WHERE run_id = ?")
+    .run(group, startTime(group) ?? null, runId);
+}
+
+export interface RunResult {
+  state: "passed" | "failed" | "interrupted";
+  reason: string | null;
+  failures: { name: string; timedOut: boolean; excerpt: string }[];
+}
+
+/** Stores the result of a run that is still running, and returns its repository and commit. */
+export function endRun(db: Db, runId: string, { state, reason, failures }: RunResult) {
+  const row = db
+    .prepare(
+      `UPDATE full_check_runs SET state = ?, reason = ?, failures = ?, ended_at = ?
+       WHERE run_id = ? AND state = 'running' RETURNING repo, commit_sha`,
+    )
+    .get(state, reason, JSON.stringify(failures), now(), runId);
+  return row && { repo: row.repo as string, commit: row.commit_sha as string | null };
+}
+
+/** The newest judged commit passed: it is Last pass, and the failing period is over. */
+export function applyFullPass(db: Db, repo: string, commit: string) {
+  const at = now();
+  db.prepare("UPDATE full_check_projects SET status_commit = ?, last_pass_commit = ?, last_pass_at = ? WHERE repo = ?")
+    .run(commit, commit, at, repo);
+  db.prepare("UPDATE full_check_periods SET closed_at = ? WHERE repo = ? AND closed_at IS NULL").run(at, repo);
+}
+
+/** The newest judged commit failed. It opens a failing period if none is open. */
+export function applyFullFailure(db: Db, repo: string, commit: string, runId: string) {
+  db.prepare("UPDATE full_check_projects SET status_commit = ? WHERE repo = ?").run(commit, repo);
+  db.prepare(
+    `INSERT INTO full_check_periods (period_id, repo, since_commit, since_at, from_commit, run_id)
+     SELECT ?, repo, ?, ?, COALESCE(last_pass_commit, opted_in_commit), ? FROM full_check_projects WHERE repo = ?
+     ON CONFLICT (repo) WHERE closed_at IS NULL DO NOTHING`,
+  ).run(randomUUID(), commit, now(), runId, repo);
+}
+
 /** `homeCommit` is the approved commit of the project home that the merge landed under. */
 export function setMerged(db: Db, orderId: string, commit: string | null, homeCommit: string | null = null) {
   transaction(db, () => {
@@ -4318,7 +4414,7 @@ export function moveRefusal(db: Db, repo: string): string | undefined {
   });
 }
 
-/** What runs for the repository now, or nothing: a task, a merge, a ticket of the test line, or the curator. */
+/** What runs for the repository now, or nothing: a task, a merge, a ticket of the test line, a full run, or the curator. */
 export function runningRefusal(db: Db, repo: string): string | undefined {
   return transaction(db, () => {
     // A blocked order can still have a live worker.
@@ -4331,6 +4427,8 @@ export function runningRefusal(db: Db, repo: string): string | undefined {
     if (merge) return `work order ${merge.order_id} has a merge that has not ended`;
     const ticket = lineTickets(db, repo).find(occupies);
     if (ticket) return `work order ${ticket.orderId} is in the test line`;
+    const run = runningFullRun(db, repo);
+    if (run?.lives) return `a full run of ${run.commit ?? repo} is under way`;
     const request = db
       .prepare("SELECT request_id, runner_pid FROM requests WHERE repo = ? AND state = 'running'")
       .all(repo)
@@ -4516,7 +4614,10 @@ export interface Active {
   dead?: true;
 }
 
-/** Of any schema version: a table or column that an older one lacks holds no work. Only reads. */
+/**
+ * Of any schema version: a table or column that an older one lacks holds no work. Only reads. A full run is left out,
+ * because an update must not wait for it.
+ */
 export function activeRows(db: Db): Active[] {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => row.name));
   // `*`, because an older schema may lack some of the columns.

@@ -117,11 +117,15 @@ function fullCheck(rev: string) {
   return result.stdout;
 }
 
-/** Every row of the database, the checkout's Git state, and the runtime selection. */
-function state() {
+/**
+ * Every row of the database, the checkout's Git state, and the runtime selection. Without `all`, the records of full
+ * runs, which a full check writes while the switch is on, are left out.
+ */
+function state(all = false) {
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
+      .filter(({ name }) => all || !String(name).startsWith("full_check_"));
     return {
       db: tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
       git: [git(repo, "for-each-ref"), git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"),
@@ -210,6 +214,23 @@ test("a landing completes while a full check is held open", limit, async () => {
   assert.match(stdout, new RegExp(`every check passed on ${base}`));
   assert.deepEqual(ran(base), everything);
   discard(stdout);
+});
+
+test("with the switch off, a full check changes nothing", limit, () => {
+  const path = join(repo, factoryFile);
+  const on = readFileSync(path, "utf8");
+  const commitFactory = (yaml: string) => {
+    writeFileSync(path, yaml);
+    git(repo, "commit", "-q", "-am", "switch");
+  };
+  commitFactory(on.replace("layeredChecks: { enabled: true }", "layeredChecks: { enabled: false }"));
+  try {
+    const before = state(true);
+    discard(fullCheck("main"));
+    assert.deepEqual(state(true), before);
+  } finally {
+    commitFactory(on);
+  }
 });
 
 test("a failing full check refuses `churn update` and leaves the selected runtime", limit, () => {

@@ -1,9 +1,11 @@
 // Which landings count toward a full run (ADR 0085).
 import {
-  finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker,
+  cli, finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addPendingLanding, createOrder, createRequest, openDb } from "../../src/db.ts";
@@ -15,6 +17,10 @@ import { integrationLane, integrationWorker } from "../integration-lane.ts";
 const limit = { timeout: TEST_LIMIT_MS };
 const failing = join(root, "fail-checks");
 const factoryFile = ".factory/factory.yaml";
+
+// What the check of level `full` does: nothing, or the shell line in this file.
+const fullScript = join(root, "full-script");
+const held = join(root, "held-run");
 
 const factory = (enabled: boolean) => `schemaVersion: "0.2.0"
 name: test
@@ -37,7 +43,7 @@ x-churn:
   layeredChecks: { enabled: ${enabled} }
   checks:
     typecheck: { run: "test ! -e ${failing}", level: station }
-    integration: { run: "true", level: full }
+    integration: { run: "test ! -e ${fullScript} || . ${fullScript}", level: full }
   lanes:
 ${integrationLane()}blueprint:
   worker: foreman
@@ -203,4 +209,77 @@ test("turning the switch off forgets the count, and turning it on starts a new t
   await land("again");
   assert.equal(project()!.opted_in_commit, tip);
   assert.deepEqual(landings(), [["t/again", mainHead(), false]]);
+});
+
+const status = () =>
+  rows("SELECT status_commit, last_pass_commit FROM full_check_projects")
+    .map((row) => [row.status_commit, row.last_pass_commit])[0];
+const periods = () =>
+  rows("SELECT from_commit, since_commit, closed_at IS NULL AS open FROM full_check_periods ORDER BY rowid")
+    .map((row) => [row.from_commit, row.since_commit, Boolean(row.open)]);
+const newestRun = () => rows("SELECT state, source FROM full_check_runs ORDER BY rowid DESC LIMIT 1")[0];
+
+/** A manual full run of `rev`, whose full check does `script`. */
+function fullRun(rev: string, script = "true") {
+  writeFileSync(fullScript, `${script}\n`);
+  try {
+    return churn(["full-check", rev]);
+  } finally {
+    rmSync(fullScript);
+  }
+}
+
+test("manual results follow the order of commits and keep the count", limit, async () => {
+  const counted = landings();
+  const older = mainHead();
+  const newer = commitOnMain("newer");
+
+  assert.equal(fullRun(older).status, 0);
+  assert.deepEqual(status(), [older, older]);
+
+  assert.equal(fullRun(newer, "exit 1").status, 1);
+  assert.deepEqual(newestRun(), { state: "failed", source: "manual" });
+  assert.deepEqual(status(), [newer, older]);
+  assert.deepEqual(periods(), [[older, newer, true]]);
+
+  // A late result of an older commit, and one of an order branch.
+  assert.equal(fullRun(older).status, 0);
+  await ready("branched");
+  assert.equal(fullRun("churn/branched").status, 0);
+  assert.deepEqual(status(), [newer, older]);
+  assert.deepEqual(periods(), [[older, newer, true]]);
+
+  // The later result of the same commit wins.
+  assert.equal(fullRun(newer).status, 0);
+  assert.deepEqual(status(), [newer, newer]);
+  assert.deepEqual(periods(), [[older, newer, false]]);
+  assert.deepEqual(landings(), counted);
+});
+
+test("a run without a verdict opens no failing period", limit, () => {
+  const before = [status(), periods()];
+  commitOnMain("unjudged");
+  for (const script of ["kill -9 $$", "exit 127", "echo x > stray"]) {
+    fullRun("main", script);
+    assert.deepEqual(newestRun(), { state: "interrupted", source: "manual" }, script);
+  }
+  assert.deepEqual([status(), periods()], before);
+});
+
+test("a second run is refused while one lives", limit, async () => {
+  writeFileSync(held, "");
+  writeFileSync(fullScript, `echo > ${held}-begun; while test -e ${held}; do sleep 0.1; done\n`);
+  const child = spawn(process.execPath, [cli, "full-check", "main"], { cwd: repo, stdio: "ignore" });
+  const closed = once(child, "close");
+  try {
+    await until(() => existsSync(`${held}-begun`), "the held run");
+    const second = churn(["full-check", "main"]);
+    assert.equal(second.status, 1, second.stdout);
+    assert.match(second.stderr, new RegExp(`a full run of .* is under way, of ${mainHead()} since `));
+  } finally {
+    rmSync(held);
+    await closed;
+    rmSync(fullScript);
+  }
+  assert.deepEqual(newestRun(), { state: "passed", source: "manual" });
 });

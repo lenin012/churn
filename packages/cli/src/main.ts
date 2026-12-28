@@ -250,8 +250,8 @@ async function main() {
 
   // Before the mark is deleted below: a check must not start a run of every check.
   if (command === "full-check" && process.env.CHURN_CHECK) throw new Error("a check may not run `churn full-check`");
-  // The dashboard serves until it is stopped, and a full check is long and writes nothing: neither may keep a switch
-  // waiting. An update is the switch.
+  // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
+  // writes: neither may keep a switch waiting. An update is the switch.
   if (command === "dashboard" || command === "update" || command === "full-check") leave();
   // Else an hc server that this command starts would pass them on to the owner's terminals.
   if (command !== "update") {

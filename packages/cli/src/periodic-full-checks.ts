@@ -1,9 +1,14 @@
-// Full runs after every N landings on the default branch (ADR 0085).
+// Full runs after every N landings on the default branch, and the status that their results make (ADR 0085).
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import {
-  type Db, dropPendingLanding, mergeUnderWay, optInFullChecks, optOutFullChecks, pendingLandings, setLandingLanded,
+  applyFullFailure, applyFullPass, type Db, dropPendingLanding, endRun, fullCheckProject, mergeUnderWay, migrations,
+  openAsIs, openDb, optInFullChecks, optOutFullChecks, pendingLandings, type RunResult, SchemaMismatch, schemaVersion,
+  setLandingLanded, transaction,
 } from "./db.ts";
+import { leave, share } from "./release-guard.ts";
 import { loadFactory } from "./start.ts";
 
 /**
@@ -27,4 +32,59 @@ export async function afterLanding(db: Db, paths: StatePaths, repo: string, comm
   // A first opt-in is at this commit, so its own landing does not count.
   if (layered?.enabled) optInFullChecks(db, repo, commit, layered.fullEveryMerges!);
   else optOutFullChecks(db, repo);
+}
+
+/**
+ * One write of a long run, which holds no release guard meanwhile. It never migrates: after a switch to a release with
+ * another schema it throws.
+ */
+export function withRecords<T>(paths: StatePaths, use: (db: Db) => T): T {
+  share(paths.top);
+  try {
+    if (existsSync(paths.db)) {
+      const found = openAsIs(paths.db);
+      try {
+        const version = schemaVersion(found);
+        if (version !== migrations.length) throw new SchemaMismatch(paths.db, version);
+      } finally {
+        found.close();
+      }
+    }
+    const db = openDb(paths.db);
+    try {
+      return use(db);
+    } finally {
+      db.close();
+    }
+  } finally {
+    leave();
+  }
+}
+
+const isAncestor = (repo: string, ancestor: string, descendant: string) => {
+  try {
+    execFileSync("git", ["-C", repo, "merge-base", "--is-ancestor", ancestor, descendant], { stdio: "ignore" });
+    return true;
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
+  }
+};
+
+/**
+ * Stores the result of a run, and judges the default branch by it, in the order of its commits and not of their
+ * completion. Without `target`, the ref of the default branch, the result is only stored.
+ */
+export function finishRun(db: Db, runId: string, result: RunResult & { target?: string }): void {
+  transaction(db, () => {
+    const run = endRun(db, runId, result);
+    if (!run?.commit || result.state === "interrupted" || result.target === undefined) return;
+    const { repo, commit } = run;
+    const project = fullCheckProject(db, repo);
+    if (!project || !isAncestor(repo, commit, result.target)) return;
+    const judged = project.statusCommit;
+    if (judged !== null && judged !== commit && isAncestor(repo, commit, judged)) return;
+    if (result.state === "passed") applyFullPass(db, repo, commit);
+    else applyFullFailure(db, repo, commit, runId);
+  });
 }

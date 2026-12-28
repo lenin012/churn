@@ -1,5 +1,5 @@
-// `churn full-check`: every check of one commit, in a copy of its own. It is a diagnostic: it takes no turn, and no
-// record, proof or selection comes of it.
+// `churn full-check`: every check of one commit, in a copy of its own. It takes no turn, and no proof or selection
+// comes of it. With layered checks on, its result is recorded as a manual full run (ADR 0085).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,12 +11,16 @@ import type { StatePaths } from "@churn/journal";
 import { assertAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { type Check, logName, ownChecks, runCheck, withEvidence } from "./checks.ts";
-import { type Order, openDbForReading, orderById, readSnapshot, recordsOf } from "./db.ts";
+import {
+  claimRun, type Order, openDbForReading, optInFullChecks, orderById, readSnapshot, recordsOf, type RunResult,
+  setRunGroup, transaction,
+} from "./db.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
+import { finishRun, withRecords } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
 import { candidateEnvironment, copyAt, resolveCommit } from "./release-prepare.ts";
-import { mainCheckout } from "./start.ts";
-import { dbDirs, firstOfEach } from "./state.ts";
+import { loadFactory, mainCheckout } from "./start.ts";
+import { dbDirs, firstOfEach, pathsForNew } from "./state.ts";
 
 const TAIL_LINES = 40;
 
@@ -102,17 +106,25 @@ async function checksOf(repo: string, commit: string, recorded?: Recorded): Prom
   }
 }
 
-export async function fullCheck(rev: string): Promise<void> {
-  const repo = mainCheckout(process.cwd());
-  const { commit, recorded, branch } = await resolve(repo, rev);
-  console.log(`full check of ${commit}, of ${recorded ? `work order ${recorded.order.orderId}` : `the branch ${branch}`}`);
-  const checks = await checksOf(repo, commit, recorded);
-  if (!checks.length) throw new Error(`no check is declared, so nothing would check ${commit}`);
+/** Whether the checks moved `HEAD` of the copy or left a change in it. */
+function isChanged(copy: string, commit: string): boolean {
+  const git = (...args: string[]) => execFileSync("git", ["-C", copy, ...args], { encoding: "utf8", stdio: "pipe" });
+  try {
+    return git("rev-parse", "HEAD").trim() !== commit || git("status", "--porcelain") !== "";
+  } catch {
+    return true;
+  }
+}
 
+/** Runs every check on a copy of `commit`, and says which failed, which gave no verdict, and whether the copy changed. */
+export async function runEveryCheck(
+  { repo, commit, checks, logs: logsDir, onStart }:
+    { repo: string; commit: string; checks: Check[]; logs?: string; onStart?: (group: number) => void },
+) {
   const folder = mkdtempSync(join(tmpdir(), "churn-full-check-"));
   const copy = join(folder, "copy");
   const scratch = join(folder, "scratch");
-  const logs = join(folder, "logs");
+  const logs = logsDir ?? join(folder, "logs");
   const clean = () => {
     rmSync(copy, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
@@ -120,6 +132,9 @@ export async function fullCheck(rev: string): Promise<void> {
   // A signal during a check ends the process without the `finally` below.
   process.on("exit", clean);
   const failed: string[] = [];
+  const failures: RunResult["failures"] = [];
+  const unfinished: string[] = [];
+  let changed = false;
   try {
     console.log(`logs in ${logs}`);
     copyAt(repo, commit, copy);
@@ -127,16 +142,75 @@ export async function fullCheck(rev: string): Promise<void> {
     for (const check of checks) {
       console.log(`running ${check.name}`);
       const logPath = join(logs, logName(check.name));
-      const { passed, timedOut } = await runCheck(check, copy, logPath, env, { quiet: true });
+      const { passed, timedOut, exitCode } = await runCheck(check, copy, logPath, env, { quiet: true, onStart });
       console.log(`${check.name} ${passed ? "passed" : timedOut ? "timed out" : "failed"}, log ${logPath}`);
       if (passed) continue;
       failed.push(check.name);
       console.log(excerpt(logPath, TAIL_LINES));
+      // A signal ended it, or the shell could not start it: no verdict on the commit.
+      if (!timedOut && (exitCode === null || exitCode === 126 || exitCode === 127)) unfinished.push(check.name);
+      else failures.push({ name: check.name, timedOut, excerpt: excerpt(logPath, TAIL_LINES, 2_000) });
     }
+    changed = isChanged(copy, commit);
   } finally {
     process.off("exit", clean);
     clean();
   }
   console.log(failed.length ? `failed on ${commit}: ${failed.join(", ")}` : `every check passed on ${commit}`);
   if (failed.length) process.exitCode = 1;
+  return { failures, unfinished, changed };
+}
+
+function verdictOf({ failures, unfinished, changed }: Awaited<ReturnType<typeof runEveryCheck>>): RunResult {
+  if (failures.length) return { state: "failed", reason: null, failures };
+  const reason = unfinished.length
+    ? `no verdict from ${unfinished.join(", ")}`
+    : changed ? "the checks changed the copy" : null;
+  return { state: reason ? "interrupted" : "passed", reason, failures };
+}
+
+/** The definition that the project has now, or nothing with a warning. */
+async function currentDefinition(repo: string) {
+  try {
+    return (await loadFactory(repo, undefined, { wt: false })).definition;
+  } catch (error) {
+    console.error(`not recorded: the current factory definition does not load: ${(error as Error).message}`);
+    return undefined;
+  }
+}
+
+export async function fullCheck(rev: string): Promise<void> {
+  const repo = mainCheckout(process.cwd());
+  const { commit, recorded, branch } = await resolve(repo, rev);
+  console.log(`full check of ${commit}, of ${recorded ? `work order ${recorded.order.orderId}` : `the branch ${branch}`}`);
+  const checks = await checksOf(repo, commit, recorded);
+  if (!checks.length) throw new Error(`no check is declared, so nothing would check ${commit}`);
+
+  const definition = await currentDefinition(repo);
+  if (!definition?.layeredChecks?.enabled) {
+    await runEveryCheck({ repo, commit, checks });
+    return;
+  }
+  const paths = pathsForNew(repo, definition.id);
+  // The checks of an order's lane are not every check of the default branch, so its result judges nothing there.
+  const target = recorded ? undefined : `refs/heads/${definition.merge.target}`;
+  const tip = await resolveCommit(repo, `refs/heads/${definition.merge.target}`);
+  const runId = withRecords(paths, (db) =>
+    transaction(db, () => {
+      const id = claimRun(db, { repo, source: "manual", commit, start: () => process.pid });
+      optInFullChecks(db, repo, tip, definition.layeredChecks!.fullEveryMerges!);
+      return id;
+    }));
+  const logs = join(paths.root, "full-checks", runId);
+  const finish = (result: RunResult) => withRecords(paths, (db) => finishRun(db, runId, { ...result, target }));
+  let result: RunResult;
+  try {
+    const onStart = (group: number) => withRecords(paths, (db) => setRunGroup(db, runId, group));
+    result = verdictOf(await runEveryCheck({ repo, commit, checks, logs, onStart }));
+  } catch (error) {
+    finish({ state: "interrupted", reason: (error as Error).message, failures: [] });
+    throw error;
+  }
+  finish(result);
+  if (result.state === "passed") rmSync(logs, { recursive: true, force: true });
 }
