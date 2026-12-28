@@ -54,3 +54,33 @@ export const raisedButton = (t, id, label, action, o = {}) =>
 
 export const accentButton = (t, id, label, action) =>
   C.button(t, id, label, action, { kind: "primary", place: "panel" }).h(26).px(12).rounded(7).font_semibold();
+
+// A dialog in the middle of the dimmed window. A press beside it closes it, as Escape does.
+export const backdrop = (view, id, close) =>
+  div().id(id).size_full().flex().flex_col().items_center().justify_center().text_color(theme().foreground)
+    .track_focus(view.focus)
+    .on_mouse_down("left", () => close());
+
+export const sheet = (t, width) =>
+  div().id("sheet").flex().flex_col().flex_none().w(width).max_h("92%").overflow_hidden().rounded(12).bg(t.popover)
+    .border(1).border_color(t.input).shadow_lg()
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+
+// What opens from a button of the bar. Its copy fills more than the card, so that the card is as tall as what it holds.
+export const popover = (t, width) =>
+  div().flex().flex_col().flex_none().w(width).rounded(12).bg(t.popover).border(1).border_color(t.input).shadow_lg()
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+
+export const dialogHead = (t, title, close) =>
+  h_flex().flex_none().px(24).pt(20).pb(4).gap(12).items_center()
+    .child(div().flex_1().min_w(0).truncate().text_size(18).font_bold().child(title))
+    .child(C.icon(t, "dialog-close", path("x"), "Close (Esc)", close, { place: "close" }));
+
+export const dialogButton = (t, id, label, action, o = {}) =>
+  C.button(t, id, label, action, o).px(16).font_semibold().text_size(13);
+
+export const radio = (t, on) =>
+  h_flex().flex_none().size(16).rounded(8).border(1).border_color(on ? t.accent : t.muted).items_center().justify_center()
+    .when(on, (el) => el.bg(t.accent).child(div().size(6).rounded(3).bg(t.accent_foreground)));
+
+export const label = (t, value) => text(value, 13, t.muted).font_semibold();

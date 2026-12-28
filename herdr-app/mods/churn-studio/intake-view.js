@@ -1,148 +1,162 @@
-// The New Work panel and the command guide. `view` is the ChurnStudio copy that draws them.
+// The New Work dialog. `view` is the ChurnStudio copy that draws it.
 import { div } from "gpui-kit";
-import { h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
-import { exec, setShared, shared } from "herdr";
+import { h_flex, InputState, TextareaState, v_flex } from "gpui-base";
+import { exec, props, run, setShared, shared, theme } from "herdr";
 import { readProjects } from "./actions.js";
-import { guide, PLACES } from "./commands.js";
-import {
-  chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, restoreDrafts, setKind, submit, withDraft,
-} from "./intake.js";
-import { button as studioButton } from "./native.js";
+import * as C from "./controls.js";
+import { ask, closeSelf, DRAFTS, RESULT } from "./host.js";
+import { chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, setKind, withDraft } from "./intake.js";
+import { OPEN, SUMMARY } from "./native.js";
 import { lockTarget } from "./project.js";
+import { backdrop, dialogButton, dialogHead, icon, label, MONO, path, radio, sheet, text } from "./ui.js";
 
-const DRAFTS = "churn.studio.drafts";
 const SAVE_AFTER = 500;
 
 const CHOICES = [
-  ["request", "Describe a request", "“Sign-in should remember me for a week.” The curator asks what it needs to."],
-  ["order", "Create a work order", "“Add a --json flag to the status command.” The factory plans, builds and checks it."],
-  ["small", "Small change", "“Fix the typo in the help text.” Still built, reviewed and checked, without a plan."],
+  ["request", "message", "Describe a request", "Say what you want in your own words."],
+  ["order", "file", "Create a work order", "Give exact instructions for one piece of work."],
+  ["small", "zap", "Small direct change", "A quick fix that doesn't need a plan."],
 ];
+const GOES = { request: "a new request", order: "a work order", small: "a small change" };
 const NEXT = {
   request: "The curator reads it. Its questions or draft show under Needs you.",
   order: "The factory plans it, then builds, reviews and lands it. It shows in the work list.",
   small: "The factory builds, reviews and lands it. It shows in the work list.",
 };
 
-const line = (t, text, tone = "foreground") => div().flex_none().whitespace_normal().text_color(t[tone]).child(text);
-const field = (t, element) =>
-  element.px(12).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
+// Each send of a project's draft has this name, so that a dialog opened again still hears of it.
+const tokenOf = (repo) => `submit ${repo}`;
+const registered = () => (shared(SUMMARY)?.projects ?? []).filter((project) => project.registered);
+const stored = (repo) => draftOf(shared(DRAFTS), repo);
+// What is typed is saved a little later, so until then it is only here.
+const draftIn = (view) => {
+  const { repo } = view.work.target;
+  return view.pending?.repo === repo ? view.pending : stored(repo);
+};
 
-const button = (t, id, label, primary, on) => studioButton(t, id, label, on, { primary });
-const action = (t, id, label, primary, on) => button(t, id, label, primary, on).child(label);
-
-// A row that is picked or not, with a line that says more.
-function choice(t, id, title, about, on, pick) {
-  return button(t, id, on ? `${title}, selected` : title, false, pick)
-    .when(on, (el) => el.bg(t.selected))
-    .justify_start()
-    .child(v_flex().flex_1().min_w(0)
-      .child(div().font_semibold().child(`${on ? "● " : "○ "}${title}`))
-      .when(Boolean(about), (el) => el.child(div().whitespace_normal().text_color(t.muted).child(about))));
+function save(draft) {
+  setShared(DRAFTS, withDraft(shared(DRAFTS) ?? {}, draft));
 }
 
-export function loadDrafts(view) {
-  view.drafts = restoreDrafts(shared(DRAFTS));
-  setShared(DRAFTS, view.drafts);
+// Never over a send that is out: the factory view writes its outcome.
+function flush(view) {
+  const draft = view.pending;
+  view.pending = null;
+  if (!draft) return;
+  const { state } = stored(draft.repo).submit;
+  if (state !== "sending" && state !== "unknown") save(draft);
 }
 
-const store = (view) => ({
-  get: () => view.drafts,
-  set: (drafts) => {
-    view.drafts = drafts;
-    setShared(DRAFTS, drafts);
-  },
-});
-
-const draftIn = (view) => draftOf(view.drafts, view.work.target.repo);
-
-// Takes what the fields hold into the draft, and saves it a little later.
-export function syncDraft(view, cx) {
+// Takes what the fields hold into the draft.
+function syncDraft(view, cx) {
   const work = view.work;
-  if (!work?.fields) return;
+  if (!work?.fields || work.sending) return;
   const draft = draftIn(view);
   const next = editDraft(draft, { text: work.fields.text.value(), title: work.fields.title.value() });
   if (next === draft) return;
-  view.drafts = withDraft(view.drafts, next);
+  view.pending = next;
   work.confirm = "";
-  const save = ++view.saves;
+  const count = ++view.saves;
   cx.timer.after(SAVE_AFTER, () => {
-    if (save === view.saves) setShared(DRAFTS, view.drafts);
+    if (count === view.saves) flush(view);
   });
   cx.notify();
 }
 
+const sentOf = (draft) => ({ text: draft.text, title: draft.title, kind: draft.kind });
+
 // Text states cannot be made in render, so this runs in a click or a task.
-function fieldsFor(view, draft) {
+function lockWork(view, project, cx) {
+  syncDraft(view, cx);
+  flush(view);
+  const target = lockTarget(project);
+  const draft = stored(target.repo);
   const fields = {
     title: InputState.new({ placeholder: "A title of one line", value: draft.title }),
-    text: TextareaState.new({ rows: 6, placeholder: "What you want", value: draft.text }),
+    text: TextareaState.new({ rows: 4, placeholder: "What you want", value: draft.text }),
   };
-  // The panel also reads the fields on a timer, should a change not be reported.
+  // The dialog also reads the fields on a timer, should a change not be reported.
   for (const state of Object.values(fields)) state.on?.("change", (_event, cx) => syncDraft(view, cx));
-  return fields;
-}
-
-// The project is locked here: the panel does not follow a later selection.
-function lockWork(view, project, cx) {
-  const target = lockTarget(project);
-  view.work = { target, fields: null, confirm: "", sent: null };
-  view.work.fields = fieldsFor(view, draftIn(view));
+  view.work = {
+    target, fields, confirm: "", sent: null, checked: "",
+    sending: draft.submit.state === "sending" ? sentOf(draft) : null,
+  };
+  view.choosing = false;
+  C.hasKeyboard(fields.text);
+  fields.text.focus();
   cx.notify();
 }
 
-export function openWork(view, selected, cx) {
-  syncDraft(view, cx);
-  view.onboard = null;
-  view.action = null;
-  view.switcher = false;
-  const project = view.projects?.find((p) => p.repo === selected && p.registered);
-  if (project) lockWork(view, project, cx);
-  else {
-    view.work = { target: null };
-    cx.notify();
-  }
+export function initWork(view, cx) {
+  view.work = { target: null };
+  view.pending = null;
+  view.saves = 0;
+  view.choosing = false;
+  const project = registered().find((p) => p.repo === props().project);
+  cx.spawn(async (cx) => {
+    await cx.sleep(0);
+    if (project) lockWork(view, project, cx);
+    else {
+      view.choosing = true;
+      view.focus.focus();
+      cx.notify();
+    }
+  });
+  cx.timer.every(200, (cx) => {
+    syncDraft(view, cx);
+    const work = view.work;
+    const found = shared(RESULT);
+    if (!work.sending || found?.token !== tokenOf(work.target.repo)) return;
+    setShared(RESULT, null);
+    settle(view, cx);
+  });
 }
 
+// Escape, the X and Cancel all come here: what was typed is saved.
 export function closeWork(view) {
-  if (!view.work) return;
-  view.work = null;
-  setShared(DRAFTS, view.drafts);
+  const fields = view.work?.fields;
+  if (!fields) return;
+  if (!view.work.sending) {
+    const draft = view.pending ?? stored(view.work.target.repo);
+    view.pending = editDraft(draft, { text: fields.text.value(), title: fields.title.value() });
+  }
+  flush(view);
 }
 
 function change(view, next, cx) {
-  view.drafts = withDraft(view.drafts, next);
-  setShared(DRAFTS, view.drafts);
+  view.pending = null;
+  save(next);
   cx.notify();
 }
 
+// The factory view sends, so that closing the dialog does not cut the call off.
 function send(view, again, cx) {
   const work = view.work;
   syncDraft(view, cx);
-  const { target, fields } = work;
-  const before = draftIn(view);
-  const sent = { text: before.text, title: before.title, kind: before.kind };
+  flush(view);
+  work.sending = sentOf(stored(work.target.repo));
   work.sent = null;
   work.checked = "";
-  // `submit` saves the draft as "sending", with its key, before its first await.
-  const sending = submit({ exec, store: store(view) }, target, { again });
+  ask({ type: "submit", token: tokenOf(work.target.repo), target: work.target, again });
   cx.notify();
-  cx.spawn(async (cx) => {
-    const draft = await sending;
-    view.stale = true;
-    if (draft.submit.state === "sent") {
-      setShared("churn.sent", Date.now());
-      work.sent = { id: draft.submit.id, kind: sent.kind };
-      // What was typed meanwhile is kept.
-      const left = { text: fields.text.value(), title: fields.title.value() };
-      if (left.text !== sent.text) change(view, editDraft(draft, left), cx);
-      else {
-        fields.text.set_value("");
-        fields.title.set_value("");
-      }
-    } else if (draft.submit.state === "unknown") setShared("churn.sent", Date.now());
-    cx.notify();
-  });
+}
+
+function settle(view, cx) {
+  const work = view.work;
+  const { sending, fields, target } = work;
+  work.sending = null;
+  const draft = stored(target.repo);
+  if (draft.submit.state === "sent") {
+    work.sent = { id: draft.submit.id, kind: sending.kind };
+    // What was typed meanwhile is kept.
+    const left = { text: fields.text.value(), title: fields.title.value() };
+    if (left.text !== sending.text) change(view, editDraft(draft, left), cx);
+    else {
+      fields.text.set_value("");
+      fields.title.set_value("");
+    }
+  }
+  cx.notify();
 }
 
 // An order has no key: the owner looks for it before it is sent again.
@@ -154,194 +168,209 @@ function check(view, cx) {
   cx.spawn(async (cx) => {
     try {
       const projects = await readProjects(exec);
-      const draft = draftOf(view.drafts, repo);
+      const draft = stored(repo);
       const orders = projects.find((p) => p.repo === repo)?.orders ?? [];
       const found = orders.filter((o) => o.title === draft.title.trim()).map((o) => o.order);
       work.checked = found.length
         ? `Orders with this title: ${found.join(", ")}. It may have arrived.`
         : "No order has this title.";
-      view.drafts = withDraft(view.drafts, refreshed(draft));
-      setShared(DRAFTS, view.drafts);
+      save(refreshed(draft));
     } catch (e) {
       work.checked = `The orders cannot be read: ${e.message ?? e}`;
     }
-    view.stale = true;
+    ask({ type: "stale" });
     cx.notify();
   });
 }
 
-function show(view, cx) {
+function show(view) {
   const { target, sent } = view.work;
-  closeWork(view);
-  if (sent.kind === "request") return view.change({ project: target.repo, filter: "request" }, cx);
-  view.change({
-    project: target.repo,
-    filter: null,
-    open: { [`${target.repo}\n${sent.id}`]: true },
-    groups: { "Needs you": true, "In progress": true, Waiting: true },
-  }, cx);
+  run("layout.show", { id: "factory" });
+  setShared(OPEN, false);
+  ask({ type: "project" });
+  if (sent.kind === "request") view.changeView({ project: target.repo, filter: "request" });
+  else {
+    view.changeView({
+      project: target.repo,
+      filter: null,
+      open: { [`${target.repo}\n${sent.id}`]: true },
+      groups: { "Needs you": true, "In progress": true, Waiting: true },
+    });
+  }
+  closeSelf();
 }
 
-function picker(view, t) {
-  const projects = (view.projects ?? []).filter((project) => project.registered);
-  return [
-    line(t, projects.length ? "Which project is it for?" : "No project is registered. Onboard a repository first.", "muted"),
-    ...projects.map((project) =>
-      button(t, `studio-work-${project.repo}`, project.label, false, (_e, cx) => lockWork(view, project, cx))
-        .justify_start()
-        .child(v_flex().flex_1().min_w(0)
-          .child(div().font_semibold().child(project.label))
-          .child(div().truncate().text_color(t.muted).child(project.repo)))),
-  ];
+const note = (value, color) => div().flex_none().whitespace_normal().text_size(12.5).line_height(1.45).text_color(color).child(value);
+const part = (t, title, ...children) => v_flex().flex_none().gap(8).child(label(t, title)).children(children);
+
+function tile(view, t, draft, [kind, mark, title, about], locked) {
+  const on = draft.kind === kind;
+  return C.control(t, `studio-kind-${kind}`, locked ? null : (cx) => change(view, setKind(draftIn(view), kind), cx),
+    { name: on ? `${title}, selected` : title, role: "radio_button", hover: locked ? undefined : (s) => s.bg(t.selected) })
+    .flex().flex_col().items_start().flex_1().flex_basis(0).min_w(0).p(12).gap(6).rounded(10)
+    .bg(on ? t.selected : t.raised).border_color(on ? t.accent : t.border)
+    .child(icon(mark, 16, on ? t.accent : t.muted))
+    .child(text(title, 13).font_semibold())
+    .child(div().w_full().whitespace_normal().text_size(12).line_height(1.45).text_color(t.muted).child(about));
 }
 
-function originRows(view, t, draft) {
+const projectLine = (t, project) =>
+  h_flex().flex_1().min_w(0).gap(10).items_center()
+    .child(icon("folder", 15, t.muted))
+    .child(text(project.label, 13).font_semibold())
+    .child(div().flex_1().min_w(0).truncate().text_size(12).font_family(MONO).text_color(t.muted).child(project.repo));
+
+function repository(view, t, locked) {
+  const projects = registered();
+  const { target } = view.work;
+  const select = C.control(t, "studio-repository", locked ? null : () => {
+    view.choosing = !view.choosing;
+  }, { name: target ? `Repository ${target.label}` : "Choose a repository" })
+    .flex().items_center().w_full().h(36).px(12).gap(10).rounded(8).bg(t.background).border_color(t.input)
+    .child(target ? projectLine(t, target) : div().flex_1().text_size(13).text_color(t.muted).child("Choose a repository"))
+    .child(icon("chevron-down", 14, t.muted));
+  return part(t, "Repository", select)
+    .when(view.choosing, (el) => el.child(v_flex().id("repositories").flex_none().max_h(190).overflow_y_scroll().p(4).gap(2)
+      .rounded(8).border(1).border_color(t.input).bg(t.background)
+      .when(!projects.length, (list) => list.child(note("No project is registered. Onboard a repository first.", t.muted).p(6)))
+      .children(projects.map((project) =>
+        C.control(t, `studio-work-${project.repo}`, (cx) => lockWork(view, project, cx),
+          { name: project.label, hover: (s) => s.bg(t.hover) })
+          .flex().items_center().w_full().h(30).px(8).rounded(6)
+          .when(project.repo === target?.repo, (row) => row.bg(t.selected))
+          .child(projectLine(t, project))))));
+}
+
+function origins(view, t, draft) {
   const origin = originOf(draft);
   const set = (next, cx) => {
     view.work.confirm = "";
     change(view, next, cx);
   };
+  const choice = (id, title, on, pick) =>
+    C.control(t, id, pick, { name: on ? `${title}, selected` : title, role: "radio_button" })
+      .flex().items_center().h(24).pr(6).gap(10).rounded(6)
+      .child(radio(t, on))
+      .child(text(title, 13));
   const rows = [
-    line(t, "Whose words are these?").font_semibold(),
-    choice(t, "studio-origin-owner", "I typed this myself", "", origin === "owner", (_e, cx) => {
-      syncDraft(view, cx);
-      const current = draftIn(view);
-      if (current.pasted && !current.foreign) {
-        view.work.confirm = "owner";
-        cx.notify();
-      } else set(chooseOrigin(current, "owner"), cx);
-    }),
-    choice(t, "studio-origin-external", "It came from somewhere else", "It can only be handed in as a request.",
-      origin === "external", (_e, cx) => set(chooseOrigin(draftIn(view), "external"), cx)),
+    h_flex().flex_none().gap(22)
+      .child(choice("studio-origin-owner", "Mine", origin === "owner", (cx) => {
+        syncDraft(view, cx);
+        const current = draftIn(view);
+        if (current.pasted && !current.foreign) view.work.confirm = "owner";
+        else set(chooseOrigin(current, "owner"), cx);
+      }))
+      .child(choice("studio-origin-external", "Someone else's, pasted in", origin === "external",
+        (cx) => set(chooseOrigin(draftIn(view), "external"), cx))),
   ];
+  if (origin === "external" && draft.kind !== "request") {
+    rows.push(note("Text from somewhere else can only be handed in as a request.", t.blocked));
+  }
   if (view.work.confirm === "owner") {
-    rows.push(line(t, "Some of this looks pasted. Did you write all of it yourself?", "accent"),
-      h_flex().flex_none().child(action(t, "studio-origin-confirm", "Yes, I wrote it", false, (_e, cx) => {
+    rows.push(h_flex().flex_none().gap(12).items_center()
+      .child(note("Some of this looks pasted. Did you write all of it yourself?", t.accent).flex_1())
+      .child(dialogButton(t, "studio-origin-confirm", "Yes, I wrote it", (cx) => {
         syncDraft(view, cx);
         set(chooseOrigin(draftIn(view), "owner", { confirmed: true }), cx);
       })));
   } else if (!origin && draft.origin === "owner") {
-    rows.push(line(t, "The text changed. Say again that you typed it.", "accent"));
+    rows.push(note("The text changed. Say again that it is yours.", t.accent));
   }
-  return rows;
+  return part(t, "Whose words are these?", ...rows);
 }
 
 function outcome(view, t, draft) {
   const { state, message, id } = draft.submit;
   const work = view.work;
-  if (state === "sending") return [line(t, "Sending…", "muted")];
-  if (state === "refused") return [line(t, message, "blocked")];
+  if (work.sending || state === "sending") return [note("Sending…", t.muted)];
+  if (state === "refused") return [note(message, t.blocked)];
   // `work.sent` outlasts the draft that text typed meanwhile starts.
   const sent = work.sent ?? (state === "sent" ? { id, kind: draft.kind } : null);
   if (sent && state !== "unknown") {
-    return [
-      line(t, `Handed in as ${sent.id}. ${NEXT[sent.kind]}`),
-      h_flex().flex_none().child(action(t, "studio-work-show", `Show ${sent.id}`, false, (_e, cx) => {
+    return [h_flex().flex_none().gap(12).items_center()
+      .child(note(`Handed in as ${sent.id}. ${NEXT[sent.kind]}`, t.done).flex_1())
+      .child(dialogButton(t, "studio-work-show", `Show ${sent.id}`, () => {
         work.sent = sent;
-        show(view, cx);
-      })),
-    ];
+        show(view);
+      }))];
   }
   if (state !== "unknown") return [];
   const order = draft.kind !== "request";
   return [
-    line(t, `The outcome is not known${message ? `: ${message}` : ""}.`, "blocked"),
-    ...(work.checked && order ? [line(t, work.checked, "muted")] : []),
+    note(`The outcome is not known${message ? `: ${message}` : ""}.`, t.blocked),
+    ...(work.checked && order ? [note(work.checked, t.muted)] : []),
     h_flex().flex_none().flex_wrap().gap(8)
-      .when(!order, (el) => el.child(action(t, "studio-work-retry", "Retry with the same key", true,
-        (_e, cx) => send(view, false, cx))))
-      .when(order, (el) => el.child(action(t, "studio-work-check", "Refresh and check", !draft.submit.refreshed,
-        (_e, cx) => check(view, cx))))
-      .when(order && Boolean(draft.submit.refreshed), (el) => el.child(action(t, "studio-work-again", "Send again", true,
-        (_e, cx) => send(view, true, cx))))
-      .child(action(t, "studio-work-dismiss", "Keep the text, drop this send", false,
-        (_e, cx) => change(view, dismiss(draftIn(view)), cx))),
+      .when(!order, (el) => el.child(dialogButton(t, "studio-work-retry", "Retry with the same key",
+        (cx) => send(view, false, cx), { kind: "primary" })))
+      .when(order, (el) => el.child(dialogButton(t, "studio-work-check", "Refresh and check", (cx) => check(view, cx),
+        { kind: draft.submit.refreshed ? undefined : "primary" })))
+      .when(order && Boolean(draft.submit.refreshed), (el) => el.child(dialogButton(t, "studio-work-again", "Send again",
+        (cx) => send(view, true, cx), { kind: "primary" })))
+      .child(dialogButton(t, "studio-work-dismiss", "Keep the text, drop this send",
+        (cx) => change(view, dismiss(draftIn(view)), cx))),
   ];
 }
 
-export function workPanel(view, t) {
+function discard(view, cx) {
   const work = view.work;
-  const close = action(t, "studio-work-close", "Close", false, (_e, cx) => {
-    syncDraft(view, cx);
-    closeWork(view);
-    cx.notify();
-  });
-  const panel = v_flex().flex_none().w_full().gap(8).px(8).child(line(t, "New Work").font_semibold());
-  if (!work.target) return panel.children(picker(view, t)).child(h_flex().flex_none().child(close));
-
-  const draft = draftIn(view);
-  const locked = draft.submit.state === "sending" || draft.submit.state === "unknown";
-  const discard = work.confirm === "discard";
-  return panel
-    .child(line(t, `${work.target.label} · ${work.target.repo}`, "muted"))
-    .children(CHOICES.map(([kind, title, about]) =>
-      choice(t, `studio-kind-${kind}`, title, about, draft.kind === kind, (_e, cx) =>
-        change(view, setKind(draftIn(view), kind), cx))))
-    .child(line(t, "A small change goes through the factory. A direct edit in the owner console is an uncommitted change in your checkout.", "muted"))
-    .when(draft.kind !== "request", (el) => el.child(field(t, Input.new(work.fields.title)).h(32)))
-    .child(field(t, Textarea.new(work.fields.text)).h(120))
-    .child(line(t, "Drafts are saved as plain text in the Herdr home.", "muted"))
-    .when(locked, (el) => el.child(line(t, "Changes to the text are not saved until this send is settled.", "muted")))
-    .when(!locked, (el) => el.children(originRows(view, t, draft)))
-    .children(outcome(view, t, draft))
-    .when(discard, (el) => el.child(line(t, "Discard this draft? It cannot be brought back.", "blocked")))
-    .child(h_flex().flex_none().flex_wrap().gap(8)
-      .when(!locked && !discard, (el) => el.child(action(t, "studio-work-send", "Hand in", true,
-        (_e, cx) => send(view, false, cx))))
-      .when(!locked && !discard, (el) => el.child(action(t, "studio-work-discard", "Discard", false, (_e, cx) => {
-        work.confirm = "discard";
-        cx.notify();
-      })))
-      .when(discard, (el) => el
-        .child(action(t, "studio-work-discard-yes", "Yes, discard", true, (_e, cx) => {
-          work.confirm = "";
-          work.fields.text.set_value("");
-          work.fields.title.set_value("");
-          const drafts = { ...view.drafts };
-          delete drafts[work.target.repo];
-          view.drafts = drafts;
-          view.saves++;
-          setShared(DRAFTS, drafts);
-          cx.notify();
-        }))
-        .child(action(t, "studio-work-keep", "Keep it", false, (_e, cx) => {
-          work.confirm = "";
-          cx.notify();
-        })))
-      .child(close));
-}
-
-// A read-only use of a text field, so that a command can be selected where Copy does not work.
-export function toggleGuide(view, repo, cx) {
-  view.guide = view.guide
-    ? null
-    : {
-      repo,
-      note: "",
-      rows: guide(repo).map((entry) => ({ ...entry, field: InputState.new({ value: entry.command }) })),
-    };
+  work.confirm = "";
+  work.fields.text.set_value("");
+  work.fields.title.set_value("");
+  const drafts = { ...shared(DRAFTS) };
+  delete drafts[work.target.repo];
+  view.pending = null;
+  view.saves++;
+  setShared(DRAFTS, drafts);
   cx.notify();
 }
 
-export function guideRows(view, t) {
-  const { rows, note } = view.guide;
-  return [
-    line(t, "Copy, or select the text. Studio runs none of these.", "muted").px(8),
-    ...(note ? [line(t, note, "accent").px(8)] : []),
-    ...rows.map((entry, i) =>
-      v_flex().flex_none().gap(4).px(8)
-        .child(h_flex().gap(8).items_center()
-          .child(field(t, Input.new(entry.field)).flex_1().min_w(0).h(30))
-          .child(action(t, `studio-copy-${i}`, "Copy", false, (_e, cx) => {
-            try {
-              cx.write_to_clipboard(entry.command);
-              view.guide.note = `Copied: ${entry.command}`;
-            } catch (e) {
-              view.guide.note = `Copy is not available, so select the text. ${e.message ?? e}`;
-            }
-            cx.notify();
-          })))
-        .child(line(t, entry.label, "muted"))),
-    ...PLACES.map((place) => line(t, place, "muted").px(8)),
-  ];
+export function workDialog(view, t = theme()) {
+  const work = view.work;
+  const close = () => {
+    closeWork(view);
+    closeSelf();
+  };
+  const draft = work.fields ? draftIn(view) : draftOf({}, "");
+  const { state } = draft.submit;
+  const locked = Boolean(work.sending) || state === "sending" || state === "unknown";
+  const discarding = work.confirm === "discard";
+  const written = Boolean(draft.text || draft.title);
+
+  const body = div().id("work-body").flex().flex_col().min_h(0).overflow_y_scroll().px(24).py(12).gap(16)
+    .child(h_flex().flex_none().gap(10).items_stretch().children(CHOICES.map((c) => tile(view, t, draft, c, locked || !work.fields))))
+    .child(repository(view, t, locked));
+  if (work.fields) {
+    body
+      .when(draft.kind === "small", (el) => el.child(note(
+        "A small change goes through the factory. A direct edit in the owner console is an uncommitted change in your checkout.",
+        t.muted)))
+      .when(draft.kind !== "request", (el) => el.child(part(t, "Title", C.field(t, work.fields.title).h(34))))
+      .child(part(t, "What do you want?", C.field(t, work.fields.text).h(104))
+        .when(written, (el) => el.child(note("Drafts are saved as plain text in the Herdr home.", t.muted)))
+        .when(locked, (el) => el.child(note("Changes to the text are not saved until this send is settled.", t.muted))))
+      .when(!locked, (el) => el.child(origins(view, t, draft)))
+      .children(outcome(view, t, draft));
+  }
+
+  const foot = h_flex().flex_none().px(24).pt(8).pb(20).gap(8).items_center()
+    .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).text_color(discarding ? t.blocked : t.muted)
+      .child(discarding ? "Discard this draft? It cannot be brought back."
+        : work.target ? `Goes to ${work.target.label} as ${GOES[draft.kind]}.` : "Choose a repository first."));
+  if (discarding) {
+    foot
+      .child(dialogButton(t, "studio-work-keep", "Keep it", () => {
+        work.confirm = "";
+      }))
+      .child(dialogButton(t, "studio-work-discard-yes", "Yes, discard", (cx) => discard(view, cx), { kind: "primary" }));
+  } else {
+    foot
+      .when(!locked && written, (el) => el.child(C.tool(t, "studio-work-discard", "Discard draft", () => {
+        work.confirm = "discard";
+      }).h(32)))
+      .child(dialogButton(t, "studio-work-close", "Cancel", close))
+      .when(!locked && Boolean(work.fields), (el) => el.child(dialogButton(t, "studio-work-send", "Send",
+        (cx) => send(view, false, cx), { kind: "primary", icon: path("send") })));
+  }
+  return backdrop(view, "churn-studio-new-work", close)
+    .child(sheet(t, 640).child(dialogHead(t, "New Work", close)).child(body).child(foot));
 }

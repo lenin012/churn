@@ -1,13 +1,18 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, exec, panes, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
-import { readProjects } from "./actions.js";
-import { actionPanel, overview } from "./attention-view.js";
+import { checking, exec, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
+import { readProjects, sendAction } from "./actions.js";
+import { actionDialog, initAction, openItem, outcomeMessage, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
-import { closeWork, guideRows, loadDrafts, openWork, syncDraft, toggleGuide, workPanel } from "./intake-view.js";
-import { bar, button, menu, NEW_WORK, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
-import { chooseRepository, onboardPanel } from "./onboard-view.js";
-import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
+import { ASK, DRAFTS, openDialog, RESULT } from "./host.js";
+import { restoreDrafts, submit } from "./intake.js";
+import { closeWork, initWork, workDialog } from "./intake-view.js";
+import { closeMenu, initMenu, menu } from "./menu-view.js";
+import { bar, button, NEW_WORK, OPEN, showAsked, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
+import { SLUG } from "./onboard.js";
+import { approveRepository, chooseRepository, onboardPanel } from "./onboard-view.js";
+import { callChurn, joinProjects, readState } from "./project.js";
+import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
 import { heading } from "./work-view.js";
 import { header as factoryHeader, overviewBody } from "./factory-view.js";
 import { rail, sidebar } from "./side-view.js";
@@ -22,6 +27,8 @@ const READS = {
   requests: ["curate", "list", "--json"],
 };
 const LIST = { factories: "factories", roster: "repos", requests: "requests" };
+// `{at, what: "action", id, action}`: opens an action's dialog. For screenshots: a shell cannot click.
+const SHOW = "churn.studio.show";
 
 // `project`: a repo path, "all", or null while the owner has chosen nothing.
 const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, sort: "oldest", ...shared(VIEW) });
@@ -37,8 +44,18 @@ function age(since) {
 function writeSummary(projects, at) {
   const items = attentionOf(projects, Date.now());
   const needs = badgeOf(items);
+  // For the project switcher, which is a copy of its own.
+  const list = projects.map((p) => ({
+    repo: p.repo,
+    name: p.name,
+    label: p.label,
+    registered: p.registered,
+    needs: badgeOf(items, p.repo),
+    onboarding: p.orders.some((o) => o.slug === SLUG && (o.state === "open" || o.state === "blocked")),
+  }));
   const last = shared(SUMMARY);
-  if (last?.needs === needs && last.work && at - last.at < SUMMARY_AGE / 2) return;
+  if (last?.needs === needs && last.work && at - last.at < SUMMARY_AGE / 2 &&
+    JSON.stringify(last.projects) === JSON.stringify(list)) return;
   const station = (record) => {
     const name = currentStation(record) ?? "gate";
     return name[0].toUpperCase() + name.slice(1);
@@ -53,15 +70,7 @@ function writeSummary(projects, at) {
       .map((o) => ({ name: `${o.slug} · ${station(o)}`, needs: false, note: running(o) }))),
   ].slice(0, 7);
   const byName = Object.fromEntries(projects.map((p) => [p.name, badgeOf(items, p.repo)]));
-  setShared(SUMMARY, { needs, at, work, byName });
-}
-
-function projectState(project, items) {
-  if (!project.registered) return ["Not registered", "muted"];
-  const needs = badgeOf(items, project.repo);
-  if (needs) return [`Needs you · ${needs}`, "blocked"];
-  const active = project.running + project.requests.filter((r) => r.state === "running").length;
-  return active ? [`${active} active`, "working"] : ["Quiet", "muted"];
+  setShared(SUMMARY, { needs, at, work, byName, projects: list });
 }
 
 export default class ChurnStudio extends View {
@@ -90,30 +99,26 @@ export default class ChurnStudio extends View {
     this.sortOpen = false;
     this.action = null;
     this.flash = "";
-    this.switcher = false;
     this.onboard = null;
-    this.work = null;
-    this.guide = null;
-    this.drafts = {};
-    this.saves = 0;
     if (checking()) return;
+    const role = props()?.role;
     // `mod.open churn-studio` gives no role: it is the menu.
-    if (!props()?.role || props().role === "menu") this.focus.focus();
-    if (props()?.role === "bar") this.watchSummary(cx);
-    if (props()?.role !== "factory") return;
+    if (!role || role === "menu") initMenu(this, cx);
+    if (role === "switcher") initSwitcher(this, cx);
+    if (role === "new-work") initWork(this, cx);
+    if (role === "action") initAction(this, cx);
+    if (role === "bar") {
+      this.watchSummary(cx);
+      cx.timer.every(200, () => showAsked(this));
+    }
+    if (role !== "factory") return;
 
     this.sent = shared("churn.sent");
-    loadDrafts(this);
+    // A send that a restart cut off is not known to have failed or arrived.
+    setShared(DRAFTS, restoreDrafts(shared(DRAFTS)));
     this.refresh(cx, true);
     this.watch(cx);
-    cx.timer.every(500, (cx) => {
-      syncDraft(this, cx);
-      // The bar's New Work: this waits for the first read, to know the projects.
-      const asked = shared(NEW_WORK);
-      if (!asked || !this.projects) return;
-      setShared(NEW_WORK, null);
-      if (Date.now() - asked < 30_000) openWork(this, viewState().project, cx);
-    });
+    cx.timer.every(200, (cx) => this.serve(cx));
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
@@ -132,6 +137,84 @@ export default class ChurnStudio extends View {
         (running && age >= (visible ? 30_000 : 60_000)) || age >= SUMMARY_AGE - 10_000;
       if (due && age >= minGap) this.refresh(cx, false);
     });
+  }
+
+  // The layout's factory view does what the bar and the overlays ask.
+  serve(cx) {
+    // The bar's New Work: this waits for the first read, to know the projects.
+    const opened = shared(NEW_WORK);
+    if (opened && this.projects) {
+      setShared(NEW_WORK, null);
+      if (Date.now() - opened < 30_000) openDialog("new-work", { project: viewState().project });
+    }
+    const shown = shared(SHOW);
+    if (shown?.what === "action" && this.projects) {
+      setShared(SHOW, null);
+      const item = attentionOf(this.projects, Date.now())
+        .find((i) => i.id === shown.id && (!shown.action || i.action === shown.action));
+      if (item && Date.now() - shown.at < 30_000) openItem(this, item, cx);
+    }
+    const asked = shared(ASK);
+    if (!asked) return;
+    setShared(ASK, null);
+    if (Date.now() - asked.at > 30_000) return;
+    if (asked.type === "submit") this.submit(asked, cx);
+    else if (asked.type === "send") this.send(asked, cx);
+    else if (asked.type === "stale") this.stale = true;
+    else {
+      // The owner chose something else than the onboarding that shows.
+      this.onboard = null;
+      if (asked.type === "repository") chooseRepository(this, asked.purpose, cx);
+      if (asked.type === "approve") approveRepository(this, asked.repo, cx);
+      cx.notify();
+    }
+  }
+
+  answer(token, result, cx, unheard) {
+    setShared(RESULT, { token, result });
+    // The dialog takes the result at once. If it is closed, the view says what came of it.
+    cx.timer.after(2000, (cx) => {
+      if (shared(RESULT)?.token !== token) return;
+      setShared(RESULT, null);
+      if (!unheard) return;
+      this.flash = unheard;
+      cx.notify();
+    });
+  }
+
+  submit({ token, target, again }, cx) {
+    const store = { get: () => shared(DRAFTS) ?? {}, set: (drafts) => setShared(DRAFTS, drafts) };
+    // `submit` saves the draft as "sending", with its key, before its first await.
+    const sending = submit({ exec, store }, target, { again });
+    cx.spawn(async (cx) => {
+      const { state } = (await sending).submit;
+      this.stale = true;
+      if (state === "sent" || state === "unknown") setShared("churn.sent", Date.now());
+      this.answer(token, state, cx);
+      cx.notify();
+    });
+  }
+
+  send({ token, open, text, what }, cx) {
+    cx.spawn(async (cx) => {
+      let result = await sendAction(exec, open, text);
+      this.stale = true;
+      if (result.status === "sent" || result.status === "unknown") setShared("churn.sent", Date.now());
+      if (result.status === "sent") this.flash = `Sent: ${open.action} “${what}”.`;
+      if (result.status === "changed") {
+        const item = attentionOf(result.projects, Date.now()).find((i) => i.repo === open.target.repo && i.id === open.id);
+        result = { status: "changed", record: result.record, item };
+      }
+      this.answer(token, result, cx, result.status !== "sent" && `${what}: ${outcomeMessage(open, result)}`);
+      cx.notify();
+    });
+  }
+
+  // Cleanup when an overlay goes: by Escape too, which the mod does not hear of.
+  async close() {
+    if (props()?.role === "new-work") closeWork(this);
+    if (props()?.role === "switcher") closeSwitcher();
+    if (!props()?.role || props().role === "menu") closeMenu();
   }
 
   // A hidden factory panel may not be mounted: then the bar counts for itself.
@@ -229,7 +312,14 @@ export default class ChurnStudio extends View {
     if (role === "factory") return this.factory(cx);
     if (role === "side") return sidebar();
     if (role === "rail") return rail();
+    if (role === "switcher") return switcher(this);
+    if (role === "new-work") return workDialog(this);
+    if (role === "action") return actionDialog(this);
     return menu(this);
+  }
+
+  changeView(change) {
+    changeView(change);
   }
 
   change(change, cx) {
@@ -282,7 +372,6 @@ export default class ChurnStudio extends View {
         .child(v_flex().w_full().max_w(520).gap(12)
           .when(Boolean(card), (el) => el.child(card))
           .when(Boolean(this.onboard), (el) => el.child(onboardPanel(this, t)))
-          .when(Boolean(this.work), (el) => el.child(workPanel(this, t)))
           .child(h_flex().flex_none().gap(8).items_center()
             .child(div().flex_1().min_w(0).child(this.statusLine(t)))
             .child(this.refreshButton(t)))
@@ -297,85 +386,25 @@ export default class ChurnStudio extends View {
     const gone = view.project !== null && view.project !== ALL && !scope.length;
     const project = this.projects.find((p) => p.repo === view.project);
     // "Needs you" is a page of its own, over every project, with its own header.
-    const page = needsYou && !this.work && !this.onboard && !this.action;
+    const page = needsYou && !this.onboard;
     const body = root
       .gap(12)
       .when(!page, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
       .when(Boolean(this.flash) || this.state === "stale" || this.state === "unavailable", (el) => el.child(this.statusLine(t)))
       .when(Boolean(card), (el) => el.child(card));
-    if (this.work) return body.child(workPanel(this, t));
     if (this.onboard) return body.child(onboardPanel(this, t));
-    if (this.action) return body.child(actionPanel(this, t));
     if (needsYou) return body.child(overview(this, t, items, view));
-    const picked = shared("churn.studio.picker");
-    if (picked && Date.now() - picked < 30_000) this.switcher = true;
     const live = new Set(terminals().map((terminal) => terminal.address));
     return body
-      .when(this.switcher, (el) => el.child(this.projectList(t, view, items)))
       .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
         .child(`The selected project is no longer listed: ${view.project}`)))
       .children(overviewBody(this, scope, view, items, live, cx));
   }
 
-  // Collapsed until asked for. It is for the selected project, so another selection closes it.
-  commandList(t, view) {
-    const repo = this.projects.find((p) => p.repo === view.project)?.repo ?? null;
-    if (this.guide && this.guide.repo !== repo) this.guide = null;
-    return v_flex()
-      .flex_none()
-      .gap(4)
-      .child(heading(this, t, "studio-guide", "Commands", 6, Boolean(this.guide), (_e, cx) => toggleGuide(this, repo, cx)))
-      .when(Boolean(this.guide), (el) => el.children(guideRows(this, t)));
-  }
-
-  // One line: the project switcher, New Work, what needs the owner, and Refresh.
-  header(t, view, items, needsYou) {
-    const project = this.projects.find((p) => p.repo === view.project);
-    const count = badgeOf(items);
-    const title = project?.label ?? "All projects";
-    const needs = project ? badgeOf(items, project.repo) : 0;
-    return h_flex()
-      .flex_none()
-      .gap(4)
-      .items_center()
-      .child(this.row(t, "studio-switcher", `Project: ${title}, ${needs ? `${needs} need you, ` : ""}${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
-        this.switcher = !this.switcher;
-        closeWork(this);
-        this.onboard = null;
-        this.action = null;
-        setShared(OPEN, false);
-        cx.notify();
-      })
-        .flex_1()
-        .min_w(0)
-        .tooltip(project?.repo ?? "Every factory project")
-        .child(div().min_w(0).truncate().font_semibold().text_size(13).child(`${this.switcher ? "▾" : "▸"} ${title}`))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).text_size(11).child(project?.repo ?? ""))
-        .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`${needs} !`))))
-      .child(button(t, "studio-new-work", "New Work", (_e, cx) => openWork(this, view.project, cx), { primary: true })
-        .child("New Work"))
-      .child(this.row(t, "studio-needs-you", `Needs you, ${count}`, needsYou, (_e, cx) => {
-        closeWork(this);
-        this.onboard = null;
-        this.action = null;
-        this.switcher = false;
-        setShared(OPEN, !needsYou);
-        cx.notify();
-      })
-        .flex_none()
-        .child(div().text_color(count ? t.blocked : t.muted).child(`Needs you ${count}`)))
-      .child(this.refreshButton(t));
-  }
-
   // Closes what was opened last. False: there was nothing to close.
   closeInnermost() {
-    if (this.work?.confirm) this.work.confirm = "";
-    else if (this.work) closeWork(this);
-    else if (this.onboard) this.onboard = null;
-    else if (this.action) this.action = null;
-    else if (this.switcher) this.switcher = false;
+    if (this.onboard) this.onboard = null;
     else if (shared(OPEN)) setShared(OPEN, false);
-    else if (this.guide) this.guide = null;
     else return false;
     return true;
   }
@@ -431,41 +460,6 @@ export default class ChurnStudio extends View {
         cx.notify();
       }))
       .when(!closed, (el) => el.children(rows));
-  }
-
-  projectList(t, view, items) {
-    const space = spaces().find((s) => s.active);
-    const tabs = new Set(space?.tabs.map((tab) => tab.id));
-    const cwd = panes().find((pane) => pane.terminal && tabs.has(pane.tab))?.cwd;
-    const suggested = view.project === null ? suggestProject(space, this.projects, cwd) : null;
-    const select = (project) => (_e, cx) => {
-      this.switcher = false;
-      setShared("churn.studio.picker", null);
-      changeView({ project });
-      cx.notify();
-    };
-    const lines = (title, path, note, tone) =>
-      v_flex().flex_1().min_w(0)
-        .child(h_flex().gap(8)
-          .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
-          .child(div().flex_none().text_color(t[tone]).child(note)))
-        .when(Boolean(path), (el) => el.child(div().truncate().text_color(t.muted).child(path)));
-
-    const rows = [
-      this.row(t, "studio-project-all", "All projects", view.project === ALL, select(ALL))
-        .child(lines("All projects", "", "", "muted")),
-      ...this.projects.map((project) => {
-        const [state, tone] = projectState(project, items);
-        const note = project === suggested ? `Suggested · ${state}` : state;
-        return this.row(t, `studio-project-${project.repo}`, `${project.label}, ${note}`, view.project === project.repo, select(project.repo))
-          .tooltip(project.repo)
-          .child(lines(project.label, project.repo, note, tone));
-      }),
-      ...[["onboard", "Onboard repository"], ["open", "Open existing project"]].map(([purpose, label]) =>
-        this.row(t, `studio-project-${purpose}`, label, false, (_e, cx) => chooseRepository(this, purpose, cx))
-          .child(div().text_color(t.accent).child(label))),
-    ];
-    return v_flex().flex_none().gap(4).children(rows);
   }
 
   workspaceList(t, view) {

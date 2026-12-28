@@ -2,14 +2,11 @@
 import { div, image, svg } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import {
-  closeOverlay,
   layout,
-  layouts,
   machines,
   notify,
   openOverlay,
   pickFolder,
-  props,
   run,
   setShared,
   shared,
@@ -27,6 +24,38 @@ export const SUMMARY = "churn.studio.summary";
 export const SUMMARY_AGE = 60_000;
 // When the bar asked the factory view for New Work.
 export const NEW_WORK = "churn.studio.new";
+// Whether the project switcher is open, so that its button shows it.
+export const SWITCHER = "churn.studio.switcher";
+export const MENU = "churn.studio.menu";
+// `{at, what}`: opens a popover as its button does. For screenshots: a shell cannot click.
+const SHOW = "churn.studio.show";
+
+export function openSwitcher(view) {
+  const compact = view.width !== undefined && view.width < 1100;
+  const zoom = view.zoom();
+  openOverlay({
+    mod: "churn-studio", kind: "popup", frame: "none", width: 400, height: 640,
+    at: { x: (compact ? 110 : 136) * zoom, y: 45 * zoom }, props: { role: "switcher" },
+  });
+}
+
+// Wide enough for the guide beside the menu. The bar is as wide as the window.
+export function openMenu(view, guide = false) {
+  const zoom = view.zoom();
+  openOverlay({
+    mod: "churn-studio", kind: "popup", frame: "none", width: 692, height: 700,
+    at: { x: Math.max(0, ((view.width ?? 1280) - 700) * zoom), y: 45 * zoom }, props: { role: "menu", guide },
+  });
+}
+
+export function showAsked(view) {
+  const asked = shared(SHOW);
+  if (!asked || (asked.what !== "projects" && asked.what !== "menu" && asked.what !== "guide")) return;
+  setShared(SHOW, null);
+  if (Date.now() - asked.at > 30_000) return;
+  if (asked.what === "projects") openSwitcher(view);
+  else openMenu(view, asked.what === "guide");
+}
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -154,11 +183,8 @@ export function bar(view, t = theme()) {
       .when(!compact, (el) => el.child(h_flex().gap(4)
         .child(text("Churn", 13.5).font_bold())
         .child(text("Studio", 13.5, t.muted)))))
-    .child(boxed("bar-project", `Project ${name}`, () => {
-      run("layout.show", { id: "factory" });
-      setShared(OPEN, false);
-      setShared("churn.studio.picker", Date.now());
-    }).px(11)
+    .child(boxed("bar-project", `Project ${name}`, () => openSwitcher(view)).px(11)
+      .when(Boolean(shared(SWITCHER)), (el) => el.border_color(t.accent))
       .child(icon("folder", 15, t.muted))
       .child(text(name, 13).font_semibold())
       .child(icon("chevron-down", 13, t.muted)))
@@ -177,48 +203,10 @@ export function bar(view, t = theme()) {
     }, { kind: "primary", icon: path("plus") }).h(31).font_semibold().text_size(13))
     .child(C.button({ ...t, raised: t.surface }, "studio-new-terminal", "Terminal", newTerminal,
       { icon: path("plus"), name: "New terminal" }).h(31).px(13).font_semibold().text_size(13))
-    .child(press("studio-more", "More", () => openOverlay({ mod: "churn-studio", kind: "popup", width: 300, height: 380, props: { role: "menu" } }))
+    .child(press("studio-more", "More", () => openMenu(view))
       .size(28).rounded(6).justify_center().hover((s) => s.bg(t.hover))
+      .when(Boolean(shared(MENU)), (el) => el.bg(t.selected))
       .child(icon("ellipsis", 16, t.muted)));
-}
-
-export function menu(view, t = theme()) {
-  const close = () => {
-    const overlay = props()?.overlay;
-    if (overlay) closeOverlay(overlay);
-  };
-  const current = shared("layout");
-  const row = (id, label, command, args, on = false) =>
-    button(t, id, label, () => {
-      close();
-      run(command, args);
-    }, { on })
-      .h(32)
-      .child(div().flex_1().min_w(0).truncate().child(label))
-      .when(on, (el) => el.child(div().text_size(11).text_color(t.muted).child("Current")));
-
-  return v_flex()
-    .id("churn-studio-menu")
-    .track_focus(view.focus)
-    .on_key_down((e, cx) => {
-      if (e.key !== "escape") return;
-      close();
-      cx.stop_propagation();
-    })
-    .size_full()
-    .min_h(0)
-    .p(4)
-    .bg(t.popover)
-    .text_size(13)
-    .overflow_y_scrollbar()
-    .child(row("studio-palette", "Search and commands", "app.palette", {}))
-    .child(row("studio-help", "Shortcuts and help", "app.help", {}))
-    .child(row("studio-look", "Appearance", "app.settings", { section: "look" }))
-    .child(row("studio-machines", "Machines", "app.settings", { section: "machines" }))
-    .child(row("studio-settings", "All settings", "app.settings", {}))
-    .child(div().flex_none().mx(8).my(4).h(1).bg(t.border))
-    .child(div().flex_none().px(8).py(4).text_size(11).text_color(t.muted).child("Layouts"))
-    .children(layouts().map((name) => row(`studio-layout-${name}`, name, "layout.switch", { name }, name === current)));
 }
 
 // Shown while no project is registered. `onboard` and `existing` are click handlers.

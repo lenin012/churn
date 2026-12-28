@@ -1,21 +1,19 @@
-// What waits for the owner, and the panel that acts on one record. `view` is the ChurnStudio copy that draws them.
+// What waits for the owner, and the dialog that acts on one record. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
-import { h_flex, Input, InputState, Popover, Textarea, TextareaState, v_flex } from "gpui-base";
-import { exec, setShared, shared } from "herdr";
-import { answerText, isKeyed, newKey, readRequest, sendAction } from "./actions.js";
-import { attentionOf } from "./attention.js";
+import { h_flex, InputState, Popover, TextareaState, v_flex } from "gpui-base";
+import { exec, props, run, setShared, shared, theme } from "herdr";
+import { answerText, isKeyed, newKey, readRequest } from "./actions.js";
 import * as C from "./controls.js";
-import { button as studioButton, OPEN } from "./native.js";
-import { approveRepository } from "./onboard-view.js";
+import { ask, closeSelf, openDialog, RESULT } from "./host.js";
+import { OPEN } from "./native.js";
 import { lockTarget } from "./project.js";
-import { accentButton, ago, badge, card, iconTile, path, raisedButton, text, tint } from "./ui.js";
+import {
+  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, icon, iconTile, label, MONO, path, radio, raisedButton, sheet,
+  text, tint,
+} from "./ui.js";
 import { checksOf, explain } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
-
-const line = (t, text, tone = "foreground") => div().flex_none().whitespace_normal().text_color(t[tone]).child(text);
-const field = (t, element) =>
-  element.px(12).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
 
 const KINDS = {
   Answer: ["Curator's question", "message"],
@@ -147,35 +145,51 @@ function formFor(action, record) {
 export function openItem(view, item, cx) {
   const project = view.projects.find((p) => p.repo === item.repo);
   if (!project) return;
+  view.flash = "";
+  openDialog("action", { item, target: lockTarget(project) });
+  cx.notify();
+}
+
+// The dialog's own copy starts here, with the record as the factory view showed it.
+export function initAction(view, cx) {
+  const { item, target } = props();
   const open = {
     kind: item.kind,
     id: item.id,
     // Fix says what to do, and takes a reply.
     action: item.action === "Fix" ? "Reply" : item.action,
-    target: lockTarget(project),
+    target,
     shown: item.record,
     key: newKey(),
     attempted: false,
   };
-  const current = { item, open, form: null, message: "", busy: "", done: false };
+  const current = { item, open, form: null, message: "", busy: "", done: false, token: null };
   view.action = current;
-  view.flash = "";
-  if (item.kind === "order") {
-    current.form = formFor(open.action, item.record);
-    cx.notify();
-    return;
-  }
-  current.busy = "Reading the request…";
-  cx.notify();
   cx.spawn(async (cx) => {
-    try {
-      open.shown = await readRequest(exec, open.target.repo, open.id);
-      current.form = formFor(open.action, open.shown);
-    } catch (e) {
-      current.message = `Nothing can be sent. ${e.message ?? e}`;
-      current.done = true;
+    await cx.sleep(0);
+    if (item.kind === "order") {
+      current.form = formFor(open.action, item.record);
+      current.form.text?.focus();
+    } else {
+      current.busy = "Reading the request…";
+      cx.notify();
+      try {
+        open.shown = await readRequest(exec, target.repo, open.id);
+        current.form = formFor(open.action, open.shown);
+      } catch (e) {
+        current.message = `Nothing can be sent. ${e.message ?? e}`;
+        current.done = true;
+      }
+      current.busy = "";
     }
-    current.busy = "";
+    cx.notify();
+  });
+  cx.timer.every(200, (cx) => {
+    const found = shared(RESULT);
+    if (!current.token || found?.token !== current.token) return;
+    setShared(RESULT, null);
+    current.token = null;
+    finish(current, found.result);
     cx.notify();
   });
 }
@@ -190,14 +204,26 @@ function textOf({ open, form }) {
   return form.text.value().trim() ? form.text.value() : null;
 }
 
-function showChanged(view, current, result) {
+export function outcomeMessage(open, result) {
+  if (result.status === "refused") return result.message;
+  if (result.status === "unknown") {
+    return isKeyed(open.action)
+      ? `The outcome is not known: ${result.message}. A retry with the same key is safe.`
+      : `The outcome is not known: ${result.message}. Refresh and check the record before you try again.`;
+  }
+  if (!result.item) {
+    return `The record changed, so nothing was sent. ${open.kind === "order" ? explain(result.record) : "Open it again."}`;
+  }
+  return "The record changed, so nothing was sent. Read it again.";
+}
+
+function showChanged(current, result) {
   const { open } = current;
-  const item = attentionOf(result.projects, Date.now()).find((i) => i.repo === open.target.repo && i.id === open.id);
+  const { item } = result;
   open.shown = result.record;
   open.key = newKey();
   if (!item) {
     current.done = true;
-    current.message = `The record changed, so nothing was sent. ${open.kind === "order" ? explain(result.record) : "Open it again."}`;
     return;
   }
   const action = item.action === "Fix" ? "Reply" : item.action;
@@ -205,137 +231,154 @@ function showChanged(view, current, result) {
   if (action !== open.action || open.kind === "request") current.form = formFor(action, result.record);
   open.action = action;
   current.item = item;
-  current.message = "The record changed, so nothing was sent. Read it again.";
 }
 
-function send(view, current, cx) {
-  if (current.busy || view.action !== current) return;
+function finish(current, result) {
+  const { open } = current;
+  current.busy = "";
+  if (result.status === "sent") return closeSelf();
+  current.message = outcomeMessage(open, result);
+  if (result.status === "changed") return showChanged(current, result);
+  if (result.status === "unknown") {
+    open.attempted = true;
+    current.done = !isKeyed(open.action);
+  } else {
+    open.attempted = false;
+    open.key = newKey();
+  }
+}
+
+// The factory view sends, so that closing the dialog does not cut the call off.
+function send(current, cx) {
+  if (current.busy) return;
   const { open } = current;
   // A repeat sends the very text of the first call.
-  const text = open.attempted ? current.sent : textOf(current);
-  if (text === null) {
+  const value = open.attempted ? current.sent : textOf(current);
+  if (value === null) {
     current.message = open.action === "Answer" ? "Answer every question first." : "Write something first.";
     cx.notify();
     return;
   }
   current.busy = "Sending…";
-  current.sent = text;
+  current.sent = value;
   current.message = "";
+  current.token = newKey();
+  ask({ type: "send", token: current.token, open, text: value, what: current.item.what });
   cx.notify();
-  cx.spawn(async (cx) => {
-    const result = await sendAction(exec, open, text);
-    current.busy = "";
-    view.stale = true;
-    if (result.status === "sent") {
-      setShared("churn.sent", Date.now());
-      view.flash = `Sent: ${open.action} “${current.item.what}”.`;
-      if (view.action === current) view.action = null;
-    } else if (result.status === "changed") {
-      showChanged(view, current, result);
-    } else if (result.status === "unknown") {
-      setShared("churn.sent", Date.now());
-      open.attempted = true;
-      current.done = !isKeyed(open.action);
-      current.message = current.done
-        ? `The outcome is not known: ${result.message}. Refresh and check the record before you try again.`
-        : `The outcome is not known: ${result.message}. A retry with the same key is safe.`;
-    } else {
-      open.attempted = false;
-      open.key = newKey();
-      current.message = result.message;
-    }
-    // The owner may have left the panel: the outcome is then shown above the list.
-    if (view.action !== current && result.status !== "sent") view.flash = `${current.item.what}: ${current.message}`;
-    cx.notify();
-  });
 }
 
-const button = (t, id, label, primary, action) => studioButton(t, id, label, action, { primary }).child(label);
+const prose = (value, color) =>
+  div().flex_none().whitespace_normal().line_height(1.5).text_size(13).when(Boolean(color), (el) => el.text_color(color)).child(value);
 
-function questions(view, t, current) {
+const part = (t, title, ...children) =>
+  v_flex().flex_none().gap(7).child(label(t, title)).children(children);
+
+const box = (t) => v_flex().flex_none().px(12).py(10).gap(4).rounded(8).bg(t.background).border(1).border_color(t.border);
+
+function option(t, i, j, q, value, suggested) {
+  const picked = q.picked === value;
+  return C.control(t, `studio-option-${i}-${j}`, () => {
+    q.picked = picked ? null : value;
+  }, { name: value, role: "radio_button", hover: (s) => s.bg(t.hover) })
+    .flex().items_center().w_full().px(10).py(6).gap(10).rounded(8).when(picked, (el) => el.bg(t.selected))
+    .child(radio(t, picked))
+    .child(div().flex_1().min_w(0).whitespace_normal().text_size(13).child(value))
+    .when(suggested, (el) => el.child(text("Suggested", 12, t.muted)));
+}
+
+function questions(t, current) {
   return current.form.questions.map((q, i) =>
-    v_flex().flex_none().gap(4)
-      .child(line(t, `${i + 1}. ${q.question.question}`).font_semibold())
-      .children((q.question.options ?? []).map((option, j) => {
-        const picked = q.picked === option;
-        return view
-          .row(t, `studio-option-${i}-${j}`, option, picked, (_e, cx) => {
-            q.picked = picked ? null : option;
-            cx.notify();
-          })
-          .child(div().flex_1().min_w(0).whitespace_normal()
-            .child(`${picked ? "● " : "○ "}${option}${option === q.question.default ? " (suggested)" : ""}`));
-      }))
-      .child(field(t, Input.new(q.words)).h(32)));
+    v_flex().flex_none().gap(6)
+      .child(prose(`${i + 1}. ${q.question.question}`).font_semibold())
+      .children((q.question.options ?? []).map((value, j) => option(t, i, j, q, value, value === q.question.default)))
+      .child(C.field(t, q.words).h(32)));
 }
 
 // The draft as it will be handed in, with every assumption.
 function draft(t, record) {
   const entry = record.draft;
-  if (!entry) return [line(t, "The draft cannot be shown.", "blocked")];
-  const guesses = (list) => (list ?? []).map((a) => line(t, `Assumption: ${a.text}`, "accent"));
+  if (!entry) return [prose("The draft cannot be shown.", t.blocked)];
+  const guesses = (list) => (list ?? []).map((a) => prose(`Assumption: ${a.text}`, t.accent));
   if (entry.order) {
     const { title, scope, outcome, assumptions } = entry.order;
-    return [
-      line(t, title).font_semibold(),
-      ...(scope?.change?.length ? [line(t, `Changes: ${scope.change.join(", ")}`, "muted")] : []),
-      ...(scope?.add?.length ? [line(t, `Adds: ${scope.add.join(", ")}`, "muted")] : []),
-      ...(outcome ?? []).map((o) => line(t, o.text)),
-      ...guesses(assumptions),
-    ];
+    return [part(t, "Draft", box(t)
+      .child(prose(title).font_semibold())
+      .when(Boolean(scope?.change?.length), (el) => el.child(prose(`Changes: ${scope.change.join(", ")}`, t.muted)))
+      .when(Boolean(scope?.add?.length), (el) => el.child(prose(`Adds: ${scope.add.join(", ")}`, t.muted)))
+      .children((outcome ?? []).map((o) => prose(o.text)))
+      .children(guesses(assumptions)))];
   }
   const { title, slices, assumptions } = entry.feature;
   return [
-    line(t, title).font_semibold(),
-    ...guesses(assumptions),
-    ...slices.map((s) => v_flex().flex_none().pl(8)
-      .child(line(t, `${s.id} · ${s.title}`))
-      .child(line(t, s.change, "muted"))
-      .child(line(t, s.outcome, "muted"))),
+    part(t, "Draft", box(t).child(prose(title).font_semibold()).children(guesses(assumptions))),
+    ...slices.map((s) => box(t)
+      .child(prose(`${s.id} · ${s.title}`).font_semibold())
+      .child(prose(s.change, t.muted))
+      .child(prose(s.outcome, t.muted))),
   ];
 }
 
-function content(view, t, current) {
+function content(t, current) {
   const { item, open } = current;
   const record = open.shown;
   if (item.kind === "request") {
-    const rows = [line(t, record.text ?? "", "muted")];
+    const rows = [part(t, "Request", prose(record.text ?? ""))];
     if (!current.form) return rows;
-    if (record.reason) rows.push(line(t, record.reason, "blocked"));
-    if (open.action === "Answer") return [...rows, ...questions(view, t, current)];
-    if (open.action === "Retry") return [...rows, field(t, Textarea.new(current.form.text)).h(90)];
+    if (record.reason) rows.push(prose(record.reason, t.blocked));
+    if (open.action === "Answer") return [...rows, ...questions(t, current)];
+    if (open.action === "Retry") return [...rows, part(t, "Your answer", C.field(t, current.form.text).h(90))];
     return [...rows, ...draft(t, record)];
   }
   const paths = record.ownerAction?.protectedPaths ?? [];
-  const rows = [
-    line(t, record.reason || explain(record)),
-    ...(record.branch ? [line(t, `Branch: ${record.branch}`, "muted")] : []),
-    ...(paths.length ? [line(t, `Protected paths: ${paths.join(", ")}`, "accent")] : []),
-    line(t, item.next, "muted"),
-  ];
-  if (open.action === "Reply" && current.form?.text) rows.push(field(t, Textarea.new(current.form.text)).h(90));
+  const rows = [part(t, "Why it waits", prose(record.reason || explain(record)))];
+  if (record.branch) {
+    rows.push(part(t, "Branch", box(t).child(div().whitespace_normal().text_size(12).font_family(MONO).child(record.branch))));
+  }
+  if (paths.length) {
+    rows.push(part(t, "Protected paths", box(t).children(paths.map((value) =>
+      h_flex().gap(8).items_center()
+        .child(icon("file", 14, t.blocked))
+        .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).font_family(MONO).child(value))))));
+  }
+  rows.push(prose(item.next, t.muted));
+  if (open.action === "Reply" && current.form?.text) rows.push(part(t, "Your reply", C.field(t, current.form.text).h(104)));
   return rows;
 }
 
-export function actionPanel(view, t) {
+export function actionDialog(view, t = theme()) {
   const current = view.action;
+  const root = backdrop(view, "churn-studio-action", closeSelf);
+  if (!current) return root;
   const { item, open } = current;
+  const [kind, mark] = KINDS[item.action] ?? [item.action, "alert"];
+  const where = item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id);
   const retry = open.attempted && isKeyed(open.action);
-  const sends = Boolean(SEND[open.action]) && Boolean(current.form) && !current.done;
-  return v_flex().flex_none().gap(8).px(8)
-    .child(line(t, `${open.action}: ${item.what}`).font_semibold())
-    .child(line(t, `${open.target.label} · ${open.target.repo}`, "muted"))
-    .children(content(view, t, current))
-    .when(Boolean(current.message), (el) => el.child(line(t, current.message, "blocked")))
-    .when(Boolean(current.busy), (el) => el.child(line(t, current.busy, "muted")))
-    .child(h_flex().gap(8)
-      // Approval is read and answered in a terminal.
-      .when(open.action === "Approve", (el) => el.child(button(t, "studio-approve", "Approve in a terminal…", true,
-        (_e, cx) => approveRepository(view, open.target.repo, cx))))
-      .when(sends && !current.busy, (el) => el.child(button(t, "studio-send",
-        retry ? "Retry with the same key" : SEND[open.action], true, (_e, cx) => send(view, current, cx))))
-      .child(button(t, "studio-back", "Back", false, (_e, cx) => {
-        view.action = null;
-        cx.notify();
-      })));
+  const sends = Boolean(SEND[open.action]) && Boolean(current.form) && !current.done && !current.busy;
+  const main = open.action === "Approve"
+    // Approval is read and answered in a terminal.
+    ? dialogButton(t, "studio-approve", "Approve in a terminal…", () => {
+      run("layout.show", { id: "factory" });
+      ask({ type: "approve", repo: open.target.repo });
+      closeSelf();
+    }, { kind: "primary", icon: path("terminal") })
+    : sends && dialogButton(t, "studio-send", retry ? "Retry with the same key" : SEND[open.action],
+      (cx) => send(current, cx), { kind: "primary", icon: path(open.action === "Merge" ? "git-merge" : "send") });
+
+  return root.child(sheet(t, 640)
+    .child(dialogHead(t, open.action, closeSelf))
+    .child(div().id("action-body").flex().flex_col().min_h(0).overflow_y_scroll().px(24).py(12).gap(16)
+      .child(h_flex().flex_none().gap(10).items_center()
+        .child(iconTile(mark, t.blocked, tint(t.blocked)))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().whitespace_normal().text_size(13.5).font_semibold().child(item.what))
+          .child(div().truncate().text_size(12).text_color(t.muted)
+            .child(`${kind} · ${open.target.label} · ${where} · ${ago(item.record.updatedAt)}`))))
+      .children(content(t, current)))
+    .child(v_flex().flex_none().px(24).pt(8).pb(20).gap(10)
+      .when(Boolean(current.message), (el) => el.child(prose(current.message, t.blocked)))
+      .when(Boolean(current.busy), (el) => el.child(prose(current.busy, t.muted)))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(open.target.repo))
+        .child(dialogButton(t, "studio-back", "Cancel", closeSelf))
+        .when(Boolean(main), (el) => el.child(main)))));
 }

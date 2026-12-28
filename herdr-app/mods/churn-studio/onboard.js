@@ -4,7 +4,7 @@
 // in the repository through the `folder` field, and the owner runs a fixed command that names it as "$PWD".
 import { readProjects } from "./actions.js";
 
-const SLUG = "adapt-the-factory";
+export const SLUG = "adapt-the-factory";
 const CHURN = 'churn="${CHURN_COMMAND:-${CHURN_STATE_DIR:-$HOME/.local/state/churn}/bin/churn}"';
 // The single quotes make each one the same in bash, zsh and fish.
 export const COMMANDS = {

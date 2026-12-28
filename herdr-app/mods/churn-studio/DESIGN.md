@@ -112,20 +112,32 @@ recorded work there, settled ones too. Orders record no request station, so that
 filter lists the curator's requests. With no project, the welcome and the notice
 are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu.
 
+## Dialogs and popovers
+
+- New Work and an owner's action are dialogs; the project switcher, the menu and
+  the command guide are popovers. Each is an overlay, so a copy of its own.
+- Closing a copy drops its pending calls. So an overlay only draws and asks
+  (`churn.studio.ask`), and the factory view sends and reports back
+  (`churn.studio.result`). If the dialog is closed first, the view shows what
+  came of the send.
+- The project switcher reads `churn.studio.summary`, which lists the projects.
+- For screenshots, since a shell cannot click: `churn.studio.new` (a time) opens
+  New Work, and `churn.studio.show` (`{ at, what }`) opens `projects`, `menu`,
+  `guide` or `action` (with `id` and `action`).
+
 ## Owner actions
 
-- The factory header is one line: the project switcher (the list closes after a
-  choice), "Needs you N" and Refresh, with the last read in its tooltip. New Work
-  goes there too. The welcome shows only while no project is registered.
+- The project switcher and New Work are in the bar. The welcome shows only while
+  no project is registered.
 - `churn.studio.open` says whether the factory view shows what needs the owner;
-  the bar sets it. `churn.studio.summary` is `{ needs, at }`; the bar reads Churn
+  the bar sets it. `churn.studio.summary` is `{ needs, at, work, byName, projects }`; the bar reads Churn
   itself only when that is older than 60 s.
 - `actions.js` reads again and compares before every write. A request's revision
   comes from the same `driver-floor` read as the text the owner sees.
 - The roster does not give the merge policy. A mergeable order needs the owner
   only when `ownerAction.kind` is `merge`.
-- Merge, Release and Hand in take a second click on the panel. Approve only shows
-  its command until it can be launched.
+- Merge, Release and Hand in take a second click, in the dialog. Approve opens a
+  terminal.
 
 ## Onboarding
 
@@ -141,9 +153,9 @@ are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu
 
 ## New Work and the command guide
 
-- One New Work button: in the factory header, or in the bar while the factory is
-  hidden. The bar asks through `churn.studio.new`.
-- The panel locks the project it was opened for and never follows a selection.
+- One New Work button, in the bar. It asks the factory view through
+  `churn.studio.new`.
+- The dialog locks the project it was opened for and never follows a selection.
 - `churn.studio.drafts` holds one draft per repository, as plain text, saved
   500 ms after a change. A send is saved with its key before it goes out, and
   comes back as unknown after a restart.
@@ -165,8 +177,8 @@ Chosen from the screenshots of steps 2 and 5 (`.hc-reports/studio-shots/`):
 - Status and errors have a fixed line of two rows under the header, with the
   spinner. A long error may clip there; the Refresh tooltip holds it whole.
 - Text is 11, 12, 13 or 15; spacing 4, 8, 12 or 16; one `button` in `native.js`.
-- Escape closes the innermost: a confirmation, New Work, onboarding, an action,
-  the project list, "Needs you", then the guide.
+- Escape closes the top dialog or popover. In the factory view it closes
+  onboarding, then "Needs you".
 
 Not seen running, for whoever runs the latest build:
 

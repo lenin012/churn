@@ -34,8 +34,6 @@ const button = (t, id, label, primary, action) => studioButton(t, id, label, act
 
 export function openProject(view, repo, cx) {
   view.onboard = null;
-  view.action = null;
-  view.switcher = false;
   view.change({ project: repo }, cx);
 }
 
@@ -44,8 +42,6 @@ export function chooseRepository(view, purpose, cx) {
   if (view.onboard?.busy) return;
   const current = { repo: null, message: "", busy: "Choosing a folder…", command: null };
   view.onboard = current;
-  view.action = null;
-  view.switcher = false;
   cx.notify();
   cx.spawn(async (cx) => {
     try {
@@ -97,7 +93,6 @@ function startTerminal(view, current, kind, cx) {
 export function approveRepository(view, repo, cx) {
   const current = { repo: { path: repo, top: repo, branch: "", commit: true, factory: false }, message: "", busy: "", command: null };
   view.onboard = current;
-  view.action = null;
   startTerminal(view, current, "approve", cx);
 }
 
