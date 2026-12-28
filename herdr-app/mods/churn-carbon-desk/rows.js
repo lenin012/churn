@@ -31,7 +31,6 @@ export const isSettled = (order) => order.state === "merged" || order.state === 
 const isHeld = (order) => Boolean(order.hold) && !isSettled(order);
 // A held order waits for the owner by their own choice, so its block raises no alert.
 export const isBlocked = (order) => order.state === "blocked" && !order.hold;
-export const needsOwner = (order) => isBlocked(order) || isReady(order);
 export const isActiveOpen = (order) => isHeld(order) || (order.state === "open" && !isReady(order));
 
 function endedLabel(iso) {
@@ -242,33 +241,11 @@ function attemptLine(view, a, repo, t, liveTerminals) {
   return v_flex().gap(4).child(row).child(logBlock(summary, t, false));
 }
 
-function taskFunnelPill(task, index, t) {
-  const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const ran = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
-  // A stopped attempt's task stays running until its processes are gone.
-  const stopping = ran && attempts[0].result === "stopped";
-  const mark =
-    task.state === "passed" ? "✓" : task.state === "running" ? "⟳" : task.state === "failed" ? "✗" : "→";
-  const color = stopping ? t.muted : (t[TASK_TONE[task.state]] ?? t.muted);
-  const note = stopping ? " · stopping" : ran ? " · checks" : "";
-  const label = `${index + 1}. ${task.role}${note}`;
-  return h_flex()
-    .h(20)
-    .px(6)
-    .gap(4)
-    .items_center()
-    .rounded(5)
-    .bg(task.state === "running" ? `${t.working}20` : task.state === "failed" ? `${t.blocked}1c` : t.surface)
-    .when(task.state === "waiting", (el) => el.border(1).border_color(t.border))
-    .text_size(11)
-    .when(task.state === "running", (el) => el.font_medium())
-    .text_color(color)
-    .child(mark)
-    .child(label);
-}
-
 function taskDetailBlock(view, task, repo, order, t, liveTerminals) {
-  const prefix = `${slugId(repo)}-${slugId(order.order)}-${task.n}`;
+  const key = `stage:${repo} ${order.order} ${task.n}`;
+  const prefix = slugId(key);
+  const open = view.openOrders.has(key);
+  const title = task.title || `${task.role} (no title recorded)`;
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const ran = task.state === "running" && attempts.length > 0 && attempts[0].result !== "running";
   const stopping = ran && attempts[0].result === "stopped";
@@ -280,20 +257,37 @@ function taskDetailBlock(view, task, repo, order, t, liveTerminals) {
 
   return v_flex()
     .gap(4)
-    .pt(4)
-    .border_t(1)
-    .border_color(t.border)
     .child(
       h_flex()
-        .flex_wrap()
+        .id(prefix)
+        .px(6)
+        .py(4)
         .gap(6)
         .items_center()
-        .child(div().text_size(11.5).font_medium().text_color(t.foreground).child(`${task.n}. ${task.role}`))
-        .child(div().text_size(11).text_color(color).child(state))
-        .children(task.proofs.map((p) => proofChip(view, p, prefix, t))),
+        .rounded(5)
+        .bg(t.surface)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => view.toggleOrderDetails(key, cx))
+        .child(div().flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
+        .child(div().flex_1().min_w(0).whitespace_normal().text_size(11.5).text_color(t.foreground).child(`${task.n}. ${title}`))
+        .child(div().flex_none().text_size(11).text_color(color).child(state)),
     )
-    .children(openLogs.map((lines) => logBlock(lines, t, true)))
-    .children(attempts.map((a) => attemptLine(view, a, repo, t, liveTerminals)));
+    .when(open, (el) => el.child(
+      v_flex()
+        .pl(14)
+        .gap(4)
+        .child(
+          h_flex()
+            .flex_wrap()
+            .gap(6)
+            .items_center()
+            .child(div().text_size(11).text_color(t.dim).child(task.role))
+            .children(task.proofs.map((p) => proofChip(view, p, prefix, t))),
+        )
+        .children(openLogs.map((lines) => logBlock(lines, t, true)))
+        .children(attempts.map((a) => attemptLine(view, a, repo, t, liveTerminals))),
+    ));
 }
 
 function inlineReplyBox(view, order, key, t) {
@@ -336,8 +330,7 @@ function inlineReplyBox(view, order, key, t) {
     );
 }
 
-export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) {
-  const repo = repoObj.repo;
+export function needsYouCard(view, order, repo, t, liveTerminals) {
   const key = `${repo} ${order.order}`;
   const sid = slugId(key);
   const blocked = order.state === "blocked";
@@ -387,9 +380,6 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
             .text_color(accent)
             .child(blocked ? "! Blocked" : "✓ Ready"),
         )
-        .when(multiRepo, (el) =>
-          el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(repoObj.name)),
-        )
         .child(div().flex_1())
         .child(
           div()
@@ -402,7 +392,7 @@ export function needsYouCard(view, order, repoObj, multiRepo, t, liveTerminals) 
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => view.toggleOrderDetails(detailsKey, cx))
-            .child(open ? "Hide tasks ▴" : `${order.tasks.length || 0} ${order.tasks.length === 1 ? "task" : "tasks"} ▾`),
+            .child(open ? "Hide stages ▴" : `${order.tasks.length} ${order.tasks.length === 1 ? "stage" : "stages"} ▾`),
         ),
     )
     .child(
@@ -490,7 +480,6 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
   const failure = mergeFailureLine(order, t);
 
   const runningTask = order.tasks.find((task) => task.state === "running");
-  const nextTasks = order.tasks.filter((task) => task.state === "waiting");
   const runningAttempts = runningTask
     ? [...runningTask.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
     : [];
@@ -503,23 +492,26 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
     ? Math.max(0, Math.floor((Date.now() - Date.parse(liveAttempt.startedAt)) / 60_000))
     : 0;
   const overLimit = Boolean(liveAttempt && elapsedMin > liveAttempt.minutes);
+  const busy = Boolean(runningTask || order.foreman || order.merge);
+  const status = held ? "Held" : busy ? "Working" : "Waiting";
 
   return v_flex()
-    .p(10)
-    .gap(6)
-    .rounded(8)
+    .px(8)
+    .py(6)
+    .gap(4)
+    .rounded(6)
     .bg(t.background)
     .border(1)
     .border_color(t.border)
     .child(
       h_flex()
+        .id(`act-exp-${sid}`)
         .gap(7)
         .items_center()
-        .child(
-          held
-            ? div().flex_none().text_size(11).text_color(t.muted).child("Held")
-            : svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.working).spin(900),
-        )
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => view.toggleOrderDetails(detailsKey, cx))
+        .child(div().flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
         .child(
           div()
             .flex_1()
@@ -541,22 +533,13 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
             .text_color(t.dim)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => view.openReply(order, key, cx))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              view.openReply(order, key, cx);
+            })
             .child("Steer"),
         )
-        .child(
-          div()
-            .id(`act-exp-${sid}`)
-            .px(5)
-            .py(2)
-            .rounded(4)
-            .text_size(11)
-            .text_color(t.dim)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => view.toggleOrderDetails(detailsKey, cx))
-            .child(open ? "▴" : "▾"),
-        ),
+        .child(div().flex_none().text_size(11).text_color(busy && !held ? t.working : t.dim).child(status)),
     )
     .when(held, (el) =>
       el.child(
@@ -578,16 +561,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
     )
     .when(Boolean(order.merge), (el) => el.child(mergeLine(order.merge, t)))
     .when(Boolean(failure), (el) => el.child(failure))
-    .when(order.tasks.length > 0, (el) =>
-      el.child(
-        h_flex()
-          .flex_wrap()
-          .gap(4)
-          .items_center()
-          .children(order.tasks.map((task, idx) => taskFunnelPill(task, idx, t))),
-      ),
-    )
-    .when(Boolean(liveAttempt || checkingNow || stoppingNow || nextTasks.length > 0), (el) =>
+    .when(Boolean(liveAttempt || checkingNow || stoppingNow), (el) =>
       el.child(
         h_flex()
           .flex_wrap()
@@ -599,7 +573,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
               .child(
                 div()
                   .text_color(overLimit ? t.blocked : t.muted)
-                  .child(`${runningTask.role} · ${elapsedMin} of ${liveAttempt.minutes} min`),
+                  .child(`${elapsedMin} of ${liveAttempt.minutes} min`),
               )
               .when(Boolean(liveAttempt.terminal), (r) =>
                 r.child(
@@ -630,14 +604,7 @@ export function activeOrderCard(view, order, repo, t, liveTerminals) {
                 ),
             ),
           )
-          .when(stoppingNow, (row) => row.child(div().text_color(t.muted).child("Stopping…")))
-          .when(nextTasks.length > 0, (row) =>
-            row.child(
-              div()
-                .text_color(t.dim)
-                .child(`Next: ${nextTasks.map((x) => x.role).join(" → ")}`),
-            ),
-          ),
+          .when(stoppingNow, (row) => row.child(div().text_color(t.muted).child("Stopping…"))),
       ),
     )
     .when(replying, (el) => el.child(inlineReplyBox(view, order, key, t)))

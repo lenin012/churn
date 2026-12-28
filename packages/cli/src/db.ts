@@ -1118,7 +1118,7 @@ export function rosterRows(db: Db) {
      FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
-  const tasks = db.prepare("SELECT task_id, n, role, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
+  const tasks = db.prepare("SELECT task_id, n, role, brief, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
     `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, changed_lines, minutes, started_at, ended_at,
        head_commit

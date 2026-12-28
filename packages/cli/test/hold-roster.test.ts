@@ -144,6 +144,19 @@ test("the roster shows why an attempt stopped", () => {
   db.close();
 });
 
+test("the roster names stages from their briefs without sending the instructions", () => {
+  const { db, order } = store("stage-titles");
+  const { orderId } = order("inbox");
+  addTask(db, orderId, { role: "implementer", brief: "\n## Scope orders to the workspace\r\n\r\nChange the floor.", checks: [] });
+  addTask(db, orderId, { role: "implementer", brief: "Show collapsible stages\nChange the order rows.", checks: [] });
+  addTask(db, orderId, { role: "reviewer", brief: "", checks: [] });
+
+  const tasks = shown(db, orderId).tasks;
+  assert.deepEqual(tasks.map((task: any) => task.title), ["Scope orders to the workspace", "Show collapsible stages", null]);
+  assert.ok(tasks.every((task: any) => !("brief" in task)));
+  db.close();
+});
+
 const fromNow = (ms: number) => new Date(Date.now() + ms).toISOString();
 const HOUR_MS = 3_600_000;
 

@@ -3,7 +3,6 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Switch } fr
 import {
   checking,
   exec,
-  focused,
   layoutOptions,
   notify,
   playSound,
@@ -27,12 +26,12 @@ import {
   isBlocked,
   isReady,
   isSettled,
-  needsOwner,
   needsYouCard,
   requestCard,
   settledOrderRow,
   slugId,
 } from "./rows.js";
+import { workspaceRepo } from "./workspace.js";
 
 const DAY = 24 * 60 * 60_000;
 const STATE = 'state="${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
@@ -72,11 +71,6 @@ function withRequestRepos(repos, requests) {
   return all;
 }
 
-function pathMatchesRepo(cwd, repoPath) {
-  if (!cwd || !repoPath) return false;
-  return cwd === repoPath || cwd.startsWith(`${repoPath}/`) || cwd.startsWith(`${repoPath}.`);
-}
-
 export default class FactoryDesk extends View {
   init(_props, cx) {
     this.factories = null;
@@ -89,7 +83,8 @@ export default class FactoryDesk extends View {
     this.requestsOutput = null;
     this.requestsError = null;
 
-    this.repoFilter = null;
+    this.workspaceId = null;
+    this.workspacePath = null;
     this.expanded = new Map();
     this.openOrders = new Set();
     this.openSettled = new Set();
@@ -173,23 +168,15 @@ export default class FactoryDesk extends View {
     return Boolean(this.repos?.some((r) => r.orders.some((o) => o.merge)));
   }
 
-  pickSmartRepo(preferred) {
-    const list = withRequestRepos(this.repos ?? this.factories ?? [], this.requests);
-    if (!list.length) return null;
-    if (preferred && list.some((r) => r.repo === preferred)) return preferred;
-    if (this.repoFilter && list.some((r) => r.repo === this.repoFilter)) return this.repoFilter;
-    const cwd = focused()?.cwd;
-    const spaceFolder = spaces().find((s) => s.active)?.folder;
-    const byContext = list.find((r) => pathMatchesRepo(cwd, r.repo) || pathMatchesRepo(spaceFolder, r.repo));
-    if (byContext) return byContext.repo;
-    if (this.composeRepo && list.some((r) => r.repo === this.composeRepo)) return this.composeRepo;
-    return list[0].repo;
+  activeRepo(space = spaces().find((s) => s.active)) {
+    return workspaceRepo(space, withRequestRepos(this.repos ?? [], this.requests));
   }
 
-  openComposer(preferredRepo, cx) {
+  openComposer(repo, cx) {
+    if (!repo || this.composeBusy) return;
     this.composing = true;
     this.composeError = "";
-    this.composeRepo = this.pickSmartRepo(preferredRepo);
+    this.composeRepo = repo;
     cx.notify();
     cx.timer.after(40, () => this.titleInput.focus());
   }
@@ -204,11 +191,11 @@ export default class FactoryDesk extends View {
 
   submitOrder(cx) {
     if (this.composeBusy) return;
-    const repo = this.composeRepo ?? this.pickSmartRepo(null);
+    const repo = this.composeRepo;
     const title = this.titleInput.value().trim();
     const goal = this.goalInput.value().trim();
-    if (!repo) {
-      this.composeError = "Register a repository factory first.";
+    if (!repo || repo !== this.activeRepo()?.repo) {
+      this.composeError = "Open this order’s factory workspace before handing it in.";
       cx.notify();
       return;
     }
@@ -276,7 +263,8 @@ export default class FactoryDesk extends View {
   }
 
   sendReply(order, cx) {
-    if (this.replyBusy) return;
+    const repo = this.activeRepo();
+    if (this.replyBusy || !repo || this.replyingKey !== `${repo.repo} ${order.order}`) return;
     const text = this.replyInput.value().trim();
     if (!text) {
       this.replyError = "Write a reply first.";
@@ -296,17 +284,19 @@ export default class FactoryDesk extends View {
         this.sent = sent;
         setShared("churn.seen", sent);
         setShared("churn.sent", sent);
-        this.replyInput.set_value("");
         this.replyBusy = false;
-        // The owner may have closed this box, or opened another order's, while the reply was sent.
-        const warned = (r.stderr ?? "").split("\n").includes(MERGE_WARNING);
-        if (warned && this.replyingKey === key) this.replyNotice = MERGE_WARNING;
-        else this.replyingKey = null;
+        // The owner may have opened another order while the reply was sent.
+        if (this.replyingKey === key) {
+          this.replyInput.set_value("");
+          const warned = (r.stderr ?? "").split("\n").includes(MERGE_WARNING);
+          if (warned) this.replyNotice = MERGE_WARNING;
+          else this.replyingKey = null;
+        }
         this.stale = true;
         this.refresh(cx, false);
       } catch (e) {
         this.replyBusy = false;
-        this.replyError = e.message ?? String(e);
+        if (this.replyingKey === key) this.replyError = e.message ?? String(e);
       }
       cx.notify();
     });
@@ -347,7 +337,6 @@ export default class FactoryDesk extends View {
             this.replyingKey = null;
             this.replyNotice = "";
           }
-          if (!this.composeRepo && merged.length) this.composeRepo = this.pickSmartRepo(null);
           error = null;
         } catch (e) {
           error = `Cannot read factory state: ${e.message ?? e}`;
@@ -399,14 +388,11 @@ export default class FactoryDesk extends View {
   announce(repos) {
     const blocked = new Map();
     const ready = new Map();
-    let running = 0;
     for (const repo of repos) {
-      running += repo.running || 0;
       for (const order of repo.orders) {
         const key = `${repo.repo} ${order.order}`;
         if (isBlocked(order)) blocked.set(key, { order, repoName: repo.name });
         else if (isReady(order)) ready.set(key, { order, repoName: repo.name });
-        else if (foremanOnly(order)) running += 1;
       }
     }
 
@@ -439,35 +425,37 @@ export default class FactoryDesk extends View {
 
     this.seenBlocked = new Set(blocked.keys());
     this.seenReady = new Set(ready.keys());
+  }
 
-    const attention = blocked.size + ready.size;
+  publishSummary(repo, cx) {
+    if (checking()) return;
+    const orders = repo?.orders ?? [];
+    const blocked = orders.filter(isBlocked).length;
+    const mergeable = orders.filter(isReady).length;
+    const running = (repo?.running ?? 0) + orders.filter(foremanOnly).length;
+    const attention = blocked + mergeable;
     const badge = attention > 0 ? String(attention) : null;
     if (badge !== this.lastBadge) {
       this.lastBadge = badge;
-      setBadge(badge);
+      cx.spawn(async () => setBadge(badge));
     }
 
     const title =
-      blocked.size > 0
-        ? `Herdr · ${blocked.size} blocked`
-        : ready.size > 0
-          ? `Herdr · ${ready.size} ready to merge`
+      blocked > 0
+        ? `Herdr · ${blocked} blocked`
+        : mergeable > 0
+          ? `Herdr · ${mergeable} ready to merge`
           : null;
     if (title !== this.lastTitle) {
       this.lastTitle = title;
-      setWindowTitle(title);
+      cx.spawn(async () => setWindowTitle(title));
     }
 
-    const summary = {
-      blocked: blocked.size,
-      mergeable: ready.size,
-      running,
-      repos: repos.length,
-    };
+    const summary = { blocked, mergeable, running, repos: repo ? 1 : 0 };
     const json = JSON.stringify(summary);
     if (json !== this.lastSummaryJson) {
       this.lastSummaryJson = json;
-      setShared("churn.carbon.summary", summary);
+      cx.spawn(async () => setShared("churn.carbon.summary", summary));
     }
   }
 
@@ -547,11 +535,10 @@ export default class FactoryDesk extends View {
     }
     if (submitChord) {
       if (this.replyingKey) {
-        const target = (this.repos ?? [])
-          .flatMap((r) => r.orders.map((o) => ({ key: `${r.repo} ${o.order}`, order: o })))
-          .find((item) => item.key === this.replyingKey);
-        if (target) {
-          this.sendReply(target.order, cx);
+        const repo = this.activeRepo();
+        const order = repo?.orders.find((o) => `${repo.repo} ${o.order}` === this.replyingKey);
+        if (order) {
+          this.sendReply(order, cx);
           cx.stop_propagation();
         }
       } else if (this.composing) {
@@ -561,19 +548,14 @@ export default class FactoryDesk extends View {
     }
   }
 
-  renderHeader(repos, t) {
-    const totalRunning = repos.reduce(
-      (sum, r) => sum + (r.running || 0) + r.orders.filter(foremanOnly).length,
-      0,
-    );
+  renderHeader(repo, t) {
+    const totalRunning = repo ? (repo.running || 0) + repo.orders.filter(foremanOnly).length : 0;
     const subtitle =
       !this.repos && !this.error
         ? "loading…"
         : totalRunning > 0
           ? `${totalRunning} active`
-          : repos.length > 1
-            ? `${repos.length} repos · quiet`
-            : "quiet";
+          : repo ? "quiet" : "No factory";
 
     const iconBtn = (id, tip, child, onClick) =>
       h_flex()
@@ -598,7 +580,7 @@ export default class FactoryDesk extends View {
       .items_center()
       .border_b(1)
       .border_color(t.border)
-      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Factory"))
+      .child(div().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(repo?.name ?? "Factory"))
       .child(
         div()
           .flex_1()
@@ -608,7 +590,7 @@ export default class FactoryDesk extends View {
           .text_color(totalRunning > 0 ? t.working : t.dim)
           .child(subtitle),
       )
-      .child(
+      .when(Boolean(repo), (el) => el.child(
         h_flex()
           .id("desk-new-btn")
           .h(24)
@@ -623,9 +605,9 @@ export default class FactoryDesk extends View {
           .text_color(this.composing ? t.foreground : t.solid_foreground)
           .cursor_pointer()
           .hover((s) => s.opacity(0.9))
-          .on_click((_e, cx) => (this.composing ? this.closeComposer(cx) : this.openComposer(null, cx)))
+          .on_click((_e, cx) => (this.composing ? this.closeComposer(cx) : this.openComposer(repo.repo, cx)))
           .child(this.composing ? "Close" : "+ New"),
-      )
+      ))
       .child(
         iconBtn(
           "desk-refresh",
@@ -646,8 +628,7 @@ export default class FactoryDesk extends View {
       );
   }
 
-  renderComposer(repos, t) {
-    const chosen = this.composeRepo ?? this.pickSmartRepo(null);
+  renderComposer(repo, t) {
     return v_flex()
       .p(12)
       .gap(8)
@@ -660,39 +641,7 @@ export default class FactoryDesk extends View {
           .items_center()
           .justify_between()
           .child(div().text_size(12).font_semibold().text_color(t.foreground).child("New work order"))
-          .when(repos.length === 1, (el) =>
-            el.child(div().text_size(11).text_color(t.dim).child(repos[0].name)),
-          ),
-      )
-      .when(repos.length > 1, (el) =>
-        el.child(
-          h_flex()
-            .flex_wrap()
-            .gap(5)
-            .children(
-              repos.map((r) => {
-                const active = r.repo === chosen;
-                return h_flex()
-                  .id(`compose-repo-${slugId(r.repo)}`)
-                  .h(23)
-                  .px(8)
-                  .items_center()
-                  .rounded(6)
-                  .border(1)
-                  .border_color(active ? t.solid : t.border)
-                  .bg(active ? t.solid : t.surface)
-                  .text_size(11.5)
-                  .text_color(active ? t.solid_foreground : t.muted)
-                  .cursor_pointer()
-                  .hover((s) => s.opacity(0.9))
-                  .on_click((_e, cx) => {
-                    this.composeRepo = r.repo;
-                    cx.notify();
-                  })
-                  .child(r.name);
-              }),
-            ),
-        ),
+          .child(div().text_size(11).text_color(t.dim).child(repo.name)),
       )
       .child(
         Input.new(this.titleInput)
@@ -769,80 +718,12 @@ export default class FactoryDesk extends View {
       );
   }
 
-  renderRepoStrip(repos, t) {
-    if (repos.length < 2) return null;
-    const chip = (id, label, active, badges, onClick) =>
-      h_flex()
-        .id(id)
-        .h(23)
-        .px(8)
-        .gap(5)
-        .items_center()
-        .rounded(6)
-        .border(1)
-        .border_color(active ? t.accent : t.border)
-        .bg(active ? t.selected : t.background)
-        .text_size(11.5)
-        .text_color(active ? t.foreground : t.muted)
-        .cursor_pointer()
-        .hover((s) => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
-        .on_click(onClick)
-        .child(label)
-        .children(badges);
-
-    return h_flex()
-      .px(12)
-      .py(8)
-      .gap(5)
-      .flex_none()
-      .flex_wrap()
-      .border_b(1)
-      .border_color(t.border)
-      .child(
-        chip("filter-all", "All", this.repoFilter === null, [], (_e, cx) => {
-          this.repoFilter = null;
-          cx.notify();
-        }),
-      )
-      .children(
-        repos.map((r) => {
-          const blocked = r.orders.filter(isBlocked).length;
-          const ready = r.orders.filter(isReady).length;
-          const active = (r.running || 0) + r.orders.filter(foremanOnly).length;
-          const marks = [];
-          if (blocked) marks.push(div().text_size(10.5).font_semibold().text_color(t.blocked).child(`!${blocked}`));
-          if (ready) marks.push(div().text_size(10.5).font_semibold().text_color(t.done).child(`✓${ready}`));
-          if (active) marks.push(div().text_size(10.5).font_medium().text_color(t.working).child(`⟳${active}`));
-          return chip(
-            `filter-${slugId(r.repo)}`,
-            r.name,
-            this.repoFilter === r.repo,
-            marks,
-            (_e, cx) => {
-              this.repoFilter = this.repoFilter === r.repo ? null : r.repo;
-              cx.notify();
-            },
-          );
-        }),
-      );
-  }
-
-  renderRepoGroup(repoObj, t, liveTerminals, expandSettledDefault) {
+  renderInbox(repoObj, t, liveTerminals, expandSettledDefault) {
     const activeOrders = repoObj.orders.filter(isActiveOpen);
-    const urgentCount = repoObj.orders.filter(needsOwner).length;
+    const requests = this.requests.filter((r) => r.repo === repoObj.repo);
     const settledOrders = repoObj.orders.filter(isSettled);
     const mergedCount = settledOrders.filter((o) => o.state === "merged").length;
     const cancelledCount = settledOrders.length - mergedCount;
-    const busyCount = (repoObj.running || 0) + repoObj.orders.filter(foremanOnly).length;
-    const dotColor =
-      repoObj.orders.some(isBlocked)
-        ? t.blocked
-        : busyCount > 0
-          ? t.working
-          : urgentCount > 0
-            ? t.done
-            : t.dim;
-
     const settledOpen = expandSettledDefault
       ? !this.openSettled.has(`closed:${repoObj.repo}`)
       : this.openSettled.has(repoObj.repo);
@@ -860,55 +741,23 @@ export default class FactoryDesk extends View {
       .gap(7)
       .child(
         h_flex()
-          .h(24)
-          .gap(7)
+          .gap(6)
           .items_center()
-          .child(div().size(7).flex_none().rounded_full().bg(dotColor))
-          .child(
-            div()
-              .min_w(0)
-              .truncate()
-              .text_size(12.5)
-              .font_semibold()
-              .text_color(t.foreground)
-              .child(repoObj.name),
-          )
-          .child(
-            div()
-              .text_size(11.5)
-              .text_color(busyCount > 0 ? t.working : t.dim)
-              .child(busyCount > 0 ? `${busyCount} running` : "idle"),
-          )
-          .child(div().flex_1())
-          .child(
-            h_flex()
-              .id(`repo-new-${slugId(repoObj.repo)}`)
-              .size(22)
-              .flex_none()
-              .items_center()
-              .justify_center()
-              .rounded(5)
-              .text_color(t.muted)
-              .cursor_pointer()
-              .tooltip(`New work order in ${repoObj.name}`)
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => this.openComposer(repoObj.repo, cx))
-              .child(svg("mods/workspace-chrome/plus.svg").size(13)),
-          ),
+          .text_size(11)
+          .font_semibold()
+          .text_color(t.muted)
+          .child("INBOX")
+          .child(String(activeOrders.length + requests.length)),
       )
-      .children(this.requests.filter((r) => r.repo === repoObj.repo).map((r) => requestCard(r, t)))
+      .children(requests.map((r) => requestCard(r, t)))
       .children(activeOrders.map((o) => activeOrderCard(this, o, repoObj.repo, t, liveTerminals)))
-      .when(activeOrders.length === 0, (el) =>
+      .when(activeOrders.length === 0 && requests.length === 0, (el) =>
         el.child(
           div()
             .px(10)
             .text_size(11.5)
             .text_color(t.dim)
-            .child(
-              urgentCount > 0
-                ? `${urgentCount} waiting in Needs you above · no tasks running`
-                : "No active work orders",
-            ),
+            .child("No active work orders"),
         ),
       )
       .when(settledOrders.length > 0, (el) =>
@@ -931,7 +780,7 @@ export default class FactoryDesk extends View {
                 cx.notify();
               })
               .child(settledOpen ? "▾" : "▸")
-              .child(settledParts.join(" · "))
+              .child(`History · ${settledParts.join(" · ")}`)
               .when(!settledOpen && Boolean(latestMerged), (row) =>
                 row.child(div().text_color(t.dim).child(`· latest ${latestMerged.mergedCommit}`)),
               ),
@@ -957,39 +806,37 @@ export default class FactoryDesk extends View {
       this.stale = true;
     }
 
+    const space = spaces().find((s) => s.active);
+    const repo = this.activeRepo(space);
+    if (this.workspaceId !== (space?.id ?? null) || this.workspacePath !== (repo?.repo ?? null)) {
+      this.workspaceId = space?.id ?? null;
+      this.workspacePath = repo?.repo ?? null;
+      if (this.composing) this.closeComposer(cx);
+      if (this.replyingKey) this.closeReply(cx);
+      this.composeRepo = null;
+      this.titleInput.set_value("");
+      this.goalInput.set_value("");
+      this.composeDirect = false;
+    }
+    this.publishSummary(repo, cx);
+
     const composeReq = shared("churn.carbon.compose");
-    if (composeReq?.at && composeReq.at !== this.seenComposeAt) {
+    if (composeReq?.at && composeReq.at !== this.seenComposeAt && this.repos) {
       this.seenComposeAt = composeReq.at;
-      this.composing = true;
-      this.composeError = "";
-      this.composeRepo = this.pickSmartRepo(composeReq.repo ?? null);
-      cx.timer.after(40, () => this.titleInput.focus());
+      if (composeReq.space === space?.id) this.openComposer(repo?.repo, cx);
     }
 
     const t = theme();
-    const repos = withRequestRepos(this.repos ?? [], this.requests);
-    const shownRepos =
-      this.repoFilter && repos.some((r) => r.repo === this.repoFilter)
-        ? repos.filter((r) => r.repo === this.repoFilter)
-        : repos;
-    const multiRepo = repos.length > 1;
     const liveTerminals = new Set(terminals().map((term) => term.address).filter(Boolean));
     const expandSettledDefault = layoutOptions().settled_orders === true;
 
-    const blockedItems = [];
-    const readyItems = [];
-    for (const repoObj of shownRepos) {
-      for (const order of repoObj.orders) {
-        if (isBlocked(order)) blockedItems.push({ order, repoObj });
-        else if (isReady(order)) readyItems.push({ order, repoObj });
-      }
-    }
+    const blockedItems = repo?.orders.filter(isBlocked) ?? [];
+    const readyItems = repo?.orders.filter(isReady) ?? [];
     const needsYou = [...blockedItems, ...readyItems];
-    const repoStrip = this.renderRepoStrip(repos, t);
 
     let emptyNote = null;
     if (!this.repos && !this.error) emptyNote = "Loading factory roster…";
-    else if (this.repos && !repos.length) emptyNote = "No factory repositories registered yet.";
+    else if (this.repos && !repo) emptyNote = "No factory for this workspace. Open a registered repository workspace.";
 
     return div()
       .id("churn-carbon-desk-wrap")
@@ -1007,9 +854,8 @@ export default class FactoryDesk extends View {
           .border(1)
           .border_color(t.border)
           .text_size(12)
-          .child(this.renderHeader(repos, t))
-          .when(this.composing, (el) => el.child(this.renderComposer(repos, t)))
-          .when(Boolean(repoStrip), (el) => el.child(repoStrip))
+          .child(this.renderHeader(repo, t))
+          .when(this.composing && Boolean(repo), (el) => el.child(this.renderComposer(repo, t)))
           .when(Boolean(this.error), (el) =>
             el.child(
               div()
@@ -1074,17 +920,11 @@ export default class FactoryDesk extends View {
                         ),
                     )
                     .children(
-                      needsYou.map(({ order, repoObj }) =>
-                        needsYouCard(this, order, repoObj, multiRepo, t, liveTerminals),
-                      ),
+                      needsYou.map((order) => needsYouCard(this, order, repo.repo, t, liveTerminals)),
                     ),
                 ),
               )
-              .children(
-                shownRepos.map((repoObj) =>
-                  this.renderRepoGroup(repoObj, t, liveTerminals, expandSettledDefault),
-                ),
-              ),
+              .when(Boolean(repo), (el) => el.child(this.renderInbox(repo, t, liveTerminals, expandSettledDefault))),
           ),
       );
   }

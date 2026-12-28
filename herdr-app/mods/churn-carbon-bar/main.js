@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { layout, run, setShared, shared, theme } from "herdr";
+import { layout, run, setShared, shared, spaces, theme } from "herdr";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -25,7 +25,7 @@ export default class FactoryBar extends View {
   openNew(_e, cx) {
     cx.stop_propagation();
     const factory = findNode(layout(), "factory");
-    setShared("churn.carbon.compose", { at: Date.now(), repo: null });
+    setShared("churn.carbon.compose", { at: Date.now(), space: spaces().find((s) => s.active)?.id ?? null });
     if (factory?.hidden) run("layout.show", { id: "factory" });
   }
 

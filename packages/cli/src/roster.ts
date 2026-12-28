@@ -152,6 +152,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       tasks: order.tasks.map((task: any) => ({
         n: task.n,
         role: task.role,
+        title: task.brief.trim().split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, "").slice(0, 160) || null,
         state: task.state,
         attempts: task.attempts.map((a: any) => ({
           attempt: a.attempt_id,

@@ -77,7 +77,7 @@ export default function foreman(pi: Pi) {
     schema(
       {
         role: { ...text, description: `one of: ${Object.keys(context.roles).join(", ")}` },
-        brief: { ...text, description: "all that the worker is told" },
+        brief: { ...text, description: "All that the worker is told. Start with a short Markdown heading naming the task, then give the instructions." },
       },
       ["role", "brief"],
     ),
