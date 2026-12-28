@@ -5,10 +5,10 @@ import {
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addPendingLanding, createOrder, createRequest, openDb } from "../../src/db.ts";
+import { addPendingLanding, alive, createOrder, createRequest, openDb, setLandingLanded } from "../../src/db.ts";
 import { settleLandings } from "../../src/periodic-full-checks.ts";
 import { commitOnMain, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
 import { foremanWorker } from "../foreman-factory.ts";
@@ -22,7 +22,10 @@ const factoryFile = ".factory/factory.yaml";
 const fullScript = join(root, "full-script");
 const held = join(root, "held-run");
 
-const factory = (enabled: boolean) => `schemaVersion: "0.2.0"
+// What every run of the full check appends its commit to.
+const ledger = join(root, "full-ledger");
+
+const factory = (enabled: boolean, every?: number) => `schemaVersion: "0.2.0"
 name: test
 description: A factory for tests.
 codeForges: [github]
@@ -40,12 +43,15 @@ x-churn:
     target: main
   limits:
     attempts: 2
-  layeredChecks: { enabled: ${enabled} }
+  layeredChecks: { enabled: ${enabled}${every ? `, fullEveryMerges: ${every}` : ""} }
   checks:
     typecheck: { run: "test ! -e ${failing}", level: station }
-    integration: { run: "test ! -e ${fullScript} || . ${fullScript}", level: full }
+    integration: { run: 'echo "integration $(git rev-parse HEAD)" >> ${ledger}; test ! -e ${fullScript} || . ${fullScript}', level: full }
   lanes:
-${integrationLane()}blueprint:
+${integrationLane().replace("      blueprint:\n", () => `      checks:
+        links: { run: 'echo "links $(git rev-parse HEAD)" >> ${ledger}', level: merge }
+      blueprint:
+`)}blueprint:
   worker: foreman
   start:
     to: work
@@ -66,8 +72,8 @@ makeRepo({
 });
 
 /** An owner's commit, which is no landing of Churn. */
-function turn(enabled: boolean) {
-  writeFileSync(join(repo, factoryFile), factory(enabled));
+function turn(enabled: boolean, every?: number) {
+  writeFileSync(join(repo, factoryFile), factory(enabled, every));
   git(repo, "commit", "-qam", `layered checks ${enabled}`);
 }
 
@@ -282,4 +288,91 @@ test("a second run is refused while one lives", limit, async () => {
     rmSync(fullScript);
   }
   assert.deepEqual(newestRun(), { state: "passed", source: "manual" });
+});
+
+const runs = () =>
+  rows("SELECT state, restarted, commit_sha FROM full_check_runs WHERE source = 'periodic' ORDER BY rowid")
+    .map((row) => [row.state, Number(row.restarted), row.commit_sha]);
+const runner = () => Number(rows("SELECT pid FROM full_check_runs WHERE state = 'running'")[0]!.pid);
+/** How often the full check of `commit` has started. */
+const begun = (commit: string, name = "integration") =>
+  readFileSync(ledger, "utf8").split("\n").filter((line) => line === `${name} ${commit}`).length;
+const ran = (count: number) =>
+  until(() => runs().length === count && runs().every(([state]) => state !== "running"), `${count} periodic runs`);
+
+/** Holds every run of the full check, while `run` runs. */
+async function holdingRuns(run: (release: () => void) => Promise<void>) {
+  const release = () => rmSync(held, { force: true });
+  writeFileSync(held, "");
+  writeFileSync(fullScript, `while test -e ${held}; do sleep 0.1; done\n`);
+  try {
+    await run(release);
+  } finally {
+    release();
+    await until(() => !rows("SELECT * FROM full_check_runs WHERE state = 'running'").length, "the runs to end");
+    rmSync(fullScript);
+  }
+}
+
+test("every second landing starts one run of every check on the tip", limit, async () => {
+  turn(false);
+  await land("off-one");
+  await land("off-two");
+  turn(true, 2);
+  await land("first");
+  await land("no-op", { script: "" });
+  assert.deepEqual(runs(), []);
+
+  await holdingRuns(async (release) => {
+    await land("second");
+    const tip = mainHead();
+    await until(() => begun(tip) === 1, "the run");
+    assert.equal(begun(tip, "links"), 1);
+    assert.deepEqual(runs(), [["running", 0, tip]]);
+
+    // These land while the run is held, and count toward the next one.
+    await land("third");
+    await land("fourth");
+    assert.equal(runs().length, 1);
+    release();
+    await ran(2);
+    assert.deepEqual(runs(), [["passed", 0, tip], ["passed", 0, mainHead()]]);
+  });
+});
+
+test("a dead run is started again once, and after a second death ends", limit, async () => {
+  const before = runs();
+  await holdingRuns(async () => {
+    await land("fifth");
+    await land("sixth");
+    const tip = mainHead();
+    const kill = async (starts: number) => {
+      await until(() => begun(tip) === starts, `start ${starts} of the run`);
+      const pid = runner();
+      process.kill(pid, "SIGKILL");
+      await until(() => !alive(pid), "the runner to end");
+      for (let i = 0; i < 2; i++) assert.equal(churn(["reconcile"]).status, 0);
+    };
+    await kill(1);
+    await until(() => begun(tip) === 2, "the restart");
+    assert.deepEqual(runs(), [...before, ["running", 1, tip]]);
+
+    await kill(2);
+    assert.deepEqual(runs(), [...before, ["interrupted", 1, tip]]);
+    assert.equal(begun(tip), 2);
+  });
+});
+
+test("a reconcile starts the run that a killed merge never scheduled", limit, async () => {
+  const before = runs();
+  const tip = mainHead();
+  withDb((db) => {
+    for (const orderId of ["t/killed-one", "t/killed-two"]) {
+      addPendingLanding(db, { repo, orderId, commit: tip, tip, every: 2 });
+      setLandingLanded(db, orderId, tip);
+    }
+  });
+  assert.equal(churn(["reconcile"]).status, 0);
+  await ran(before.length + 1);
+  assert.deepEqual(runs(), [...before, ["passed", 0, tip]]);
 });

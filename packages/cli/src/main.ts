@@ -15,7 +15,7 @@ import { migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts"
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
-import { fullCheck } from "./full-check.ts";
+import { fullCheck, fullCheckRun } from "./full-check.ts";
 import { grantRun } from "./grant-run.ts";
 import { leadRun } from "./lead-run.ts";
 import { approve, migrate, relink } from "./home.ts";
@@ -249,7 +249,9 @@ async function main() {
   process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
 
   // Before the mark is deleted below: a check must not start a run of every check.
-  if (command === "full-check" && process.env.CHURN_CHECK) throw new Error("a check may not run `churn full-check`");
+  if ((command === "full-check" || command === "full-check-run") && process.env.CHURN_CHECK) {
+    throw new Error("a check may not run `churn full-check`");
+  }
   // The dashboard serves until it is stopped, and a full check is long and takes the guard again only for each of its
   // writes: neither may keep a switch waiting. An update is the switch.
   if (command === "dashboard" || command === "update" || command === "full-check") leave();
@@ -346,6 +348,9 @@ async function main() {
     await check(first, positionals.slice(2));
   } else if (command === "full-check" && first && !second && !Object.keys(values).length) {
     await fullCheck(first);
+  } else if (command === "full-check-run" && first) {
+    // What a landing, a run and a reconcile start in the background.
+    await fullCheckRun(first);
   } else if (command === "release-info" && !first && !Object.keys(values).length) {
     // What an update asks a candidate release.
     console.log(JSON.stringify({ protocol: 1, schema: schemaOf(migrations) }));

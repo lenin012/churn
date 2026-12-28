@@ -43,6 +43,8 @@ export const autoWakeDetached = (paths: StatePaths, order: DetachedOrder) =>
   detach(paths, paths.order(order.slug), ["wake-run", order.orderId], "wake.log", { CHURN_AUTO_WAKE: "1" });
 export const curateDetached = (paths: StatePaths, requestId: string) =>
   detach(paths, paths.request(requestId), ["curate-run", requestId], "curate.log");
+export const fullCheckDetached = (paths: StatePaths, runId: string) =>
+  detach(paths, join(paths.root, "full-checks"), ["full-check-run", runId], "run.log");
 /** Starts the run of the lead for the orders that this process holds, and hands them to it. */
 export function leadDetached(db: Db, paths: StatePaths, repo: string) {
   const pid = detach(paths, join(paths.root, "lead"), ["lead-run", repo], "lead.log");

@@ -2940,10 +2940,10 @@ export function fullCheckProject(db: Db, repo: string) {
   };
 }
 
-function runningFullRun(db: Db, repo: string) {
+export function runningFullRun(db: Db, repo: string) {
   const row = db
     .prepare(
-      `SELECT run_id, source, commit_sha, pid, started, group_pid, group_started, asked_at FROM full_check_runs
+      `SELECT run_id, source, commit_sha, pid, started, group_pid, group_started, restarted, asked_at FROM full_check_runs
        WHERE repo = ? AND state = 'running'`,
     )
     .get(repo);
@@ -2954,15 +2954,88 @@ function runningFullRun(db: Db, repo: string) {
     lives: row.started !== null && startTime(row.pid as number) === row.started,
     group: row.group_pid as number | null,
     groupStarted: row.group_started as string | null,
+    restarted: Boolean(row.restarted),
     askedAt: row.asked_at as string,
   };
+}
+
+export function fullRun(db: Db, runId: string) {
+  const row = db.prepare("SELECT repo, commit_sha, pid, state FROM full_check_runs WHERE run_id = ?").get(runId);
+  return row && {
+    repo: row.repo as string,
+    commit: row.commit_sha as string | null,
+    pid: row.pid as number,
+    state: row.state as string,
+  };
+}
+
+/** The repositories that have something a reconcile may have to do for their full runs. */
+export function fullCheckRepos(db: Db): string[] {
+  return db
+    .prepare("SELECT repo FROM full_check_projects UNION SELECT repo FROM full_check_runs WHERE state = 'running'")
+    .all()
+    .map((row) => row.repo as string);
+}
+
+/** Whether `every` landings, or those of the stored interval, have no run yet, and no run is under way. Only reads. */
+export function isFullRunDue(db: Db, repo: string, every?: number): boolean {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM full_check_projects p WHERE repo = ?
+         AND (SELECT COUNT(*) FROM full_check_landings l
+              WHERE l.repo = p.repo AND landed_at IS NOT NULL AND run_id IS NULL) >= COALESCE(?, every_merges)
+         AND NOT EXISTS (SELECT 1 FROM full_check_runs r WHERE r.repo = p.repo AND state = 'running')`,
+      )
+      .get(repo, every ?? null),
+  );
+}
+
+/** The landings that no run has spent. */
+export function unspentLandings(db: Db, repo: string): { orderId: string; commit: string }[] {
+  return db
+    .prepare(
+      "SELECT order_id, commit_sha FROM full_check_landings WHERE repo = ? AND landed_at IS NOT NULL AND run_id IS NULL",
+    )
+    .all(repo)
+    .map((row) => ({ orderId: row.order_id as string, commit: row.commit_sha as string }));
+}
+
+export function spendLanding(db: Db, orderId: string, runId: string) {
+  db.prepare("UPDATE full_check_landings SET run_id = ? WHERE order_id = ? AND run_id IS NULL").run(runId, orderId);
+}
+
+export function setRunCommit(db: Db, runId: string, commit: string) {
+  db.prepare("UPDATE full_check_runs SET commit_sha = ? WHERE run_id = ?").run(commit, runId);
+}
+
+/**
+ * Starts a dead periodic run once more, and ends any other dead run: a manual one, one that has died twice, or one of a
+ * repository that has opted out.
+ */
+export function recoverRun(db: Db, repo: string, runId: string, start: () => number | undefined) {
+  // Read again under the write lock, so that of two callers only one starts a process.
+  transaction(db, () => {
+    const run = runningFullRun(db, repo);
+    if (run?.runId !== runId || run.lives) return;
+    if (run.source === "manual" || run.restarted || !fullCheckProject(db, repo)) {
+      endRun(db, runId, { state: "interrupted", reason: "its process died", failures: [] });
+      return;
+    }
+    const pid = start();
+    if (pid === undefined) throw new Error("the full run did not start");
+    db.prepare(
+      `UPDATE full_check_runs SET pid = ?, started = ?, group_pid = NULL, group_started = NULL, restarted = 1
+       WHERE run_id = ?`,
+    ).run(pid, startTime(pid) ?? null, runId);
+  });
 }
 
 /** Starts a full run and records it, unless the repository has one. */
 export function claimRun(
   db: Db,
   { repo, source, commit, start }:
-    { repo: string; source: "periodic" | "manual"; commit: string | null; start: () => number | undefined },
+    { repo: string; source: "periodic" | "manual"; commit: string | null; start: (runId: string) => number | undefined },
 ): string {
   return transaction(db, () => {
     const running = runningFullRun(db, repo);
@@ -2974,9 +3047,9 @@ since ${running.askedAt}`);
       }
       endRun(db, running.runId, { state: "interrupted", reason: "its process died", failures: [] });
     }
-    const pid = start();
-    if (pid === undefined) throw new Error("the full run did not start");
     const runId = randomUUID();
+    const pid = start(runId);
+    if (pid === undefined) throw new Error("the full run did not start");
     db.prepare(
       `INSERT INTO full_check_runs (run_id, repo, source, commit_sha, state, pid, started, asked_at)
        VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,

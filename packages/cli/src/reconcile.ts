@@ -3,13 +3,17 @@ import type { HcDriver } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
-  alive, type Db, deadMerges, endLeadRun, foremanOrder, leadRuns, pendingStops, putBack, releasedOrders, restartMerge,
-  settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
+  alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, mergeUnderWay, pendingLandings,
+  pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, settleLost, settleStopped,
+  settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import {
-  admittedOrders, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork,
+  admittedOrders, fullCheckDetached, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled,
+  wakeWork,
 } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { scheduleDue, settleLandings } from "./periodic-full-checks.ts";
+import { loadFactory } from "./start.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
 import { groupRuns, sweepLines } from "./test-line.ts";
 
@@ -40,6 +44,7 @@ export async function reconcile(
     if (await admission(repo)) continue;
     if(restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
   }
+  await reconcileFullChecks(db, paths);
   let freed = false;
   for (const { attemptId } of pendingStops(db)) {
     if (await finishStop(db, hc, paths, attemptId, { fill: false })) freed = true;
@@ -58,6 +63,33 @@ export async function reconcile(
   if (unhandled) await wakeUnhandled(db, paths, [...woken, ...lost]);
   superviseDelegated(db, paths);
   return freed;
+}
+
+/**
+ * Settles the landings that a dead merge left, starts a dead periodic run once more, and starts a run that is due. With
+ * nothing to do, it only reads the database: a polled roster comes here.
+ */
+async function reconcileFullChecks(db: Db, paths: StatePaths) {
+  for (const repo of fullCheckRepos(db)) {
+    if (await admission(repo)) continue;
+    try {
+      // Those of a merge at work are its own.
+      if (pendingLandings(db, repo).some(({ orderId }) => !mergeUnderWay(db, orderId))) {
+        const { definition } = await loadFactory(repo, undefined, { wt: false });
+        await settleLandings(db, repo, `refs/heads/${definition.merge.target}`);
+      }
+      const run = runningFullRun(db, repo);
+      if (run && !run.lives) {
+        // The check of a dead run is stopped before the run is started again.
+        if (!(await endGroup(() => runningFullRun(db, repo)))) continue;
+        recoverRun(db, repo, run.runId, () => fullCheckDetached(paths, run.runId));
+      }
+      await scheduleDue(db, paths, repo);
+    } catch (error) {
+      // Left for the next reconcile. Written to stderr, because a caller may print JSON.
+      console.error(`full checks of ${repo}: ${(error as Error).message}`);
+    }
+  }
 }
 
 /**

@@ -12,12 +12,13 @@ import { assertAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { type Check, logName, ownChecks, runCheck, withEvidence } from "./checks.ts";
 import {
-  claimRun, type Order, openDbForReading, optInFullChecks, orderById, readSnapshot, recordsOf, type RunResult,
-  setRunGroup, transaction,
+  claimRun, endRun, fullRun, type Order, openDb, openDbForReading, optInFullChecks, orderById, readSnapshot, recordsOf,
+  type RunResult, setRunCommit, setRunGroup, spendLanding, transaction, unspentLandings,
 } from "./db.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
-import { finishRun, withRecords } from "./periodic-full-checks.ts";
+import { finishRun, isAncestor, scheduleAfterRun, settleLandings, withRecords } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
+import { leave } from "./release-guard.ts";
 import { candidateEnvironment, copyAt, resolveCommit } from "./release-prepare.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew } from "./state.ts";
@@ -201,6 +202,16 @@ export async function fullCheck(rev: string): Promise<void> {
       optInFullChecks(db, repo, tip, definition.layeredChecks!.fullEveryMerges!);
       return id;
     }));
+  await recordedRun(paths, runId, { repo, commit, checks, target });
+  await scheduleAfterRun(paths, repo);
+}
+
+/** Runs every check of a claimed run, and records the result. Its logs stay unless it passed. */
+async function recordedRun(
+  paths: StatePaths,
+  runId: string,
+  { repo, commit, checks, target }: { repo: string; commit: string; checks: Check[]; target?: string },
+) {
   const logs = join(paths.root, "full-checks", runId);
   const finish = (result: RunResult) => withRecords(paths, (db) => finishRun(db, runId, { ...result, target }));
   let result: RunResult;
@@ -213,4 +224,55 @@ export async function fullCheck(rev: string): Promise<void> {
   }
   finish(result);
   if (result.state === "passed") rmSync(logs, { recursive: true, force: true });
+}
+
+/** The database that holds the run. `openDb` waits for the transaction of the process that claimed it. */
+function recordsOfRun(runId: string) {
+  for (const paths of dbDirs()) {
+    const db = openDb(paths.db);
+    const run = fullRun(db, runId);
+    if (run) return { paths, db, run };
+    db.close();
+  }
+  return undefined;
+}
+
+/**
+ * The detached periodic run. It holds the release guard only until it knows its commit and checks, and takes no turn
+ * and no lock.
+ */
+export async function fullCheckRun(runId: string): Promise<void> {
+  const found = recordsOfRun(runId);
+  if (!found) return console.error(`no full run ${runId}`);
+  const { paths, db, run } = found;
+  const { repo } = run;
+  let claimed: { commit: string; checks: Check[]; target: string };
+  try {
+    // Another process has taken the run over.
+    if (run.state !== "running" || run.pid !== process.pid) return;
+    try {
+      const { definition } = await loadFactory(repo, undefined, { wt: false });
+      const target = `refs/heads/${definition.merge.target}`;
+      await settleLandings(db, repo, target);
+      // A restarted run keeps the commit of the first.
+      const commit = run.commit ?? (await resolveCommit(repo, target));
+      transaction(db, () => {
+        setRunCommit(db, runId, commit);
+        for (const landing of unspentLandings(db, repo)) {
+          if (isAncestor(repo, landing.commit, commit)) spendLanding(db, landing.orderId, runId);
+        }
+      });
+      const checks = await checksOf(repo, commit);
+      if (!checks.length) throw new Error(`no check is declared, so nothing would check ${commit}`);
+      claimed = { commit, checks, target };
+    } catch (error) {
+      endRun(db, runId, { state: "interrupted", reason: (error as Error).message, failures: [] });
+      throw error;
+    }
+  } finally {
+    db.close();
+    leave();
+  }
+  await recordedRun(paths, runId, { repo, ...claimed });
+  await scheduleAfterRun(paths, repo);
 }
