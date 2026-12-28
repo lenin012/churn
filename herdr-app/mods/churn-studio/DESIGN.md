@@ -151,6 +151,31 @@ are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu
   this nor `cx.write_to_clipboard` was checked in `gpui-kit.d.ts`, so both are
   guarded, and each command also sits in a field where it can be selected.
 
+## Visual pass
+
+Chosen from the screenshots of steps 2 and 5 (`.hc-reports/studio-shots/`):
+
+- The bar shares the tab row: the separate 40 px row pushed the work down.
+- The views are Terminals, Factory and Both. No view touches the sidebar, and the
+  bar has no Sidebar button: the shipped one is enough.
+- The bar names the machine only when the sidebar is hidden, or the machine is
+  remote, loading or unavailable.
+- Stations are connected dots with bare counts. `!` marks one that needs the
+  owner, so it does not rest on color. One row from 560 px.
+- Status and errors have a fixed line of two rows under the header, with the
+  spinner. A long error may clip there; the Refresh tooltip holds it whole.
+- Text is 11, 12, 13 or 15; spacing 4, 8, 12 or 16; one `button` in `native.js`.
+- Escape closes the innermost: a confirmation, New Work, onboarding, an action,
+  the project list, "Needs you", then the guide.
+
+Not seen running, for whoever runs the latest build:
+
+- How `sheet-tabs` behaves beside the bar (`weight` 1, 340 to 520 px), and with
+  the sidebar hidden.
+- Clipped text at 300 px and at full width, also a long error in the status line.
+- Whether a text field passes Escape on, and whether focus rings show.
+- The station dots and lines, and `justify_start` on the list rows.
+
 ## Rules
 
 - A mod copy starts the first time it shows and stays alive while its block is in

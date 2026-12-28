@@ -4,7 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { readTextFile, run, terminals } from "herdr";
 import { currentStation, explain, featureOf, recordedStations, STATIONS, stationCounts, workGroups } from "./work.js";
 
-const TWO_ROWS = 420;
+const ONE_ROW = 560;
 const MORE = 20;
 const OPEN_AT_START = ["Needs you", "In progress"];
 const SETTLED = ["Completed", "Cancelled"];
@@ -19,8 +19,8 @@ const STATION_TEXT = {
 };
 const REQUEST_STATES = {
   running: ["The curator is working", "working"],
-  asked: ["Has questions for you", "accent"],
-  drafted: ["Draft ready", "done"],
+  asked: ["Has questions for you", "blocked"],
+  drafted: ["Draft ready for you", "blocked"],
   failed: ["Failed", "blocked"],
   handed_in: ["Handed in", "muted"],
 };
@@ -48,29 +48,50 @@ function when(iso) {
 const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const note = (t, text, tone = "muted") => div().px(8).whitespace_normal().text_color(t[tone]).child(text);
 
-export function stationRow(view, t, projects, state) {
+// Connected dots, each with its name and how many are there now, and one sentence of totals.
+export function stationRow(view, t, projects, state, items) {
   const counts = stationCounts(projects);
-  const button = (station) => {
+  const repos = new Set(projects.map((project) => project.repo));
+  const mine = items.filter((item) => repos.has(item.repo));
+  const waitingOnYou = new Set(mine.map((item) => (item.kind === "request" ? "request" : currentStation(item.record))));
+  const rail = (visible) => div().flex_1().h(1).when(visible, (el) => el.bg(t.border));
+  const dot = (station, first, last) => {
     const [name, about] = STATION_TEXT[station];
     const { now, recorded } = counts[station];
     const on = state.filter === station;
+    const needs = waitingOnYou.has(station);
     const unit = station === "request" ? "request" : "order";
-    const tip = `${about} Now: ${counted(now, unit)}. Recorded: ${counted(recorded, unit)}.`;
+    const you = needs ? ", needs you" : "";
+    const tip = `${about} Now: ${counted(now, unit)}${you}. Recorded: ${counted(recorded, unit)}.`;
+    const tone = needs ? t.blocked : now ? t.working : t.muted;
     return view
-      .row(t, `studio-station-${station}`, `${name}, ${now} now, ${recorded} recorded`, on, (_e, cx) =>
+      .row(t, `studio-station-${station}`, `${name}, ${now} now, ${recorded} recorded${you}`, on, (_e, cx) =>
         view.change({ filter: on ? null : station }, cx))
       .flex_1()
       .min_w(0)
+      .px(0)
       .justify_center()
       .tooltip(tip)
-      .child(v_flex().items_center()
-        .child(div().font_semibold().child(name))
-        .child(div().text_color(now ? t.foreground : t.muted).child(`${now} now`)));
+      .child(v_flex().w_full().items_center().gap(4)
+        .child(h_flex().w_full().items_center()
+          .child(rail(!first))
+          .child(div().w(12).h(12).flex_none().rounded(6).border(1).border_color(tone)
+            .when(now > 0 || needs, (el) => el.bg(tone)))
+          .child(rail(!last)))
+        .child(div().when(on, (el) => el.font_semibold()).text_color(now || needs ? t.foreground : t.muted).child(name))
+        .child(div().text_color(tone).child(needs ? `${now} !` : `${now}`)));
   };
-  const size = view.panelWidth !== undefined && view.panelWidth < TWO_ROWS ? 3 : STATIONS.length;
+  const size = view.panelWidth !== undefined && view.panelWidth < ONE_ROW ? 3 : STATIONS.length;
   const rows = [];
   for (let i = 0; i < STATIONS.length; i += size) rows.push(STATIONS.slice(i, i + size));
-  return v_flex().flex_none().gap(2).children(rows.map((row) => h_flex().gap(2).children(row.map(button))));
+  const groups = workGroups(projects);
+  const total = (name) => {
+    const group = groups.find((g) => g.group === name);
+    return group.entries.length + group.left;
+  };
+  return v_flex().flex_none().gap(4)
+    .children(rows.map((row) => h_flex().children(row.map((station, i) => dot(station, i === 0, i === row.length - 1)))))
+    .child(note(t, `${total("In progress")} active, ${total("Waiting")} waiting, ${mine.length} need you.`));
 }
 
 // Left-aligned, with the chevron before the title and the count at the right.
@@ -96,12 +117,12 @@ function requestList(view, t, projects, state, items, onItem) {
         .child(div().text_color(t[tone]).child(words))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(projects.length > 1 ? project.label : ""))
         .child(nextAndTime(t, item, request.updatedAt)));
-    if (!item) return v_flex().flex_none().px(8).py(3).child(body);
+    if (!item) return v_flex().flex_none().px(8).py(4).child(body);
     return view
       .row(t, `studio-request-${item.key}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
       .child(body);
   });
-  return v_flex().flex_none().gap(2)
+  return v_flex().flex_none().gap(4)
     .child(note(t, all.length ? "Recorded requests. Orders have no request record to filter by." : "No requests are recorded."))
     .children(rows)
     .when(all.length > limit, (el) => el.child(showMore(view, t, state, "Requests", all.length - limit)));
@@ -115,8 +136,8 @@ function showMore(view, t, state, name, left) {
 }
 
 const nextAndTime = (t, item, at) =>
-  h_flex().flex_none().gap(6)
-    .when(Boolean(item), (el) => el.child(div().text_color(t.accent).child(item.action)))
+  h_flex().flex_none().gap(8)
+    .when(Boolean(item), (el) => el.child(div().text_color(t.blocked).child(item.action)))
     .child(div().text_color(t.muted).child(when(at)));
 
 export function accordion(view, t, projects, state, items, onItem) {
@@ -134,11 +155,11 @@ export function accordion(view, t, projects, state, items, onItem) {
       groups.flatMap((g) => g.entries).filter((e) => currentStation(e.order) === station).length}. Select the station again to show all.`
     : total ? "" : "No work orders yet.";
 
-  return v_flex().flex_none().gap(6)
+  return v_flex().flex_none().gap(8)
     .when(Boolean(summary), (el) => el.child(note(t, summary)))
     .children(groups.map(({ group, entries, left }) => {
       const open = state.groups[group] ?? OPEN_AT_START.includes(group);
-      return v_flex().flex_none().gap(2)
+      return v_flex().flex_none().gap(4)
         .child(heading(view, t, `studio-group-${group}`, group, entries.length + left, open, (_e, cx) =>
           view.change({ groups: { ...state.groups, [group]: !open } }, cx)))
         .when(open, (el) => el
@@ -171,7 +192,7 @@ function orderRow(view, t, { key, project, order }, state, live, single, item, o
     .when(open, (el) => el
       .when(Boolean(item), (body) => body.child(h_flex().pl(12).child(view
         .row(t, `studio-act-${id}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
-        .child(div().text_color(t.accent).child(`${item.action}…`)))))
+        .child(div().text_color(t.blocked).child(`${item.action}…`)))))
       .child(details(view, t, project, order, id, live)));
 }
 
@@ -183,7 +204,7 @@ function details(view, t, project, order, id, live) {
     order.updatedAt && `Last activity: ${when(order.updatedAt)}`,
     recordedStations(order).length && `Recorded: ${recordedStations(order).map((s) => STATION_TEXT[s][0]).join(", ")}`,
   ].filter(Boolean);
-  return v_flex().flex_none().pl(20).pr(8).pb(8).gap(4)
+  return v_flex().flex_none().pl(16).pr(8).pb(8).gap(4)
     .child(div().whitespace_normal().child(explain(order)))
     .children(facts.map((fact) => div().whitespace_normal().text_color(t.muted).child(fact)))
     .children(order.tasks.map((task, i) => taskBlock(view, t, task, `${id} ${task.n ?? i + 1}`, live)));
@@ -191,7 +212,7 @@ function details(view, t, project, order, id, live) {
 
 function taskBlock(view, t, task, id, live) {
   const attempts = [...task.attempts].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return v_flex().flex_none().gap(3).pt(4)
+  return v_flex().flex_none().gap(4).pt(4)
     .child(h_flex().gap(8)
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(task.title || task.role))
       .child(div().flex_none().text_color(t.muted).child(task.role))
@@ -211,7 +232,7 @@ function attemptBlock(view, t, attempt, id, live) {
   ].filter(Boolean).join(" · ");
   const summaryKey = `summary ${id}`;
   const open = view.summaries.has(summaryKey);
-  return v_flex().flex_none().gap(2)
+  return v_flex().flex_none().gap(4)
     .child(h_flex().px(8).gap(8).items_center()
       .child(div().flex_none().text_color(t[RESULT_TONE[attempt.result]] ?? t.muted).child(attempt.result))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(facts))
@@ -246,7 +267,7 @@ function proofBlock(view, t, proof, id) {
   const label = `${passed ? "✓" : "✗"} ${proof.name}${proof.timedOut ? " (timeout)" : ""}`;
   if (passed) return div().flex_none().px(8).text_color(t.done).child(label);
   const lines = view.logs.get(id);
-  return v_flex().flex_none().gap(2)
+  return v_flex().flex_none().gap(4)
     .child(view
       .row(t, `studio-proof-${id}`, `${proof.name} failed, ${lines ? "hide" : "show"} the last lines of its log`, false, (_e, cx) => {
         if (view.logs.delete(id)) {
@@ -259,7 +280,7 @@ function proofBlock(view, t, proof, id) {
         });
       })
       .child(div().text_color(t.blocked).child(`${label} ${lines ? "▴" : "▾"}`)))
-    .when(Boolean(lines), (el) => el.child(v_flex().flex_none().p(8).rounded(6).bg(t.surface)
+    .when(Boolean(lines), (el) => el.child(v_flex().flex_none().p(8).rounded(8).bg(t.surface)
       .border(1).border_color(t.border).text_color(t.muted)
       .children(lines.map((line) => div().truncate().child(line || " ")))));
 }

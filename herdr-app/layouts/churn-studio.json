@@ -201,14 +201,16 @@
               "size": { "weight": 1 },
               "window_drag": true,
               "content": { "mod": "sheet-tabs" }
+            },
+            {
+              "id": "studio-bar",
+              "type": "block",
+              "size": { "weight": 1 },
+              "min": 340,
+              "max": 520,
+              "content": { "mod": "churn-studio", "props": { "role": "bar" } }
             }
           ]
-        },
-        {
-          "id": "studio-bar",
-          "type": "block",
-          "size": { "px": 40 },
-          "content": { "mod": "churn-studio", "props": { "role": "bar" } }
         },
         {
           "id": "work-body",

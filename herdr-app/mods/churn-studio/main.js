@@ -1,11 +1,11 @@
-import { View, div } from "gpui-kit";
-import { Button, h_flex, v_flex } from "gpui-base";
+import { View, div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
 import { checking, exec, panes, props, run, setShared, settings, shared, spaces, theme, watchFolder, window } from "herdr";
 import { readProjects } from "./actions.js";
 import { actionPanel, openItem, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
-import { action, closeWork, guideRows, loadDrafts, openWork, syncDraft, toggleGuide, workPanel } from "./intake-view.js";
-import { bar, menu, NEW_WORK, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
+import { closeWork, guideRows, loadDrafts, openWork, syncDraft, toggleGuide, workPanel } from "./intake-view.js";
+import { bar, button, menu, NEW_WORK, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
 import { chooseRepository, onboardPanel } from "./onboard-view.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
 import { accordion, heading, stationRow } from "./work-view.js";
@@ -163,6 +163,8 @@ export default class ChurnStudio extends View {
     if (names.includes("factories")) this.factoriesReadAt = Date.now();
 
     cx.spawn(async (cx) => {
+      // Shows the spinner.
+      cx.notify();
       let changed = false;
       await Promise.all(names.map(async (name) => {
         try {
@@ -186,8 +188,8 @@ export default class ChurnStudio extends View {
         const { factories, roster, requests } = this.data;
         this.projects = factories && roster ? joinProjects(factories, roster, requests) : null;
         this.state = readState(this.projects, Object.values(this.errors)[0]);
-        cx.notify();
       }
+      cx.notify();
       if (current && this.projects) writeSummary(badgeOf(attentionOf(this.projects, Date.now())), this.dataAt);
     });
   }
@@ -229,6 +231,12 @@ export default class ChurnStudio extends View {
       .min_h(0)
       .pl(8)
       .text_size(12)
+      .track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape" || !this.closeInnermost()) return;
+        cx.notify();
+        cx.stop_propagation();
+      })
       .overflow_y_scrollbar()
       .on_size_change((size, cx) => {
         const width = size.width / this.zoom();
@@ -240,12 +248,12 @@ export default class ChurnStudio extends View {
     // With no project there is no work to show: the welcome and the notice take the panel.
     if (!this.projects?.length) {
       return root.child(v_flex().flex_none().min_h("100%").justify_center().items_center()
-        .child(v_flex().w_full().max_w(520).gap(10)
+        .child(v_flex().w_full().max_w(520).gap(12)
           .when(Boolean(card), (el) => el.child(card))
           .when(Boolean(this.onboard), (el) => el.child(onboardPanel(this, t)))
           .when(Boolean(this.work), (el) => el.child(workPanel(this, t)))
           .child(h_flex().flex_none().gap(8).items_center()
-            .child(div().flex_1().min_w(0).child(this.notice(t)))
+            .child(div().flex_1().min_w(0).child(this.statusLine(t)))
             .child(this.refreshButton(t)))
           .child(this.workspaceList(t, view))));
     }
@@ -257,11 +265,10 @@ export default class ChurnStudio extends View {
     const needsYou = Boolean(shared(OPEN));
     const gone = view.project !== null && view.project !== ALL && !scope.length;
     const body = root
-      .gap(10)
+      .gap(8)
       .child(this.header(t, view, items, needsYou))
-      .when(Boolean(card), (el) => el.child(card))
-      .when(this.state !== "ready", (el) => el.child(this.notice(t)))
-      .when(Boolean(this.flash), (el) => el.child(div().flex_none().px(8).whitespace_normal().child(this.flash)));
+      .child(this.statusLine(t))
+      .when(Boolean(card), (el) => el.child(card));
     if (this.work) return body.child(workPanel(this, t));
     if (this.onboard) return body.child(onboardPanel(this, t));
     if (this.action) return body.child(actionPanel(this, t));
@@ -270,7 +277,7 @@ export default class ChurnStudio extends View {
       .when(this.switcher, (el) => el.child(this.projectList(t, view, items)))
       .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
         .child(`The selected project is no longer listed: ${view.project}`)))
-      .child(stationRow(this, t, scope, view))
+      .child(stationRow(this, t, scope, view, items))
       .child(accordion(this, t, scope, view, items, (item, cx) => openItem(this, item, cx)))
       .child(this.commandList(t, view))
       .child(this.workspaceList(t, view));
@@ -292,11 +299,12 @@ export default class ChurnStudio extends View {
     const project = this.projects.find((p) => p.repo === view.project);
     const count = badgeOf(items);
     const title = project?.label ?? "All projects";
+    const needs = project ? badgeOf(items, project.repo) : 0;
     return h_flex()
       .flex_none()
       .gap(4)
       .items_center()
-      .child(this.row(t, "studio-switcher", `Project: ${title}, ${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
+      .child(this.row(t, "studio-switcher", `Project: ${title}, ${needs ? `${needs} need you, ` : ""}${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
         this.switcher = !this.switcher;
         closeWork(this);
         this.onboard = null;
@@ -307,9 +315,11 @@ export default class ChurnStudio extends View {
         .flex_1()
         .min_w(0)
         .tooltip(project?.repo ?? "Every factory project")
-        .child(div().flex_none().font_semibold().child(`${this.switcher ? "▾" : "▸"} ${title}`))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(project?.repo ?? "")))
-      .child(action(t, "studio-new-work", "New Work", true, (_e, cx) => openWork(this, view.project, cx)))
+        .child(div().min_w(0).truncate().font_semibold().text_size(13).child(`${this.switcher ? "▾" : "▸"} ${title}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).text_size(11).child(project?.repo ?? ""))
+        .when(needs > 0, (el) => el.child(div().flex_none().text_color(t.blocked).child(`${needs} !`))))
+      .child(button(t, "studio-new-work", "New Work", (_e, cx) => openWork(this, view.project, cx), { primary: true })
+        .child("New Work"))
       .child(this.row(t, "studio-needs-you", `Needs you, ${count}`, needsYou, (_e, cx) => {
         closeWork(this);
         this.onboard = null;
@@ -323,17 +333,47 @@ export default class ChurnStudio extends View {
       .child(this.refreshButton(t));
   }
 
-  refreshButton(t) {
-    const read = this.dataAt ? `Last read ${age(this.dataAt)}` : "Not read yet";
-    return this.row(t, "studio-refresh", `Refresh factory data. ${read}`, false, (_e, cx) => this.refresh(cx, true))
-      .flex_none()
-      .tooltip(`Refresh factory data. ${read}.`)
-      .child("↻");
+  // Closes what was opened last. False: there was nothing to close.
+  closeInnermost() {
+    if (this.work?.confirm) this.work.confirm = "";
+    else if (this.work) closeWork(this);
+    else if (this.onboard) this.onboard = null;
+    else if (this.action) this.action = null;
+    else if (this.switcher) this.switcher = false;
+    else if (shared(OPEN)) setShared(OPEN, false);
+    else if (this.guide) this.guide = null;
+    else return false;
+    return true;
   }
 
-  notice(t) {
+  refreshButton(t) {
+    const read = this.dataAt ? `Last read ${age(this.dataAt)}` : "Not read yet";
+    // The status line may clip a long error, so the tooltip holds it whole.
+    const problem = this.state === "stale" || this.state === "unavailable" ? ` ${this.notice()}` : "";
+    const tip = `Refresh factory data. ${read}.${problem}`;
+    return button(t, "studio-refresh", tip, (_e, cx) => this.refresh(cx, true), { tip }).child("↻");
+  }
+
+  // Always the same height, so that a read moves nothing. The spinner is Studio's only motion.
+  statusLine(t) {
+    const problem = this.state === "stale" || this.state === "unavailable";
+    return h_flex()
+      .flex_none()
+      .h(32)
+      .px(8)
+      .gap(8)
+      .items_center()
+      .overflow_hidden()
+      .child(div().w(12).h(12).flex_none()
+        .when(this.loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.muted).spin(900))))
+      .child(div().flex_1().min_w(0).whitespace_normal().text_size(11)
+        .text_color(problem ? t.blocked : t.muted)
+        .child((this.state === "ready" ? this.flash : this.notice()) ?? ""));
+  }
+
+  notice() {
     const message = Object.values(this.errors)[0]?.message;
-    const text = {
+    return {
       loading: "Reading the factory…",
       missing: "Churn is not installed on this computer. Terminals and workspaces work without it.",
       unavailable: `Cannot read the factory: ${message}`,
@@ -341,32 +381,17 @@ export default class ChurnStudio extends View {
       empty: "No repository has a factory yet.",
       ready: "",
     }[this.state];
-    return div().flex_none().px(8).whitespace_normal()
-      .text_color(this.state === "stale" || this.state === "unavailable" ? t.blocked : t.muted)
-      .child(text);
   }
 
   row(t, id, label, on, action) {
-    return Button.new(id)
-      .flex()
-      .items_center()
-      .gap(8)
-      .px(8)
-      .py(5)
-      .rounded(7)
-      .text_color(t.foreground)
-      .when(on, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(on ? t.selected : t.hover))
-      .focus((s) => s.bg(t.hover))
-      .accessibility_label(on ? `${label}, selected` : label)
-      .on_click(action);
+    return button(t, id, label, action, { on }).justify_start();
   }
 
   section(t, view, id, title, rows) {
     const closed = Boolean(view.closed[id]);
     return v_flex()
       .flex_none()
-      .gap(2)
+      .gap(4)
       .child(heading(this, t, `studio-section-${id}`, title, rows.length, !closed, (_e, cx) => {
         changeView({ closed: { ...view.closed, [id]: !closed } });
         cx.notify();
@@ -405,7 +430,7 @@ export default class ChurnStudio extends View {
         this.row(t, `studio-project-${purpose}`, label, false, (_e, cx) => chooseRepository(this, purpose, cx))
           .child(div().text_color(t.accent).child(label))),
     ];
-    return v_flex().flex_none().gap(2).children(rows);
+    return v_flex().flex_none().gap(4).children(rows);
   }
 
   workspaceList(t, view) {

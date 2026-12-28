@@ -1,9 +1,10 @@
 // What waits for the owner, and the panel that acts on one record. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
-import { Button, h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
+import { h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
 import { exec, setShared } from "herdr";
 import { answerText, isKeyed, newKey, readRequest, sendAction } from "./actions.js";
 import { attentionOf } from "./attention.js";
+import { button as studioButton } from "./native.js";
 import { approveRepository } from "./onboard-view.js";
 import { lockTarget } from "./project.js";
 import { explain } from "./work.js";
@@ -12,10 +13,10 @@ const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", 
 
 const line = (t, text, tone = "foreground") => div().flex_none().whitespace_normal().text_color(t[tone]).child(text);
 const field = (t, element) =>
-  element.px(10).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
+  element.px(12).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
 
 export function overview(view, t, items) {
-  return v_flex().flex_none().gap(2)
+  return v_flex().flex_none().gap(4)
     .child(line(t, items.length ? "All projects" : "Nothing needs you.", "muted").px(8))
     .children(items.map((item) => {
       const path = item.repo;
@@ -25,7 +26,7 @@ export function overview(view, t, items) {
         .child(v_flex().flex_1().min_w(0)
           .child(h_flex().gap(8)
             .child(div().flex_1().min_w(0).truncate().font_semibold().child(item.what))
-            .child(div().flex_none().text_color(t.accent).child(item.action)))
+            .child(div().flex_none().text_color(t.blocked).child(item.action)))
           .child(div().truncate().text_color(t.muted).child(item.why))
           .child(div().truncate().text_color(t.muted).child(`${item.project} · ${path}`)));
     }));
@@ -155,21 +156,7 @@ function send(view, current, cx) {
   });
 }
 
-function button(t, id, label, primary, action) {
-  return Button.new(id)
-    .flex()
-    .flex_none()
-    .items_center()
-    .px(9)
-    .py(5)
-    .rounded(7)
-    .text_color(primary ? t.solid_foreground : t.foreground)
-    .when(primary, (el) => el.bg(t.solid).hover((s) => s.opacity(0.9)).focus((s) => s.opacity(0.75)))
-    .when(!primary, (el) => el.hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover)))
-    .accessibility_label(label)
-    .on_click(action)
-    .child(label);
-}
+const button = (t, id, label, primary, action) => studioButton(t, id, label, action, { primary }).child(label);
 
 function questions(view, t, current) {
   return current.form.questions.map((q, i) =>

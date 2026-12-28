@@ -17,7 +17,7 @@ import {
   theme,
 } from "herdr";
 
-const NARROW = 760;
+const NARROW = 480;
 // Whether the factory view shows what needs the owner.
 export const OPEN = "churn.studio.open";
 // `{needs, at}`: the count, and when it was read.
@@ -44,15 +44,15 @@ function isShown(id) {
 function viewMode() {
   const sheet = isShown("sheet");
   const factory = isShown("factory");
-  if (sheet) return factory ? "split" : "terminal";
+  if (sheet) return factory ? "both" : "terminals";
   return factory ? "factory" : null;
 }
 
-// Shows come before hides, so the work area is never empty in between.
+// Shows come before hides, so the work area is never empty in between. The sidebar has its own button.
 const MODES = [
-  { id: "split", label: "Split", icon: "panel-right", tip: "Split: sidebar, terminals and factory", show: ["sidebar", "sheet", "factory"], hide: [] },
-  { id: "terminal", label: "Terminal", icon: "terminal", tip: "Terminal: terminals only", show: ["sheet"], hide: ["sidebar", "factory"] },
-  { id: "factory", label: "Factory", icon: "layers", tip: "Factory: the factory in place of terminals", show: ["factory"], hide: ["sheet"] },
+  { id: "terminals", label: "Terminals", icon: "terminal", tip: "Terminals only", show: ["sheet"], hide: ["factory"] },
+  { id: "factory", label: "Factory", icon: "layers", tip: "Factory in place of terminals", show: ["factory"], hide: ["sheet"] },
+  { id: "both", label: "Both", icon: "panel-right", tip: "Terminals and factory", show: ["sheet", "factory"], hide: [] },
 ];
 
 function setMode(mode, cx) {
@@ -91,30 +91,42 @@ function openFolder(_e, cx) {
 
 const openMachines = () => run("app.settings", { section: "machines" });
 
-function control(t, { id, label, tip = label, image, text = label, compact = false, on = false, primary = false, action }) {
+// Studio's one button: the caller adds what it holds. `on` is a picked state, shown by its background.
+export function button(t, id, label, action, { primary = false, on = false, tip } = {}) {
   return Button.new(id)
-    .h(28)
-    .px(compact ? 7 : 9)
-    .gap(6)
     .flex()
     .flex_none()
     .items_center()
-    .justify_center()
-    .rounded(7)
-    .text_size(12.5)
-    .text_color(primary ? t.solid_foreground : on ? t.foreground : t.muted)
-    .when(primary, (el) => el.bg(t.solid).hover((s) => s.opacity(0.9)))
-    .when(!primary, (el) => el.when(on, (b) => b.bg(t.selected)).hover((s) => s.bg(on ? t.selected : t.hover).text_color(t.foreground)))
-    .focus((s) => s.opacity(0.75))
+    .gap(8)
+    .px(8)
+    .py(4)
+    .rounded(8)
+    .border(1)
+    .border_color("#00000000")
+    .text_color(primary ? t.solid_foreground : t.foreground)
+    .when(primary, (el) => el.bg(t.solid).hover((s) => s.opacity(0.88)))
+    .when(!primary, (el) => el.when(on, (b) => b.bg(t.selected)).hover((s) => s.bg(on ? t.selected : t.hover)))
+    .focus((s) => s.border_color(t.accent))
     .accessibility_label(on ? `${label}, selected` : label)
-    .tooltip(tip)
-    .on_click(action)
-    .when(Boolean(image), (el) => el.child(svg(image).size(14).flex_none()))
+    .when(Boolean(tip), (el) => el.tooltip(tip))
+    .on_click(action);
+}
+
+function control(t, { id, label, tip = label, image, text = label, compact = false, on = false, primary = false, action }) {
+  return button(t, id, label, action, { primary, on, tip })
+    .h(28)
+    .gap(4)
+    .justify_center()
+    .text_size(12)
+    .when(Boolean(image), (el) => el.child(svg(image).size(12).flex_none()))
     .when(!compact || !image, (el) => el.child(text));
 }
 
+// It shares the tab row, so it names its views only while they fit.
 export function bar(view, t = theme()) {
-  const compact = view.width !== undefined && view.width < NARROW;
+  // The factory panel has its own New Work, so the bar's shows only while that is hidden.
+  const newWork = !isShown("factory");
+  const compact = view.width !== undefined && view.width < (newWork ? NARROW : NARROW - 80);
   const mode = viewMode();
   const space = activeSpace();
   const name = space?.machine ?? null;
@@ -130,8 +142,10 @@ export function bar(view, t = theme()) {
     .size_full()
     .min_w(0)
     .px(8)
-    .gap(2)
+    .gap(4)
     .items_center()
+    .justify_end()
+    .overflow_hidden()
     .on_size_change((size, cx) => {
       const width = size.width / view.zoom();
       if (width === view.width) return;
@@ -147,30 +161,24 @@ export function bar(view, t = theme()) {
       on: mode === item.id,
       action: (_e, cx) => setMode(item, cx),
     })))
-    .child(div().w(1).h(15).mx(4).flex_none().bg(t.border))
-    .child(control(t, {
-      id: "studio-sidebar",
-      label: "Sidebar",
-      tip: isShown("sidebar") ? "Hide sidebar" : "Show sidebar",
-      image: icon("sidebar"),
-      compact,
-      on: isShown("sidebar"),
-      action: (_e, cx) => {
-        run("layout.toggle", { id: "sidebar" });
-        cx.notify();
-      },
-    }))
-    .child(div().flex_1())
+    .child(div().w(1).h(16).mx(4).flex_none().bg(t.border))
     .child(control(t, {
       id: "studio-new-terminal",
       label: "New terminal",
       tip: `New terminal on ${machineName(space)}`,
       image: icon("plus"),
-      compact,
+      compact: true,
       action: newTerminal,
     }))
-    // The factory panel has its own New Work, so this one shows only while that is hidden.
-    .when(!isShown("factory"), (el) => el.child(control(t, {
+    .child(control(t, {
+      id: "studio-open-folder",
+      label: "Open folder",
+      tip: "Open a folder on this computer as a new workspace",
+      image: "mods/files/file.svg",
+      compact: true,
+      action: openFolder,
+    }))
+    .when(newWork, (el) => el.child(control(t, {
       id: "studio-bar-new-work",
       label: "New Work",
       tip: "Hand new work to the factory",
@@ -182,35 +190,26 @@ export function bar(view, t = theme()) {
       },
     })))
     .child(control(t, {
-      id: "studio-open-folder",
-      label: "Open folder",
-      tip: "Open a folder on this computer as a new workspace",
-      image: "mods/files/file.svg",
-      compact,
-      action: openFolder,
-    }))
-    .child(div().flex_1())
-    .child(control(t, {
       id: "studio-bar-needs-you",
       label: needsLabel,
       tip: `${needsLabel}: show what waits for you in the factory`,
-      on: Boolean(needs),
+      text: div().text_color(needs ? t.blocked : t.muted).child(needsLabel),
       action: (_e, cx) => {
         run("layout.show", { id: "factory" });
         setShared(OPEN, true);
         cx.notify();
       },
     }))
-    .child(control(t, {
+    // The sidebar already names this computer; say more only when that is not enough.
+    .when(!isShown("sidebar") || name !== null || Boolean(status), (el) => el.child(control(t, {
       id: "studio-machine",
       label: machineLabel,
       tip: `${machineLabel}: open Settings > Machines`,
       image: icon(name === null ? "monitor" : "server"),
-      text: div().max_w(180).truncate().when(Boolean(status), (el) => el.text_color(state === "unavailable" ? t.blocked : t.muted)).child(machineLabel),
-      compact,
-      on: false,
+      text: div().max_w(120).truncate().when(Boolean(status), (el) => el.text_color(state === "unavailable" ? t.blocked : t.muted)).child(machineLabel),
+      compact: compact && !status,
       action: openMachines,
-    }))
+    })))
     .child(control(t, {
       id: "studio-more",
       label: "More",
@@ -227,23 +226,11 @@ export function menu(view, t = theme()) {
   };
   const current = shared("layout");
   const row = (id, label, command, args, on = false) =>
-    Button.new(id)
-      .h(31)
-      .px(8)
-      .gap(8)
-      .flex()
-      .flex_none()
-      .items_center()
-      .rounded(7)
-      .text_color(t.foreground)
-      .when(on, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
-      .focus((s) => s.bg(t.hover))
-      .accessibility_label(on ? `${label}, current` : label)
-      .on_click(() => {
-        close();
-        run(command, args);
-      })
+    button(t, id, label, () => {
+      close();
+      run(command, args);
+    }, { on })
+      .h(32)
       .child(div().flex_1().min_w(0).truncate().child(label))
       .when(on, (el) => el.child(div().text_size(11).text_color(t.muted).child("Current")));
 
@@ -257,17 +244,17 @@ export function menu(view, t = theme()) {
     })
     .size_full()
     .min_h(0)
-    .p(5)
+    .p(4)
     .bg(t.popover)
-    .text_size(12.8)
+    .text_size(13)
     .overflow_y_scrollbar()
     .child(row("studio-palette", "Search and commands", "app.palette", {}))
     .child(row("studio-help", "Shortcuts and help", "app.help", {}))
     .child(row("studio-look", "Appearance", "app.settings", { section: "look" }))
     .child(row("studio-machines", "Machines", "app.settings", { section: "machines" }))
     .child(row("studio-settings", "All settings", "app.settings", {}))
-    .child(div().flex_none().mx(7).my(4).h(1).bg(t.border))
-    .child(div().flex_none().px(8).py(3).text_size(11).text_color(t.muted).child("Layouts"))
+    .child(div().flex_none().mx(8).my(4).h(1).bg(t.border))
+    .child(div().flex_none().px(8).py(4).text_size(11).text_color(t.muted).child("Layouts"))
     .children(layouts().map((name) => row(`studio-layout-${name}`, name, "layout.switch", { name }, name === current)));
 }
 
@@ -276,19 +263,19 @@ export function welcome({ onboard, existing }, t = theme()) {
   return v_flex()
     .flex_none()
     .p(16)
-    .gap(10)
+    .gap(12)
     .items_center()
     .rounded(11)
     .border(1)
     .border_color(t.border)
     .bg(t.background)
-    .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Welcome to Churn Studio"))
+    .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Welcome to Churn Studio"))
     .child(div().whitespace_normal().text_color(t.foreground)
       .child("Churn runs coding agents on your repository and lands their work only after it passes its checks."))
     .child(h_flex()
       .flex_wrap()
       .justify_center()
-      .gap(6)
+      .gap(8)
       .child(control(t, { id: "welcome-onboard", label: "Onboard repository", primary: true, action: onboard }))
       .child(control(t, { id: "welcome-existing", label: "Open existing project", primary: true, action: existing })))
     .child(div().whitespace_normal().text_color(t.muted).child("Request → Plan → Implement → Review → Land"));

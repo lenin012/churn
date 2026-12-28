@@ -1,8 +1,8 @@
 // The onboarding panel. `view` is the ChurnStudio copy that draws it.
 import { div } from "gpui-kit";
-import { Button, h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { exec, pickFolder, run, setShared, shared, spaces } from "herdr";
-import { showTerminals } from "./native.js";
+import { button as studioButton, showTerminals } from "./native.js";
 import { choose, COMMANDS, FIRST_COMMAND, onboardState, PREREQUISITES, projectOf, start } from "./onboard.js";
 
 const LAUNCH = "churn.studio.onboard";
@@ -30,21 +30,7 @@ const STARTS = {
 
 const line = (t, text, tone = "foreground") => div().flex_none().whitespace_normal().text_color(t[tone]).child(text);
 
-function button(t, id, label, primary, action) {
-  return Button.new(id)
-    .flex()
-    .flex_none()
-    .items_center()
-    .px(9)
-    .py(5)
-    .rounded(7)
-    .text_color(primary ? t.solid_foreground : t.foreground)
-    .when(primary, (el) => el.bg(t.solid).hover((s) => s.opacity(0.9)).focus((s) => s.opacity(0.75)))
-    .when(!primary, (el) => el.hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover)))
-    .accessibility_label(label)
-    .on_click(action)
-    .child(label);
-}
+const button = (t, id, label, primary, action) => studioButton(t, id, label, action, { primary }).child(label);
 
 export function openProject(view, repo, cx) {
   view.onboard = null;

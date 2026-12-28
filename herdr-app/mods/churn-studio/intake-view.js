@@ -1,12 +1,13 @@
 // The New Work panel and the command guide. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
-import { Button, h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
+import { h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
 import { exec, setShared, shared } from "herdr";
 import { readProjects } from "./actions.js";
 import { guide, PLACES } from "./commands.js";
 import {
   chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, restoreDrafts, setKind, submit, withDraft,
 } from "./intake.js";
+import { button as studioButton } from "./native.js";
 import { lockTarget } from "./project.js";
 
 const DRAFTS = "churn.studio.drafts";
@@ -25,28 +26,16 @@ const NEXT = {
 
 const line = (t, text, tone = "foreground") => div().flex_none().whitespace_normal().text_color(t[tone]).child(text);
 const field = (t, element) =>
-  element.px(10).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
+  element.px(12).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
 
-function button(t, id, label, primary, action) {
-  return Button.new(id)
-    .flex()
-    .flex_none()
-    .items_center()
-    .px(9)
-    .py(5)
-    .rounded(7)
-    .text_color(primary ? t.solid_foreground : t.foreground)
-    .when(primary, (el) => el.bg(t.solid).hover((s) => s.opacity(0.9)).focus((s) => s.opacity(0.75)))
-    .when(!primary, (el) => el.hover((s) => s.bg(t.hover)).focus((s) => s.bg(t.hover)))
-    .accessibility_label(label)
-    .on_click(action);
-}
-export const action = (t, id, label, primary, on) => button(t, id, label, primary, on).child(label);
+const button = (t, id, label, primary, on) => studioButton(t, id, label, on, { primary });
+const action = (t, id, label, primary, on) => button(t, id, label, primary, on).child(label);
 
 // A row that is picked or not, with a line that says more.
 function choice(t, id, title, about, on, pick) {
   return button(t, id, on ? `${title}, selected` : title, false, pick)
     .when(on, (el) => el.bg(t.selected))
+    .justify_start()
     .child(v_flex().flex_1().min_w(0)
       .child(div().font_semibold().child(`${on ? "● " : "○ "}${title}`))
       .when(Boolean(about), (el) => el.child(div().whitespace_normal().text_color(t.muted).child(about))));
@@ -199,6 +188,7 @@ function picker(view, t) {
     line(t, projects.length ? "Which project is it for?" : "No project is registered. Onboard a repository first.", "muted"),
     ...projects.map((project) =>
       button(t, `studio-work-${project.repo}`, project.label, false, (_e, cx) => lockWork(view, project, cx))
+        .justify_start()
         .child(v_flex().flex_1().min_w(0)
           .child(div().font_semibold().child(project.label))
           .child(div().truncate().text_color(t.muted).child(project.repo)))),
@@ -339,8 +329,8 @@ export function guideRows(view, t) {
     line(t, "Copy, or select the text. Studio runs none of these.", "muted").px(8),
     ...(note ? [line(t, note, "accent").px(8)] : []),
     ...rows.map((entry, i) =>
-      v_flex().flex_none().gap(2).px(8)
-        .child(h_flex().gap(6).items_center()
+      v_flex().flex_none().gap(4).px(8)
+        .child(h_flex().gap(8).items_center()
           .child(field(t, Input.new(entry.field)).flex_1().min_w(0).h(30))
           .child(action(t, `studio-copy-${i}`, "Copy", false, (_e, cx) => {
             try {
