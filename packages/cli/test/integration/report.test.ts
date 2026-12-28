@@ -65,18 +65,47 @@ function order(db: Db, slug: string, f: Fixture = {}) {
     .run(JSON.stringify({ id: `t/${slug}` }), at(minute));
 }
 
-function attempt(db: Db, slug: string, from: number, head: string | null, stoppedByCancel = false) {
-  const orderId = `t/${slug}`;
-  db.prepare(
-    `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
-     VALUES (?, ?, 1, 'implementer', 'b', 'passed', '[]', ?, ?)`,
-  ).run(`${orderId}#1`, orderId, at(from), at(from));
-  db.prepare(
-    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, stopped_by, minutes, started_at,
-       ended_at, base_commit, head_commit) VALUES (?, ?, ?, 1, '/nowhere', ?, ?, 30, ?, ?, 'base', ?)`,
-  ).run(`${slug}/implementer/1`, orderId, `${orderId}#1`, stoppedByCancel ? "stopped" : "reported",
-    stoppedByCancel ? "cancel" : null, at(from), at(from + 1), head);
+interface Run {
+  to?: number | null; role?: string; task?: number; k?: number; result?: string; stoppedBy?: string; outcome?: string;
+  /** Whether the outbox has its start. */
+  started?: boolean;
 }
+
+function attempt(db: Db, slug: string, from: number, head: string | null, r: Run = {}) {
+  const orderId = `t/${slug}`;
+  const { role = "implementer", task = 1, k = 1, to = from + 1 } = r;
+  const id = `${slug}/${role}/${k}`;
+  db.prepare(
+    `INSERT OR IGNORE INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'b', 'passed', '[]', ?, ?)`,
+  ).run(`${orderId}#${task}`, orderId, task, role, at(from), at(from));
+  db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, stopped_by, outcome, minutes,
+       started_at, ended_at, base_commit, head_commit) VALUES (?, ?, ?, 1, '/nowhere', ?, ?, ?, 30, ?, ?, 'base', ?)`,
+  ).run(id, orderId, `${orderId}#${task}`, r.result ?? "reported", r.stoppedBy ?? null, r.outcome ?? null, at(from),
+    to === null ? null : at(to), head);
+  if (r.started) change(db, "attempt.started", slug, from, { id, orderId });
+}
+
+function change(db: Db, name: string, slug: string, minute: number, data: object = { id: `t/${slug}` }) {
+  db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?)").run(name, JSON.stringify(data), at(minute));
+}
+const event = (db: Db, slug: string, minute: number, payload: object, kind = "input") =>
+  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)")
+    .run(`${kind}:${slug}:${minute}`, `t/${slug}`, kind, JSON.stringify(payload), at(minute));
+/** A block that an input ends, one of the owner unless it names a grant. */
+function blocked(db: Db, slug: string, from: number, to: number, payload: object = {}) {
+  change(db, "order.blocked", slug, from);
+  change(db, "order.reopened", slug, to);
+  event(db, slug, to, payload);
+}
+const ownerGate = (db: Db, slug: string, from: number, to: number | null) => db.prepare(
+  `INSERT INTO owner_gates (attempt_id, order_id, change, digest, code, answers, opened_at, answered_at)
+   VALUES (?, ?, 'c', 'd', 'e', '[]', ?, ?)`,
+).run(`${slug}/implementer/1`, `t/${slug}`, at(from), to === null ? null : at(to));
+const gateRun = (db: Db, slug: string, from: number, to: number) =>
+  db.prepare("INSERT INTO gate_runs (order_id, name, commit_sha, started_at, ended_at) VALUES (?, 'unit', 'c', ?, ?)")
+    .run(`t/${slug}`, at(from), at(to));
 
 const request = (db: Db, id: string, handedIn: number, state = "handed_in", of = repo) => db.prepare(
   "INSERT INTO requests (request_id, repo, text, state, runner_pid, created_at, updated_at) VALUES (?, ?, 't', ?, 1, ?, ?)",
@@ -122,8 +151,56 @@ link(db, "unhanded", "draft");
 order(db, "undated", { repo: "/undated", lane: "docs", merged: ["x"], updated: 20 });
 order(db, "dated", { repo: "/undated", merged: ["x", 30] });
 order(db, "stopped", { repo: "/stopped", state: "cancelled", updated: 30 });
-attempt(db, "stopped", 10, null, true);
+attempt(db, "stopped", 10, null, { result: "stopped", stoppedBy: "cancel" });
 order(db, "dropped", { repo: "/dropped", state: "cancelled", updated: 30 });
+
+// Time shares: Hand in at 10, landed at 100.
+request(db, "shares", 10, "handed_in", "/shares");
+order(db, "shares", { repo: "/shares", merged: ["x", 100] });
+link(db, "shares", "shares");
+attempt(db, "shares", 0, null, { to: 30, started: true });
+attempt(db, "shares", 20, null, { to: 40, started: true, task: 2, k: 2 });
+attempt(db, "shares", 50, null, { to: 60, started: true, task: 3, role: "reviewer" });
+gateRun(db, "shares", 55, 70);
+gateRun(db, "shares", 65, 73);
+blocked(db, "shares", 41, 50);
+blocked(db, "shares", 72, 80, { delegated: "grant" });
+blocked(db, "shares", 82, 91);
+ownerGate(db, "shares", 82, 91);
+
+// Each of these leaves the wait for the owner unknown.
+for (const slug of ["direct", "failed", "pending", "early"]) {
+  order(db, slug, { repo: `/${slug}`, merged: ["x"], updated: 10 });
+  change(db, "order.merged", slug, 10);
+  attempt(db, slug, 1, null, { started: slug !== "early", to: slug === "direct" ? null : 2 });
+}
+db.prepare("DELETE FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = 't/direct'").run();
+change(db, "order.blocked", "direct", 5);
+change(db, "order.merged", "direct", 10);
+change(db, "order.blocked", "failed", 5);
+event(db, "failed", 8, { cause: "check" }, "merge_failed");
+change(db, "order.reopened", "failed", 8);
+ownerGate(db, "pending", 5, null);
+
+// First pass in the lane `good`, and not in `bad`.
+for (const slug of ["clean", "second", "resumed", "reviewed", "retried", "unmerged"]) {
+  const lane = ["clean", "second", "resumed"].includes(slug) ? "good" : "bad";
+  order(db, slug, { repo: "/yield", lane, merged: ["x", 90] });
+}
+attempt(db, "clean", 1, null, { started: true });
+blocked(db, "clean", 5, 8);
+ownerGate(db, "clean", 5, 8);
+attempt(db, "second", 1, null, { started: true });
+attempt(db, "second", 3, null, { started: true, task: 2, k: 2 });
+attempt(db, "resumed", 1, null, { started: true, result: "stopped", stoppedBy: "hold" });
+attempt(db, "resumed", 3, null, { started: true, k: 2 });
+attempt(db, "reviewed", 10, null, { role: "reviewer", outcome: "changes_requested" });
+attempt(db, "reviewed", 20, null, { role: "reviewer", k: 2, task: 2, outcome: "too_large" });
+attempt(db, "retried", 30, null, { result: "no_report" });
+attempt(db, "retried", 40, null, { k: 2 });
+for (const [minute, cause] of [[50, "conflict"], [60, "check"], [70, "review"]] as const) {
+  event(db, "unmerged", minute, { cause }, "merge_failed");
+}
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -138,10 +215,52 @@ function reportJson(args: string[], cwd?: string, extra?: Record<string, string>
 const summary = (landed: number | null, openNow: number, changedLines: number | null, median: number | null,
   p90: number | null, cancelled: number | null = 0) =>
   ({ output: { landed, cancelled, openNow, changedLines }, leadTime: { medianSeconds: median, p90Seconds: p90 } });
-const overall = (of: string, from: number, to: number) => reportOf(of, ms(from), ms(to)).overall;
+/** A summary without the measures that have their own tests. */
+const basic = ({ timeShares, firstPassYield, rework, ...rest }: Record<string, unknown>) => rest;
+const full = (of: string, from = 0, to = 200) => reportOf(of, ms(from), ms(to)).overall;
+const overall = (of: string, from: number, to: number) => basic(full(of, from, to));
+const output = (of: string, from: number, to: number) => full(of, from, to).output;
+const unrecorded = { waitingForWorker: null, waitingForOrder: null, held: null };
+
+test("time shares are of the lead time, clipped to it, and each measure may overlap another", () => {
+  assert.deepEqual(full("/shares").timeShares, {
+    workersByRole: { implementer: 0.3333, reviewer: 0.1111 }, mergeGate: 0.2, waitingForOwner: 0.2, ...unrecorded,
+  });
+});
+
+test("a wait or a run that the records cannot bound gives no share", () => {
+  for (const of of ["/direct", "/failed", "/pending", "/early"]) {
+    const { timeShares, firstPassYield, rework } = full(of);
+    assert.equal(timeShares.waitingForOwner, null, of);
+    assert.equal(timeShares.mergeGate, null, of);
+    // A failed merge is known to be one; the others may hide one, or are clean.
+    assert.equal(firstPassYield, of === "/failed" ? 0 : of === "/pending" ? 1 : null, of);
+    assert.deepEqual(rework.reviewChangesByOrder, [{ orderId: `t/${of.slice(1)}`, count: 0 }]);
+  }
+  assert.deepEqual(full("/direct").timeShares.workersByRole, { implementer: null });
+  const none = full("/shares", 150, 200);
+  assert.deepEqual(none.timeShares, { workersByRole: {}, mergeGate: null, waitingForOwner: null, ...unrecorded });
+  assert.equal(none.firstPassYield, null);
+});
+
+test("first-pass yield and rework", () => {
+  const { overall: all, lanes } = reportOf("/yield", ms(0), ms(100));
+  assert.deepEqual([all.firstPassYield, ...lanes.map((lane) => lane.firstPassYield)], [0.5, 0, 1]);
+  assert.deepEqual(all.rework.reviewChangesByOrder.map(({ orderId, count }) => `${orderId} ${count}`),
+    ["t/clean 0", "t/second 0", "t/resumed 0", "t/reviewed 2", "t/retried 0", "t/unmerged 0"]);
+  assert.deepEqual(all.rework.mergeFailuresByCause, { conflict: 1, check: 1, review: 1 });
+  assert.deepEqual(all.rework.attemptsByResult, { reported: 7, stopped: 1, no_report: 1 });
+  assert.deepEqual(all.rework.abnormalAttemptsByResult, { stopped: 1, no_report: 1 });
+  // What happened at the start of the window counts, and what happened at its end does not.
+  const edge = full("/yield", 31, 70).rework;
+  assert.deepEqual(edge.mergeFailuresByCause, { conflict: 1, check: 1 });
+  assert.deepEqual(edge.attemptsByResult, { no_report: 1, reported: 1 });
+  assert.deepEqual(full("/yield", 70, 71).rework.mergeFailuresByCause, { review: 1 });
+});
 
 test("standalone orders and features count once each, by lane", () => {
-  assert.deepEqual(reportOf(repo, ms(0), ms(100)), {
+  const found = reportOf(repo, ms(0), ms(100));
+  assert.deepEqual({ ...found, overall: basic(found.overall), lanes: found.lanes.map(basic) }, {
     repo,
     from: at(0),
     to: at(100),
@@ -168,8 +287,8 @@ test("an unknown start or diff gives null, not a part", () => {
 
 test("an undated landing that may be in the window leaves its scopes without totals", () => {
   const inside = reportOf("/undated", ms(0), ms(100));
-  assert.deepEqual(inside.overall, summary(null, 0, null, null, null));
-  assert.deepEqual(inside.lanes, [
+  assert.deepEqual(basic(inside.overall), summary(null, 0, null, null, null));
+  assert.deepEqual(inside.lanes.map(basic), [
     { lane: null, ...summary(1, 0, null, 1800, 1800) },
     { lane: "docs", ...summary(null, 0, null, null, null) },
   ]);
@@ -179,7 +298,7 @@ test("an undated landing that may be in the window leaves its scopes without tot
 test("a cancellation counts where its time can be told", () => {
   for (const [of, from, to, count] of [["/stopped", 0, 100, 1], ["/stopped", 20, 100, null], ["/stopped", 31, 100, 0],
     ["/dropped", 30, 100, 1], ["/dropped", 0, 30, 0]] as const) {
-    assert.equal(overall(of, from, to).output.cancelled, count, `${of} ${from} ${to}`);
+    assert.equal(output(of, from, to).cancelled, count, `${of} ${from} ${to}`);
   }
 });
 
@@ -215,7 +334,7 @@ test("wrong arguments are refused", () => {
 test("without records the report is empty, and creates no state", () => {
   const state = join(root, "none");
   const empty = reportJson([], repo, { CHURN_STATE_DIR: state });
-  assert.deepEqual(empty.overall, summary(0, 0, 0, null, null));
+  assert.deepEqual(basic(empty.overall), summary(0, 0, 0, null, null));
   assert.deepEqual(empty.lanes, []);
   assert.equal(existsSync(state), false);
 });

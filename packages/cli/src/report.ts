@@ -2,11 +2,19 @@
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
-import { changedLines, finalLanding, timingGroups } from "./timing.ts";
+import { TOO_LARGE } from "./review.ts";
+import { changedLines, covered, finalLanding, type Interval, timingGroups } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
+type Group = ReturnType<typeof groupsIn>[number];
 
 const DAY = 86_400_000;
+/** Statements of one transaction each read the clock, so what they record may differ by this much. */
+const SAME = 1000;
+const ms = (at: string) => Date.parse(at);
+const rounded = (share: number) => Math.round(share * 10_000) / 10_000;
+const tally = (values: string[]) =>
+  Object.fromEntries([...Map.groupBy(values, (value) => value)].map(([value, all]) => [value, all.length]));
 
 /**
  * The groups of the repository in one database; none, at any schema version, if it has no records there. A database
@@ -25,8 +33,17 @@ function groupsIn(path: string, repo: string) {
       const records = readSnapshot(db, () => reportRecords(db, repo));
       return [...timingGroups(records.orders)].map(([key, orders]) => {
         const ids = new Set(orders.map((order) => order.orderId));
-        const attempts = records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
-        return { key, orders, attempts };
+        const own = <T extends { orderId: string }>(rows: T[]) => rows.filter((row) => ids.has(row.orderId));
+        return {
+          key,
+          orders,
+          attempts: own(records.attempts),
+          gates: own(records.gates),
+          changes: own(records.changes),
+          events: own(records.events),
+          ownerGates: own(records.ownerGates),
+          started: new Set(records.startedAttempts),
+        };
       });
     } finally {
       db.close();
@@ -51,18 +68,83 @@ function cancelledIn(orders: Records["orders"], attempts: Records["attempts"], f
   return earliest >= from && latest < to ? true : null;
 }
 
-function closureOf({ orders, attempts }: ReturnType<typeof groupsIn>[number], from: number, to: number) {
+/** The waits for the owner; null when the records do not show when each one ended, or may lack one. */
+function ownerWaits({ attempts, started, changes, events, ownerGates }: Group): Interval[] | null {
+  // An attempt from before the outbox: blocks of that time are not recorded.
+  if (attempts.some((a) => !started.has(a.attemptId))) return null;
+  const waits: Interval[] = [];
+  for (const gate of ownerGates) {
+    if (gate.answeredAt === null) return null;
+    waits.push([ms(gate.openedAt), ms(gate.answeredAt)]);
+  }
+  for (const [index, block] of changes.entries()) {
+    if (block.name !== "order.blocked") continue;
+    const next = changes.slice(index + 1).find((change) => change.orderId === block.orderId);
+    if (next?.name !== "order.reopened") return null;
+    const near = events.filter((e) => e.orderId === block.orderId && Math.abs(ms(e.at) - ms(next.at)) <= SAME);
+    const [input] = near;
+    // A reopening writes its input after its outbox row. A failed merge means the owner ran the merge, at no kept time.
+    if (near.length !== 1 || input!.kind !== "input" || ms(input!.at) < ms(next.at)) return null;
+    if (input!.delegated === null) waits.push([ms(block.at), ms(input!.at)]);
+  }
+  return waits;
+}
+
+/** Whether the group went through at the first try; null when a failed merge may have left no record. */
+function firstPass({ attempts, started, changes, events, ownerGates }: Group, reviews: number): boolean | null {
+  const retried = attempts.some((a) => a.result !== "not_started" && attempts.some((earlier) =>
+    earlier !== a && earlier.taskId === a.taskId && !["not_started", "stopped"].includes(earlier.result) &&
+    earlier.endedAt !== null && ms(earlier.endedAt) <= ms(a.startedAt)));
+  if (reviews || retried || events.some((e) => e.kind === "merge_failed")) return false;
+  // A failed merge that records no event blocks the order, so only the blocks of owner gates rule one out.
+  const atGate = (block: Records["changes"][number]) =>
+    ownerGates.some((gate) => gate.orderId === block.orderId && Math.abs(ms(gate.openedAt) - ms(block.at)) <= SAME);
+  const known = attempts.every((a) => started.has(a.attemptId)) &&
+    changes.every((change) => change.name !== "order.blocked" || atGate(change));
+  return known ? true : null;
+}
+
+/** What the landed group adds to the measures; each time is what it covers from `start` to `end`. */
+function measuresOf(group: Group, orderId: string, start: number, end: number) {
+  const within = (intervals: Interval[]) => covered(intervals
+    .map(([a, b]): Interval => [Math.max(a, start), Math.min(b, end)]).filter(([a, b]) => b > a));
+  const ran = group.attempts.filter((a) => a.result !== "not_started");
+  const roles = new Map([...Map.groupBy(ran, (a) => a.role)].map(([role, some]) => [
+    role,
+    some.some((a) => !a.endedAt && ms(a.startedAt) < end)
+      ? null
+      : within(some.flatMap((a): Interval[] => (a.endedAt ? [[ms(a.startedAt), ms(a.endedAt)]] : []))),
+  ]));
+  const waits = ownerWaits(group);
+  const reviews = group.attempts.filter((a) =>
+    a.result === "reported" && (a.outcome === "changes_requested" || a.outcome === TOO_LARGE)).length;
+  return {
+    orderId,
+    roles,
+    gate: group.gates.length ? within(group.gates.map((g): Interval => [ms(g.startedAt), ms(g.endedAt)])) : null,
+    waiting: waits && within(waits),
+    reviews,
+    firstPass: firstPass(group, reviews),
+  };
+}
+
+function closureOf(group: Group, from: number, to: number) {
+  const { orders } = group;
+  const attempts = group.attempts.filter((a) => a.result !== "not_started");
+  const inWindow = (at: string) => ms(at) >= from && ms(at) < to;
   const open = orders.some((order) => order.state === "open" || order.state === "blocked");
   const final = finalLanding(orders);
   const merged = !open && final?.state === "merged";
   // A home patch lands nothing.
   const landing = merged && !final.homePatch ? final : undefined;
   const at = landing?.mergedAt ? Date.parse(landing.mergedAt) : undefined;
-  let landed: { changedLines: number | null; leadMs: number | null } | undefined;
+  let landed: (ReturnType<typeof measuresOf> & { changedLines: number | null; leadMs: number | null }) | undefined;
   if (landing && at !== undefined && at >= from && at < to) {
     const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
     const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
     landed = {
+      // An unknown lead leaves every share unknown, whatever its start is taken to be.
+      ...measuresOf(group, landing.orderId, lead >= 0 ? at - lead : at, at),
       changedLines: landing.mergedCommit
         ? changedLines(landing.repo, landing.mergedCommit, new Set(orders.map((order) => order.slug)), attempts)
         : null,
@@ -75,6 +157,8 @@ function closureOf({ orders, attempts }: ReturnType<typeof groupsIn>[number], fr
     landed,
     undated: landing !== undefined && at === undefined && Date.parse(landing.updatedAt) >= from,
     cancelled: open || merged ? false : cancelledIn(orders, attempts, from, to),
+    failures: group.events.filter((e) => e.kind === "merge_failed" && inWindow(e.at)).map((e) => String(e.cause)),
+    results: group.attempts.filter((a) => a.endedAt && inWindow(a.endedAt)).map((a) => a.result),
   };
 }
 
@@ -86,6 +170,12 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
   const known = !undated && landed.length > 0 && landed.every((group) => group.leadMs !== null);
   const leads = known ? landed.map((group) => group.leadMs! / 1000).toSorted((a, b) => a - b) : [];
   const n = leads.length;
+  const total = leads.reduce((sum, seconds) => sum + seconds * 1000, 0);
+  const share = (times: (number | null)[]) =>
+    total && !times.includes(null) ? rounded(times.reduce<number>((sum, time) => sum + time!, 0) / total) : null;
+  const roles = [...new Set(landed.flatMap((group) => [...group.roles.keys()]))].sort();
+  const passes = landed.map((group) => group.firstPass);
+  const results = groups.flatMap((group) => group.results);
   return {
     output: {
       landed: undated ? null : landed.length,
@@ -96,6 +186,26 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
     leadTime: {
       medianSeconds: n ? (leads[Math.floor((n - 1) / 2)]! + leads[Math.floor(n / 2)]!) / 2 : null,
       p90Seconds: n ? leads[Math.ceil((n * 9) / 10) - 1]! : null,
+    },
+    timeShares: {
+      // A group without the role adds no time to it.
+      workersByRole: Object.fromEntries(roles.map((role) =>
+        [role, share(landed.map((group) => (group.roles.has(role) ? group.roles.get(role)! : 0)))])),
+      mergeGate: share(landed.map((group) => group.gate)),
+      waitingForOwner: share(landed.map((group) => group.waiting)),
+      // Queue reasons are ambiguous, a new hold replaces the last, and ended dependencies are deleted.
+      waitingForWorker: null,
+      waitingForOrder: null,
+      held: null,
+    },
+    firstPassYield: undated || !passes.length || passes.includes(null)
+      ? null
+      : rounded(passes.filter(Boolean).length / passes.length),
+    rework: {
+      reviewChangesByOrder: landed.map(({ orderId, reviews }) => ({ orderId, count: reviews })),
+      mergeFailuresByCause: tally(groups.flatMap((group) => group.failures)),
+      attemptsByResult: tally(results),
+      abnormalAttemptsByResult: tally(results.filter((result) => result !== "reported")),
     },
   };
 }
