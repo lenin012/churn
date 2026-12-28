@@ -262,6 +262,51 @@ To confirm a landing, look for `merged` in the roster, and for the commits on yo
 git -C "$REPO" log --oneline -3
 ```
 
+### Layered checks
+
+A factory can leave its slow checks out of ordinary merges ([ADR 0084](adr/0084-layered-checks.md), proposed). With `x-churn.layeredChecks.enabled: true`, each check declares a `level`: `station`, `merge` or `full`. The starter declares the switch as `false`, and then every merge runs every check.
+
+**What an ordinary merge then no longer proves:** any check of level `full`. A change can land and break one, and nothing runs them by itself. Automatic full runs are later work. Until then, run one yourself when a landing could affect those checks, before you release what has landed, and from time to time:
+
+```sh
+churn full-check <commit>
+```
+
+It takes a commit or a branch of the repository that you are in, runs every check in a copy of its own, and prints each verdict and log. It records nothing, so it lets nothing land. A change of the switch, a level or a check still needs your merge, which runs every check.
+
+#### Turn them on for Churn's own factory
+
+The order that turns them on also brings the code that reads the new keys, and your runtime must know the keys before it can merge that order. Run these in a terminal of your own, in `$CHURN_HOME`, with `<order>` the order's name:
+
+1. **Finish or cancel the open orders whose tasks name a check that goes away,** such as `test`. Their merges would refuse it.
+2. **Take the commit before the switch.** Find the enabling commit, the newest on the order's branch that changes the factory:
+
+   ```sh
+   git log -1 --oneline churn/<order> -- .factory/factory.yaml
+   ```
+
+   A rebase changes SHAs, so look it up each time. Check with `git show <sha>` that it sets `layeredChecks`. Its parent knows the new keys and does not use them:
+
+   ```sh
+   churn update --commit <sha>~1
+   ```
+
+   It runs every check of that commit, and it refuses while anything runs. If this is the installation's first update, run it from the main checkout.
+3. **If a check fails there because a later commit fixed it,** take the tip of the branch with the enabling commit reverted instead:
+
+   ```sh
+   git worktree add --detach /tmp/churn-without-layers churn/<order>
+   git -C /tmp/churn-without-layers revert --no-edit <sha>
+   churn update --commit "$(git -C /tmp/churn-without-layers rev-parse HEAD)"
+   git worktree remove /tmp/churn-without-layers
+   ```
+4. **Merge the order, then update:**
+
+   ```sh
+   churn merge <order id>
+   churn update
+   ```
+
 ## 3. Change the factory later
 
 1. Edit the files in the home, and commit them there.

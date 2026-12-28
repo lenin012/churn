@@ -37,7 +37,11 @@ npm test -w @churn/wt  # one package
 
 A factory worker runs the typecheck and the tests only with `churn check` (ADR 0048). It runs `churn check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
-An implementer writes tests and runs none: they run at the merge into the default branch. It runs only `npm ci` and the bare `churn check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes. A reviewer runs no check.
+The rules depend on `x-churn.layeredChecks.enabled` in `.factory/factory.yaml` ([ADR 0084](docs/adr/0084-layered-checks.md), proposed). A reviewer runs no check in either mode.
+
+### With layered checks off
+
+An implementer writes tests and runs none: they run at the merge into the default branch. It runs only `npm ci` and the bare `churn check`, which for it is the typecheck, and hands off as soon as the code is written and the typecheck passes.
 
 For any other role that runs checks, such as the tester-fixer or the spiker:
 
@@ -50,6 +54,16 @@ For any other role that runs checks, such as the tester-fixer or the spiker:
 | `churn check install` | the install check, which `churn check` leaves out |
 
 Picked files are the test files that the order's branch or worktree adds or changes. Named files are others that the worker asks for, as paths from the repository root; they stay selected for the rest of the attempt. A test file matches `packages/*/test/**/*.test.ts`. The full suite runs only at merge.
+
+### With layered checks on
+
+A test file is in `packages/*/test/unit/`, `rules/` or `integration/`, and each folder has a check of that name. A test that starts a process is `integration`.
+
+An implementer's bare `churn check` is the typecheck plus the unit files that the branch or worktree adds or changes. It may also run `churn check unit <file>...`, and no other form. It runs no other test.
+
+A tester-fixer or a spiker names files with `churn check unit <file>...`, `churn check rules <file>...` or `churn check integration <file>...`, each in its own layer. Only `integration` takes a turn in the test line.
+
+An ordinary merge runs the whole `unit` and `rules` layers and not `integration`. The owner runs that with `churn full-check <commit>`; a change of a check, a level or the switch also runs it at the owner's merge.
 
 The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `churn` only against throwaway `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `churn check` before it reports.
 
@@ -65,8 +79,8 @@ These rules say how the runtime behaves now. ADRs 0049, 0050, 0052, 0053 and 006
 - A feature with a spike slice, and every feature handed in before ADR 0063, keeps a work order for each slice: reviewed slices land on the feature branch with no check run ([ADR 0052](docs/adr/0052-slices-land-on-a-feature-branch.md)), and a landing order's tester-fixer finishes the feature into the default branch ([ADR 0053](docs/adr/0053-a-tester-fixer-finishes-a-feature.md)).
 - In a standalone order or a one-order feature, an implementer step resumes the session of the step before it, unless that step did not succeed or the session or its minutes were near their limit. The tester-fixer of a one-order feature resumes it too. A reviewer and a planner always start cold.
 - Features handed in before ADR 0052, and the slices of the rollout that built it, keep landing on the default branch through the gate of [ADR 0048](docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md).
-- Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `churn check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.
-- Only the owner's merge lands a change to a protected path. A change reaches the default branch only with every declared check passed on the exact commit that lands. Only the owner's merge may land a change to `turbo.json`, because it controls whether check results can be reused.
+- Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `churn check` runs, other than the typecheck, take turns in it; with layered checks, only a `full` check does, for any worker. They are diagnostics, not merge proofs.
+- Only the owner's merge lands a change to a protected path. A change reaches the default branch only with every declared check passed on the exact commit that lands; with layered checks, an ordinary merge leaves out those of level `full`. Only the owner's merge may land a change to `turbo.json`, because it controls whether check results can be reused.
 - A landing does not change the runtime of an installation with a runtime release ([ADR 0082](docs/adr/0082-installations-run-owner-selected-releases.md)); only the owner's `churn update` does. An order still tests its own worktree.
 
 ## Decisions

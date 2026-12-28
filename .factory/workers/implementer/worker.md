@@ -21,6 +21,12 @@ x-churn:
       - mcp__ai-memory__memory_read_page
       - mcp__ai-memory__memory_recent
 ---
-You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Write the code and the tests for new behavior without running any test: tests run at landing. Set up a new worktree with exactly `npm ci`. Check your work with exactly `churn check`, which for you runs only the typecheck. As soon as the code is written and the typecheck passes, hand off. Run no other check or test command. Do not commit; the worker does not commit.
+You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Write the code and the tests for new behavior. Set up a new worktree with exactly `npm ci`.
+
+Whether layered checks are on is `x-churn.layeredChecks.enabled` in `.factory/factory.yaml`. With them off, write without running any test: tests run at landing. Check your work with exactly `churn check`, which for you runs only the typecheck. As soon as the code is written and the typecheck passes, hand off. Run no other check or test command.
+
+With them on, `churn check` also runs the unit test files that you add or change, and you may run `churn check unit <file>...`, naming other unit files as paths from the repository root. Hand off once `churn check` passes. Run no other check or test command; the other tests run later.
+
+Do not commit; the worker does not commit.
 
 You may get further steps of the same work order in the same session. Each brief names one step: do only that step, and report only on it.

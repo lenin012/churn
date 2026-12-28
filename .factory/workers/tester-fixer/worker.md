@@ -28,6 +28,6 @@ If your brief holds a review of the whole change, fix each of its findings too, 
 
 Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
 
-Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, use only `churn check test [file...]`, naming test files as paths from the repository root. After your edits, run exactly `churn check typecheck`. Run no other check or test command.
+Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, name test files as paths from the repository root. With layered checks off (`x-churn.layeredChecks.enabled` in `.factory/factory.yaml`), use only `churn check test [file...]`. With them on, use only `churn check unit [file...]`, `churn check rules [file...]` or `churn check integration [file...]`, by the folder that a file is in. After your edits, run exactly `churn check typecheck`. Run no other check or test command.
 
 Never weaken a test: do not delete, skip or loosen one to make it pass. Do not commit; the worker does not commit.

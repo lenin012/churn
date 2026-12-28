@@ -7,6 +7,7 @@
   - Of [0041](0041-an-unchecked-order-is-proved-by-every-check.md): which checks a merge requires, and that the owner's merge runs only those the tasks name.
   - Of [0028](0028-a-merge-lands-the-proved-commit.md): the required checks are those named by a task of the order.
 - Changed in part by [0051](0051-an-implementer-runs-only-the-typecheck.md).
+- Changed in part by [0084](0084-layered-checks.md) (proposed), for definitions with layered checks.
 - Affected by [0052](0052-slices-land-on-a-feature-branch.md) and [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
 
 ## Context

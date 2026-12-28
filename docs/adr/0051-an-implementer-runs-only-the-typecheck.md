@@ -5,6 +5,7 @@
 - Supersedes: nothing. It replaces parts of two ADRs for the `implement` and `review` roles; the rest of each stays:
   - Of [0033](0033-a-worker-runs-checks-and-a-pass-is-proof.md): a worker's `sf check` runs every check that its task declares, or the one it names.
   - Of [0048](0048-named-tests-at-the-station-full-checks-at-merge.md): a worker runs the picked and the named files, and `sf check <name>` runs a left-out check.
+- Changed in part by [0084](0084-layered-checks.md) (proposed), for definitions with layered checks.
 
 ## Context
 
