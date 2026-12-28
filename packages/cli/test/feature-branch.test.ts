@@ -12,6 +12,7 @@ import type { FeatureDraft } from "../src/draft.ts";
 import { pathsOfRequest } from "../src/state.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
+import { drained, merging, refCommit } from "./wait-state.ts";
 
 // The typecheck waits while this file exists, and the test check leaves a mark and fails. No stage runs the test check:
 // it makes the factory a full gate, under which every other landing would run it.
@@ -426,7 +427,6 @@ test("a merge killed after the feature branch moves is recorded once by reconcil
   await until(() => rows(settled).length === 2, "the reviewed slice to wait");
   const tip = git(repo, "rev-parse", `churn/${slug}`);
 
-  const running = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
   // git runs this as the feature branch takes its new commit, and only that once.
   const hook = join(repo, ".git/hooks/reference-transaction");
   writeFileSync(
@@ -437,11 +437,14 @@ test("a merge killed after the feature branch moves is recorded once by reconcil
   try {
     const result = churn(["merge", `t/${slug}`]);
     assert.equal(result.status, 0, result.stderr);
-    await until(() => !running(`main.ts merge-run t/${slug}$`), "the merge to be killed");
+    await until(
+      () => refCommit(repo, `refs/heads/${target}`) === tip && !merging(`t/${slug}`),
+      "the merge to be killed",
+    );
   } finally {
     rmSync(hook, { force: true });
   }
-  await until(() => !running(`${repo}.churn-${slug} step push`), "wt to end");
+  await drained(`${repo}.churn-${slug} step push`);
   assert.equal(git(repo, "rev-parse", target), tip);
   assert.equal(orderOf(slug).state, "open");
 

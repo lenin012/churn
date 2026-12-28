@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -279,10 +279,14 @@ test("a commit that git refuses fails the task and says why", async () => {
   }
 });
 
+/** Holds the signing's process id from when it hangs. */
+const signingPid = join(root, "signing.pid");
+
 /** Makes git's signing hang, as a passphrase dialog does, while `body` runs. */
 async function withHungSigning(body: () => Promise<void>) {
   const program = join(root, "hung-gpg");
-  writeFileSync(program, "#!/bin/sh\nsleep 3191 & sleep 3192\n", { mode: 0o755 });
+  writeFileSync(program, `#!/bin/sh\nsleep 3191 &\necho $$ > ${signingPid}\nsleep 3192\n`, { mode: 0o755 });
+  rmSync(signingPid, { force: true });
   git(repo, "config", "commit.gpgsign", "true");
   git(repo, "config", "gpg.program", program);
   // The tests wait this limit out.
@@ -312,7 +316,7 @@ test("a commit that hangs is stopped, fails the task, and says why", async () =>
 test("a signalled wrapper still stops a commit that hangs", async () => {
   await withHungSigning(async () => {
     const { runDir, terminal } = started("implementer", "cut", "write a.txt a\nsay Done.\\nOUTCOME: done");
-    await until(signing, "the signing");
+    await until(() => existsSync(signingPid), "the signing");
     const [wrapper] = spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n");
     // Without this, a wrapper that is not found would signal the test's own process group.
     assert.ok(wrapper);
@@ -357,7 +361,7 @@ test("an attempt that cannot start is not_started, and its task waits for the ne
 });
 
 test("reconcile ends an attempt whose wrapper was killed, once", async () => {
-  const { runDir } = started("implementer", "killed", "sleep 60");
+  const { runDir, terminal } = started("implementer", "killed", "sleep 60");
   await until(agentRunning(runDir), "the agent");
   assert.equal(churn(["reconcile"]).status, 0);
   assert.equal(attemptRow("killed").result, "running");
@@ -367,10 +371,9 @@ test("reconcile ends an attempt whose wrapper was killed, once", async () => {
   const agents = processes(runDir).filter((pid) => pid !== wrapper);
   process.kill(Number(wrapper), "SIGKILL");
   try {
-    await until(() => {
-      assert.equal(churn(["reconcile"]).status, 0);
-      return attemptRow("killed").result === "lost";
-    }, "the attempt to be lost");
+    await finished(terminal);
+    assert.equal(churn(["reconcile"]).status, 0);
+    assert.equal(attemptRow("killed").result, "lost");
     assert.equal(churn(["reconcile"]).status, 0);
     roster();
   } finally {

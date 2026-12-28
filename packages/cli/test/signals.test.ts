@@ -11,6 +11,7 @@ import { alive } from "../src/db.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { waking } from "./wait-state.ts";
 
 // The check and the commit each say that they have begun, and then wait while their hold file exists.
 const checking = join(root, "checking");
@@ -53,9 +54,8 @@ const attempt = (slug: string) => rows("SELECT * FROM attempts WHERE order_id = 
 const event = (attemptId: string) => rows("SELECT * FROM events WHERE event_id = ?", `ended:${attemptId}`)[0];
 const tasks = (slug: string) => rows("SELECT state FROM tasks WHERE order_id = ?", `t/${slug}`).map((t) => t.state);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake t/${slug}$`]).status === 0;
 const settled = (slug: string) =>
-  until(() => !tasks(slug).includes("running") && unsettled(slug) === 0 && !waking(slug), `${slug} to settle`);
+  until(() => !tasks(slug).includes("running") && unsettled(slug) === 0 && !waking(`t/${slug}`), `${slug} to settle`);
 
 const wrappers = (runDir: string) =>
   spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);

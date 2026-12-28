@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -144,5 +145,23 @@ export async function finished(address: string): Promise<HcTerminal> {
 export const json = (runDir: string, name: string) => JSON.parse(readFileSync(join(runDir, name), "utf8"));
 /** The processes whose command line names the run directory: the wrapper and the stub agent. */
 export const processes = (runDir: string) => spawnSync("pgrep", ["-f", runDir], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-export const agentRunning = (runDir: string) => () => processes(runDir).length === 2;
+/**
+ * Whether the agent of the run directory's attempt runs, by the process group that its wrapper records. Nothing of `src`
+ * may load before the environment above is set.
+ */
+export const agentRunning = (runDir: string) => () => {
+  // `<state>/orders/<slug>/attempts/<run>`
+  const db = new DatabaseSync(join(runDir, "../../../../churn.sqlite"), { readOnly: true, timeout: 5_000 });
+  try {
+    const group = db.prepare("SELECT group_pid FROM attempts WHERE run_dir = ?").get(runDir)?.group_pid;
+    if (!group) return false;
+    process.kill(Number(group), 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  } finally {
+    db.close();
+  }
+};
 export const terminals = () => hc.list({}, { all: true });

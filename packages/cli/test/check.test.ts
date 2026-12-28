@@ -10,6 +10,7 @@ import {
   removeTicket, unstartedAttempt,
 } from "../src/db.ts";
 import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, churn, start, started, until, worker } from "./env.ts";
+import { mergeRow, orderState } from "./wait-state.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}
@@ -332,7 +333,8 @@ test("a worker's picked files are proved step by step, and the merge runs the wh
   writeFileSync(join(root, "mended"), "");
   try {
     assert.equal(churn(["merge", "t/steps"]).status, 0);
-    await until(() => git(repo, "rev-parse", "main") === head, "the merge");
+    await until(() => orderState("t/steps") !== "open" && !mergeRow("t/steps"), "the merge");
+    assert.equal(git(repo, "rev-parse", "main"), head);
   } finally {
     rmSync(join(root, "mended"));
   }
@@ -455,7 +457,8 @@ test("an implementer runs and proves only the typecheck, and the merge still run
   writeFileSync(join(root, "mended"), "");
   try {
     assert.equal(churn(["merge", "t/coded"]).status, 0);
-    await until(() => git(repo, "log", "--format=%B", "main").includes("attempt coded/coder/1"), "the merge");
+    await until(() => orderState("t/coded") !== "open" && !mergeRow("t/coded"), "the merge");
+    assert.match(git(repo, "log", "--format=%B", "main"), /attempt coded\/coder\/1/);
   } finally {
     rmSync(join(root, "mended"));
   }

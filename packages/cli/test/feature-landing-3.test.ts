@@ -119,11 +119,14 @@ test("the roster shows a feature's progress and its place in its own project's l
     releases.push(holdLine());
     const candidate = withDb((db) => lineTickets(db, repo)[2]!.orderId);
     releaseFirst();
-    await until(() => {
-      const { task, linePlace } = snapshot().feature;
-      return task.state === "passed" && linePlace === 2;
-    }, "the landing to wait");
+    await until(
+      () =>
+        rows(`SELECT state FROM tasks WHERE order_id = 't/${landing}' AND n = 1`)[0]!.state === "passed" &&
+        withDb((db) => lineTickets(db, repo)[1]?.orderId) === `t/${landing}`,
+      "the landing to wait",
+    );
     const waiting = snapshot();
+    assert.deepEqual([waiting.feature.task.state, waiting.feature.linePlace], ["passed", 2]);
     assert.equal(waiting.feature.landed, null);
     assert.equal(waiting.order(candidate).linePlace, 1);
 

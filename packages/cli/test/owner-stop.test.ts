@@ -17,6 +17,7 @@ import { type Factory, launchAttempt, loadFactory } from "../src/start.ts";
 import { pathsForNew } from "../src/state.ts";
 import { agentRunning, finished, hc, json, makeRepo, processes, repo, root, churn, TEST_LIMIT_MS, until } from "./env.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { exited } from "./wait-state.ts";
 
 // A check that says which process group it is, and then waits until a test lets it end.
 const checkGroup = join(root, "check-group");
@@ -220,12 +221,13 @@ test("a stop ends the worker and its group before the task is free, and no other
   });
   const child = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
   setAttemptGroup(db, id, child.pid!);
+  const worker = processes(runDir).map(Number);
 
   markStopped(db, id, "hold");
   assert.equal(await finishStop(db, hc, paths, id), true);
   assert.ok(child.signalCode === "SIGKILL");
   assert.deepEqual((await live(id)).map((t) => t.address), [other.address]);
-  await until(() => processes(runDir).length === 0, "the worker to end");
+  await exited(worker);
   assert.deepEqual(state(), { task: "waiting", order: "open" });
   await hc.kill(other.address);
   db.close();
@@ -289,11 +291,12 @@ test("a stop after the report ends the check, and gives no proof and no event", 
   );
   assert.equal(attempt(db, id).result, "reported");
   assert.equal(attempt(db, id).group_pid, group);
+  const worker = processes(runDir).map(Number);
 
   markStopped(db, id, "cancel");
   assert.equal(await finishStop(db, hc, paths, id), true);
   assert.equal(groupGone(group), true);
-  await until(() => processes(runDir).length === 0, "the worker to end");
+  await exited(worker);
   assert.equal(attempt(db, id).result, "stopped");
   assert.equal(state().task, "waiting");
   assert.deepEqual(rows(db, `SELECT * FROM proofs WHERE attempt_id = '${id}'`), []);
