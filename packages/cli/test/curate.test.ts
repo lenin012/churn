@@ -16,6 +16,7 @@ import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
 import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, exited, requestEnded, requestRow, waking, wakesLogged } from "./wait-state.ts";
 
 const factory = foremanFactory();
 makeRepo({
@@ -186,11 +187,12 @@ function submit(script: object, ...args: string[]): string {
 }
 
 const listed = (id: string) => list().find((request) => request.request === id);
-const ended = (id: string) =>
-  until(() => {
-    const request = listed(id);
-    return request.state !== "running" && request;
-  }, `request ${id} to end`);
+const ended = async (id: string) => {
+  await until(() => requestEnded(id), `request ${id} to end`);
+  return listed(id);
+};
+/** Until the process of the request's newest run has exited. */
+const runEnded = (id: string) => exited([requestRow(id)!.runner_pid]);
 
 const question = { field: "outcome.o1", question: "Which?", options: ["43", "44"], default: "43", blocks: true };
 const draft: OrderDraft = {
@@ -258,9 +260,10 @@ const runners = (id: string) => spawnSync("pgrep", ["-f", `curate-run ${id}`], {
 test("a killed run is shown as failed", async () => {
   const waitFor = join(root, "go-killed");
   const id = submit(asks(waitFor));
-  const [pid] = await until(() => runners(id).length === 1 && runners(id), "the curator's run");
-  process.kill(Number(pid), "SIGKILL");
-  await until(() => runners(id).length === 0, "the curator's run to be gone");
+  const pid = requestRow(id)!.runner_pid;
+  assert.deepEqual(runners(id), [String(pid)]);
+  process.kill(pid, "SIGKILL");
+  await exited([pid]);
   const { state, reason, entries } = listed(id);
   assert.deepEqual(
     { state, reason, entries },
@@ -282,7 +285,7 @@ test("a second run of a request waits for the first and does not run pi again", 
   assert.equal(second.exitCode, null);
   writeFileSync(waitFor, "");
   assert.deepEqual(await exit, [0, null]);
-  await until(() => runners(id).length === 0, "the first run to end");
+  await runEnded(id);
   const { state, entries } = listed(id);
   assert.deepEqual({ state, entries: entries.length }, { state: "asked", entries: 1 });
   assert.equal(logs().length, 1);
@@ -372,9 +375,10 @@ test("churn curate answer returns while the run goes on, and a running request t
 test("a killed run can be answered before the list shows it", async () => {
   const waitFor = join(root, "go-killed-answered");
   const id = submit(asks(waitFor));
-  const [pid] = await until(() => runners(id).length === 1 && runners(id), "the curator's run");
-  process.kill(Number(pid), "SIGKILL");
-  await until(() => runners(id).length === 0, "the curator's run to be gone");
+  const pid = requestRow(id)!.runner_pid;
+  assert.deepEqual(runners(id), [String(pid)]);
+  process.kill(pid, "SIGKILL");
+  await exited([pid]);
   const request = await answered(id, "Try again.", asking);
   assert.equal(request.state, "asked");
   assert.deepEqual(kinds(request), ["answer", "questions"]);
@@ -413,9 +417,7 @@ function handIn(id: string): { order: string; slug: string }[] {
 /** Until the foreman is done with a woken order, so that its wake does not write into a deleted directory. */
 const blocked = (slug: string) =>
   until(
-    () =>
-      rows("SELECT state FROM orders WHERE slug = ?", slug)[0].state === "blocked" &&
-      spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status !== 0,
+    () => rows("SELECT state FROM orders WHERE slug = ?", slug)[0].state === "blocked" && !waking(`t/${slug}`),
     `${slug} to be blocked`,
   );
 const woken = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
@@ -462,7 +464,10 @@ test("a feature with no guesses waits, and is then handed in once", async () => 
 });
 
 /** A run shows `drafted` for a moment before it hands in, so this waits for more than the end of the run. */
-const handedIn = (id: string) => until(() => listed(id).state === "handed_in", `request ${id} to be handed in`);
+const handedIn = async (id: string) => {
+  await until(() => requestRow(id)!.state === "handed_in", `request ${id} to be handed in`);
+  return listed(id);
+};
 const newestOrder = () => rows("SELECT order_id, slug, goal FROM orders ORDER BY rowid DESC LIMIT 1")[0];
 
 test("a draft with no guesses is handed in by the run, once", async () => {
@@ -562,9 +567,9 @@ const reopened = (orderId: string) =>
 
 /** How often the order has been woken, once no wake of it is left. */
 async function wakes({ order, slug }: { order: string; slug: string }) {
-  await until(() => spawnSync("pgrep", ["-f", `main.ts wake-run ${order}$`]).status !== 0, `the wakes of ${slug} to end`);
-  const log = readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"), "utf8");
-  return log.split("\n").filter((line) => line.endsWith(` wake ${order}`)).length;
+  await drained(`main.ts wake-run ${order}$`);
+  assert.ok(woken(slug), `${slug} has no wake.log`);
+  return wakesLogged(order);
 }
 
 const setOrderState = (orderId: string, state: string) => rows("UPDATE orders SET state = ? WHERE order_id = ?", state, orderId);
@@ -645,7 +650,7 @@ test("two says with no key add two events, and an empty key is refused", async (
 
 /** Once no run of the request is left, asserts that no needless one was started: it would log that it found no work. */
 async function noSecondRun(id: string) {
-  await until(() => runners(id).length === 0, "the curator's runs to end");
+  await drained(`curate-run ${id}`);
   const log = readFileSync(join(PROJECT_STATE_DIR, "requests", id, "curate.log"), "utf8");
   assert.ok(!log.includes(`request ${id} is asked`), log);
 }
@@ -701,7 +706,7 @@ test("a refused curate answer stores no key", async () => {
   assert.equal(refused.stderr.trim(), `request ${id} is running`);
   writeFileSync(waitFor, "");
   await ended(id);
-  await until(() => runners(id).length === 0, "the first run to end");
+  await runEnded(id);
 
   const result = answer(id, "43", asking, "--key", "answer-refused");
   assert.equal(result.status, 0, result.stderr);
@@ -754,7 +759,7 @@ test("churn curate new stores where a request came from, and prints only its id"
 test("--external is refused by every other command, which then does nothing", async () => {
   const id = submit(proposing(draft));
   await ended(id);
-  await until(() => runners(id).length === 0, "the curator's run to end");
+  await runEnded(id);
   const made = await blockedOrder();
   const file = join(root, "external.txt");
   writeFileSync(file, "text");
@@ -805,7 +810,7 @@ const quoted = (text: string) => text.split("\n").map((line) => `> ${line}`).joi
 /** Once the request's run has ended and its runner has exited, so that nothing more can hand it in. */
 const settled = async (id: string) => {
   const request = await ended(id);
-  await until(() => runners(id).length === 0, "the curator's run to end");
+  await runEnded(id);
   return request;
 };
 
@@ -922,7 +927,7 @@ test("a stale question, a replaced draft and a changed failure are refused, and 
     await settled(id);
     const stale = revisionOf(id);
     await answered(id, "Go on.", next);
-    await until(() => runners(id).length === 0, "the curator's run to end");
+    await runEnded(id);
     assert.notEqual(revisionOf(id), stale);
     refused(id, changed(id), "--if-current", stale);
   }
@@ -1005,6 +1010,8 @@ test("a hand-in that is killed after its commit is replayed", async () => {
   assert.deepEqual(links(id), [made.order]);
   // The kill may have come before the wake.
   assert.equal(churn(["wake", made.order]).status, 0);
+  // The order may be blocked already, and this wake not yet at its lock.
+  await drained(`main.ts wake-run ${made.order}$`);
   await blocked(made.slug);
 });
 

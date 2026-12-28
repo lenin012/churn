@@ -15,6 +15,7 @@ import { roster as shownRoster } from "../src/roster.ts";
 import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "./env.ts";
 import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { waking, wakesLogged } from "./wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),
@@ -635,7 +636,7 @@ const blocked = (orderId: string) =>
   until(
     () =>
       projectDb((db) => db.prepare("SELECT state FROM orders WHERE order_id = ?").get(orderId)!.state === "blocked") &&
-      spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status !== 0,
+      !waking(orderId),
     `${orderId} to be blocked`,
   );
 
@@ -687,8 +688,9 @@ async function samples(): Promise<Record<string, object[]>> {
   const handedIn = printed(["curate", "hand-in", made.drafted]);
   await blocked(handedIn.orders[0].order);
   const hold = printed(["hold", made.dependent, "--until", made.open]);
+  const wakes = wakesLogged(made.dependent);
   const wake = printed(["wake", made.dependent]);
-  await until(() => spawnSync("pgrep", ["-f", `main.ts wake-run ${made.dependent}$`]).status !== 0, "the wake to end");
+  await until(() => wakesLogged(made.dependent) > wakes && !waking(made.dependent), "the wake to end");
   const cancel = printed(["cancel", made.ended]);
   await blocked(made.woken);
 

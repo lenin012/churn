@@ -22,10 +22,10 @@ export interface MergeRow {
 
 const orderDir = (order: string, state: string) => join(state, "orders", order.slice(order.indexOf("/") + 1));
 
-function first(state: string, statement: string, order: string): object | undefined {
+function first(state: string, statement: string, id: string): object | undefined {
   const db = new DatabaseSync(join(state, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
-    const row = db.prepare(statement).get(order);
+    const row = db.prepare(statement).get(id);
     return row && { ...row };
   } finally {
     db.close();
@@ -34,6 +34,17 @@ function first(state: string, statement: string, order: string): object | undefi
 
 export const mergeRow = (order: string, state = PROJECT_STATE_DIR) =>
   first(state, "SELECT pid, doing, asked_by, restarted FROM merges WHERE order_id = ?", order) as MergeRow | undefined;
+
+export const requestRow = (id: string, state = PROJECT_STATE_DIR) =>
+  first(state, "SELECT state, reason, runner_pid FROM requests WHERE request_id = ?", id) as
+    | { state: string; reason: string | null; runner_pid: number }
+    | undefined;
+
+/** Whether no run will change the request: it has left `running`, or its runner is gone, which a read then records. */
+export function requestEnded(id: string, state = PROJECT_STATE_DIR): boolean {
+  const row = requestRow(id, state);
+  return row !== undefined && (row.state !== "running" || !alive(row.runner_pid));
+}
 
 /** A killed merge leaves its row, so a row alone does not mean that it runs. */
 export function merging(order: string, state = PROJECT_STATE_DIR): boolean {

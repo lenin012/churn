@@ -10,9 +10,10 @@ import { test } from "node:test";
 import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
 import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
 import { consoleClient, type Exec, type Outcome } from "../assets/owner-console/client.ts";
-import { createRequest, openDb, setRunner } from "../src/db.ts";
+import { alive, createRequest, openDb, requestRows, setRunner } from "../src/db.ts";
 import { writeShim } from "../src/start.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { requestEnded, waking } from "./wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),
@@ -125,11 +126,23 @@ function applied(outcome: Outcome | undefined) {
 
 const requests = async ({ client }: Console) => (await client.readFloor()).requests;
 
-const settled = (console: Console, id: string) =>
-  until(async () => {
-    const found = (await requests(console)).find((request) => request.request === id);
-    return found && found.state !== "running" && found;
-  }, `request ${id} to end`);
+const settled = async (console: Console, id: string) => {
+  await until(() => requestEnded(id), `request ${id} to end`);
+  const found = (await requests(console)).find((request) => request.request === id);
+  assert.ok(found && found.state !== "running", JSON.stringify(found));
+  return found;
+};
+
+/** Whether no request has a run left, and no order has a wake at work. */
+function quiet() {
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  try {
+    return requestRows(db).every((request) => request.state !== "running" || !alive(request.runnerPid)) &&
+      db.prepare("SELECT order_id FROM orders").all().every((order) => !waking(order.order_id as string));
+  } finally {
+    db.close();
+  }
+}
 
 const awkward = 'Say "43" and \'42\'.\n  $(echo no) `no`; rm -rf x\n';
 
@@ -559,7 +572,8 @@ test("a request whose curator was killed is shown with the command that recovers
 test("a fresh console shows the same open items, and one without a side only reads",{ timeout: TEST_LIMIT_MS }, async () => {
   const { console: client, row } = await made("still open");
   // Earlier tests left runs behind, and one that ends would add an item.
-  await until(async () => (await requests(client)).every(({ state }) => state !== "running"), "every run to end");
+  await until(quiet, "every run to end");
+  assert.ok((await requests(client)).every(({ state }) => state !== "running"));
   const seen: string[][] = [];
   for (const console of [tui(), tui(), tui({ side: null })]) {
     await console.run();
