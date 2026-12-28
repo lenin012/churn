@@ -88,7 +88,7 @@ terminal and Open folder show `sheet` first, so the new terminal is seen.
 
 ## Shared keys
 
-`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, `.welcomed`, each
+`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, each
 under the `churn.studio` prefix.
 
 `churn.studio.view` is `{ project, closed }`: `project` is a repository path,
@@ -126,6 +126,18 @@ are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu
   only when `ownerAction.kind` is `merge`.
 - Merge, Release and Hand in take a second click on the panel. Approve only shows
   its command until it can be launched.
+
+## Onboarding
+
+- Entry points: the welcome (only while no project is registered) and the project
+  list. The welcome has no terminal controls; those stay in the bar.
+- Neither `AGENTS.md` nor `herdr.d.ts` says that `argv` reaches a program
+  literally. So `onboard.js` passes no `argv`: the terminal opens in the
+  repository through `folder`, and the owner runs a fixed command that names it
+  as `"$PWD"`. To launch directly, first confirm the quoting in Herdr.
+- `churn.studio.onboard` is `{ repo, at }`, set when an onboarding terminal opens.
+- Approval reads the patch again first. Its prompt stays in the terminal.
+- `churn.studio.welcomed` is no longer used.
 
 ## Rules
 

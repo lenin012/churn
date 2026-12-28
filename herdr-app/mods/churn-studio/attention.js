@@ -12,7 +12,6 @@ const BLOCKED_NEXT = {
 };
 
 const firstLine = (text) => (text ?? "").trim().split("\n")[0];
-const quoted = (path) => `'${path.replaceAll("'", "'\\''")}'`;
 
 function blocked({ order }) {
   if (!isBlocked(order)) return null;
@@ -25,12 +24,12 @@ function ready({ order }) {
   return { action: "Merge", why: "The order is ready to merge.", next: "Read the diff, then merge the order." };
 }
 
-function patch({ order, repo }) {
+function patch({ order }) {
   if (!order.homePatch) return null;
   return {
     action: "Approve",
     why: "Its patch of the project home is ready to review.",
-    next: `Run \`churn home approve ${quoted(repo)}\` in a terminal.`,
+    next: "Read the diff in a terminal, and answer it there.",
   };
 }
 

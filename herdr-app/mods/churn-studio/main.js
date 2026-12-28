@@ -5,6 +5,7 @@ import { readProjects } from "./actions.js";
 import { actionPanel, openItem, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
 import { bar, menu, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
+import { chooseRepository, onboardPanel } from "./onboard-view.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
 import { accordion, heading, stationRow } from "./work-view.js";
 
@@ -64,6 +65,7 @@ export default class ChurnStudio extends View {
     this.action = null;
     this.flash = "";
     this.switcher = false;
+    this.onboard = null;
     if (checking()) return;
     // `mod.open churn-studio` gives no role: it is the menu.
     if (!props()?.role || props().role === "menu") this.focus.focus();
@@ -201,7 +203,12 @@ export default class ChurnStudio extends View {
     const t = theme();
     const view = viewState();
     // Studio works without a factory, which is all the card says.
-    const card = this.state === "loading" || this.projects?.some((p) => p.registered) ? null : welcome(t);
+    const card = this.onboard || this.state === "loading" || this.projects?.some((p) => p.registered)
+      ? null
+      : welcome({
+        onboard: (_e, cx) => chooseRepository(this, "onboard", cx),
+        existing: (_e, cx) => chooseRepository(this, "open", cx),
+      }, t);
     const root = v_flex()
       .id("churn-studio-factory")
       .size_full()
@@ -221,6 +228,7 @@ export default class ChurnStudio extends View {
       return root.child(v_flex().flex_none().min_h("100%").justify_center().items_center()
         .child(v_flex().w_full().max_w(520).gap(10)
           .when(Boolean(card), (el) => el.child(card))
+          .when(Boolean(this.onboard), (el) => el.child(onboardPanel(this, t)))
           .child(h_flex().flex_none().gap(8).items_center()
             .child(div().flex_1().min_w(0).child(this.notice(t)))
             .child(this.refreshButton(t)))
@@ -239,6 +247,7 @@ export default class ChurnStudio extends View {
       .when(Boolean(card), (el) => el.child(card))
       .when(this.state !== "ready", (el) => el.child(this.notice(t)))
       .when(Boolean(this.flash), (el) => el.child(div().flex_none().px(8).whitespace_normal().child(this.flash)));
+    if (this.onboard) return body.child(onboardPanel(this, t));
     if (this.action) return body.child(actionPanel(this, t));
     if (needsYou) return body.child(overview(this, t, items));
     return body
@@ -261,6 +270,7 @@ export default class ChurnStudio extends View {
       .items_center()
       .child(this.row(t, "studio-switcher", `Project: ${title}, ${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
         this.switcher = !this.switcher;
+        this.onboard = null;
         this.action = null;
         setShared(OPEN, false);
         cx.notify();
@@ -271,6 +281,7 @@ export default class ChurnStudio extends View {
         .child(div().flex_none().font_semibold().child(`${this.switcher ? "▾" : "▸"} ${title}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(project?.repo ?? "")))
       .child(this.row(t, "studio-needs-you", `Needs you, ${count}`, needsYou, (_e, cx) => {
+        this.onboard = null;
         this.action = null;
         this.switcher = false;
         setShared(OPEN, !needsYou);
@@ -296,7 +307,7 @@ export default class ChurnStudio extends View {
       missing: "Churn is not installed on this computer. Terminals and workspaces work without it.",
       unavailable: `Cannot read the factory: ${message}`,
       stale: `Showing data read ${this.dataAt ? age(this.dataAt) : "earlier"}, so factory actions wait. The last read failed: ${message}`,
-      empty: "No repository has a factory yet. Run `churn onboard <repository>` in a terminal.",
+      empty: "No repository has a factory yet.",
       ready: "",
     }[this.state];
     return div().flex_none().px(8).whitespace_normal()
@@ -359,6 +370,9 @@ export default class ChurnStudio extends View {
           .tooltip(project.repo)
           .child(lines(project.label, project.repo, note, tone));
       }),
+      ...[["onboard", "Onboard repository"], ["open", "Open existing project"]].map(([purpose, label]) =>
+        this.row(t, `studio-project-${purpose}`, label, false, (_e, cx) => chooseRepository(this, purpose, cx))
+          .child(div().text_color(t.accent).child(label))),
     ];
     return v_flex().flex_none().gap(2).children(rows);
   }

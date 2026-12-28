@@ -4,6 +4,7 @@ import { Button, h_flex, Input, InputState, Textarea, TextareaState, v_flex } fr
 import { exec, setShared } from "herdr";
 import { answerText, isKeyed, newKey, readRequest, sendAction } from "./actions.js";
 import { attentionOf } from "./attention.js";
+import { approveRepository } from "./onboard-view.js";
 import { lockTarget } from "./project.js";
 import { explain } from "./work.js";
 
@@ -247,6 +248,9 @@ export function actionPanel(view, t) {
     .when(Boolean(current.message), (el) => el.child(line(t, current.message, "blocked")))
     .when(Boolean(current.busy), (el) => el.child(line(t, current.busy, "muted")))
     .child(h_flex().gap(8)
+      // Approval is read and answered in a terminal.
+      .when(open.action === "Approve", (el) => el.child(button(t, "studio-approve", "Approve in a terminal…", true,
+        (_e, cx) => approveRepository(view, open.target.repo, cx))))
       .when(sends && !current.busy, (el) => el.child(button(t, "studio-send",
         retry ? "Retry with the same key" : SEND[open.action], true, (_e, cx) => send(view, current, cx))))
       .child(button(t, "studio-back", "Back", false, (_e, cx) => {

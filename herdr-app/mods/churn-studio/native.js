@@ -18,7 +18,6 @@ import {
 } from "herdr";
 
 const NARROW = 760;
-const WELCOMED = "churn.studio.welcomed";
 // Whether the factory view shows what needs the owner.
 export const OPEN = "churn.studio.open";
 // `{needs, at}`: the count, and when it was read.
@@ -259,27 +258,25 @@ export function menu(view, t = theme()) {
     .children(layouts().map((name) => row(`studio-layout-${name}`, name, "layout.switch", { name }, name === current)));
 }
 
-export function welcome(t = theme()) {
-  if (shared(WELCOMED)) return null;
+// Shown while no project is registered. `onboard` and `existing` are click handlers.
+export function welcome({ onboard, existing }, t = theme()) {
   return v_flex()
     .flex_none()
-    .p(14)
+    .p(16)
     .gap(10)
+    .items_center()
     .rounded(11)
     .border(1)
     .border_color(t.border)
     .bg(t.background)
-    .child(div().whitespace_normal().text_color(t.foreground).child("Terminals work here without Churn, so you can start right away."))
+    .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Welcome to Churn Studio"))
+    .child(div().whitespace_normal().text_color(t.foreground)
+      .child("Churn runs coding agents on your repository and lands their work only after it passes its checks."))
     .child(h_flex()
       .flex_wrap()
+      .justify_center()
       .gap(6)
-      .child(control(t, { id: "welcome-new-terminal", label: "New terminal", tip: `New terminal on ${machineName(activeSpace())}`, image: icon("plus"), primary: true, action: newTerminal }))
-      .child(control(t, { id: "welcome-open-folder", label: "Open folder", image: "mods/files/file.svg", action: openFolder }))
-      .child(control(t, { id: "welcome-machines", label: "Machines", image: icon("server"), action: openMachines }))
-      .child(control(t, {
-        id: "welcome-dismiss",
-        label: "Dismiss",
-        tip: "Hide this card",
-        action: () => setShared(WELCOMED, true),
-      })));
+      .child(control(t, { id: "welcome-onboard", label: "Onboard repository", primary: true, action: onboard }))
+      .child(control(t, { id: "welcome-existing", label: "Open existing project", primary: true, action: existing })))
+    .child(div().whitespace_normal().text_color(t.muted).child("Request → Plan → Implement → Review → Land"));
 }
