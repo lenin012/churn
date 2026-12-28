@@ -103,7 +103,7 @@ export async function pickFiles(
   return files.sort();
 }
 
-/** The checks that `commit` declares, in their order. */
+/** The factory definition that `commit` holds. */
 export async function definitionAt(repo: string, commit: string): Promise<FactoryDefinition> {
   const loaded = await loadDefinition(commitSource(repo, commit));
   if (!loaded.ok) {

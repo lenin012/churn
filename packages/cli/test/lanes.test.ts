@@ -14,13 +14,16 @@ import { foremanFactory } from "./foreman-factory.ts";
 import { exited, mergeRow, orderState, requestEnded, requestRow, waking } from "./wait-state.ts";
 
 const ledger = join(root, "ledger");
-const check = (name: string) => `${name}: { run: ${JSON.stringify(`echo ${name} $(git rev-parse HEAD) >> ${ledger}`)} }`;
+const check = (name: string, more = "") =>
+  `${name}: { run: ${JSON.stringify(`echo ${name} $(git rev-parse HEAD) >> ${ledger}`)}${more} }`;
+/** Optional, because no stage of implementers and reviewers can run it: only the landing does. */
+const addition = (name: string) => check(name, ", required: false");
 
 const lanes = `  lanes:
     product:
       goal: Change the product.
       checks:
-        ${check("unit")}
+        ${addition("unit")}
       blueprint:
         worker: foreman
         start: { to: product-plan }
@@ -40,7 +43,7 @@ const lanes = `  lanes:
     docs:
       goal: Change the documents.
       checks:
-        ${check("links")}
+        ${addition("links")}
       blueprint:
         worker: foreman
         start: { to: docs-work }

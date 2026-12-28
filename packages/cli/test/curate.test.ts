@@ -12,7 +12,7 @@ import {
   answered, asking, blocked, blockedOrder, clean, curateNew, draft, ended, handedIn, handIn, list, listed, newestOrder,
   noSecondRun, orderCount, prompts, proposing, rows, runEnded, said, settled, sliced, submit,
 } from "./curate-env.ts";
-import { repo, root, churn } from "./env.ts";
+import { configure, repo, root, churn } from "./env.ts";
 
 const db = openDb(join(root, "requests.sqlite"));
 const create = (text: string) => createRequest(db, { repo, text });
@@ -357,7 +357,10 @@ test("the curator proposes a lane and why, which the list and the floor show and
     assert.deepEqual({ lane: proposedLane, lane_reason }, choice);
   }
 
+  // The floor is only of a registered project.
+  configure(`factories:\n  - path: ${repo}\n`);
   const floor = churn(["driver-floor", "--repo", repo, "--json"]);
+  configure();
   assert.equal(floor.status, 0, floor.stderr);
   const shown = JSON.parse(floor.stdout).requests.find((request: { request: string }) => request.request === order.id);
   assert.deepEqual(shown.draft, { kind: "order", title: draft.title, assumptions: 1, ...choice });

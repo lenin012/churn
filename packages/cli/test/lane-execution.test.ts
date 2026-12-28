@@ -28,10 +28,34 @@ const lane = (id: string, goal: string, stage: string, role: string, check: stri
             worker: ${role}
             prompt: Do it.
             x-churn: { checks: [${check}] }
+            to: polish
+          polish:
+            worker: helper
+            prompt: Polish it.
+            x-churn: { checks: [${check}] }
             to: end
 `;
+// Both use the role `helper`, each with its own check.
 const docs = lane("docs", "Change the documents.", "write", "writer", "links");
 const hotfix = lane("hotfix", "Fix an urgent bug.", "repair", "fixer", "smoke");
+const reviewed = `    reviewed:
+      goal: Change what needs a review.
+      blueprint:
+        worker: foreman
+        start: { to: build }
+        stages:
+          build: { worker: writer, prompt: Do it., to: judge }
+          judge:
+            worker: reviewer
+            prompt: Review.
+            to:
+              - stage: build
+                when: Changes.
+                x-churn: { outcomes: [changes_requested] }
+              - stage: end
+                when: Approved.
+                x-churn: { outcomes: [approve] }
+`;
 
 function factory(lanes: string): Record<string, string> {
   const files = foremanFactory();
@@ -43,6 +67,8 @@ function factory(lanes: string): Record<string, string> {
     ".factory/factory.yaml": yaml,
     ".factory/workers/writer/worker.md": worker("custom"),
     ".factory/workers/fixer/worker.md": worker("custom"),
+    ".factory/workers/helper/worker.md": worker("custom"),
+    ".factory/workers/reviewer/worker.md": worker("review"),
   };
 }
 
@@ -61,8 +87,8 @@ function commitFiles(dir: string, files: Record<string, string>) {
 const home = join(root, "home");
 mkdirSync(home);
 git(home, "init", "-q", "-b", "main");
-const old = commitFiles(home, factory(docs + hotfix));
-/** The approved home that no longer has the lane `docs`. */
+const old = commitFiles(home, factory(docs + hotfix + reviewed));
+/** The approved home that no longer has the lanes `docs` and `reviewed`. */
 const newer = commitFiles(home, factory(hotfix));
 
 const signIn = join(root, "sign-in");
@@ -133,24 +159,31 @@ test("each lane's foreman sees only its own stages, roles and checks", options, 
     model.scripts[slug] = () => [
       ["add_task", { role: foreignRole, brief: "b" }],
       ["add_task", { role, brief: "b" }],
+      ["add_task", { role: "helper", brief: "b" }],
     ];
+    const roles = [role, "helper"].sort().join(", ");
     order(slug, id);
     assert.equal(churn(["wake", `t/${slug}`]).status, 0);
     await blocked(slug);
 
     const prompt = model.prompts[slug]![0]!;
-    assert.match(prompt, new RegExp(`^Roles that may have a task: ${role}$`, "m"));
+    assert.match(prompt, new RegExp(`^Roles that may have a task: ${roles}$`, "m"));
     assert.match(prompt, new RegExp(`^Lane: ${id}\n  Goal: .*\n  Entry stage: ${stage}$`, "m"));
-    assert.ok(prompt.includes(`${stage}: worker ${role} (custom); checks: ${check}; gate: none\n      to end on done`), prompt);
+    assert.ok(prompt.includes(`${stage}: worker ${role} (custom); checks: ${check}; gate: none\n      to polish on done`), prompt);
+    assert.ok(prompt.includes(`polish: worker helper (custom); checks: ${check}; gate: none\n      to end on done`), prompt);
     assert.ok(prompt.includes(`Landing needs these checks: fixed, ${check}\n`), prompt);
     assert.ok(prompt.includes("skip a kind that the lane lacks"), prompt);
     // Not the role's name alone: the lane section's own "tester-fixer" holds "fixer".
     assert.doesNotMatch(prompt, new RegExp(`worker ${foreignRole}\\b|\\b${foreignCheck}\\b`));
     assert.deepEqual(answers(slug), [
-      `refused: "${foreignRole}" is not a role that may have a task in lane "${id}"; the roles are: ${role}`,
+      `refused: "${foreignRole}" is not a role that may have a task in lane "${id}"; the roles are: ${roles}`,
       `added task 1 for the ${role}`,
+      "added task 2 for the helper",
     ]);
-    assert.deepEqual(rows("SELECT checks FROM tasks WHERE order_id = ?", `t/${slug}`), [{ checks: `["${check}"]` }]);
+    assert.deepEqual(rows("SELECT role, checks FROM tasks WHERE order_id = ? ORDER BY n", `t/${slug}`), [
+      { role, checks: `["${check}"]` },
+      { role: "helper", checks: `["${check}"]` },
+    ]);
   }
 
   order("implicit");
@@ -178,6 +211,22 @@ test("a start takes only the lane's roles, and a new one needs a lane", options,
     });
   }
   assert.deepEqual(rows("SELECT 1 FROM orders WHERE slug = 'unmade'"), []);
+});
+
+test("a direct start gives a shared role the checks of the order's lane", options, async () => {
+  for (const [id, check] of [["docs", "links"], ["hotfix", "smoke"]] as const) {
+    const slug = `shared-${id}`;
+    const brief = briefFile(slug, "say Did it.\\nOUTCOME: done");
+    const result = churn(["start", "helper", "--brief", brief, "--order", slug, "--lane", id]);
+    assert.equal(result.status, 0, result.stderr);
+    const record = JSON.parse(readFileSync(join(JSON.parse(result.stdout).runDir, "attempt.json"), "utf8"));
+    assert.deepEqual(record.checks.map((c: { name: string; run: string }) => [c.name, c.run]), [[check, `echo old-${check}`]]);
+    assert.deepEqual(rows("SELECT role, checks FROM tasks WHERE order_id = ?", `t/${slug}`), [
+      { role: "helper", checks: `["${check}"]` },
+    ]);
+    // Only one worker may run at a time.
+    await until(() => rows("SELECT ended_at FROM attempts WHERE order_id = ?", `t/${slug}`)[0]!.ended_at, `${slug} to end`);
+  }
 });
 
 test("a queued start and its retry keep the lane and the pinned home", options, async () => {
@@ -220,4 +269,21 @@ test("a queued start and its retry keep the lane and the pinned home", options, 
     ]);
   }
   assert.match(model.prompts.queued![1]!, /^Lane: docs$/m);
+});
+
+test("an unreviewed order whose lane was removed does not stand still", options, async () => {
+  register(old);
+  model.scripts.stalls = (prompt) => {
+    if (!prompt.includes("a new work order")) return [];
+    register(newer);
+    return [
+      ["add_task", { role: "writer", brief: "# Write\n\nstub:\nwrite stalls yes\nsay Did it.\\nOUTCOME: done\n" }],
+      ["start_attempt", { task: 1 }],
+    ];
+  };
+  order("stalls", "reviewed");
+  assert.equal(churn(["wake", "t/stalls"]).status, 0);
+  await blocked("stalls");
+  assert.deepEqual(rows("SELECT state FROM tasks WHERE order_id = 't/stalls'"), [{ state: "passed" }]);
+  assert.match(rows("SELECT reason FROM orders WHERE slug = 'stalls'")[0]!.reason, /^foreman took no action/);
 });

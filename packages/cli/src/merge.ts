@@ -12,7 +12,7 @@ import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
   homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
-  workOf,
+  transaction, workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
@@ -64,6 +64,18 @@ export function landingDefinition({ orderId, lane }: Order, definition: FactoryD
   }
 }
 
+/**
+ * Why an order whose lane was removed is not merged. It is blocked with the owner's step only if nothing else refuses the
+ * merge: until then its work goes on under its pin.
+ */
+export function refuseRemovedLane(db: Db, orderId: string, by: Merger, { message, step }: OwnerStepError) {
+  return transaction(db, () => {
+    const refusal = mergeRefusal(db, orderId, by);
+    if (refusal) return { refusal, blocked: false };
+    return { refusal: message, blocked: blockOrder(db, orderId, `merge: ${message}`, step) };
+  });
+}
+
 /** A handoff to the owner's merge, after they have read what it would land on `target`. */
 function ownerMerge(message: string, { orderId, repo, branch }: Order, target: string, protectedPaths: string[]) {
   const diff = `git -C ${quoted(repo)} diff ${quoted(`${target}...${branch}`)}`;
@@ -90,8 +102,9 @@ export async function merge(orderId: string): Promise<void> {
         definition = landingDefinition(order, definition);
       } catch (error) {
         if (!(error instanceof OwnerStepError)) throw error;
-        if (blockOrder(db, orderId, `merge: ${error.message}`, error.step)) await askLeadAgain(db, paths, order.repo);
-        throw error;
+        const { refusal, blocked } = refuseRemovedLane(db, orderId, "owner", error);
+        if (blocked) await askLeadAgain(db, paths, order.repo);
+        throw new Error(refusal);
       }
     }
     const review = Boolean(reviewRole(definition));
@@ -466,7 +479,11 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
     if (order.state !== "merged") {
       // The order may have changed since `churn merge` or the foreman asked. That is no failure of the merge.
-      const definition = landingDefinition(order, (await loadFactory(order.repo)).definition);
+      const current = (await loadFactory(order.repo)).definition;
+      // Before the lane, whose removal blocks the order.
+      const changed = mergeRefusal(db, orderId, by);
+      if (changed) return log(`not merged: ${changed}`);
+      const definition = landingDefinition(order, current);
       const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
       if (refusal) return log(`not merged: ${refusal}`);
       const landed = await land(db, paths, order, by, turn?.onStart);

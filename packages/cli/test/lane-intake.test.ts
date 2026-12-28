@@ -3,7 +3,7 @@ import {
   blocked, clean, ended, handedIn, handIn, listed, newestOrder, orderCount, proposing, rows, settled, sliced, submit,
   wakes,
 } from "./curate-env.ts";
-import { churn, git, PROJECT_STATE_DIR, repo, root, worker } from "./env.ts";
+import { churn, configure, git, PROJECT_STATE_DIR, repo, root, worker } from "./env.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import { handInDraft } from "../src/curate.ts";
 import type { CuratorResult } from "../src/curator.ts";
 import { createRequest, finishRequest, openDb } from "../src/db.ts";
 import type { FeatureDraft } from "../src/draft.ts";
+import { order } from "../src/order.ts";
 import { pathsOfRequest } from "../src/state.ts";
 
 /** `docs` has one stage; `hotfix` is reviewed and verified, so a feature is one work order there. */
@@ -163,6 +164,22 @@ test("order and a new start need a declared lane, and list the choices", () => {
     }
   }
   assert.equal(orderCount(), before);
+});
+
+test("an adaptation of a home with lanes asks for none and has none", async () => {
+  const home = join(root, "home");
+  git(root, "clone", "-q", repo, home);
+  configure(`factories:\n  - path: ${repo}\n    home: { path: ${home}, commit: "${git(home, "rev-parse", "HEAD")}" }\n`);
+  try {
+    const goalFile = join(root, "adapt.md");
+    writeFileSync(goalFile, "Adapt the factory.\n");
+    await order({ title: "Adapt it", goalFile, repo, slug: "adapt-it", direct: true, homePatch: true });
+    assert.deepEqual(rows("SELECT lane FROM orders WHERE slug = 'adapt-it'"), [{ lane: null }]);
+    assert.equal(rows("SELECT 1 FROM home_patches WHERE order_id = 't/adapt-it'").length, 1);
+    await blocked("adapt-it");
+  } finally {
+    configure();
+  }
 });
 
 test("without lanes a clean owner draft is still handed in by itself", async () => {

@@ -1,5 +1,5 @@
 import type { FactoryDefinition } from "@churn/contracts";
-import { type Event,type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
+import { type Event, type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
 
 const OLD_SUMMARY_LINES = 3;
 
@@ -73,7 +73,7 @@ function laneSection({ id, goal, definition: { start, stages, checks, roles } }:
   ].join("\n");
 }
 
-const oneReview =(verifier: string) =>
+const oneReview = (verifier: string) =>
   `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
 
 function reviewLine({ reviews, rejections, tasks, approvalCounts, landing, verifier }: ReturnType<typeof orderHistory>): string {

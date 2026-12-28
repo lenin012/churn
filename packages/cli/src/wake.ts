@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { HcDriver, HcTerminal } from "@churn/contracts";
+import { LaneError } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
@@ -21,7 +22,7 @@ import { DelegationError } from "./delegation.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { landingDefinition, OwnerStepError } from "./merge.ts";
+import { landingDefinition, OwnerStepError, refuseRemovedLane } from "./merge.ts";
 import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -250,7 +251,7 @@ export async function wakeRun(orderId: string): Promise<void> {
   const hc = createHcDriver();
   let unlock: (() => void) | undefined;
   try {
-    const { repo, slug, lane } = orderById(db, orderId);
+    const { repo, slug, lane, homeCommit } = orderById(db, orderId);
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     const freed = await reconcile(db, hc, paths, { fill: false });
@@ -271,9 +272,15 @@ export async function wakeRun(orderId: string): Promise<void> {
 
     let said = "";
     const idleReason = () => `foreman took no action: ${said}`;
-    // A definition that no longer loads leaves the rule of a factory without a review.
+    // A definition that no longer loads leaves the rule of a factory without a review. The foreman of an order whose lane
+    // was removed still works by the pinned one.
     const hasReview = () =>
-      loadFactory(repo, undefined, { lane }).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
+      loadFactory(repo, undefined, { lane })
+        .catch((error) => {
+          if (!(error instanceof LaneError)) throw error;
+          return loadFactory(repo, homeCommit, { lane });
+        })
+        .then(({ definition }) => Boolean(reviewRole(definition)), () => false);
     // An order that was never handed to the foreman is worked by hand: a queued start is all that an automatic wake does
     // for it. The owner's `churn wake` handles its events.
     const manual = process.env.CHURN_AUTO_WAKE === "1" && !orderHistory(db, orderId).firstInput;
@@ -314,8 +321,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           } catch (error) {
             if (!(error instanceof OwnerStepError)) throw error;
             // The event is settled as usual: only the owner's step goes on from here.
-            blockOrder(db, orderId, `merge: ${error.message}`, error.step);
-            refusal = error.message;
+            ({ refusal } = refuseRemovedLane(db, orderId, "foreman", error));
           }
           if (refusal) log(`no merge: ${refusal}`);
           // The owner's hold defers the merge, so the event stays for the wake after the release.

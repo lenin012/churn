@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createOrder, createRequest, type Db, openDb } from "../src/db.ts";
+import { addTask, createOrder, createRequest, type Db, openDb } from "../src/db.ts";
 import { agentDir } from "../src/pi.ts";
 import { pathsForNew } from "../src/state.ts";
 import { type Call, fakeModel } from "./fake.ts";
@@ -298,6 +298,32 @@ test("a lane that the current home lacks blocks both merges, and restoring it le
 
   register(approved);
   assert.equal(await merge("removed"), "merged");
+});
+
+test("a merge on a removed lane is only refused while a task is unfinished, and its queued start stays", options, async () => {
+  register(approved);
+  const queued = () => using((db) => db.prepare("SELECT n FROM queued_starts WHERE order_id = 't/unfinished'").all().length);
+  using((db) => {
+    const { orderId, eventId } = createOrder(db, {
+      factory: "t", repo, slug: "unfinished", title: "unfinished", goal: "g", direct: true, definitionHash: "h",
+      homeCommit: approved, lane: "docs",
+    });
+    const n = addTask(db, orderId, { role: "writer", brief: "b", checks: ["links"] });
+    db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, ?, ?, ?)").run(
+      orderId, n, eventId, new Date().toISOString());
+  });
+  register(withoutDocs);
+  try {
+    const result = churn(["merge", "t/unfinished"]);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /^task 1 is waiting$/m);
+    assert.equal(orderState("t/unfinished"), "open");
+    assert.equal(queued(), 1);
+  } finally {
+    // So that no wake of a later test starts it.
+    using((db) => db.prepare("DELETE FROM queued_starts WHERE order_id = 't/unfinished'").run());
+    register(approved);
+  }
 });
 
 /** Commits `factory.yaml` of these options on the order's branch. */
