@@ -29,6 +29,7 @@ x-churn:
     - "**/*.key"
     - "**/*secret*"
     - "**/*credential*"
+  # Turning this on also needs a lane `integration` whose build stage uses the role `integration`.
   layeredChecks: { enabled: false }
   # Replace each PLACEHOLDER with a command of this project. Until then, a pass proves nothing.
   checks:

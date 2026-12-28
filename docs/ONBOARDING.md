@@ -266,13 +266,48 @@ git -C "$REPO" log --oneline -3
 
 A factory can leave its slow checks out of ordinary merges ([ADR 0084](adr/0084-layered-checks.md), proposed). With `x-churn.layeredChecks.enabled: true`, each check declares a `level`: `station`, `merge` or `full`. The starter declares the switch as `false`, and then every merge runs every check.
 
-**What an ordinary merge then no longer proves:** any check of level `full`. A change can land and break one, and nothing runs them by itself. Automatic full runs are later work. Until then, run one yourself when a landing could affect those checks, before you release what has landed, and from time to time:
+**What an ordinary merge then no longer proves:** any check of level `full`. A change can land and break one. A full run after every few landings finds that, and drafts a repair ([ADR 0085](adr/0085-periodic-full-checks-and-integration-repairs.md), proposed).
+
+| Runs | Checks | What it decides |
+|---|---|---|
+| Station diagnostics | the typecheck, and the test files that the worker's role may run | whether the worker's work goes on; they land nothing by themselves |
+| Merge gate | every declared check of level `station` and `merge`; every level at your merge of a change to the switch, a level or a check | whether the commit lands |
+| Full run | every declared check, of every level, on one exact commit | Last pass, Failing since and the repair draft |
+| `churn update` | every declared check on the exact release candidate | whether the runtime switches to it: it does not on a failure |
+
+`churn update` is Churn's own deploy step. Other projects have none.
+
+#### Turn layered checks on or off
+
+To turn them on, the factory also needs a lane `integration` whose build stage uses the role `integration`, or it does not load. This repository's `.factory/factory.yaml` and `.factory/workers/integration/worker.md` show both. `x-churn.layeredChecks.fullEveryMerges` sets how many landings make a full run due: a positive integer, 10 if you leave it out. Your runtime must know these keys before it can merge the change.
+
+To turn them off, set `enabled: false`. When Churn next sees that, such as at the next landing, it forgets the commit that the project opted in at, the count of landings and the open failing period. Turned on again, it starts anew.
+
+#### Full runs
+
+Only Churn's own landings that move the default branch count, from the opt-in on. Slices that land on a feature branch, merges that change nothing or fail, and commits made outside Churn do not. A full run holds up no landing: it takes no turn in the test line and no landing lock. Each project has one run at a time.
+
+You can also run one yourself, for example before you release what has landed:
 
 ```sh
 churn full-check <commit>
 ```
 
-It takes a commit or a branch of the repository that you are in, runs every check in a copy of its own, and prints each verdict and log. It records nothing, so it lets nothing land. A change of the switch, a level or a check still needs your merge, which runs every check.
+It takes a commit or a branch of the repository that you are in, runs every check in a copy of its own, and prints each verdict and log. With the switch on, the result is recorded; a commit that is not on the default branch changes no status. It never uses up the counted landings, and it is refused while another run of the project is under way. It lets nothing land: a change of the switch, a level or a check still needs your merge.
+
+**Last pass** is the newest commit of the default branch that passed a full run. **Failing since** is the first commit that failed one since then. The failing range runs from the last pass, or else the commit that the project opted in at, to that commit. `churn roster --json` (`fullChecks`), the roster mod and the dashboard's **Full checks** show the first two; the dashboard also shows the range.
+
+A check that a signal ended or that could not start, and a run whose checks changed the copy, give no verdict. So a check whose command is missing opens no failing period, and only the run's log says so.
+
+#### Repair a failure
+
+Each failing period gets one draft, in the lane `integration`, with the failed checks, the range and excerpts of their logs. Nothing starts until you hand it in:
+
+```sh
+churn curate hand-in <request id>
+```
+
+`churn curate list --json` shows the request id. The draft keeps its lane, so another `--lane` is refused. If the factory no longer has the lane `integration`, the draft stays listed and Hand in is refused. A later full pass ends the failing period and leaves the draft as it is.
 
 #### Turn them on for Churn's own factory
 
@@ -587,10 +622,12 @@ A review sends findings back at most twice. The third request for changes since 
 
 ### Ask for a lane
 
-A lane is a route of its own that a factory declares. This repository's factory declares two. The starter declares none.
+A lane is a route of its own that a factory declares. This repository's factory declares four. The starter declares none.
 
+- `build` builds an ordinary fix or feature whose change is already known.
 - `studio-layout` changes how Studio looks. You look at each changed screen before it lands.
 - `architecture` assesses an area or a question, and fixes what fits.
+- `integration` writes or repairs integration tests, or fixes what a failed full check shows.
 
 To ask, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
 
