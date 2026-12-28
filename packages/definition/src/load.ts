@@ -7,6 +7,7 @@ import { guidanceWarnings, readGuidance } from "./guidance.ts";
 import { readHooks } from "./hooks.ts";
 import { buildLanes } from "./lanes.ts";
 import { buildRoles, type Report } from "./roles.ts";
+import { pointer } from "./schemas.ts";
 import type { Source } from "./sources.ts";
 import { unsupportedProblems } from "./unsupported.ts";
 
@@ -61,6 +62,17 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
   const lanes = buildLanes(files, factory, roles, foreman, report);
   const suites = buildSuites(documents, repository, roles, stages, report, warn);
   checkInactive(documents, roles, stages, report);
+  if (xchurn.layeredChecks?.enabled) {
+    const requireLevels = (checks: Record<string, any>, ...at: string[]) => {
+      for (const [name, check] of Object.entries(checks)) {
+        if (check.level === undefined)
+          report("factory.yaml", pointer(...at, name), `check "${name}" needs a level while layeredChecks is enabled`);
+      }
+    };
+    requireLevels(shared, "x-churn", "checks");
+    for (const [id, lane] of Object.entries<any>(xchurn.lanes ?? {}))
+      requireLevels(lane.checks ?? {}, "x-churn", "lanes", id, "checks");
+  }
   const target: string = xchurn.merge?.target ?? "main";
   const defaultBranch = await source.defaultBranch?.();
   if (defaultBranch !== undefined && target !== defaultBranch) {
@@ -87,6 +99,8 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     protectedPaths: xchurn.protectedPaths ?? [],
     curator: { mustAsk: xchurn.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
     checks: toChecks(xchurn.checks),
+    // Only when declared, so that the hash of a definition without it does not change.
+    ...(xchurn.layeredChecks && { layeredChecks: { enabled: xchurn.layeredChecks.enabled } }),
     roles,
     foreman,
     start,

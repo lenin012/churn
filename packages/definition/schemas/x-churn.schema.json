@@ -39,6 +39,12 @@
           }
         },
         "checks": { "$ref": "#/$defs/checks" },
+        "layeredChecks": {
+          "type": "object",
+          "required": ["enabled"],
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean" } }
+        },
         "lanes": {
           "type": "object",
           "minProperties": 1,
@@ -132,6 +138,7 @@
         "timeoutMinutes": { "type": "number", "exclusiveMinimum": 0 },
         "required": { "type": "boolean" },
         "workerDefault": { "type": "boolean" },
+        "level": { "enum": ["station", "merge", "full"] },
         "runFiles": {
           "type": "object",
           "required": ["run", "files"],

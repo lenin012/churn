@@ -29,6 +29,7 @@ x-churn:
     - "**/*.key"
     - "**/*secret*"
     - "**/*credential*"
+  layeredChecks: { enabled: false }
   # Replace each PLACEHOLDER with a command of this project. Until then, a pass proves nothing.
   checks:
     install:

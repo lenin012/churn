@@ -13,6 +13,7 @@ export interface FactoryDefinition {
   protectedPaths: string[]; // gitignore-style patterns; a change to one is marked at the gate
   curator: CuratorRules;
   checks: Record<string, CheckSpec>;
+  layeredChecks?: { enabled: boolean }; // when enabled, every check has a level
   roles: Record<string, Role>;
   foreman: string; // key in roles
   start: string; // first stage
@@ -41,6 +42,7 @@ export interface CheckSpec {
   timeoutMinutes: number;
   required: boolean;
   workerDefault?: boolean;
+  level?: "station" | "merge" | "full"; // the earliest gate that runs the check
   runFiles?: {
     run: string; // shell command; each file is added after it as one literal argument
     // Of the files it takes. A git glob from the repository root: "*" and "?" stop at "/", "**/" spans directories,
