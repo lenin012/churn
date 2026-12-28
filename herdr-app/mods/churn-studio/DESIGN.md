@@ -1,0 +1,116 @@
+# Churn Studio: design record
+
+Churn Studio is an opt-in Herdr layout (`layouts/churn-studio.json`) for everyday,
+task-driven work with a factory. The other layouts do not change.
+
+## Direction
+
+- Intuitive for daily use: start from the task at hand, not from the tool.
+- The feature checklist is a starting point, not a ceiling. Inside Studio, look for
+  better discoverability, continuity (nothing lost on a switch) and recovery
+  (every failure says what to do next).
+- Herdr's default layout and shipped blocks are the authority for settings,
+  machines, workspaces, tabs, splits, files and changes. Write a custom mod only
+  for what Herdr does not already draw.
+
+## Read before writing a mod
+
+The installed Herdr is the reference. Read it first, and never change anything there:
+
+- `~/.config/herdr-app/AGENTS.md`: the model, layouts, commands and mods
+- `~/.config/herdr-app/herdr.d.ts`: the `herdr` module
+- `~/.config/herdr-app/gpui-kit.d.ts`: elements (large: read the parts you need)
+- `~/.config/herdr-app/mods/`: shipped mods
+- `~/.config/herdr-app/layouts/main.json`: the default layout
+
+If access is denied, say so here or in the report. Do not work around it.
+
+## Reviewed
+
+- Layouts: `factory-carbon`, `churn-gobbler`, `churn-night-run`, `churn-potion-class`,
+  `churn-shadow-scroll`, `churn-shop-floor`.
+- Mods: `churn-carbon-bar`, `churn-carbon-desk`, `churn-curate`, `churn-intake`,
+  `churn-roster`, `churn-skins`.
+- The CLI lifecycle in `docs/ONBOARDING.md`.
+
+Some were read in full and others only searched. This is a code and reference
+review. Nothing was observed running.
+
+## Problems found by reading the code
+
+- The desk lists projects only for open workspaces.
+- Intake, curator and roster are separate dialogs.
+- "Direct" is unexplained.
+- Failed requests and home patches are not surfaced by the desk (it keeps only
+  running requests; a failed one shows in the curator dialog).
+- Drafts are lost on a workspace change.
+
+## Baseline screenshots
+
+Not available: no worker may run herdr-app.
+
+## Herdr API used
+
+From `AGENTS.md` and `herdr.d.ts` as installed; not observed at run time.
+
+- `run(name, args)` returns null. Commands:
+  - `space.new {name, folder, argv, machine, focus}`. `machine: ""` means this
+    computer. Omitted, it is the focused space's machine for keys and clicks, but
+    this computer for scripts, so pass it always.
+  - `space.select`, `space.rename`, `space.close`, `tab.new`, `pane.split`,
+    `pane.zoom`, `terminal.peek {terminal}`
+  - `layout.show`, `layout.hide`, `layout.toggle` and `layout.resize {id}`, and
+    `layout.switch {name}`
+  - `app.palette`, `app.help`, and `app.settings {section}` with `look`, `machines`,
+    `alerts`, `updates`, `privacy`, `keyboard` (macOS)
+- `argv` runs in the person's login or interactive shell, which stays open
+  afterwards. That arguments pass literally is not stated there: verify it.
+- `exec(cmd, args, { cwd, on, timeout })`: 30 s default, 600 s cap, rejects on
+  timeout. Without `on` it runs locally.
+- `pickFolder({ prompt })` resolves to a local folder or null.
+- `machines()` gives `name` (null is this computer) and `layout`: `loading`, `ready`
+  or `unavailable`.
+- `setShared` persists to `shared.json` in the Herdr home, so it survives restarts.
+- `.on_size_change((size, cx) => …)` on a root element, `checking()`.
+- `Button.new(id)` from `gpui-base` is an unstyled control.
+- Not checked against the installed version (from published docs):
+  `cx.write_to_clipboard(text)`; that `Button` handles focus, Enter and Space, and
+  has `.disabled()`, `.selected()` and `.accessibility_label()`. Look them up in
+  `gpui-kit.d.ts` before use.
+
+## Shared keys
+
+`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, `.welcomed`, each
+under the `churn.studio` prefix.
+
+## Rules
+
+- A mod copy starts the first time it shows and stays alive while its block is in
+  the layout, hidden or not. It starts fresh after a layout switch, a reload or a
+  restart, so anything worth keeping goes in a shared key.
+- Shown mode comes from `layout()`, never from a stored copy.
+- `factory` has no `max` and no `px`, so it fills the row when `sheet` is hidden.
+  Dragging the divider saves a click that may change this: verify it.
+- Keep the ids `sidebar`, `tabs`, `sheet`, `main`, `panel`, `panel-body`, `files`,
+  `changes`, `sheet-left-margin` and `sheet-right-margin`: shipped mods use them.
+
+## Capability gaps
+
+- `run()` gives no terminal address or exit code. (`herdr-app do`, a shell command,
+  prints the ids it made; it is not used by the plan.)
+- Scroll position is assumed not kept across a hide: verify it.
+- Reconnect and login stay in the native sidebar and Settings > Machines.
+- Herdr's reset for anything broken is `ctrl-alt-shift-escape`.
+
+## Verification map
+
+For whoever may run herdr-app. Nothing below has been run.
+
+| Area | Check |
+|---|---|
+| No-Churn launch | Studio opens without Churn installed and says what to do |
+| Settings and palette | Both open from Studio; layout options apply |
+| Shell and splits | New shell, split, zoom and close work |
+| Workspaces | Create, select, rename and close |
+| Remote machines | Listed with their state; reconnect through native controls |
+| Hiding and restoring panes | `sheet` and `factory` hide and return; drafts survive |
