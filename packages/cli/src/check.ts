@@ -50,8 +50,10 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
       // Before the tree, which may change during the wait, and before the check's time limit starts.
       if (!record.layered && record.testLine && check.name !== "typecheck") await wait();
       let { tree, picked } = await look();
-      // With layered checks only a `full` check waits, and not one without a file to run.
-      if (record.layered && check.level === "full" && (!picked || picked.length)) {
+      // With layered checks only a `full` check waits, and the integration worker's own, and not one without a file to
+      // run.
+      const waits = check.level === "full" || (record.integrating && check.name !== "typecheck");
+      if (record.layered && waits && (!picked || picked.length)) {
         await wait();
         ({ tree, picked } = await look());
       }

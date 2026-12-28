@@ -58,8 +58,13 @@ export interface AttemptRecord {
   startedAt: string;
   /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
   review?: { outcomes: Record<string, string>; change: string };
-  /** Only of a verifier: `churn check` runs what is not the typecheck in the test line, and its end proves only that. */
+  /**
+   * Of a verifier or an integration worker: `churn check` runs what is not the typecheck in the test line, and the end
+   * of the attempt proves only that.
+   */
   testLine?: true;
+  /** Only of the integration worker (ADR 0085): its check `integration` takes a turn whatever its level. */
+  integrating?: true;
   /** Only with `layeredChecks` enabled: only a check of level `full` takes a turn in the test line. */
   layered?: true;
   /** The commit of the project home that the attempt's factory was read at; null without a home. */
@@ -341,10 +346,15 @@ export async function launchAttempt(
       return { name, ...definition.checks[name]! };
     });
     // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test. With
-    // layered checks it also proves the files of "unit".
+    // layered checks it also proves the files of "unit". The integration worker instead runs files of "integration",
+    // as diagnostics (ADR 0085).
     const layered = definition.layeredChecks?.enabled || undefined;
+    const integrating =
+      (layered && role.kind === "implement" && role.name === "integration" && current.lane === "integration") ||
+      undefined;
+    const selected = integrating ? "integration" : "unit";
     const run = role.kind !== "implement" ? declared : declared.filter((check) =>
-      check.name === "typecheck" || (layered && check.name === "unit" && check.runFiles));
+      check.name === "typecheck" || (layered && check.name === selected && check.runFiles));
     const own = ownChecks(factory.shared, definition);
     const checks = withEvidence(run, own, { db, paths, order: current, definition });
     // With no check left, the attempt would pass with no proof.
@@ -429,7 +439,7 @@ export async function launchAttempt(
       churnPath: paths.churn,
       account,
       home: factory.home,
-      namesUnitFiles: (role.kind === "implement" && checks.some((check) => check.name === "unit")) || undefined,
+      namesFilesOf: role.kind === "implement" && checks.some((check) => check.name === selected) ? selected : undefined,
     });
     const record: AttemptRecord = {
       id,
@@ -457,7 +467,8 @@ export async function launchAttempt(
       resumes: session.resumes,
       startedAt,
       review,
-      testLine: role.kind === "verify" || undefined,
+      testLine: role.kind === "verify" || integrating || undefined,
+      integrating,
       layered,
       homeCommit: factory.homeCommit,
       target: definition.merge.target,

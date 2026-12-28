@@ -187,24 +187,26 @@ test("a reviewer has no check to run", async () => {
   assert.match(asked(runDir, "unit").stderr, /the task of this attempt has no checks/);
 });
 
-test("only an implementer that has unit may name files for it", async () => {
+test("an implementer may name files only for its one check with files", async () => {
   const loaded = await loadDefinition(directorySource(repo));
   assert.ok(loaded.ok);
-  const allowed = async (namesUnitFiles?: true) => {
+  const allowed = async (namesFilesOf?: "unit" | "integration") => {
     const runDir = mkdtempSync(join(root, "adapter-"));
     const briefPath = join(runDir, "brief.md");
     writeFileSync(briefPath, "# Run\n");
     await createClaudeCodeAdapter(process.env).prepare({
       runId: "t/adapter/coder/1", role: loaded.definition.roles.coder!, worktree: repo, runDir, briefPath,
       sessionId: "11111111-2222-4333-8444-555555555555", message: "start", churnPath: join(root, "state/bin/churn"),
-      account: { env: {}, secretEnv: {} }, namesUnitFiles,
+      account: { env: {}, secretEnv: {} }, namesFilesOf,
     });
     const { permissions } = JSON.parse(readFileSync(join(runDir, "settings.json"), "utf8"));
     return (permissions.allow as string[]).filter((rule) => rule.startsWith("Bash(churn check"));
   };
 
   assert.deepEqual(await allowed(), ["Bash(churn check)"]);
-  assert.deepEqual(await allowed(true), ["Bash(churn check)", "Bash(churn check unit)", "Bash(churn check unit *)"]);
+  for (const name of ["unit", "integration"] as const) {
+    assert.deepEqual(await allowed(name), ["Bash(churn check)", `Bash(churn check ${name})`, `Bash(churn check ${name} *)`]);
+  }
 });
 
 test("without the switch, an implementer runs only the typecheck and no attempt is layered", async () => {
