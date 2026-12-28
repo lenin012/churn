@@ -1,4 +1,4 @@
-import { configure, makeRepo, repo, root } from "./env.ts";
+import { configure, makeRepo, repo, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -7,13 +7,13 @@ import { statePaths } from "@churn/journal";
 import {
   addTask, blockOrder, createOrder, type Db, linkWork, nextEvent, openDb, orderById, packetRows, recordMergeFailure,
   settleEvent, workOf,
-} from "../src/db.ts";
-import { resolveIntent } from "../src/delegated-blockers.ts";
-import { currentAuthority, type LaunchBound } from "../src/delegated-spend.ts";
-import { issueGrant } from "../src/delegation.ts";
-import { resolvePacket } from "../src/order.ts";
-import { project } from "../src/supervision-state.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { resolveIntent } from "../../src/delegated-blockers.ts";
+import { currentAuthority, type LaunchBound } from "../../src/delegated-spend.ts";
+import { issueGrant } from "../../src/delegation.ts";
+import { resolvePacket } from "../../src/order.ts";
+import { project } from "../../src/supervision-state.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);

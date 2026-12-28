@@ -1,4 +1,4 @@
-import { configure, makeRepo, repo, root } from "./env.ts";
+import { configure, makeRepo, repo, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -6,20 +6,20 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { CuratorRules, HcDriver, Role, TokenCounts, UserConfig } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { authorityFrom } from "../src/admission.ts";
-import { runCurator } from "../src/curator-pi.ts";
+import { authorityFrom } from "../../src/admission.ts";
+import { runCurator } from "../../src/curator-pi.ts";
 import {
   blockOrder, claimAttempt, createOrder, type Db, linkWork, openDb, orderById, transaction, workOf,
-} from "../src/db.ts";
+} from "../../src/db.ts";
 import {
   beginLaunch, boundOf, claimLaunch, currentAuthority, type Launch, type LaunchBound, launchRefusal, leadSpend,
   settleLaunch, SpendError, spendOf, spendOn,
-} from "../src/delegated-spend.ts";
-import { type DelegationCode, DelegationError, issueGrant, releaseEnded, revokeGrant } from "../src/delegation.ts";
-import { runLead } from "../src/lead-pi.ts";
-import { runPi } from "../src/pi.ts";
-import { launchAttempt, loadFactory } from "../src/start.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/delegated-spend.ts";
+import { type DelegationCode, DelegationError, issueGrant, releaseEnded, revokeGrant } from "../../src/delegation.ts";
+import { runLead } from "../../src/lead-pi.ts";
+import { runPi } from "../../src/pi.ts";
+import { launchAttempt, loadFactory } from "../../src/start.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);

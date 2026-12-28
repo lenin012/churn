@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { lineOf, type LineOrder } from "../src/dashboard-line.ts";
-import { linked, readTerminals } from "../src/dashboard-terminals.ts";
-import { type Node, show } from "./dashboard-dom.ts";
+import { lineOf, type LineOrder } from "../../src/dashboard-line.ts";
+import { linked, readTerminals } from "../../src/dashboard-terminals.ts";
+import { type Node, show } from "../dashboard-dom.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "churn-terminals-view-"));
 after(() => rmSync(dir, { recursive: true, force: true }));

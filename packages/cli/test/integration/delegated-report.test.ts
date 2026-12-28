@@ -1,5 +1,5 @@
-import { configure, repo, root } from "./env.ts";
-import { commitOnMain } from "./feature-landing-env.ts";
+import { configure, repo, root } from "../env.ts";
+import { commitOnMain } from "../feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
@@ -10,14 +10,14 @@ import { statePaths } from "@churn/journal";
 import {
   createOrder, createRequest, finishRequest, linkWork, openDb, operationById, pendingIntents, requestById,
   requestEntries, requestRevision, requestRows, setMerged,
-} from "../src/db.ts";
-import { resolveIntent } from "../src/delegated-blockers.ts";
-import { handInDelegated } from "../src/delegated-hand-in.ts";
-import { checksOfLandings, delegatedReport, followUpId } from "../src/delegated-report.ts";
-import { currentAuthority } from "../src/delegated-spend.ts";
-import { type GrantInput, issueGrant } from "../src/delegation.ts";
-import type { OrderDraft } from "../src/draft.ts";
-import { project } from "../src/supervision-state.ts";
+} from "../../src/db.ts";
+import { resolveIntent } from "../../src/delegated-blockers.ts";
+import { handInDelegated } from "../../src/delegated-hand-in.ts";
+import { checksOfLandings, delegatedReport, followUpId } from "../../src/delegated-report.ts";
+import { currentAuthority } from "../../src/delegated-spend.ts";
+import { type GrantInput, issueGrant } from "../../src/delegation.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { project } from "../../src/supervision-state.ts";
 
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
 

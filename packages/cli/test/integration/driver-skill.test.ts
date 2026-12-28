@@ -10,12 +10,12 @@ import {
   addForemanRun, addMerge, addTask, blockOrder, claimTask, createOrder, createRequest, type Db, failRequest,
   finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure, recordResult,
   rosterRows, setLanding, setLeadWaits, setMerged,
-} from "../src/db.ts";
-import { roster as shownRoster } from "../src/roster.ts";
-import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "./env.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { waking, wakesLogged } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { roster as shownRoster } from "../../src/roster.ts";
+import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "../env.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { waking, wakesLogged } from "../wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),
@@ -31,7 +31,7 @@ You are the curator of the test factory.
 // The foreman of a woken order. With no script it takes no action, so no worker starts.
 await fakeModel(CHURN_STATE_DIR!, HOME!);
 
-const skillDir = fileURLToPath(new URL("../../../skills/churn-driver", import.meta.url));
+const skillDir = fileURLToPath(new URL("../../../../skills/churn-driver", import.meta.url));
 const skill = readFileSync(join(skillDir, "SKILL.md"), "utf8");
 
 /** The markdown tables of the skill, each as its header and its rows of cells. */

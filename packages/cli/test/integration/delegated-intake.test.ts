@@ -1,21 +1,21 @@
-import { configure, makeRepo, repo, root } from "./env.ts";
+import { configure, makeRepo, repo, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { currentAuthority } from "../src/delegated-spend.ts";
+import { currentAuthority } from "../../src/delegated-spend.ts";
 import {
   answerDelegated, type By, eligibleAnswer, type Eligibility, readDelegated, reviseDelegated, submitDelegated,
-} from "../src/delegated-intake.ts";
+} from "../../src/delegated-intake.ts";
 import {
   createRequest, finishRequest, linkWork, openDb, releaseWork, requestById, requestEntries, requestRevision, requestRows,
   workOf,
-} from "../src/db.ts";
-import { confirmAction, type DelegationCode, DelegationError, issueGrant } from "../src/delegation.ts";
-import type { Questions } from "../src/draft.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { confirmAction, type DelegationCode, DelegationError, issueGrant } from "../../src/delegation.ts";
+import type { Questions } from "../../src/draft.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo({ ...foremanFactory(), "src/names.ts": "export const OLD_NAME = 1;\n" });
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);

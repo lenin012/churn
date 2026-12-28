@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { featureDraft, groundFeature, groundOrder, orderDraft, type FeatureDraft, type OrderDraft, type Rules } from "../src/draft.ts";
+import { featureDraft, groundFeature, groundOrder, orderDraft, type FeatureDraft, type OrderDraft, type Rules } from "../../src/draft.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "churn-draft-"));
 after(() => rmSync(repo, { recursive: true }));

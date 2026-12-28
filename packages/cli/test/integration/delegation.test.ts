@@ -1,15 +1,15 @@
-import { root } from "./env.ts";
+import { root } from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { authorityFrom } from "../src/admission.ts";
-import { type Db, linkWork, openDb, orderRevision, releaseWork, workOf } from "../src/db.ts";
+import { authorityFrom } from "../../src/admission.ts";
+import { type Db, linkWork, openDb, orderRevision, releaseWork, workOf } from "../../src/db.ts";
 import {
   act, adjustGrant, confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, liveGrant,
   type Operation, pauseGrant, resumeGrant, revokeGrant,
-} from "../src/delegation.ts";
+} from "../../src/delegation.ts";
 
 const account = { env: { ROUTE: "a" }, secretEnv: { TOKEN: "mine" } };
 const config = { side: "personal", accounts: { main: account, other: account } } as unknown as UserConfig;

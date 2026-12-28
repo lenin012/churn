@@ -1,30 +1,30 @@
-import { churn, CHURN_STATE_DIR, configure, repo, root, until } from "./env.ts";
+import { churn, CHURN_STATE_DIR, configure, repo, root, until } from "../env.ts";
 import {
   blocked, commitOnMain, mainHead, merged, model, options, orderOf, rows, withDb,
-} from "./feature-landing-env.ts";
+} from "../feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { handInDraft } from "../src/curate.ts";
+import { handInDraft } from "../../src/curate.ts";
 import {
   createRequest, type Db, finishRequest, linkWork, openDb, packetRows, releaseWork, requestById, requestEntries,
   requestRevision, requestRows, workOf,
-} from "../src/db.ts";
-import { resolveIntent } from "../src/delegated-blockers.ts";
-import { project } from "../src/supervision-state.ts";
-import { compareDraft, handInDelegated, inScope } from "../src/delegated-hand-in.ts";
-import { type By, reviseDelegated } from "../src/delegated-intake.ts";
-import { currentAuthority } from "../src/delegated-spend.ts";
+} from "../../src/db.ts";
+import { resolveIntent } from "../../src/delegated-blockers.ts";
+import { project } from "../../src/supervision-state.ts";
+import { compareDraft, handInDelegated, inScope } from "../../src/delegated-hand-in.ts";
+import { type By, reviseDelegated } from "../../src/delegated-intake.ts";
+import { currentAuthority } from "../../src/delegated-spend.ts";
 import {
   confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, revokeGrant,
-} from "../src/delegation.ts";
-import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { agentDir } from "../src/pi.ts";
-import { pathsOfRequest } from "../src/state.ts";
-import type { Call } from "./fake.ts";
+} from "../../src/delegation.ts";
+import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
+import { agentDir } from "../../src/pi.ts";
+import { pathsOfRequest } from "../../src/state.ts";
+import type { Call } from "../fake.ts";
 
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
 // With a side, pi has a directory of its own for the account's sign-in.

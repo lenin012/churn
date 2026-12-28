@@ -11,13 +11,13 @@ import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
-import { recordHold } from "../src/allowance.ts";
+import { recordHold } from "../../src/allowance.ts";
 import {
   addForemanRun, addTask, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   finishRequest, holdOrder, migrations, openDb, requestRevision, requestRows,
-} from "../src/db.ts";
+} from "../../src/db.ts";
 
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-driver-floor-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 process.env.HOME = root;
