@@ -117,6 +117,13 @@ function isChanged(copy: string, commit: string): boolean {
   }
 }
 
+/**
+ * Whether a signal ended the check, or the shell could not start it (126 and 127). A shell whose command a signal ended
+ * exits with 128 and the number of the signal, at most 64.
+ */
+const hasNoVerdict = (exitCode: number | null) =>
+  exitCode === null || exitCode === 126 || exitCode === 127 || (exitCode > 128 && exitCode <= 128 + 64);
+
 /** Runs every check on a copy of `commit`, and says which failed, which gave no verdict, and whether the copy changed. */
 export async function runEveryCheck(
   { repo, commit, checks, logs: logsDir, onStart }:
@@ -148,8 +155,7 @@ export async function runEveryCheck(
       if (passed) continue;
       failed.push(check.name);
       console.log(excerpt(logPath, TAIL_LINES));
-      // A signal ended it, or the shell could not start it: no verdict on the commit.
-      if (!timedOut && (exitCode === null || exitCode === 126 || exitCode === 127)) unfinished.push(check.name);
+      if (!timedOut && hasNoVerdict(exitCode)) unfinished.push(check.name);
       else failures.push({ name: check.name, timedOut, excerpt: excerpt(logPath, TAIL_LINES, 2_000) });
     }
     changed = isChanged(copy, commit);
@@ -163,10 +169,10 @@ export async function runEveryCheck(
 }
 
 function verdictOf({ failures, unfinished, changed }: Awaited<ReturnType<typeof runEveryCheck>>): RunResult {
+  // First, because a check that changed the copy can make a later one fail.
+  if (changed) return { state: "interrupted", reason: "the checks changed the copy", failures };
   if (failures.length) return { state: "failed", reason: null, failures };
-  const reason = unfinished.length
-    ? `no verdict from ${unfinished.join(", ")}`
-    : changed ? "the checks changed the copy" : null;
+  const reason = unfinished.length ? `no verdict from ${unfinished.join(", ")}` : null;
   return { state: reason ? "interrupted" : "passed", reason, failures };
 }
 

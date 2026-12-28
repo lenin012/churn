@@ -245,7 +245,7 @@ test("this repository declares its lanes beside its own blueprint", async () => 
   assert.deepEqual(loaded.problems, []);
   assert.ok(loaded.ok);
   const { lanes, stages, checks } = loaded.definition;
-  assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "studio-layout", "rules-testing"]);
+  assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "integration", "studio-layout", "rules-testing"]);
   const lane = lanes!["studio-layout"]!;
   assert.equal(lane.start, "plan");
   assert.deepEqual(Object.values(lane.stages).map((stage) => [stage.name, stage.role, stage.checks]), [

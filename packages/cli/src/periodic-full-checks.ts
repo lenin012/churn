@@ -204,8 +204,9 @@ export function finishRun(db: Db, runId: string, result: RunResult & { target?: 
     const { repo, commit } = run;
     const project = fullCheckProject(db, repo);
     if (!project || !isAncestor(repo, commit, result.target)) return;
-    const judged = project.statusCommit;
-    if (judged !== null && judged !== commit && isAncestor(repo, commit, judged)) return;
+    // Before the first result, the opt-in tip is where the failing range starts.
+    const newest = project.statusCommit ?? project.optedInCommit;
+    if (newest !== commit && isAncestor(repo, commit, newest)) return;
     if (result.state === "passed") return applyFullPass(db, repo, commit);
     const opened = applyFullFailure(db, repo, commit, runId);
     if (!opened) return;

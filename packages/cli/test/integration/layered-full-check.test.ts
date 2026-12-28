@@ -242,7 +242,7 @@ test("a failing full check refuses `churn update` and leaves the selected runtim
     typecheck: { run: "true", level: station }
     integration: { run: "${integration}", level: full }
   lanes:
-${integrationLane()}`).replace("checks: [fixed]", "checks: [fixed, integration]");
+${integrationLane()}`).replace("checks: [fixed]", "checks: [fixed, typecheck, integration]");
     assert.notEqual(yaml, files[factoryFile]);
     return { ...files, ...integrationWorker, ".factory/workers/reviewer/worker.md": worker("review"), [factoryFile]: yaml };
   };

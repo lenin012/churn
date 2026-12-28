@@ -25,7 +25,7 @@ With layered checks, an ordinary merge leaves out the `full` checks (0084). Noth
 
 **Recovery.** A run whose process died is restarted once. After a second death it ends `interrupted` and its count is spent, so a polled roster cannot restart it forever.
 
-**Status.** Commit order on the default branch decides, not completion order. A result for an ancestor of the newest judged commit changes nothing. For the same commit, the later completion wins. A result for a commit off the branch is recorded only. A failure keeps Last pass. The failing range runs from the last full pass, or else the opt-in tip, to the first failed commit.
+**Status.** Commit order on the default branch decides, not completion order. A result for an ancestor of the newest judged commit, or of the opt-in tip, changes nothing. For the same commit, the later completion wins. A result for a commit off the branch is recorded only. A failure keeps Last pass. The failing range runs from the last full pass, or else the opt-in tip, to the first failed commit.
 
 **Repair.** Each failing period gets one external draft, pinned to the lane `integration`. Only Hand in, or a confirmation that the named-lane path already accepts, starts work.
 

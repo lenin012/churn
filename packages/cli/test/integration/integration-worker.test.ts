@@ -39,7 +39,7 @@ const other = `    other:
 `;
 const factory = readFileSync(join(repo, factoryFile), "utf8")
   .replace(/  checks:\n    fixed: .*\n/, () => `  layeredChecks: { enabled: true }\n  checks:\n${checks}  lanes:\n${lane}${other}`)
-  .replace("checks: [fixed]", "checks: [typecheck, unit, integration]");
+  .replace("checks: [fixed]", "checks: [typecheck, unit, rules, integration]");
 for (const [name, text] of Object.entries({
   [factoryFile]: factory,
   ".factory/workers/implementer/worker.md": worker("implement"),

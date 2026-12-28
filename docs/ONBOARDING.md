@@ -293,7 +293,7 @@ You can also run one yourself, for example before you release what has landed:
 churn full-check <commit>
 ```
 
-It takes a commit or a branch of the repository that you are in, runs every check in a copy of its own, and prints each verdict and log. With the switch on, the result is recorded; a commit that is not on the default branch changes no status. It never uses up the counted landings, and it is refused while another run of the project is under way. It lets nothing land: a change of the switch, a level or a check still needs your merge.
+It takes a commit or a branch of the repository that you are in, runs every check in a copy of its own, and prints each verdict and log. With the switch on, the result is recorded; a commit that is not on the default branch, or is older than the opt-in or the newest judged commit, changes no status. It never uses up the counted landings, and it is refused while another run of the project is under way. It lets nothing land: a change of the switch, a level or a check still needs your merge.
 
 **Last pass** is the newest commit of the default branch that passed a full run. **Failing since** is the first commit that failed one since then. The failing range runs from the last pass, or else the commit that the project opted in at, to that commit. `churn roster --json` (`fullChecks`), the roster mod and the dashboard's **Full checks** show the first two; the dashboard also shows the range.
 
@@ -622,12 +622,13 @@ A review sends findings back at most twice. The third request for changes since 
 
 ### Ask for a lane
 
-A lane is a route of its own that a factory declares. This repository's factory declares four. The starter declares none.
+A lane is a route of its own that a factory declares. This repository's factory declares five. The starter declares none.
 
 - `build` builds an ordinary fix or feature whose change is already known.
 - `studio-layout` changes how Studio looks. You look at each changed screen before it lands.
 - `architecture` assesses an area or a question, and fixes what fits.
 - `integration` writes or repairs integration tests, or fixes what a failed full check shows.
+- `rules-testing` writes the catalogue of the factory's rules, or tests catalogued rules with pure tests. You approve each order before it lands: answer `merge` or `revise`.
 
 To ask, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
 

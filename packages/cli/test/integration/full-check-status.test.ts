@@ -47,7 +47,7 @@ ${integrationLane()}blueprint:
     work:
       worker: implementer
       prompt: Do the work.
-      x-churn: { checks: [typecheck] }
+      x-churn: { checks: [typecheck, integration] }
       to: end
 `;
 

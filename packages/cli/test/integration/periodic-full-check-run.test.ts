@@ -1,17 +1,16 @@
 // Which landings count toward a full run (ADR 0085).
 import {
-  cli, finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker,
+  cli, finished, git, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { addPendingLanding, alive, createOrder, createRequest, openDb, setLandingLanded } from "../../src/db.ts";
 import { settleLandings } from "../../src/periodic-full-checks.ts";
 import { commitOnMain, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
-import { foremanWorker } from "../foreman-factory.ts";
 import { integrationLane, integrationWorker } from "../integration-lane.ts";
 
 const limit = { timeout: TEST_LIMIT_MS };
@@ -51,7 +50,7 @@ x-churn:
 ${integrationLane().replace("      blueprint:\n", () => `      checks:
         links: { run: 'echo "links $(git rev-parse HEAD)" >> ${ledger}', level: merge }
       blueprint:
-`)}blueprint:
+`).replace("[typecheck, integration]", "[typecheck, integration, links]")}blueprint:
   worker: foreman
   start:
     to: work
@@ -59,17 +58,17 @@ ${integrationLane().replace("      blueprint:\n", () => `      checks:
     work:
       worker: implementer
       prompt: Do the work.
-      x-churn: { checks: [typecheck] }
+      x-churn: { checks: [typecheck, integration] }
       to: end
 `;
 
-makeRepo({
-  [factoryFile]: factory(false),
-  ".factory/workers/foreman/worker.md": foremanWorker,
-  ".factory/workers/implementer/worker.md": worker("implement"),
-  ".factory/workers/reviewer/worker.md": worker("review"),
-  ...integrationWorker,
-});
+// The import of the feature landing tests has made the repository, with the other workers.
+for (const [name, text] of Object.entries({ [factoryFile]: factory(false), ...integrationWorker })) {
+  mkdirSync(dirname(join(repo, name)), { recursive: true });
+  writeFileSync(join(repo, name), text);
+}
+git(repo, "add", ".factory");
+git(repo, "commit", "-q", "-m", "layered checks");
 
 /** An owner's commit, which is no landing of Churn. */
 function turn(enabled: boolean, every?: number) {
@@ -184,7 +183,8 @@ test("a no-op, a failed merge and a landing on a feature branch do not count", l
 test("a pending landing is kept if the target holds its commit, and dropped if not", limit, async () => {
   const before = landings();
   git(repo, "switch", "-q", "-c", "aside");
-  const unlanded = commitOnMain("aside-file");
+  commitOnMain("aside-file");
+  const unlanded = git(repo, "rev-parse", "aside");
   git(repo, "switch", "-q", "main");
   const landed = commitOnMain("killed-file");
   const pending = (orderId: string, commit: string) =>
@@ -235,6 +235,14 @@ function fullRun(rev: string, script = "true") {
   }
 }
 
+test("a result for a commit before the opt-in tip changes no status", limit, () => {
+  const before = git(repo, "rev-parse", `${project()!.opted_in_commit}~1`);
+  assert.equal(fullRun(before, "exit 1").status, 1);
+  assert.deepEqual(newestRun(), { state: "failed", source: "manual" });
+  assert.deepEqual(status(), [null, null]);
+  assert.deepEqual(periods(), []);
+});
+
 test("manual results follow the order of commits and keep the count", limit, async () => {
   const counted = landings();
   const older = mainHead();
@@ -265,7 +273,10 @@ test("manual results follow the order of commits and keep the count", limit, asy
 test("a run without a verdict opens no failing period", limit, () => {
   const before = [status(), periods()];
   commitOnMain("unjudged");
-  for (const script of ["kill -9 $$", "exit 127", "echo x > stray"]) {
+  // The second kills a child of the check's shell, which then exits with 137.
+  for (const script of [
+    "kill -9 $$", "sh -c 'kill -9 $$'; exit $?", "exit 127", "echo x > stray", "echo x > stray; exit 1",
+  ]) {
     fullRun("main", script);
     assert.deepEqual(newestRun(), { state: "interrupted", source: "manual" }, script);
   }
@@ -327,7 +338,6 @@ test("every second landing starts one run of every check on the tip", limit, asy
     await land("second");
     const tip = mainHead();
     await until(() => begun(tip) === 1, "the run");
-    assert.equal(begun(tip, "links"), 1);
     assert.deepEqual(runs(), [["running", 0, tip]]);
 
     // These land while the run is held, and count toward the next one.
@@ -337,6 +347,8 @@ test("every second landing starts one run of every check on the tip", limit, asy
     release();
     await ran(2);
     assert.deepEqual(runs(), [["passed", 0, tip], ["passed", 0, mainHead()]]);
+    // The checks of the lanes run too, after the held one.
+    assert.equal(begun(tip, "links"), 1);
   });
 });
 
