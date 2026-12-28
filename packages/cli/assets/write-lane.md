@@ -7,9 +7,11 @@ A lane is a named route of work in `x-churn.lanes.<id>` of `factory.yaml`, with 
 - A factory in the repository: its `.factory/`.
 - A factory in a project home: the home's `.factory/`. A worker on an order for the home edits the copy `.churn-home/.factory/`, never a `.factory/` of the code.
 
-## Example
+## Examples
 
-In `.factory/factory.yaml`. The check, roles and prompt files stand for your project's own.
+Each block goes in `.factory/factory.yaml`; a factory with both has them under one `x-churn.lanes`. Both use the roles `foreman`, `planner`, `implementer` and `reviewer` and the factory-wide check `typecheck`. The first also uses the prompt files `stages/plan.md` and `stages/review.md`. These stand for your project's own. Everything else that an example needs is shown with it.
+
+### Documentation work
 
 ```yaml
 x-churn:
@@ -73,6 +75,179 @@ x-churn:
 ```
 
 Without a gate, the edges of `review` are `changes_requested` back to `write` and `approve` to `merge`.
+
+### A web UI change
+
+The reviewer and the owner see a screenshot of each changed screen beside its reference before the change lands. A reference is the screen's mockup or, when there is none, a Markdown file of the project that describes the expected screen.
+
+```yaml
+x-churn:
+  lanes:
+    web-ui:
+      goal: >-
+        Change how a screen of the web app looks. The owner looks at each changed screen before it lands. Not for a
+        change that no screen shows.
+      blueprint:
+        worker: foreman
+        start:
+          to: plan
+        stages:
+          plan:
+            worker: planner
+            inputs: The request.
+            outputs: A numbered plan, with one screens block that lists each changed screen.
+            prompt:
+              file: stages/ui-plan.md
+            to: implement
+
+          implement:
+            worker: implementer
+            inputs: The plan, and any failed check, review findings or directions of the owner.
+            outputs: A short summary of what changed and why.
+            prompt: >-
+              Carry out the plan. If this is a later attempt, fix each finding that is not labelled `note` and follow
+              each direction of the owner. Add no screenshot to the change.
+            x-churn:
+              checks: [typecheck]
+            to:
+              - stage: render
+                when: After any implementation, also a fix or a revision. Render, then review.
+                x-churn: { outcomes: [done] }
+
+          render:
+            worker: ui-renderer
+            inputs: The plan, and the evidence directory.
+            outputs: The captured screens, and any that are blank or wrong.
+            prompt:
+              file: stages/ui-render.md
+            to:
+              - stage: review
+                when: The screens were captured from the current code.
+                x-churn: { outcomes: [done] }
+
+          review:
+            worker: reviewer
+            inputs: The plan, the diff, and each screenshot with its reference.
+            outputs: Findings, each with a file and line, or a screen and region.
+            prompt:
+              file: stages/ui-review.md
+            gates:
+              owner-look:
+                when: The review approved the diff and every screen.
+                prompt: >-
+                  Compare each screenshot with the file under "mockup". If that is a Markdown file, it describes the
+                  expected screen. Land this change?
+                outputs: "'merge' to land it, or 'revise' with what to change."
+                x-churn: { openOn: [approve], answers: [merge, revise] }
+            to:
+              - stage: implement
+                when: The review asked for changes, or the owner answered 'revise'. Then render, then review.
+                x-churn: { outcomes: [changes_requested, revise] }
+              - stage: merge
+                when: The owner answered 'merge'.
+                x-churn: { outcomes: [merge] }
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into the default branch and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
+```
+
+The renderer is a new role, because it needs one command that no other role has. It cannot edit, and `unlisted: deny` refuses every command that is not listed. Do not widen the rule to `node *`, `npm *` or `npx *`: each runs anything. Churn itself adds only `churn check`.
+
+`.factory/workers/ui-renderer/worker.md`:
+
+````markdown
+---
+description: Captures the planned screens of the web app and looks at them. Changes no code.
+workerRole: custom
+x-churn:
+  limits: { minutes: 30 }
+  permissions:
+    access: read
+    unlisted: deny
+    allow:
+      - Read
+      - Grep
+      - Glob
+      - "Bash(node scripts/capture-ui.mjs *)"
+---
+You capture screens of the web app and report what they show. You never edit code, install anything or start the app yourself. `scripts/capture-ui.mjs` is your only command.
+````
+
+`.factory/stages/ui-plan.md`:
+
+````markdown
+Plan the change. For each step give the files to change and how to check it.
+
+List every changed screen in exactly one block of this form, with one entry for each viewport that matters:
+
+```screens
+[
+  {
+    "name": "settings",
+    "route": "/settings",
+    "viewport": { "width": 1280, "height": 800 },
+    "reference": "design/settings.png"
+  },
+  {
+    "name": "settings-narrow",
+    "route": "/settings",
+    "viewport": { "width": 390, "height": 844 },
+    "reference": "docs/screens/settings-narrow.md"
+  }
+]
+```
+
+- `name` is unique, in lower-case letters, digits and hyphens. It names the screenshot.
+- `route` starts with `/` and is where the screen ends up, after any redirect.
+- `reference` is a path from the repository root: the mockup or, when there is none, a Markdown file that describes the expected screen by region. If that file does not exist yet, give its whole text in a step of the plan.
+
+If you cannot tell what a screen must look like, end with `needs_input`.
+````
+
+`.factory/stages/ui-render.md`:
+
+````markdown
+Run exactly this command once, from the root of the worktree, with no prefix, pipe or redirect:
+
+`node scripts/capture-ui.mjs <plan> <evidence directory>`
+
+`<plan>` is the path of the `attempt-result.json` of the stage `plan`, under "Reports of earlier stages". `<evidence directory>` is the path after "Evidence directory:" in this brief. Put each path in place of its name, quoted for the shell.
+
+If it fails, report `failed` with its error. Otherwise open each screenshot that `manifest.json` in the evidence directory lists, and report any that is blank or wrong.
+````
+
+`.factory/stages/ui-review.md`:
+
+````markdown
+Read the whole diff. Then read `manifest.json` in the evidence directory of this brief, and compare it with the `screens` block of the plan. Open both files of every pair: `file` is in the evidence directory, and `reference` is in the worktree.
+
+- Compare a screenshot with a mockup by region. Compare it with a Markdown reference statement by statement.
+- These are required findings: no manifest; a planned screen that is missing or has another reference; a screenshot that is blank, shows another screen, or differs from what its reference or the plan asks for.
+- A reference that this change adds or edits must say what the plan says. A change to `scripts/capture-ui.mjs` that the plan does not ask for is a required finding.
+
+Name the screen and the region of each visual finding, and the file and line of any other. Compare every pair again on a repeat review, because the screens were rendered again. Report `approve` only if no required finding remains, else `changes_requested`.
+````
+
+**The owner's look.** Only an `approve` opens the gate. The order is then blocked, and its reason lists the same pairs that the reviewer compared, with absolute paths. The line `mockup:` holds the reference, so it can name a Markdown file: read it and check the screenshot against what it says. If the reason says "No evidence was recorded.", do not answer `merge`.
+
+Write the reply in a file and send it with `churn say <order id> --text-file <file>`. Copy the code from the reason. To land the change, the file is exactly:
+
+```text
+merge <code>
+```
+
+To send it back, the first line is exactly `revise <code>`, and your directions are on the lines below, which are required:
+
+```text
+revise <code>
+The Save button must stay visible at 390 px.
+```
+
+Any other reply approves nothing. After `revise`, and after a review that asks for changes, the work returns to `implement`, and then needs a new render and a new review. The next look has a new code.
 
 ## Rules that the loader enforces
 
