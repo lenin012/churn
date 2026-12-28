@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { featureDraft, groundFeature, groundOrder, orderDraft, type FeatureDraft, type OrderDraft, type Rules } from "../../src/draft.ts";
+import {
+  featureDraft,
+  groundFeature,
+  groundOrder,
+  orderDraft,
+  type DefinitionFacts,
+  type FeatureDraft,
+  type LaneDefinitionDraft,
+  type OrderDraft,
+  type Rules,
+} from "../../src/draft.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "churn-draft-"));
 after(() => rmSync(repo, { recursive: true }));
@@ -296,3 +306,142 @@ for (const [place, spoil] of slicePlaces) {
     assert.deepEqual(groundFeature(draft, repo, rules), [unknown("ERR_NEW")]);
   });
 }
+
+// Its `.factory` files are only in these facts, as with a project home; the disk of `repo` has none.
+const definition: DefinitionFacts = {
+  lanes: { docs: { goal: "Write docs.", stages: [{ id: "build", role: "implementer", checks: ["spell"] }], checks: ["spell"] } },
+  roles: { implementer: { kind: "build", description: "Builds." } },
+  checks: ["typecheck"],
+  files: [".factory/factory.yaml", ".factory/workers/implementer/worker.md"],
+};
+const defining: Rules = { ...none, definition, request: "Add a Research lane." };
+
+const added: LaneDefinitionDraft = {
+  operation: "add",
+  lane: "research",
+  goal: "Answer questions.",
+  stages: [{ id: "study", role: "researcher", purpose: "Find the answer.", checks: ["typecheck", "cite"] }],
+  new_roles: [{ name: "researcher", kind: "build", why: "None reads papers.", instructions: "Read, then report." }],
+  checks: [{ name: "cite", run: "npm run cite", why: "Claims need sources." }],
+  approvals: [{ stage: "study", asks: "Is the answer enough?" }],
+};
+const changed: LaneDefinitionDraft = {
+  operation: "change",
+  lane: "docs",
+  goal: "Write better docs.",
+  stages: [{ id: "build", role: "implementer", purpose: "Write.", checks: ["spell", "typecheck"] }],
+  new_roles: [],
+  checks: [],
+  approvals: [],
+};
+const removed: LaneDefinitionDraft = { ...changed, operation: "remove", goal: "", stages: [] };
+
+const laneOrder = (draft: LaneDefinitionDraft): OrderDraft => ({
+  ...structuredClone(good),
+  lane_definition: structuredClone(draft),
+  scope: {
+    change: [".factory/factory.yaml"],
+    add: draft.new_roles.map(({ name }) => `.factory/workers/${name}/worker.md`),
+    leave: [],
+  },
+});
+
+test("a valid add, change and remove of a lane have no problem, with .factory files only in the facts", () => {
+  assert.equal(existsSync(join(repo, ".factory")), false);
+  for (const draft of [added, changed, removed]) assert.deepEqual(problems(laneOrder(draft), defining), []);
+});
+
+test("an added lane may be named in the owner's answers", () => {
+  assert.deepEqual(problems(laneOrder(added), { ...defining, request: "", answers: "research" }), []);
+});
+
+const lane = (order: OrderDraft) => order.lane_definition!;
+const notNamed = 'The owner has not named the lane "research"; ask the owner, with your proposed name as the first option.';
+
+const laneCases: [string, LaneDefinitionDraft, (order: OrderDraft) => void, string, Rules?][] = [
+  // Without the facts, the paths are looked up on disk.
+  ["without the facts", removed, (o) => (o.scope.change = ["a.ts"]), "This run cannot propose a lane definition.", none],
+  [
+    "a lane route beside it",
+    changed,
+    (o) => (o.lane = "docs"),
+    "A lane definition runs on the top-level blueprint; leave out lane and lane_reason.",
+  ],
+  ["a spike", changed, (o) => (o.kind = "spike"), "A lane definition cannot be a spike."],
+  ["a bad lane id", added, (o) => (lane(o).lane = "Re search"), 'The lane id "Re search" must match ^[a-z][a-z0-9-]*$.'],
+  [
+    "a change of an undeclared lane",
+    changed,
+    (o) => {
+      lane(o).lane = "web";
+      lane(o).stages[0]!.checks = ["typecheck"];
+    },
+    'The lane "web" is not declared, so there is nothing to change.',
+  ],
+  [
+    "a removal that lists a stage",
+    removed,
+    (o) => (lane(o).stages = changed.stages),
+    "To remove a lane, leave goal empty and stages, new_roles, checks and approvals without entries.",
+  ],
+  [
+    "a stage check that the lane has not",
+    changed,
+    (o) => (lane(o).stages[0]!.checks = ["lint"]),
+    "Stage build runs the check lint, which is not a check of this lane.",
+  ],
+  [
+    "a path outside .factory",
+    changed,
+    (o) => o.scope.add.push("b.ts"),
+    'The path "b.ts" is not under .factory/, where a lane definition makes its changes.',
+  ],
+  [
+    "an added path that the facts have",
+    changed,
+    (o) => o.scope.add.push(".factory/workers/implementer/worker.md"),
+    'The path ".factory/workers/implementer/worker.md" in scope.add already exists.',
+  ],
+  [
+    "a new role without its file",
+    added,
+    (o) => (o.scope.add = []),
+    "scope.add must name .factory/workers/researcher/worker.md for the new role researcher.",
+  ],
+  [
+    "a breaking assumption",
+    changed,
+    (o) => (o.assumptions = [{ field: "goal", text: "Old docs go.", kind: "breaking" }]),
+    "The assumption on goal is a breaking decision, which the owner makes in this repository; ask the owner about it.",
+  ],
+  ["a lane name that the owner never gave", added, () => {}, notNamed, { ...defining, request: "Add researchers." }],
+  [
+    "too many files",
+    changed,
+    (o) => (o.scope.add = many(10).map((path) => `.factory/${path}`)),
+    "This work order names 11 files, over the limit of 10; reuse existing roles and prompts, and do not propose a feature.",
+  ],
+];
+
+for (const [name, draft, spoil, expected, facts = defining] of laneCases) {
+  test(`a lane definition: ${name}`, () => {
+    const order = laneOrder(draft);
+    spoil(order);
+    assert.deepEqual(problems(order, facts), [expected]);
+  });
+}
+
+test("a feature cannot carry a lane definition", () => {
+  const draft = { ...structuredClone(feature), lane_definition: added };
+  assert.deepEqual(groundFeature(draft, repo, defining), ["A feature cannot carry lane_definition; propose one work order."]);
+});
+
+test("an ordinary draft has the same problems when the definition is passed", () => {
+  const order = structuredClone(good);
+  order.scope.change = [".factory/factory.yaml"];
+  for (const lanes of [undefined, { docs: "Write docs." }]) {
+    const without = problems(order, { ...none, lanes });
+    assert.notDeepEqual(without, []);
+    assert.deepEqual(problems(order, { ...defining, lanes }), without);
+  }
+});

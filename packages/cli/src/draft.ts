@@ -104,6 +104,47 @@ export const orderDraft = object({
   decided,
 });
 
+const list = (properties: Record<string, object>, description: string) => ({
+  type: "array",
+  items: object(properties),
+  description,
+});
+
+export const laneDefinitionDraft = object(
+  {
+    operation: { type: "string", enum: ["add", "change", "remove"], description: "What happens to the lane." },
+    lane: text("The lane's id: lower-case letters, digits and hyphens."),
+    goal: { type: "string", description: 'What the lane is for; "" to remove it.' },
+    stages: list(
+      {
+        id: text("The stage's id."),
+        role: text("The role that works at this stage."),
+        purpose: text("What the stage does."),
+        checks: paths("Names of the checks the stage runs."),
+      },
+      "The stages in order, as the lane will be.",
+    ),
+    new_roles: list(
+      {
+        name: text("The role's name."),
+        kind: text("The role's kind."),
+        why: text("Why no declared role will do."),
+        instructions: text("A summary of the role's instructions."),
+      },
+      "Roles that the factory does not declare yet.",
+    ),
+    checks: list(
+      { name: text("The check's name."), run: text("The command."), why: text("Why the lane needs it.") },
+      "The checks to add.",
+    ),
+    approvals: list(
+      { stage: text("The id of the stage."), asks: text("What the owner is asked.") },
+      "Owner gates; may be empty.",
+    ),
+  },
+  "A change to one lane of the factory's definition.",
+);
+
 /** `schema` of a draft, which with `lanes` also asks for one of them and why. */
 export function withLane<Schema extends ReturnType<typeof object>>(schema: Schema, lanes?: Record<string, string>) {
   if (!lanes) return schema;
@@ -118,6 +159,8 @@ export interface OrderDraft {
   /** Both only in a factory that declares lanes. The curator proposes; the owner may choose another lane. */
   lane?: string;
   lane_reason?: string;
+  /** A change to a lane itself; such an order is in no lane. */
+  lane_definition?: LaneDefinitionDraft;
   title: string;
   kind: "feat" | "fix" | "refactor" | "docs" | "test" | "chore" | "spike";
   need: string;
@@ -128,6 +171,20 @@ export interface OrderDraft {
   decisions: { follows: string[]; needs_adr: string | null };
   assumptions: { field: string; text: string; kind: keyof typeof KINDS }[];
   decided: { field: string; text: string }[];
+}
+
+export interface LaneDefinitionDraft {
+  operation: "add" | "change" | "remove";
+  lane: string;
+  goal: string;
+  /** In order, as the lane will be. */
+  stages: { id: string; role: string; purpose: string; checks: string[] }[];
+  /** `instructions` is a summary. */
+  new_roles: { name: string; kind: string; why: string; instructions: string }[];
+  /** Additions only. */
+  checks: { name: string; run: string; why: string }[];
+  /** Owner gates; may be empty. */
+  approvals: { stage: string; asks: string }[];
 }
 
 export const featureDraft = object({
@@ -217,6 +274,118 @@ export interface Rules {
   exists(name: string): boolean;
   /** The goal of each declared lane, by id; absent in a factory without lanes. */
   lanes?: Record<string, string>;
+  /** What the factory declares now; without it no draft may carry `lane_definition`. */
+  definition?: DefinitionFacts;
+  /** The owner's own request text, or "" for an external request. */
+  request?: string;
+}
+
+export interface DefinitionFacts {
+  lanes: Record<string, { goal: string; stages: { id: string; role: string; checks: string[] }[]; checks: string[] }>;
+  roles: Record<string, { kind: string; description: string }>;
+  /** Factory-wide. */
+  checks: string[];
+  /** Paths such as .factory/factory.yaml. */
+  files: string[];
+}
+
+export function operationProblem(
+  operation: LaneDefinitionDraft["operation"],
+  lane: string,
+  declared: string[],
+): string | undefined {
+  if (operation === "add") {
+    return declared.includes(lane) ? `The lane "${lane}" is already declared, so it cannot be added.` : undefined;
+  }
+  return declared.includes(lane) ? undefined : `The lane "${lane}" is not declared, so there is nothing to ${operation}.`;
+}
+
+const LANE_ID = /^[a-z][a-z0-9-]*$/;
+
+const repeated = (values: string[]) => new Set(values.filter((value, index) => values.indexOf(value) !== index));
+
+function stageProblems(draft: LaneDefinitionDraft, definition: DefinitionFacts): string[] {
+  const { operation, lane, goal, stages, new_roles, checks, approvals } = draft;
+  const problems: string[] = [];
+  if (!goal.trim()) problems.push("lane_definition needs a goal.");
+  if (!stages.length) problems.push("lane_definition needs at least one stage.");
+  for (const id of repeated(stages.map((stage) => stage.id))) problems.push(`Stage id ${id} is used twice.`);
+
+  const newRoles = new Set(new_roles.map((role) => role.name));
+  for (const name of repeated(new_roles.map((role) => role.name))) problems.push(`The new role ${name} appears twice.`);
+  for (const name of newRoles) {
+    if (Object.hasOwn(definition.roles, name)) problems.push(`The new role ${name} is declared already.`);
+    if (!stages.some((stage) => stage.role === name)) problems.push(`No stage uses the new role ${name}.`);
+  }
+
+  const added = checks.map((check) => check.name);
+  for (const name of repeated(added)) problems.push(`The added check ${name} appears twice.`);
+  for (const name of new Set(added)) {
+    if (name.includes(":")) problems.push(`The added check ${name} must not have ":" in its name.`);
+    if (definition.checks.includes(name)) problems.push(`The added check ${name} is factory-wide already.`);
+  }
+
+  const known = new Set([...definition.checks, ...added]);
+  if (operation === "change" && Object.hasOwn(definition.lanes, lane)) {
+    for (const name of definition.lanes[lane]!.checks) known.add(name);
+  }
+  for (const stage of stages) {
+    if (!Object.hasOwn(definition.roles, stage.role) && !newRoles.has(stage.role)) {
+      problems.push(`Stage ${stage.id} has role ${stage.role}, which is neither declared nor in new_roles.`);
+    }
+    for (const name of stage.checks) {
+      if (!known.has(name)) problems.push(`Stage ${stage.id} runs the check ${name}, which is not a check of this lane.`);
+    }
+  }
+  for (const { stage } of approvals) {
+    if (!stages.some(({ id }) => id === stage)) problems.push(`An approval names ${stage}, which is not a stage.`);
+  }
+  return problems;
+}
+
+function definitionProblems(order: OrderDraft, draft: LaneDefinitionDraft, rules: Rules): string[] {
+  const { definition } = rules;
+  if (!definition) return ["This run cannot propose a lane definition."];
+  const { operation, lane, goal, stages, new_roles, checks, approvals } = draft;
+  const problems: string[] = [];
+  if (order.lane !== undefined || order.lane_reason !== undefined) {
+    problems.push("A lane definition runs on the top-level blueprint; leave out lane and lane_reason.");
+  }
+  if (order.kind === "spike") problems.push("A lane definition cannot be a spike.");
+  const valid = LANE_ID.test(lane);
+  if (!valid) problems.push(`The lane id "${lane}" must match ${LANE_ID.source}.`);
+  const wrong = operationProblem(operation, lane, Object.keys(definition.lanes));
+  if (wrong) problems.push(wrong);
+
+  if (operation !== "remove") {
+    problems.push(...stageProblems(draft, definition));
+  } else if (goal || stages.length || new_roles.length || checks.length || approvals.length) {
+    problems.push("To remove a lane, leave goal empty and stages, new_roles, checks and approvals without entries.");
+  }
+
+  const change = order.scope.change.map((path) => normalize(path));
+  const add = order.scope.add.map((path) => normalize(path));
+  for (const path of [...order.scope.change, ...order.scope.add]) {
+    if (!leaves(path) && !normalize(path).startsWith(".factory/")) {
+      problems.push(`The path "${path}" is not under .factory/, where a lane definition makes its changes.`);
+    }
+  }
+  if (!change.includes(".factory/factory.yaml")) problems.push("scope.change must name .factory/factory.yaml.");
+  for (const name of new Set(new_roles.map((role) => role.name))) {
+    const file = `.factory/workers/${name}/worker.md`;
+    if (!add.includes(file)) problems.push(`scope.add must name ${file} for the new role ${name}.`);
+  }
+
+  // The id passed LANE_ID, so it is safe inside an expression.
+  if (operation === "add" && valid) {
+    const word = new RegExp(`(?<![\\w-])${lane}(?![\\w-])`, "i");
+    if (!word.test(rules.request ?? "") && !word.test(rules.answers)) {
+      problems.push(
+        `The owner has not named the lane "${lane}"; ask the owner, with your proposed name as the first option.`,
+      );
+    }
+  }
+  return problems;
 }
 
 function laneProblems({ lane, lane_reason }: Pick<OrderDraft, "lane" | "lane_reason">, { lanes }: Rules): string[] {
@@ -310,11 +479,20 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
 /** One sentence per problem of the draft against the files under `repo`, and against `rules`. */
 export function groundOrder(order: OrderDraft, repo: string, rules: Rules): string[] {
   const { problems, inside, exists, isFile } = grounding(order, repo);
+  const draft = order.lane_definition;
+  // A project home's definition is not in the code repository, so a lane definition's paths are looked up in the facts.
+  const declared = draft && rules.definition && new Set(rules.definition.files.map((path) => normalize(path)));
   for (const path of order.scope.change) {
-    if (inside("scope.change", path)) isFile("scope.change", path);
+    if (!inside("scope.change", path)) continue;
+    if (!declared) isFile("scope.change", path);
+    else if (!declared.has(normalize(path))) {
+      problems.push(`The path "${path}" in scope.change is not a file in the repository.`);
+    }
   }
   for (const path of order.scope.add) {
-    if (inside("scope.add", path) && exists(path)) problems.push(`The path "${path}" in scope.add already exists.`);
+    if (inside("scope.add", path) && (declared ? declared.has(normalize(path)) : exists(path))) {
+      problems.push(`The path "${path}" in scope.add already exists.`);
+    }
   }
   for (const path of order.scope.leave) inside("scope.leave", path);
 
@@ -329,15 +507,17 @@ export function groundOrder(order: OrderDraft, repo: string, rules: Rules): stri
 
   const files = new Set([...order.scope.change, ...order.scope.add].map((path) => normalize(path))).size;
   if (files > MAX_FILES) {
-    problems.push(`This work order names ${files} files, over the limit of ${MAX_FILES}; propose a feature that splits it.`);
+    const remedy = draft ? "reuse existing roles and prompts, and do not propose a feature" : "propose a feature that splits it";
+    problems.push(`This work order names ${files} files, over the limit of ${MAX_FILES}; ${remedy}.`);
   }
   const texts = [
     order.title,
     ...order.outcome.map((outcome) => outcome.text),
     ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
   ];
-  problems.push(...unasked(order, texts, rules), ...laneProblems(order, rules));
-  return problems;
+  if (!draft) return [...problems, ...unasked(order, texts, rules), ...laneProblems(order, rules)];
+  const mustAsk = [...rules.mustAsk, "public_name", "breaking"];
+  return [...problems, ...unasked(order, texts, { ...rules, mustAsk }), ...definitionProblems(order, draft, rules)];
 }
 
 /** For each slice, the slices it waits for, directly or through other slices. */
@@ -405,6 +585,9 @@ export function groundFeature(feature: FeatureDraft, repo: string, rules: Rules)
     feature.title,
     ...slices.flatMap(({ title, change, outcome, proof }) => [title, change, outcome, proof.where, proof.shows]),
   ];
+  if ("lane_definition" in feature) {
+    problems.push("A feature cannot carry lane_definition; propose one work order.");
+  }
   problems.push(...unasked(feature, texts, rules), ...laneProblems(feature, rules));
   return problems;
 }
