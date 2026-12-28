@@ -5,11 +5,11 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addInput, addTask, claimTask, createOrder, openDb, setLeadWaits, settleEvent, waitsFor } from "../src/db.ts";
-import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, merging, pending, waking } from "./wait-state.ts";
+import { addInput, addTask, claimTask, createOrder, openDb, setLeadWaits, settleEvent, waitsFor } from "../../src/db.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
+import { type Call, fakeModel, withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, merging, pending, waking } from "../wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),

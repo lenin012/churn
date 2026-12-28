@@ -2,18 +2,18 @@
 import {
   blocked, clean, ended, handedIn, handIn, listed, newestOrder, orderCount, proposing, rows, settled, sliced, submit,
   wakes,
-} from "./curate-env.ts";
-import { churn, configure, git, PROJECT_STATE_DIR, repo, root, worker } from "./env.ts";
+} from "../curate-env.ts";
+import { churn, configure, git, PROJECT_STATE_DIR, repo, root, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { handInDraft } from "../src/curate.ts";
-import type { CuratorResult } from "../src/curator.ts";
-import { createRequest, finishRequest, openDb } from "../src/db.ts";
-import type { FeatureDraft } from "../src/draft.ts";
-import { order } from "../src/order.ts";
-import { pathsOfRequest } from "../src/state.ts";
+import { handInDraft } from "../../src/curate.ts";
+import type { CuratorResult } from "../../src/curator.ts";
+import { createRequest, finishRequest, openDb } from "../../src/db.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
+import { order } from "../../src/order.ts";
+import { pathsOfRequest } from "../../src/state.ts";
 
 /** `docs` has one stage; `hotfix` is reviewed and verified, so a feature is one work order there. */
 const lanes = `  lanes:

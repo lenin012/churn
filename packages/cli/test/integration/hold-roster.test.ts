@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyReading, readAllowance, recordHold } from "../src/allowance.ts";
+import { applyReading, readAllowance, recordHold } from "../../src/allowance.ts";
 import {
   addTask, blockOrder, cancelOrder, claimTask, createOrder, type Db, holdOrder, openDb, type OwnerStep, releaseOrder,
   replyStep, rosterRows, setMerged, settleEvent,
-} from "../src/db.ts";
-import { addAllowanceHolds, roster } from "../src/roster.ts";
-import { makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, worker } from "./env.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { addAllowanceHolds, roster } from "../../src/roster.ts";
+import { makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, worker } from "../env.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 const files = foremanFactory();
 files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\n");

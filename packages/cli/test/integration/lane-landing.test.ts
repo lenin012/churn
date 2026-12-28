@@ -3,17 +3,17 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, git, hc, HOME, makeRepo, repo, root, started, TEST_LIMIT_MS, until,
   worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { addTask, createOrder, createRequest, type Db, openDb } from "../src/db.ts";
-import { agentDir } from "../src/pi.ts";
-import { pathsForNew } from "../src/state.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { mergeRow, orderState, pending, waking } from "./wait-state.ts";
+import { addTask, createOrder, createRequest, type Db, openDb } from "../../src/db.ts";
+import { agentDir } from "../../src/pi.ts";
+import { pathsForNew } from "../../src/state.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { mergeRow, orderState, pending, waking } from "../wait-state.ts";
 
 const ledger = join(root, "ledger");
 const hold = join(root, "hold");

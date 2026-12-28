@@ -1,18 +1,18 @@
 // A named lane constrains its order's foreman and workers (ADR 0081). The real hc and wt, a fake model, and stub workers.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createOrder, type Db, openDb } from "../src/db.ts";
-import { agentDir } from "../src/pi.ts";
-import { start } from "../src/start.ts";
-import { pathsForNew } from "../src/state.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { pending, waking } from "./wait-state.ts";
+import { createOrder, type Db, openDb } from "../../src/db.ts";
+import { agentDir } from "../../src/pi.ts";
+import { start } from "../../src/start.ts";
+import { pathsForNew } from "../../src/state.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { pending, waking } from "../wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 

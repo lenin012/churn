@@ -3,7 +3,7 @@
 // First, because it sets the environment of the whole file.
 import {
   CHURN_STATE_DIR, churn, git, HOME, makeRepo, repo, root as envRoot, TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,20 +11,20 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { FactoryDefinition } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { handInDraft } from "../src/curate.ts";
-import { readFloor } from "../src/dashboard-data.ts";
+import { handInDraft } from "../../src/curate.ts";
+import { readFloor } from "../../src/dashboard-data.ts";
 import {
   addInput, addMerge, addReviewedTask, addTask, createOrder, createRequest, type Db, finishRequest, holdOrder,
   mergeRefusal, once, openDb, openOwnerGate, orderById, pendingOwnerGate, releaseOrder, reopenDelegated, retireTask,
   settleEvent,
-} from "../src/db.ts";
-import type { FeatureDraft } from "../src/draft.ts";
-import { gateCode, gateReason, ownerGate, parseAnswer, readEvidence } from "../src/owner-gate.ts";
-import { reviewRole } from "../src/review.ts";
-import { pathsOfRequest } from "../src/state.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
-import { mergeRow, orderState, waking } from "./wait-state.ts";
+} from "../../src/db.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
+import { gateCode, gateReason, ownerGate, parseAnswer, readEvidence } from "../../src/owner-gate.ts";
+import { reviewRole } from "../../src/review.ts";
+import { pathsOfRequest } from "../../src/state.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
+import { mergeRow, orderState, waking } from "../wait-state.ts";
 
 const failing = join(envRoot, "fail");
 /** `ui` has an owner gate, and `plain` is the same route without one. */

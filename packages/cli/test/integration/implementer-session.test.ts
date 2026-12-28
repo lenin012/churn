@@ -1,9 +1,9 @@
-import { finished, git, json, makeRepo, PROJECT_STATE_DIR, repo, started, TEST_LIMIT_MS, worker } from "./env.ts";
+import { finished, git, json, makeRepo, PROJECT_STATE_DIR, repo, started, TEST_LIMIT_MS, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openDb } from "../src/db.ts";
+import { openDb } from "../../src/db.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"

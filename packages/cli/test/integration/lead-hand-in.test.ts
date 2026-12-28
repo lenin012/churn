@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addTask, createOrder, createRequest, finishRequest, openDb, settleEvent } from "../src/db.ts";
-import type { FeatureDraft } from "../src/draft.ts";
-import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, exited } from "./wait-state.ts";
+import { addTask, createOrder, createRequest, finishRequest, openDb, settleEvent } from "../../src/db.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
+import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
+import { type Call, fakeModel, withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, exited } from "../wait-state.ts";
 
 const files = foremanFactory();
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace("attempts: 2\n", "attempts: 2\n    workers: 1\n");

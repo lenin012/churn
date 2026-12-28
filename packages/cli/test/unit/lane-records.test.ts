@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { requestList } from "../src/curate.ts";
+import { requestList } from "../../src/curate.ts";
 import {
   addInput, blockOrder, claimAttempt, createOrder, createRequest, type Db, handIn, migrations, openDb, orderById, orderPin,
   outboxAfter, requestRows, rosterRows, setMerged,
-} from "../src/db.ts";
-import { roster } from "../src/roster.ts";
+} from "../../src/db.ts";
+import { roster } from "../../src/roster.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-lanes-"));
 after(() => rmSync(root, { recursive: true, force: true }));

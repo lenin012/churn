@@ -2,16 +2,16 @@
 // model for the foreman, a stand-in for the curator's pi, and stub workers.
 import {
   CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openDb } from "../src/db.ts";
-import type { OrderDraft } from "../src/draft.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { exited, mergeRow, orderState, requestEnded, requestRow, waking } from "./wait-state.ts";
+import { openDb } from "../../src/db.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { exited, mergeRow, orderState, requestEnded, requestRow, waking } from "../wait-state.ts";
 
 const ledger = join(root, "ledger");
 const check = (name: string, more = "") =>
