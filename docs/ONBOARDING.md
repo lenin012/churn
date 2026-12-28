@@ -344,6 +344,8 @@ The order that turns them on also brings the code that reads the new keys, and y
 
 ## 3. Change the factory later
 
+To add, change or remove a lane, follow [How to write a lane](../packages/cli/assets/write-lane.md).
+
 1. Edit the files in the home, and commit them there.
 2. Run `churn home approve "$REPO"`. Without `--commit` it takes the home's newest commit. When the home is clean and at the approved commit, it offers a finished patch instead. With `--yes`, give `--commit` the full SHA that you reviewed; a patch cannot be approved with `--yes`.
 
@@ -630,7 +632,9 @@ A lane is a route of its own that a factory declares. This repository's factory 
 - `integration` writes or repairs integration tests, or fixes what a failed full check shows.
 - `rules-testing` writes the catalogue of the factory's rules, or tests catalogued rules with pure tests. You approve each order before it lands: answer `merge` or `revise`.
 
-To ask, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
+To declare a lane of your own, or to change or remove one, follow [How to write a lane](../packages/cli/assets/write-lane.md).
+
+To ask for work in a lane, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
 
 **The owner look.** A `studio-layout` order whose visual review approved is blocked with `reply`. Its reason, in `churn roster --json` and under **Needs you**, lists the path of each screenshot and its mockup. Compare them, write your reply in a file, and run `churn say <order id> --text-file <file>`. The first line is `merge <code>` or `revise <code>`, copied from the reason. `revise` needs your directions on the lines below. Any other reply is refused, and `churn merge` does not skip the look. A changed screen gets a new code.
 
