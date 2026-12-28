@@ -8,6 +8,7 @@ import {
   agentRunning, configure, finished, git, hc, json, makeRepo, processes, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, start, started,
   terminals, until, worker,
 } from "./env.ts";
+import { writeShim } from "../src/start.ts";
 
 const factory = `schemaVersion: "0.2.0"
 name: test
@@ -57,6 +58,35 @@ function startedWithShortGrace(...args: Parameters<typeof started>) {
     delete process.env.CHURN_STOPPED_GRACE_MS;
   }
 }
+
+/**
+ * Runs `run`, one start or wrapper, with the real last-status wait. Empty, not removed: the export in the shim then also
+ * replaces what a terminal inherits from the server of the session.
+ */
+function withRealLastStatus<T>(run: () => T): T {
+  const short = process.env.CHURN_LAST_STATUS_MS!;
+  process.env.CHURN_LAST_STATUS_MS = "";
+  try {
+    return run();
+  } finally {
+    process.env.CHURN_LAST_STATUS_MS = short;
+  }
+}
+
+test("the shim exports the last-status wait only when it is set", () => {
+  const path = join(root, "shim", "churn");
+  const exported = () => readFileSync(path, "utf8").match(/^export CHURN_LAST_STATUS_MS=.*$/m)?.[0];
+  const short = process.env.CHURN_LAST_STATUS_MS!;
+  writeShim(path);
+  assert.equal(exported(), "export CHURN_LAST_STATUS_MS='50'");
+  delete process.env.CHURN_LAST_STATUS_MS;
+  try {
+    writeShim(path);
+    assert.equal(exported(), undefined);
+  } finally {
+    process.env.CHURN_LAST_STATUS_MS = short;
+  }
+});
 
 test("start makes the worktree, the run directory, and one labelled terminal", async () => {
   const { terminal, runDir } = started("implementer", "first", "sleep 60");
@@ -192,7 +222,7 @@ function assertNotStarted(order: string, reason: RegExp) {
 }
 
 test("an agent that works and exits without a report ends as no_report", async () => {
-  const { terminal, runDir } = started("implementer", "silent", "status working\nexit 3");
+  const { terminal, runDir } = withRealLastStatus(() => started("implementer", "silent", "status working\nexit 3"));
   const done = await finished(terminal);
   assert.equal(done.exit_code, 1);
   assert.equal(done.labels["churn.result"], "no_report");
@@ -200,7 +230,7 @@ test("an agent that works and exits without a report ends as no_report", async (
 });
 
 test("an agent that exits before its first turn did not start", async () => {
-  const { terminal } = started("implementer", "early", "exit 3");
+  const { terminal } = withRealLastStatus(() => started("implementer", "early", "exit 3"));
   const done = await finished(terminal);
   assert.equal(done.exit_code, 1);
   assert.equal(done.labels["churn.result"], "not_started");
@@ -228,7 +258,7 @@ test("an agent that cannot be started did not start", async () => {
 
 test("without hc's telemetry, a silent agent is not taken to have done no work", async () => {
   const runDir = await lostWrapper("untold", [process.execPath, "-e", ""]);
-  churn(["attempt", runDir]);
+  withRealLastStatus(() => churn(["attempt", runDir]));
   assert.equal(json(runDir, "attempt-result.json").result, "no_report");
 });
 
@@ -251,11 +281,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 });
 `;
   writeFileSync(join(bin, "hc"), fake, { mode: 0o755 });
-  const result = churn(["attempt", runDir], {
+  const result = withRealLastStatus(() => churn(["attempt", runDir], {
     PATH: `${bin}${delimiter}${process.env.PATH}`,
     HC_TERMINAL_ID: "missed",
     CHURN_STOPPED_GRACE_MS: "1000",
-  });
+  }));
   assert.equal(result.status, 0, result.stderr);
   const { result: ended, outcome, signal } = json(runDir, "attempt-result.json");
   assert.deepEqual([ended, outcome, signal], ["reported", "failed", "SIGTERM"]);

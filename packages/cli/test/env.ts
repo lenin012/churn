@@ -23,6 +23,8 @@ Object.assign(process.env, {
   HC_SESSION: `sfs${randomBytes(3).toString("hex")}`,
   CHURN_STATE_DIR: join(root, "state"),
   CHURN_CONFIG_DIR: join(root, "config"),
+  // The stub agent has said everything by the time it exits.
+  CHURN_LAST_STATUS_MS: "50",
   PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
 });
 export const { HOME, CHURN_STATE_DIR, CHURN_CONFIG_DIR } = process.env as Record<string, string>;

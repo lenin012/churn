@@ -91,8 +91,9 @@ const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 export function writeShim(path: string) {
   const script = [
     "#!/bin/sh",
-    // A terminal need not inherit the caller's environment. Only tests set the commit limit and the stopped grace.
-    ...["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "CHURN_COMMIT_LIMIT_MS", "CHURN_STOPPED_GRACE_MS"]
+    // A terminal need not inherit the caller's environment. Only tests set the commit limit, the stopped grace, and the
+    // last-status wait.
+    ...["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "CHURN_COMMIT_LIMIT_MS", "CHURN_STOPPED_GRACE_MS", "CHURN_LAST_STATUS_MS"]
       .filter((name) => process.env[name] !== undefined)
       .map((name) => `export ${name}=${quoted(process.env[name]!)}`),
     // A caller's session never takes the place of the factory's, and none is the default one.

@@ -31,7 +31,7 @@ const STOPPED_GRACE_MS = Number(process.env.CHURN_STOPPED_GRACE_MS) || 5_000;
 const KILL_GRACE_MS = 5_000;
 // For hc to answer a subscription, and to pass on the last status of an agent that has exited.
 const WATCH_LIMIT_MS = 5_000;
-const LAST_STATUS_MS = 500;
+const LAST_STATUS_MS = Number(process.env.CHURN_LAST_STATUS_MS) || 500;
 
 type AgentEnd = {
   exitCode: number | null;
