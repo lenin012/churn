@@ -1,5 +1,6 @@
 // The repository, the stand-in for pi, and the helpers that the curator tests share; each test process that imports it
-// gets its own.
+// gets its own. The curator tests are split over their files by their number of curator runs and wakes, not by measured
+// time.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
