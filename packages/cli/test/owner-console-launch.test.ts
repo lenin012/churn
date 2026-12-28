@@ -12,7 +12,8 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import type { Role, UserConfig } from "@churn/contracts";
 import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, extensionFiles, fingerprint } from "../assets/owner-console/binding.ts";
+import { type Binding, extensionFiles, fingerprint, TOOLS } from "../assets/owner-console/binding.ts";
+import { GUIDANCE } from "../assets/owner-console/briefing.ts";
 import { withoutPi } from "./fake.ts";
 import type { ForemanContext } from "../src/foreman.ts";
 import { assertGuardBuilt, assertOwnSessions, consoleFolder, consoleRoute } from "../src/owner-console-launch.ts";
@@ -146,7 +147,9 @@ test("a console runs in the main checkout, with the account's sign-in and nothin
   assert.equal(seen.cwd, repo);
   assert.deepEqual(seen.args, [
     "--no-extensions", "-e", seen.extension,
+    "--no-builtin-tools", "--tools", "read,grep,find,ls,churn_evidence",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
+    "--append-system-prompt", GUIDANCE,
     "--agent-dir", seen.agent, "--session-dir", join(folder, "sessions"),
     "--model", astra, "--models", `${astra},${sol}`,
   ]);
@@ -248,6 +251,9 @@ test("without a side, or without a sign-in, the console opens with no model", { 
   const unsided = await open(repo);
   assert.equal(unsided.binding.route.kind, "none");
   assert.ok(!unsided.args.includes("--model"));
+  assert.ok(unsided.args.includes("--no-builtin-tools"));
+  assert.equal(unsided.value("--tools"), TOOLS.join(","));
+  assert.equal(unsided.value("--append-system-prompt"), GUIDANCE);
   assert.ok(!existsSync(join(unsided.agent, "auth.json")));
 
   configure("personal");
@@ -426,6 +432,13 @@ test("every request method sends nothing for another provider, model or address"
   assert.equal(tryAll(console, { provider: "anthropic", id: "gpt-test", baseUrl: "https://api.anthropic.com" }), 0);
   assert.equal(tryAll(console, { provider: "google-ai-ultra", id: "gpt-test" }), 0);
   assert.deepEqual(console.providers.get("anthropic")!.getModels(), []);
+});
+
+test("only the read-only tools run", () => {
+  const console = bound(personal);
+  const call = (toolName: string) => console.handlers.get("tool_call")!({ toolName }, console.context(approvedModel));
+  for (const name of ["bash", "write", "edit", "unknown"]) assert.equal(call(name).block, true, name);
+  for (const name of TOOLS) assert.equal(call(name), undefined, name);
 });
 
 test("a changed config or shim, and no route, send nothing", () => {

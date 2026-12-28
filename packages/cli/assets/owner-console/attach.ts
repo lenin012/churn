@@ -3,7 +3,7 @@
 // built-in providers and width helpers.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
-import { type Binding, extensionFiles, fingerprint } from "./binding.ts";
+import { type Binding, extensionFiles, fingerprint, TOOLS } from "./binding.ts";
 import { briefing } from "./briefing.ts";
 import type { Exec } from "./client.ts";
 import { controls, type Widths } from "./controls.ts";
@@ -275,6 +275,12 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
     );
   });
   pi.on("session_tree", (_event, ctx) => seal(ctx.model));
+
+  // A second barrier behind the launch's `--tools`.
+  pi.on("tool_call", (event: { toolName: string }) =>
+    TOOLS.includes(event.toolName)
+      ? undefined
+      : { block: true, reason: `churn: the console only reads, and ${event.toolName} is not one of its tools` });
 
   // Compaction, and the summary of a left branch, send without any input.
   const cancelled = (ctx: Context) => {

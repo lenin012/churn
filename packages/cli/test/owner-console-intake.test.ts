@@ -505,7 +505,17 @@ test("a file and the assistant's message are external, and only the owner hands 
   assert.equal(console.texts.at(-1), "an idea, edited");
 });
 
-test("a refusal and an unknown outcome differ, and the unknown one is retried with its key", { timeout: TEST_LIMIT_MS }, async () => {
+test("New request is first, and the assistant's message is submitted only on a yes", { timeout: TEST_LIMIT_MS }, async () => {
+  const console = tui();
+  console.branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "a change" }] } });
+  const fromAssistant = [choose("New request"), choose("From the assistant's last message")];
+  await console.run(...fromAssistant, reply(undefined));
+  await console.run(...fromAssistant, reply("a change"), reply(false));
+  assert.equal(console.dialogs[0]!.options![0], "New request");
+  assert.deepEqual(console.writes(), []);
+});
+
+test("a refusal and an unknown outcome differ, and the unknown one is retried with its key",{ timeout: TEST_LIMIT_MS }, async () => {
   const console = tui();
   console.next.lose = true;
   await console.run(choose("New request"), choose("Type it"), reply("only once"), reply(true));

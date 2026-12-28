@@ -206,10 +206,8 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
     return text?.trim() ? { text, external } : undefined;
   }
 
-  async function newRequest(ctx: Context) {
-    const written = await textFrom(ctx, true);
-    if (!written) return;
-    const { text, external } = written;
+  /** Submits ready text as a new request, once the owner confirms it with its origin. */
+  async function submitNew(ctx: Context, text: string, external: boolean) {
     const hash = hashOf(text);
     if (client.pending().some((operation) => operation.command === "curate new" && operation.textHash === hash)) {
       note(ctx, "a submission of this text has an unknown outcome: this would be a second one. To retry it, open it " +
@@ -218,6 +216,11 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
     if (!(await confirmed(ctx, "Submit a new request", external ? "external" : "owner", "new", "none"))) return;
     texts.set(hash, text);
     report(ctx, await client.submit(text, { external }));
+  }
+
+  async function newRequest(ctx: Context) {
+    const written = await textFrom(ctx, true);
+    if (written) await submitNew(ctx, written.text, written.external);
   }
 
   async function openRequest(ctx: Context, id: string) {
@@ -374,8 +377,8 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
         if (floor) items.push(["History", async () => void (await show(ctx, widths, historyLines(floor!)))]);
         const title = [...head(ctx), ...lines, ...(binding.side ? [] : [READ_ONLY])].join("\n");
         const choice = await ctx.ui.select(title, [
-          ...items.map(([label]) => label),
           ...(binding.side ? ["New request"] : []),
+          ...items.map(([label]) => label),
           "Refresh",
           "Close",
         ]);

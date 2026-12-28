@@ -50,6 +50,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | driver | The long-lived process of ours, one per project, that takes in the owner's words and drives the factory through `churn`. |
 | driver session | The owner's Claude Code session that `churn driver` starts in a project's main checkout (ADR 0072). It is neither the driver nor a worker. |
 | owner console | The owner's Pi client that `churn console` starts in a project's main checkout (ADR 0075). It is not the driver, a driver session or a worker. |
+| direct edit | One exact displayed patch that the owner applies from the owner console to the main checkout, uncommitted, with no proof, review or landing (ADR 0077). |
 | roster | The list of work orders and tasks, running and next, across repositories. |
 | mod | A herdr-app panel kept in this repository. |
 | memory | The project's pages in ai-memory: what earlier work orders learned. It advises; a rule lives in the repository. |
@@ -148,3 +149,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0074](0074-account-mcp-servers-for-claude-code-workers.md) | An account may give its Claude Code workers MCP servers | proposed |
 | [0075](0075-a-pi-owner-console-is-a-client.md) | A Pi owner console is a client of the factory | proposed |
 | [0076](0076-the-owner-console-chooses-its-models.md) | The [owner console](0075-a-pi-owner-console-is-a-client.md) has its own guarded models | proposed |
+| [0077](0077-the-owner-console-reviews-exact-patches.md) | The [owner console](0075-a-pi-owner-console-is-a-client.md) only reads, and the owner applies exact patches | proposed |
