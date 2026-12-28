@@ -1,7 +1,6 @@
 // `churn home migrate` and `relink`: the factory of a checkout moves into a home of its own, and both may move.
 import {
-  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until,
-  worker,
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, worker,
 } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -14,10 +13,10 @@ import { createOrder, openDb } from "../src/db.ts";
 import { loadFactory } from "../src/start.ts";
 import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
-import { orderState, waking } from "./wait-state.ts";
+import { drained } from "./wait-state.ts";
 
-// The foreman of a woken order talks to this, and does nothing. Before the first test: during an await between two, the
-// first could end the file, and `env.ts` would clean up.
+// No order here is handed to the foreman. If one were woken all the same, its foreman would talk to this, and do nothing.
+// Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 await fakeModel(CHURN_STATE_DIR!, HOME!);
 
 const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] } });
@@ -208,7 +207,7 @@ test("a moved checkout is refused until the relink, and a clone is not a move", 
   const { terminal } = JSON.parse(started.stdout);
   await finished(terminal);
   await hc.rm(terminal);
-  await until(() => orderState("t/after") === "blocked" && !waking("t/after"), "the wake to end");
+  await drained("main.ts wake-run t/after$");
 
   // Unfinished work holds the checkout where it is.
   const again = join(root, "again");

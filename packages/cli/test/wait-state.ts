@@ -6,7 +6,6 @@
 // - `pending` can stay true for held, waiting, blocked and merged orders. Use the order's state there.
 // - Never poll `churn roster` or `mergeUnderWay`: the roster can reconcile and restart a merge, and both can start `ps`.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -85,11 +84,6 @@ export function refCommit(repo: string, ref: string): string | undefined {
   const packed = join(repo, ".git/packed-refs");
   if (!existsSync(packed)) return undefined;
   return readFileSync(packed, "utf8").split("\n").find((line) => line.endsWith(` ${ref}`))?.split(" ")[0];
-}
-
-export function leadRunning(repo: string, state = PROJECT_STATE_DIR): boolean {
-  const key = createHash("sha256").update(repo).digest("hex").slice(0, 16);
-  return held(join(state, "lead", `${key}.lock`));
 }
 
 /** Waits until no process matches the pattern. */

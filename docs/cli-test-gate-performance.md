@@ -26,7 +26,7 @@ Every wait that polls goes through `until` in `env.ts`, which calls its predicat
 | `exited` | `wait-state.ts` | P |
 | `drained` | `wait-state.ts` | S, then P through `exited`, then S once more |
 | `pending`, `orderState`, `landed` | `wait-state.ts` | R |
-| `waking`, `leadRunning` | `wait-state.ts` | L |
+| `waking` | `wait-state.ts` | L |
 | `merging`, `requestEnded` | `wait-state.ts` | R, P |
 | `idle` | `wait-state.ts` | R, P, L |
 
@@ -35,7 +35,7 @@ Every wait that polls goes through `until` in `env.ts`, which calls its predicat
 | File | Lines of the `until` calls, by what they read |
 |---|---|
 | `env` | S 108; P 124; T 195 |
-| `wait-state` | P 80; S 97 |
+| `wait-state` | P 79; S 91 |
 | `merge-env` | F 42; R+P 77, 175; R+L+P 123, 165 |
 | `curate-env` | R+P 79; R+L 156; R 164 |
 | `curate-requests` | F 74 |
@@ -61,8 +61,8 @@ Every wait that polls goes through `until` in `env.ts`, which calls its predicat
 | `lead-store` | R+L 57; R+P 98 |
 | `memory` | R+P 58; R+L 83 |
 | `merge` | T 107; R+L+P 153 |
-| `merge-2` | R+L+P 22, 97, 122, 147, 182, 307, 325; R+P 44; R+L 136; R 181 |
-| `merge-3` | F 41, 117, 193, 317, 484; L 69, 86; R+L+P 72, 91, 290, 320, 325, 371, 383, 512; R+P 126, 139, 163, 180, 217, 243, 265, 490; R+L 283, 528 |
+| `merge-2` | R+L+P 22, 97, 122, 137, 148, 183, 308, 326; R+P 44, 134; R 182 |
+| `merge-3` | F 41, 117, 193, 317, 484; L 69, 86; R+L+P 72, 91, 290, 320, 325, 371, 383, 512, 529; R+P 126, 139, 163, 180, 217, 243, 265, 490, 526; R+L 283 |
 | `merge-candidate-checks` | R 90 |
 | `move` | R+L 423 |
 | `onboard-landing` | R+L 93; R 104 |
@@ -76,7 +76,7 @@ Every wait that polls goes through `until` in `env.ts`, which calls its predicat
 | `project-home-adaptation` | R+L 96, 145, 164, 182; R 189 |
 | `project-home-approval` | R+L 138; R 151; M 602 |
 | `project-home-landing` | R+L 244; R 259 |
-| `project-home-migrate` | R+L 211 |
+| `project-home-migrate` | none of its own; `drained` at 210, S+P |
 | `project-home-permissions` | R+L 67 |
 | `proofs` | F 319; R+P 365, 451, 491; R 404, 456, 475, 477 |
 | `queue` | R+L 63, 67; R 165, 233; F 244 |
@@ -135,11 +135,11 @@ In each of these the process is what the test is about: whether it runs, which o
 | `signals` | `signalled` | `pgrep` | the signalled wrapper must still be the same process |
 | `wake` | `wakes` and `killWakes`: "two wakes at once…", "churn wake starts a background wake…", and the killed-wake tests | `pgrep` | how many wakes run, and which to kill |
 | `waits` | "churn reconcile does not wake an order that a wake is at work on" | `pgrep` | reconcile must start no second wake |
-| `curate-env`, `curate-replay`, `lead-hand-in`, `lead-rerun`, `lead-store`, `queue`, `release`, `waits`, `allowance-rejection`, `allowance-rejection-reconcile` | uses of `drained` | `pgrep` | as for `drained` |
+| `curate-env`, `curate-replay`, `lead-hand-in`, `lead-rerun`, `lead-store`, `project-home-migrate`, `queue`, `release`, `waits`, `allowance-rejection`, `allowance-rejection-reconcile` | uses of `drained` | `pgrep` | as for `drained` |
 
 ## 3. Real Pi
 
-Every other case that wakes a foreman uses the stand-in of `foreman-stand-in.ts`. These run the real `pi` against the fake model, and are skipped where `pi` is not on the `PATH`.
+Every other case that wakes a foreman uses the stand-in of `foreman-stand-in.ts`. These run the real `pi` against the fake model. All but the one of `foreman-stand-in` are skipped where `pi` is not on the `PATH`.
 
 | File | Cases |
 |---|---|
@@ -150,8 +150,9 @@ Every other case that wakes a foreman uses the stand-in of `foreman-stand-in.ts`
 | `lead-hand-in` | "handed-in orders start only after the lead has answered…"; "orders handed in during a run of the lead share one further run"; "a run of the lead that fails holds nothing back"; "the orders of a killed run of the lead start at the next reconcile" |
 | `lead-rerun` | "a merge asks the lead once…"; "a block asks the lead once…"; "a merge that fails asks the lead once…"; "a lead that fails drops its own waits and keeps the slice waits" |
 | `queue` | "the lead is asked again when … blocks an order that did not start", run for the wrapper and for reconcile |
+| `foreman-stand-in` | "a wake outside a test ignores the stand-in variable" |
 
-`foreman-stand-in` checks for `pi` in one assertion and skips nothing. `driver` has one case that needs the real `claude`, not `pi`.
+The case of `foreman-stand-in` drops `NODE_TEST_CONTEXT`, so its wake starts the real `pi`. Without `pi` it still runs and asserts that the stand-in was not used; only the assertion that the model was asked needs `pi`. `driver` has one case that needs the real `claude`, not `pi`.
 
 ## 4. Terminals
 

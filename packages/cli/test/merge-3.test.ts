@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openDb, setMerged } from "../src/db.ts";
-import { cli, finished, git, hc, PROJECT_STATE_DIR, repo, root, churn, started, until } from "./env.ts";
+import { agentRunning, cli, finished, git, hc, PROJECT_STATE_DIR, repo, root, churn, started, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, failSuite, hasBranch, head, heldAuto, heldMerges, hold, idle,
@@ -14,7 +14,7 @@ import {
   slow, sql, task, unchecked, underAuto, withFull, worktree,
 } from "./merge-env.ts";
 import * as state from "./wait-state.ts";
-import { exited, merging, waking, wakesLogged } from "./wait-state.ts";
+import { exited, merging, waking } from "./wait-state.ts";
 
 const waits = (slug: string) => mergeLog(slug).match(/waiting for the merges of /g)?.length ?? 0;
 
@@ -522,9 +522,10 @@ test("a full suite that fails the merge reaches the foreman's repair brief", opt
     assert.match(told, /✖ failing tests:\n\nearly-broken-test\n[\s\S]*\n…\n[\s\S]*later package passed 100\nBROKEN-SUITE\n~~~~/);
     assert.doesNotMatch(told, /later package passed 50\n/);
     assert.match(readFileSync(logPath, "utf8"), /later package passed 50\n/);
-    const wakes = wakesLogged("t/mend");
+    // A wrapper that is killed before it has set itself up records no end.
+    await until(agentRunning(attempt().run_dir), "the agent");
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
-    await until(() => wakesLogged("t/mend") > wakes && !waking("t/mend"), "mend to settle");
+    await until(() => order("mend").state === "blocked" && idle("mend"), "mend to settle");
   });
 });

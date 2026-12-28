@@ -4,14 +4,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { protectedChanges } from "../src/merge.ts";
-import { finished, git, hc, repo, root, until } from "./env.ts";
+import { agentRunning, finished, git, hc, repo, root, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
   merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script, sql,
   task, toolNames, unchecked, underAuto, withFull, worktree,
 } from "./merge-env.ts";
-import { merging, waking, wakesLogged } from "./wait-state.ts";
+import { merging } from "./wait-state.ts";
 
 test("with policy auto an order goes from churn order to merged with no other command", options, async () => {
   const factory = join(repo, ".factory/factory.yaml");
@@ -130,10 +130,11 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
     assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. From its log:\n[\s\S]*?\n~~~~\nBROKEN-FILE\n~~~~/);
-    const wakes = wakesLogged("t/told");
+    // A wrapper that is killed before it has set itself up records no end.
+    await until(agentRunning(attempt().run_dir), "the agent");
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
-    await until(() => wakesLogged("t/told") > wakes && !waking("t/told"), "told to settle");
+    await until(() => order("told").state === "blocked" && idle("told"), "told to settle");
   } finally {
     git(repo, "rm", "-q", "broken");
     git(repo, "commit", "-q", "-m", "mended again");
