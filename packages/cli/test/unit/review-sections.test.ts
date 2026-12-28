@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ownerRevisionSection, repeatReviewSection } from "../../src/review.ts";
+import { ownerRevisionSection, repeatReviewSection, wholeReviewSection } from "../../src/review.ts";
 
 const outcome = "changes_requested";
 const commit = "a".repeat(40);
@@ -43,4 +43,12 @@ test("the owner's directions are kept word for word, in the order sent, inside a
   assert.match(section, /^\n\n## The owner's directions\n/);
   assert.ok(section.includes(`\n\`\`\`\`\n${first}\n\`\`\`\`\n`), section);
   assert.ok(section.endsWith("\n```\nThen rename it.\n```"), section);
+});
+
+test("the owner's later directions win over the one review of a one-order feature", () => {
+  assert.ok(wholeReviewSection({ outcome, summary }, []).endsWith(summary));
+  const section = wholeReviewSection({ outcome, summary }, ["Remove x.", "Keep y."]);
+  assert.match(section, /They win over the goal, the plan and the review, and a later one wins over an earlier one\./);
+  assert.ok(section.indexOf(summary) < section.indexOf("The owner sent the change back"), section);
+  assert.ok(section.endsWith("\n```\nRemove x.\n```\n\n```\nKeep y.\n```"), section);
 });

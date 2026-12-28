@@ -1,4 +1,4 @@
-// A reply to an order that waits for the owner's merge is a revision (ADR 0090): its records and refusals, on the
+// A reply to an order that waits for the owner's merge is a revision (ADR 0091): its records and refusals, on the
 // database alone.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

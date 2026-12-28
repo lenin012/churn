@@ -6,7 +6,7 @@ import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
 import {
   addAnswer, addInput, cancelOrder, closePacket, createOrder, type Db, holdOrder, isRevision, locked, nextEvent, once,
-  openDb, orderById,ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
+  openDb, orderById, ownerHold, packetById, pendingStops, queuedCandidates, releaseOrder, releaseWork, retireTask, transaction,
 } from "./db.ts";
 import { startRun } from "./curate.ts";
 import { currentState } from "./supervision-state.ts";

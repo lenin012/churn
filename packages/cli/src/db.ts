@@ -2061,7 +2061,7 @@ export function endLeadRun(
 /**
  * What the owner adds to a work order. It reopens a blocked one. To one that waits for the owner's merge it is a
  * revision: a direction to change the work, which approves nothing. Its event keeps the number of the order's newest
- * task, and only a later one carries it out (ADR 0090).
+ * task, and only a later one carries it out (ADR 0091).
  */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {

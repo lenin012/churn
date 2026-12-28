@@ -232,6 +232,24 @@ test("an approval lands the order only after every check passes", options, async
   assert.equal(await merge("checked"), "merged");
 });
 
+test("under a manual policy an approval leaves the owner's merge, which names the commit", options, async () => {
+  await reviewed("manual");
+  const file = join(repo, ".factory/factory.yaml");
+  const factory = readFileSync(file, "utf8");
+  writeFileSync(file, factory.replace("policy: auto", "policy: manual"));
+  try {
+    assert.equal(say("manual", `ship ${codes("manual")[0]}`).status, 0);
+    await settled("manual");
+    const shown = JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders
+      .find((o: { slug: string }) => o.slug === "manual");
+    assert.deepEqual(shown.ownerAction, { kind: "merge", protectedPaths: [] });
+    const head = git(repo, "rev-parse", "churn/manual").slice(0, 7);
+    assert.ok(shown.reason.includes(`Read the change at commit \`${head}\` with `), shown.reason);
+  } finally {
+    writeFileSync(file, factory);
+  }
+});
+
 test("changed evidence, mockup or commits stop the landing, and a clean rebase does not", options, async () => {
   await reviewed("edited");
   approveOnly("edited");

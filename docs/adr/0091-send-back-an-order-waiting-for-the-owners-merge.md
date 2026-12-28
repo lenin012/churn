@@ -1,4 +1,4 @@
-# 0090: A reply to an order that waits for the owner's merge sends it back
+# 0091: A reply to an order that waits for the owner's merge sends it back
 
 - Status: proposed
 - Date: 2026-12-28
@@ -21,7 +21,7 @@
 
 **`next` names the commit and both commands:** the read-only `git diff`, `churn merge <id>`, and `churn say <id> --text-file <file>` to send it back.
 
-**Exceptions.** To ADR 0086: while a revision is open, a review after an approval gets the previous report, the fix diff and the owner's directions. To ADR 0063: a revision of a one-order feature adds one more tester-fixer task and no second review.
+**Exceptions.** To ADR 0086: while a revision is open, a review after an approval gets the previous report and the fix diff. Every review after a revision gets the owner's directions, also once the revision is done. To ADR 0063: a revision of a one-order feature adds one more tester-fixer task and no second review. That task's brief says that the owner's directions win over the earlier review.
 
 **Unchanged:** who may land a change, the owner gate (ADR 0083), and grants, which still cannot reopen a merge stop (ADR 0078).
 

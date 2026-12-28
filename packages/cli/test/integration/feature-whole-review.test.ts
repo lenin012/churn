@@ -150,6 +150,7 @@ test("a one-order feature sent back gets one more tester-fixer task and no secon
   assert.ok(results(slug).some((result) => result!.includes("a feature gets one review")));
   const brief = briefOf(`${slug}/tester-fixer/2`);
   assert.ok(brief.includes(`## The owner's directions\n\n${words}`), brief);
+  assert.match(brief, /## The review of the whole change[\s\S]+They win over the goal, the plan and the review/);
   assert.equal(mainHead(), main);
 
   const asked = churn(["merge", `t/${slug}`]);

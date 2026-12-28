@@ -216,16 +216,16 @@ An event with a recorded decision is never asked again; a foreman's run that fai
 - Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/foreman-stand-in.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`
 
 ### orders-34
-An open order that is not held and for which nothing runs, waits or is decided becomes blocked with a reason, unless it has a task, its tasks are all settled, its newest event is not a failed merge and it lacks no approval that it needs.
-- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
-- Code: `packages/cli/src/db.ts:3237-3256`
-- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
+An open order that is not held and for which nothing runs, waits or is decided becomes blocked with a reason, unless it has a task, its tasks are all settled, its newest event is not a failed merge, it lacks no approval that it needs and no revision of the owner's is open.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md`
+- Code: `packages/cli/src/db.ts:3372-3392`
+- Tests: `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### orders-35
-The owner's input reopens a blocked order, unless the order waits for the owner's merge or the input is no valid answer at its owner gate.
-- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0055-blocked-orders-name-the-owner-action.md`, `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/db.ts:1983-1995`, `packages/cli/src/db.ts:2113-2119`
-- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
+The owner's input reopens a blocked order, unless the input is no valid answer at its owner gate, or the order waits for the owner's merge and the input is blank or that merge has not ended.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0083-owner-gates-for-reviewed-changes.md`, `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md`
+- Code: `packages/cli/src/db.ts:2066-2084`, `packages/cli/src/db.ts:2143-2161`, `packages/cli/src/db.ts:2246-2252`
+- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### orders-36
 An attempt that ended as lost, not started or stopped keeps that result when its wrapper reports late.
@@ -318,7 +318,7 @@ A running attempt whose wrapper is gone, and whose agent had begun, ends as lost
 - Code: `packages/cli/src/db.ts:1329-1340`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
-**Counts:** 50 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 44. Gaps: 0.
+**Counts:** 50 entries. Covered by unit or rules tests: 7. Covered only by integration tests: 43. Gaps: 0.
 
 ## Holds and waits
 
@@ -690,10 +690,10 @@ In a genuinely empty merge, one with no recorded landing to finish, an order who
 - Defect: see [D-10](#defects), for an order whose own commit had already landed.
 
 ### landing-26
-When an order waits for the owner's merge, a reply is no approval: it is refused and changes nothing.
-- ADR: `docs/adr/0055-blocked-orders-name-the-owner-action.md`
-- Code: `packages/cli/src/db.ts:1990-1992`
-- Tests: `packages/cli/test/integration/owner-action.test.ts`
+When an order waits for the owner's merge, a reply is no approval: it sends the change back, and no merge passes until a later task has revised it and, where the order had a review and is neither a one-order feature nor a landing order, a later review has read it.
+- ADR: `docs/adr/0091-send-back-an-order-waiting-for-the-owners-merge.md`
+- Code: `packages/cli/src/db.ts:2072-2082`, `packages/cli/src/db.ts:2103-2126`, `packages/cli/src/db.ts:2825-2826`
+- Tests: `packages/cli/test/unit/owner-revision.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`
 
 ### landing-27
 With a project home, a merge runs under the home's approved commit as it is at the landing; when the approval moves during the checks, the merge proves again under the new one.
@@ -786,7 +786,7 @@ Without a project home, only the owner's merge lands the order of a lane definit
 - Code: `packages/cli/src/merge.ts:442-455`, `packages/cli/src/db.ts:3837-3849`
 - Tests: `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
-**Counts:** 41 entries. Covered by unit or rules tests: 1. Covered only by integration tests: 37. Gaps: 3 (landing-06, landing-16, landing-28).
+**Counts:** 41 entries. Covered by unit or rules tests: 2. Covered only by integration tests: 36. Gaps: 3 (landing-06, landing-16, landing-28).
 
 ## Allowance
 

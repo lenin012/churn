@@ -601,7 +601,7 @@ The **Terminals** list only shows. A worker there links to its order's row on **
 
 | `ownerAction.kind` | What to do |
 |---|---|
-| `merge` | The change touches the protected paths listed with it, or the list is empty and the reason says why. Read the diff, then run `churn merge <order id>` or press **Merge**. |
+| `merge` | The change touches the protected paths listed with it, or the list is empty and the reason says why. Read the diff, then run `churn merge <order id>` or press **Merge**. To send it back instead, write what to change in a file and run `churn say <order id> --text-file <file>`, which never approves or lands anything. |
 | `reply` | Write what to do in a file and run `churn say <order id> --text-file <file>`, or press **Reply**. |
 | `fix` | Something outside the order stopped it, such as a sign-in or an untrusted folder. Fix it, then follow the instruction shown. |
 | `release` | You hold the order. Run `churn release <order id>`. |

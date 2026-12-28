@@ -8,7 +8,7 @@
   - Of [0049](0049-a-review-approves-each-change.md): for a new feature, a merge needs no approval of the exact change. It needs one completed review and a tester-fixer's pass after it.
   - Of [0025](0025-no-daemon-tables-events-herdr-app.md): an attempt is no longer always a new session.
   - Of [0019](0019-roles-render-to-isolated-launches.md): a resumed tester-fixer gets its own system prompt, not the recorded one.
-- Affected by [0090](0090-send-back-an-order-waiting-for-the-owners-merge.md) (proposed).
+- Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed).
 
 ## Context
 

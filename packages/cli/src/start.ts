@@ -17,7 +17,7 @@ import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
-  oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport,setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
   workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
@@ -25,7 +25,7 @@ import { exportHome, homeSection } from "./home-patch.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
-  changeId, featureSections, fixDiff, ownerRevisionSection, repeatReviewSection,reviewOutcomes, reviewRole, reviewSections,
+  changeId, featureSections, fixDiff, ownerRevisionSection, repeatReviewSection, reviewOutcomes, reviewRole, reviewSections,
   wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
@@ -407,6 +407,7 @@ export async function launchAttempt(
       newestPassedReport(db, order, Object.values(definition.roles).filter((r) => r.kind === kind).map((r) => r.name));
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.
     if (whole && role.kind === "spec") section += `\n\n## The feature\n\n${goal.trim()}`;
+    const revisions = ownerRevisions(db, orderId).map(({ text }) => text);
     if (reviewing || role.kind === "verify") {
       const diff = await wtDriver.diff(worktree.path, target);
       if (landing && role.kind === "verify") {
@@ -416,7 +417,7 @@ export async function launchAttempt(
         section += reviewSections({ goal, plan: reportOf(orderId, "spec"), target, diff });
       }
       const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
-      if (reviewed) section += wholeReviewSection(reviewed);
+      if (reviewed) section += wholeReviewSection(reviewed, revisions);
     }
     if (reviewing) {
       const previous = whole ? undefined : reviewReport(db, orderId);
@@ -427,8 +428,7 @@ export async function launchAttempt(
         section += repeatReviewSection({ ...previous, head: base, diff });
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
-      const directions = ownerRevisions(db, orderId);
-      if (directions.length) section += ownerRevisionSection(directions.map(({ text }) => text));
+      if (revisions.length) section += ownerRevisionSection(revisions);
       review = { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });

@@ -1,4 +1,4 @@
-// The step that a blocked order leaves the owner (ADR 0090), with stub workers in real hc terminals and a fake model.
+// The step that a blocked order leaves the owner (ADR 0091), with stub workers in real hc terminals and a fake model.
 import {
   CHURN_STATE_DIR, finished, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until,
   worker,
@@ -239,8 +239,14 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
       if (prompt.includes("Event: the owner sent the change back")) {
         return delegate(5, "implementer", "Revise.\n\nstub:\nwrite revised yes\nsay OUTCOME: done");
       }
-      return prompt.includes("sent/implementer/3 of task")
-        ? delegate(6, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: approve")
+      if (prompt.includes("sent/implementer/3 of task")) {
+        return delegate(6, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: changes_requested");
+      }
+      if (prompt.includes("sent/reviewer/3 of task")) {
+        return delegate(7, "implementer", "Fix.\n\nstub:\nwrite revised-again yes\nsay OUTCOME: done");
+      }
+      return prompt.includes("sent/implementer/4 of task")
+        ? delegate(8, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: approve")
         : [];
     };
     const words = "Also write the file `revised`.\n  Keep $HOME as it is.";
@@ -263,7 +269,7 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
     assert.match(early.stderr, /no task has revised it/);
     assert.equal(git(repo, "rev-parse", "main"), main);
 
-    await worked("sent", 6);
+    await worked("sent", 8);
     const briefOf = (attemptId: string) =>
       readFileSync(join(rows("SELECT run_dir FROM attempts WHERE attempt_id = ?", attemptId)[0]!.run_dir as string, "brief.md"), "utf8");
     const revision = briefOf("sent/implementer/3");
@@ -273,6 +279,10 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
     assert.match(again, /reported `approve`/);
     const fix = again.split("## The fix diff")[1]!.split("## The owner's directions")[0]!;
     assert.deepEqual(fix.match(/^diff --git .*$/gm), ["diff --git a/revised b/revised"]);
+    // The revision was done with that review, and the next one must still judge against the owner's words.
+    const later = briefOf("sent/reviewer/4");
+    assert.match(later, /reported `changes_requested`/);
+    assert.ok(later.split("## The owner's directions")[1]?.includes(words), later);
 
     assert.equal(orderRow("sent").state, "open", String(orderRow("sent").reason));
     await foremanMerge("sent", true);
