@@ -101,6 +101,20 @@ export function suggestProject(space, projects, cwd) {
   return null;
 }
 
+// What the panel shows once a workspace is selected: its registered project, or else its folder. `top`: the top folder
+// of the Git repository it is in, or null.
+export function followed(project, folder, top) {
+  if (project) return { project: project.repo, outside: null };
+  const path = top ?? folder;
+  return { project: path, outside: { path, git: Boolean(top) } };
+}
+
+// The folder with no factory that the view is on, or null. A project picked since, or onboarded since, ends it.
+export function outsideOf({ project, outside }, projects) {
+  if (!outside || outside.path !== project) return null;
+  return projects.some((p) => p.repo === project && p.registered) ? null : outside;
+}
+
 export function lockTarget(project) {
   return Object.freeze({ repo: project.repo, label: project.label });
 }

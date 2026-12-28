@@ -17,9 +17,19 @@ log="${TMPDIR:-/tmp}/churn-stand-in.log"
 mode="$CHURN_STAND_IN"
 if [ -f "$CHURN_STATE_DIR/stand-in" ]; then mode="$(cat "$CHURN_STATE_DIR/stand-in")"; fi
 { printf 'churn'; printf " '%s'" "$@"; echo; } >>"$log"
-start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# The start of this minute, so that the count of seconds moves between reads.
-minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
+# The time of the first call, kept so that a record reads the same until something changes it: the mods refuse a
+# write to a record that changed since the owner saw it. Delete the file to start again.
+stamp="${CHURN_STATE_DIR:-${TMPDIR:-/tmp}}/churn-stand-in.start"
+if [ ! -f "$stamp" ]; then
+  mkdir -p "$(dirname "$stamp")"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$stamp.$$"
+  # A link is made by one of several calls at once, and whole.
+  ln "$stamp.$$" "$stamp" 2>/dev/null
+  rm -f "$stamp.$$"
+fi
+start="$(cat "$stamp")"
+# The start of that minute.
+minute="${start%??Z}00Z"
 # An order whose queued worker the allowance holds, with a reading that names its reset.
 allowance_held="$(cat <<EOF
 {"order":"churn/allowance-held","slug":"allowance-held","title":"Waits for the Claude allowance","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"allowanceHold":{"role":"implementer","provider":"claude","window":"weekly_all","usedPercent":96,"readAt":"$start","until":"2027-01-01T14:00:00Z"},"branch":"churn/allowance-held","updatedAt":"$start",
@@ -66,9 +76,105 @@ if [ "$mode" = onboarding ] || [ "$mode" = patch ]; then
   fi
   docs_orders=",{\"repo\":\"$docs\",\"name\":\"docs-site\",\"running\":1,\"orders\":[{\"order\":\"docssite/adapt-the-factory\",\"slug\":\"adapt-the-factory\",\"title\":\"Adapt the factory to this repository\",\"mergeable\":false,\"reason\":null,\"branch\":\"churn/adapt-the-factory\",\"updatedAt\":\"$start\",$adapt}]}"
 fi
+draft_pause=$(cat <<'EOF'
+{"kind":"feature","feature":{
+   "title":"Pause and resume a factory",
+   "need":"The owner cannot stop new attempts from starting without stopping the ones already under way.",
+   "evidence":[{"claim":"The churn command has no way to pause.","file":"packages/cli/src/cli.ts","quote":"switch (command) {"}],
+   "decisions":{"follows":["0032"],"needs_adr":"Where a paused factory is recorded."},
+   "assumptions":[
+    {"field":"slices.s2","text":"A paused factory lets running attempts finish.","kind":"behavior"},
+    {"field":"need","text":"Pausing is for one repository, not for all of them.","kind":"behavior"}
+   ],
+   "decided":[],
+   "slices":[
+    {"id":"s1","title":"Record that a factory is paused","kind":"feat","change":"Keep a paused flag in the state directory.","outcome":"A factory stays paused across restarts.","proof":{"check":"test","where":"packages/journal/test/pause.test.ts","shows":"The flag is read back after it is written."},"touches":[],"adds":["packages/journal/src/pause.ts","packages/journal/test/pause.test.ts"],"after":[]},
+    {"id":"s2","title":"Start no attempts while paused","kind":"feat","change":"Make the worker read the paused flag before it starts each attempt, leave the attempts already under way alone so that they can finish and report, and pick up the waiting tasks in their old order once the factory is resumed.","outcome":"No attempt starts while the factory is paused.","proof":{"check":"test","where":"packages/cli/test/start.test.ts","shows":"A waiting task stays waiting while the factory is paused."},"touches":["packages/cli/src/start.ts","packages/cli/test/start.test.ts"],"adds":[],"after":["s1"]},
+    {"id":"s3","title":"Add the pause and resume commands","kind":"feat","change":"Add churn pause and churn resume.","outcome":"The owner can pause and resume a factory from the terminal.","proof":{"check":"command","where":"churn pause && churn resume","shows":"Both commands exit 0."},"touches":["packages/cli/src/cli.ts"],"adds":[],"after":["s1","s2"]}
+   ]
+  },"at":"2026-01-08T12:15:00.000Z"}
+EOF
+)
+draft_roster=$(cat <<'EOF'
+{"kind":"order","order":{
+   "title":"Refuse an empty roster name",
+   "kind":"fix",
+   "need":"A roster with an empty name is accepted and shows as a blank row.",
+   "evidence":[{"claim":"The name is read without a check.","file":"src/roster.ts","quote":"const name = entry.name;"}],
+   "outcome":[{"id":"o1","text":"A roster with an empty name is refused with a message."}],
+   "acceptance":[{"outcome":"o1","check":"test","where":"test/roster.test.ts","shows":"Reading an empty name throws."}],
+   "scope":{"change":["src/roster.ts","test/roster.test.ts"],"add":[],"leave":[]},
+   "decisions":{"follows":[],"needs_adr":null},
+   "assumptions":[{"field":"outcome.o1","text":"A name of only spaces counts as empty.","kind":"behavior"}],
+   "decided":[]
+  },"at":"2026-01-07T12:08:00.000Z"}
+EOF
+)
+asked_export=$(cat <<'EOF'
+[
+  {"field":"public_name","question":"What should the command be called?","options":["churn export","churn roster --csv","A flag on the command that already prints the roster, so that there is no new command to learn or to document"],"default":"churn export","blocks":true},
+  {"field":"behavior","question":"Should merged orders be included?","options":["Yes","No"],"default":"No","blocks":false}
+ ]
+EOF
+)
+draft_retries=$(cat <<'EOF'
+{"kind":"order","order":{
+   "title":"Limit check retries",
+   "kind":"feat",
+   "need":"A check that keeps failing is retried without end.",
+   "evidence":[{"claim":"A failed check is run again.","file":"packages/cli/src/start.ts","quote":"for (;;) {"}],
+   "outcome":[
+    {"id":"o1","text":"A check runs at most three times for one task."},
+    {"id":"o2","text":"A task whose check fails three times is blocked, with the check's name as the reason."}
+   ],
+   "acceptance":[
+    {"outcome":"o1","check":"test","where":"packages/cli/test/retries.test.ts","shows":"A fourth run is never started."},
+    {"outcome":"o2","check":"test","where":"packages/cli/test/retries.test.ts","shows":"The order is blocked and names the check."}
+   ],
+   "scope":{"change":["packages/cli/src/start.ts"],"add":["packages/cli/test/retries.test.ts"],"leave":["packages/contracts/**"]},
+   "decisions":{"follows":["0032"],"needs_adr":null},
+   "assumptions":[{"field":"outcome.o1","text":"Three runs is the limit.","kind":"behavior"}],
+   "decided":[]
+  },"at":"2026-01-03T12:10:00.000Z"}
+EOF
+)
+requests() {
+  cat <<EOF
+{"requests":[
+{"request":"00000000-0000-0000-0000-000000000008","repo":"/tmp/demo/no-orders","name":"no-orders","text":"Let me see, for each repository, which checks fail most often, how long each one takes, and whether a failure was fixed by the next attempt or needed me.\nA table is enough.","state":"running","reason":null,"createdAt":"$minute","updatedAt":"$minute","entries":[]},
+{"request":"00000000-0000-0000-0000-000000000006","repo":"/tmp/demo/churn","name":"churn","text":"Let me pause a factory and resume it later.","state":"drafted","reason":null,"createdAt":"2026-01-08T12:00:00.000Z","updatedAt":"2026-01-08T12:15:00.000Z","entries":[$draft_pause],"revision":"v1","draft":$draft_pause},
+{"request":"00000000-0000-0000-0000-00000000fail","repo":"/tmp/demo/other","name":"other","text":"Refuse an empty roster name.","state":"drafted","reason":null,"createdAt":"2026-01-07T12:00:00.000Z","updatedAt":"2026-01-07T12:08:00.000Z","entries":[$draft_roster],"revision":"v1","draft":$draft_roster},
+{"request":"00000000-0000-0000-0000-000000000007","repo":"/tmp/demo/churn","name":"churn","text":"Keep the logs of failed checks.","state":"handed_in","reason":null,"createdAt":"2026-01-06T12:00:00.000Z","updatedAt":"2026-01-06T12:30:00.000Z","entries":[
+ {"kind":"feature","feature":{
+   "title":"Keep the logs of failed checks",
+   "need":"The log of a failed check is gone by the time the owner looks for it.",
+   "evidence":[{"claim":"A proof records the path of its log.","file":"packages/contracts/src/index.ts","quote":"logPath: string;"}],
+   "decisions":{"follows":[],"needs_adr":null},
+   "assumptions":[],
+   "decided":[],
+   "slices":[
+    {"id":"s1","title":"Write check logs to the state directory","kind":"feat","change":"Save each log under the state directory.","outcome":"A log is still there after its worktree is removed.","proof":{"check":"test","where":"packages/journal/test/logs.test.ts","shows":"The log is read after the worktree is gone."},"touches":[],"adds":["packages/journal/src/logs.ts","packages/journal/test/logs.test.ts"],"after":[]},
+    {"id":"s2","title":"Point each proof at the kept log","kind":"feat","change":"Record the kept log's path in the proof.","outcome":"The path in a proof opens the kept log.","proof":{"check":"inspect","where":"packages/cli/src/start.ts","shows":"The proof takes its path from the kept log."},"touches":["packages/cli/src/start.ts"],"adds":[],"after":["s1"]}
+   ]
+  },"at":"2026-01-06T12:20:00.000Z"}
+]},
+{"request":"00000000-0000-0000-0000-000000000005","repo":"/tmp/demo/churn","name":"churn","text":"Show how long each attempt took.","state":"running","reason":null,"createdAt":"2026-01-05T12:00:00.000Z","updatedAt":"$minute","entries":[]},
+{"request":"00000000-0000-0000-0000-000000000004","repo":"/tmp/demo/other","name":"other","text":"Add a way to export the roster.\nI want to open it in a spreadsheet.\nKeep it small.","state":"asked","reason":null,"createdAt":"2026-01-04T12:00:00.000Z","updatedAt":"2026-01-04T12:05:00.000Z","entries":[{"kind":"questions","questions":$asked_export,"at":"2026-01-04T12:05:00.000Z"}],"revision":"v1","questions":$asked_export},
+{"request":"00000000-0000-0000-0000-000000000003","repo":"/tmp/demo/churn","name":"churn","text":"Limit how many times a check is retried.","state":"drafted","reason":null,"createdAt":"2026-01-03T12:00:00.000Z","updatedAt":"2026-01-03T12:10:00.000Z","entries":[$draft_retries],"revision":"v1","draft":$draft_retries},
+{"request":"00000000-0000-0000-0000-000000000002","repo":"/tmp/demo/other","name":"other","text":"Make it faster.","state":"failed","reason":"the curator ended without a draft or a question","createdAt":"2026-01-02T12:00:00.000Z","updatedAt":"2026-01-02T12:03:00.000Z","entries":[],"revision":"v1"},
+{"request":"00000000-0000-0000-0000-000000000001","repo":"/tmp/demo/churn","name":"churn","text":"Fix the typo in the README.","state":"handed_in","reason":null,"createdAt":"2026-01-01T12:00:00.000Z","updatedAt":"2026-01-01T12:20:00.000Z","entries":[
+ {"kind":"order","order":{"title":"Fix the README typo"},"at":"2026-01-01T12:08:00.000Z"}
+]}
+]}
+EOF
+}
 case "$1" in
   factories)
     printf '{"factories":[{"repo":"/tmp/demo/churn","name":"churn"},{"repo":"/tmp/demo/other","name":"other"}%s]}\n' "$docs_factory"
+    exit ;;
+  driver-floor)
+    if [ "$mode" = held ]; then echo '{"requests":[]}'; exit; fi
+    requests
     exit ;;
   order | say)
     for file; do :; done
@@ -103,88 +209,7 @@ case "$1" in
         exit ;;
       list)
         if [ "$mode" = held ]; then echo '{"requests":[]}'; exit; fi
-        cat <<EOF
-{"requests":[
-{"request":"00000000-0000-0000-0000-000000000008","repo":"/tmp/demo/no-orders","name":"no-orders","text":"Let me see, for each repository, which checks fail most often, how long each one takes, and whether a failure was fixed by the next attempt or needed me.\nA table is enough.","state":"running","reason":null,"createdAt":"$minute","updatedAt":"$minute","entries":[]},
-{"request":"00000000-0000-0000-0000-000000000006","repo":"/tmp/demo/churn","name":"churn","text":"Let me pause a factory and resume it later.","state":"drafted","reason":null,"createdAt":"2026-01-08T12:00:00.000Z","updatedAt":"2026-01-08T12:15:00.000Z","entries":[
- {"kind":"feature","feature":{
-   "title":"Pause and resume a factory",
-   "need":"The owner cannot stop new attempts from starting without stopping the ones already under way.",
-   "evidence":[{"claim":"The churn command has no way to pause.","file":"packages/cli/src/cli.ts","quote":"switch (command) {"}],
-   "decisions":{"follows":["0032"],"needs_adr":"Where a paused factory is recorded."},
-   "assumptions":[
-    {"field":"slices.s2","text":"A paused factory lets running attempts finish.","kind":"behavior"},
-    {"field":"need","text":"Pausing is for one repository, not for all of them.","kind":"behavior"}
-   ],
-   "decided":[],
-   "slices":[
-    {"id":"s1","title":"Record that a factory is paused","kind":"feat","change":"Keep a paused flag in the state directory.","outcome":"A factory stays paused across restarts.","proof":{"check":"test","where":"packages/journal/test/pause.test.ts","shows":"The flag is read back after it is written."},"touches":[],"adds":["packages/journal/src/pause.ts","packages/journal/test/pause.test.ts"],"after":[]},
-    {"id":"s2","title":"Start no attempts while paused","kind":"feat","change":"Make the worker read the paused flag before it starts each attempt, leave the attempts already under way alone so that they can finish and report, and pick up the waiting tasks in their old order once the factory is resumed.","outcome":"No attempt starts while the factory is paused.","proof":{"check":"test","where":"packages/cli/test/start.test.ts","shows":"A waiting task stays waiting while the factory is paused."},"touches":["packages/cli/src/start.ts","packages/cli/test/start.test.ts"],"adds":[],"after":["s1"]},
-    {"id":"s3","title":"Add the pause and resume commands","kind":"feat","change":"Add churn pause and churn resume.","outcome":"The owner can pause and resume a factory from the terminal.","proof":{"check":"command","where":"churn pause && churn resume","shows":"Both commands exit 0."},"touches":["packages/cli/src/cli.ts"],"adds":[],"after":["s1","s2"]}
-   ]
-  },"at":"2026-01-08T12:15:00.000Z"}
-]},
-{"request":"00000000-0000-0000-0000-00000000fail","repo":"/tmp/demo/other","name":"other","text":"Refuse an empty roster name.","state":"drafted","reason":null,"createdAt":"2026-01-07T12:00:00.000Z","updatedAt":"2026-01-07T12:08:00.000Z","entries":[
- {"kind":"order","order":{
-   "title":"Refuse an empty roster name",
-   "kind":"fix",
-   "need":"A roster with an empty name is accepted and shows as a blank row.",
-   "evidence":[{"claim":"The name is read without a check.","file":"src/roster.ts","quote":"const name = entry.name;"}],
-   "outcome":[{"id":"o1","text":"A roster with an empty name is refused with a message."}],
-   "acceptance":[{"outcome":"o1","check":"test","where":"test/roster.test.ts","shows":"Reading an empty name throws."}],
-   "scope":{"change":["src/roster.ts","test/roster.test.ts"],"add":[],"leave":[]},
-   "decisions":{"follows":[],"needs_adr":null},
-   "assumptions":[{"field":"outcome.o1","text":"A name of only spaces counts as empty.","kind":"behavior"}],
-   "decided":[]
-  },"at":"2026-01-07T12:08:00.000Z"}
-]},
-{"request":"00000000-0000-0000-0000-000000000007","repo":"/tmp/demo/churn","name":"churn","text":"Keep the logs of failed checks.","state":"handed_in","reason":null,"createdAt":"2026-01-06T12:00:00.000Z","updatedAt":"2026-01-06T12:30:00.000Z","entries":[
- {"kind":"feature","feature":{
-   "title":"Keep the logs of failed checks",
-   "need":"The log of a failed check is gone by the time the owner looks for it.",
-   "evidence":[{"claim":"A proof records the path of its log.","file":"packages/contracts/src/index.ts","quote":"logPath: string;"}],
-   "decisions":{"follows":[],"needs_adr":null},
-   "assumptions":[],
-   "decided":[],
-   "slices":[
-    {"id":"s1","title":"Write check logs to the state directory","kind":"feat","change":"Save each log under the state directory.","outcome":"A log is still there after its worktree is removed.","proof":{"check":"test","where":"packages/journal/test/logs.test.ts","shows":"The log is read after the worktree is gone."},"touches":[],"adds":["packages/journal/src/logs.ts","packages/journal/test/logs.test.ts"],"after":[]},
-    {"id":"s2","title":"Point each proof at the kept log","kind":"feat","change":"Record the kept log's path in the proof.","outcome":"The path in a proof opens the kept log.","proof":{"check":"inspect","where":"packages/cli/src/start.ts","shows":"The proof takes its path from the kept log."},"touches":["packages/cli/src/start.ts"],"adds":[],"after":["s1"]}
-   ]
-  },"at":"2026-01-06T12:20:00.000Z"}
-]},
-{"request":"00000000-0000-0000-0000-000000000005","repo":"/tmp/demo/churn","name":"churn","text":"Show how long each attempt took.","state":"running","reason":null,"createdAt":"2026-01-05T12:00:00.000Z","updatedAt":"$minute","entries":[]},
-{"request":"00000000-0000-0000-0000-000000000004","repo":"/tmp/demo/other","name":"other","text":"Add a way to export the roster.\nI want to open it in a spreadsheet.\nKeep it small.","state":"asked","reason":null,"createdAt":"2026-01-04T12:00:00.000Z","updatedAt":"2026-01-04T12:05:00.000Z","entries":[
- {"kind":"questions","questions":[
-  {"field":"public_name","question":"What should the command be called?","options":["churn export","churn roster --csv","A flag on the command that already prints the roster, so that there is no new command to learn or to document"],"default":"churn export","blocks":true},
-  {"field":"behavior","question":"Should merged orders be included?","options":["Yes","No"],"default":"No","blocks":false}
- ],"at":"2026-01-04T12:05:00.000Z"}
-]},
-{"request":"00000000-0000-0000-0000-000000000003","repo":"/tmp/demo/churn","name":"churn","text":"Limit how many times a check is retried.","state":"drafted","reason":null,"createdAt":"2026-01-03T12:00:00.000Z","updatedAt":"2026-01-03T12:10:00.000Z","entries":[
- {"kind":"order","order":{
-   "title":"Limit check retries",
-   "kind":"feat",
-   "need":"A check that keeps failing is retried without end.",
-   "evidence":[{"claim":"A failed check is run again.","file":"packages/cli/src/start.ts","quote":"for (;;) {"}],
-   "outcome":[
-    {"id":"o1","text":"A check runs at most three times for one task."},
-    {"id":"o2","text":"A task whose check fails three times is blocked, with the check's name as the reason."}
-   ],
-   "acceptance":[
-    {"outcome":"o1","check":"test","where":"packages/cli/test/retries.test.ts","shows":"A fourth run is never started."},
-    {"outcome":"o2","check":"test","where":"packages/cli/test/retries.test.ts","shows":"The order is blocked and names the check."}
-   ],
-   "scope":{"change":["packages/cli/src/start.ts"],"add":["packages/cli/test/retries.test.ts"],"leave":["packages/contracts/**"]},
-   "decisions":{"follows":["0032"],"needs_adr":null},
-   "assumptions":[{"field":"outcome.o1","text":"Three runs is the limit.","kind":"behavior"}],
-   "decided":[]
-  },"at":"2026-01-03T12:10:00.000Z"}
-]},
-{"request":"00000000-0000-0000-0000-000000000002","repo":"/tmp/demo/other","name":"other","text":"Make it faster.","state":"failed","reason":"the curator ended without a draft or a question","createdAt":"2026-01-02T12:00:00.000Z","updatedAt":"2026-01-02T12:03:00.000Z","entries":[]},
-{"request":"00000000-0000-0000-0000-000000000001","repo":"/tmp/demo/churn","name":"churn","text":"Fix the typo in the README.","state":"handed_in","reason":null,"createdAt":"2026-01-01T12:00:00.000Z","updatedAt":"2026-01-01T12:20:00.000Z","entries":[
- {"kind":"order","order":{"title":"Fix the README typo"},"at":"2026-01-01T12:08:00.000Z"}
-]}
-]}
-EOF
+        requests
         exit ;;
       *)
         echo "stand-in: unknown command: curate $2" >&2

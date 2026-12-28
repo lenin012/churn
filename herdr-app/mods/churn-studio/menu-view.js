@@ -123,7 +123,10 @@ export function menu(view, t = theme()) {
       closeSelf();
       cx.stop_propagation();
     })
-    .on_mouse_down("left", () => closeSelf())
+    .on_mouse_down("left", (_e, cx) => {
+      closeSelf();
+      cx.stop_propagation();
+    })
     .size_full()
     .min_h(0)
     .gap(8)

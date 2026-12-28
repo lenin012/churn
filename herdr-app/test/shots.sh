@@ -135,7 +135,11 @@ space() {
   made_space="$("$app" do space.new "{\"name\":\"$1\",\"folder\":\"$HOME/code/$1\",\"machine\":\"\",\"argv\":[\"cat\",\"$HOME/$2\"]}" |
     sed -n 's/.*"space": *"\([^"]*\)".*/\1/p')"
   spaces_made="$spaces_made $made_space"
+  at=$made_space
 }
+
+# select <space id>: `at` is the selected workspace, which view() names so that the panel keeps the project it gives.
+select_space() { cmd space.select "{\"id\":\"$1\"}"; at=$1; }
 
 # poke <json members>: puts them into shared state.
 poke() {
@@ -146,8 +150,8 @@ poke() {
 
 # view [filter] [open orders] [project]: what the factory shows. The keys are those of DESIGN.md.
 view() {
-  printf '"churn.studio.view":{"project":%s,"closed":{},"filter":%s,"groups":{},"open":{%s},"more":{},"sort":"oldest","listSort":"newest"},"churn.studio.open":false' \
-    "${3:-\"/tmp/demo/churn\"}" "${1:-null}" "${2:-}"
+  printf '"churn.studio.view":{"space":"%s","project":%s,"closed":{},"filter":%s,"groups":{},"open":{%s},"more":{},"sort":"oldest","listSort":"newest"},"churn.studio.open":false' \
+    "$at" "${3:-\"/tmp/demo/churn\"}" "${1:-null}" "${2:-}"
 }
 
 # fresh <stand-in mode> <both|factory|terminals> [json members]: mods that start anew and read the stand-in.
@@ -205,7 +209,7 @@ fresh normal factory
 shoot factory-overview
 shoot work-list
 
-fresh normal factory "\"churn.studio.view\":{\"project\":\"all\",\"closed\":{},\"filter\":null,\"groups\":{},\"open\":{},\"more\":{},\"sort\":\"oldest\",\"listSort\":\"newest\"},\"churn.studio.open\":true"
+fresh normal factory "\"churn.studio.view\":{\"space\":\"$at\",\"project\":\"all\",\"closed\":{},\"filter\":null,\"groups\":{},\"open\":{},\"more\":{},\"sort\":\"oldest\",\"listSort\":\"newest\"},\"churn.studio.open\":true"
 shoot needs-you
 
 fresh normal factory "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
@@ -243,7 +247,7 @@ close_overlay
 
 # The terminals: a split beside the shell, and a second tab. A terminal keeps the lines as it first wrapped them,
 # so the panes are made at the width they are shot at.
-cmd space.select "{\"id\":\"$website\"}"
+select_space "$website"
 fresh normal terminals
 cmd pane.split "{\"direction\":\"right\",\"argv\":$(showing driver.txt)}"
 cmd pane.rename '{"name":"build-box"}'
@@ -256,18 +260,23 @@ ask tab-menu
 shoot tabs-menu
 close_overlay
 
-cmd space.select "{\"id\":\"$churn\"}"
+select_space "$churn"
 cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
 fresh normal both
 shoot work-list-both
 
-cmd space.select "{\"id\":\"$docs_space\"}"
+select_space "$docs_space"
 cmd tab.rename "{\"name\":\"Onboard · docs-site\"}"
 fresh onboarding both "$(view null '' "\"$docs\""),\"churn.studio.onboard\":{\"repo\":\"$docs\",\"at\":$(now)}"
 poke "\"churn.studio.ask\":{\"type\":\"project\",\"repo\":\"$docs\",\"at\":$(now)}"
 sleep 3
 shoot onboarding
-cmd space.select "{\"id\":\"$churn\"}"
+
+# A workspace whose repository is not onboarded: the panel follows it from a view that names none.
+select_space "$website"
+fresh normal both '"churn.studio.view":{"project":null},"churn.studio.open":false'
+shoot not-onboarded
+select_space "$churn"
 
 all=$(view null '' '"all"')
 fresh missing both "$all"
@@ -292,8 +301,6 @@ shoot narrow-900
 stop
 start 3440 1330
 fresh normal both "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
-cmd space.select "{\"id\":\"$website\"}"
-sleep 2
 shoot wide
 size="$(sips -g pixelWidth -g pixelHeight "$out/wide.png" | awk '/pixel/ { printf "%s ", $2 }')"
 echo "        wide.png is ${size}pixels"

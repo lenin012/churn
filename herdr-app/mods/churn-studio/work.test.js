@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  quietLine, afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
+  asSentence, quietLine, stepChoice, afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
   stagesOf, stationCounts, totalLine, workGroups, workList,
 } from "./work.js";
 
@@ -224,4 +224,13 @@ test("the line under \"Nothing needs you\" counts the work in progress", () => {
   assert.equal(quietLine(0), `Nothing is in progress.${rest}`);
   assert.equal(quietLine(1), `1 order is in progress.${rest}`);
   assert.equal(quietLine(4), `4 orders are in progress.${rest}`);
+});
+
+test("a reason reads as a sentence, and the arrow keys go around a list", () => {
+  assert.equal(asSentence("the check failed"), "The check failed.");
+  assert.equal(asSentence("Merge them?"), "Merge them?");
+  const choices = [["a", "A"], ["b", "B"]];
+  assert.equal(stepChoice(choices, "a", 1), "b");
+  assert.equal(stepChoice(choices, "a", -1), "b");
+  assert.equal(stepChoice(choices, "b", 1), "a");
 });

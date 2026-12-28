@@ -3,6 +3,7 @@ import { div, image, svg } from "gpui-kit";
 import { Button, h_flex, Popover, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import * as C from "./controls.js";
+import { stepChoice } from "./work.js";
 
 export const MONO = "JetBrains Mono";
 // From this panel width the factory's groups stand side by side and an opened order has a column of its own.
@@ -58,25 +59,51 @@ export const raisedButton = (t, id, label, action, o = {}) =>
 export const accentButton = (t, id, label, action) =>
   C.button(t, id, label, action, { kind: "primary", place: "panel" }).h(26).px(12).rounded(7).font_semibold();
 
-// A button that shows the choice and opens the list. `view.openList` holds which list is open.
-export const dropdown = (view, t, id, label, choices, value, pick) =>
-  Popover.new(id).anchor("top_right").open(view.openList === id)
-    .on_open_change((open, cx) => {
-      view.openList = open ? id : null;
+// A button that shows the choice and opens the list. `view.openList` holds which list is open, `view.listAt` the row
+// the arrow keys are on, and `view.listFocus` gives the list the keyboard.
+export function dropdown(view, t, id, label, choices, value, pick) {
+  const toggle = (open, cx) => {
+    view.openList = open ? id : null;
+    view.listAt = value;
+    cx.notify();
+    // The list can take the keyboard only once it is drawn.
+    if (open) cx.timer.after(40, () => { if (view.openList === id) view.listFocus.focus(); });
+  };
+  const choose = (next, cx) => {
+    view.openList = null;
+    pick(next, cx);
+  };
+  const list = C.choices(t, `${id}-list`, choices, value, choose, { at: view.listAt })
+    .track_focus(view.listFocus)
+    // A press in the list does not reach what closes it from outside.
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_key_down((e, cx) => {
+      if (e.key === "up" || e.key === "down") view.listAt = stepChoice(choices, view.listAt, e.key === "down" ? 1 : -1);
+      else {
+        if (e.key === "enter" || e.key === "space") choose(view.listAt, cx);
+        else if (e.key === "escape") toggle(false, cx);
+        else return;
+        view.focus.focus();
+      }
+      cx.stop_propagation();
       cx.notify();
-    })
+    });
+  return Popover.new(id).anchor("top_right").open(view.openList === id).track_focus(view.listFocus)
+    .on_open_change(toggle)
     .trigger(C.dropdown(t, `${id}-button`, label, null, { open: view.openList === id })
       .flex_none().h(31).px(12).rounded(8).border(1).border_color(t.input).text_size(13).font_semibold())
-    .content(C.choices(t, `${id}-list`, choices, value, (next, cx) => {
-      view.openList = null;
-      pick(next, cx);
-    }));
+    .content(list);
+}
 
 // A dialog in the middle of the dimmed window. A press beside it closes it, as Escape does.
 export const backdrop = (view, id, close) =>
   div().id(id).size_full().flex().flex_col().items_center().justify_center().text_color(theme().foreground)
     .track_focus(view.focus)
-    .on_mouse_down("left", () => close());
+    // The press that closes does nothing else.
+    .on_mouse_down("left", (_e, cx) => {
+      close();
+      cx.stop_propagation();
+    });
 
 export const sheet = (t, width) =>
   div().id("sheet").flex().flex_col().flex_none().w(width).max_h("92%").overflow_hidden().rounded(12).bg(t.popover)

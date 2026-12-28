@@ -120,6 +120,9 @@ export function switcher(view, t = theme()) {
     .child(action("open", "folder", t.muted, "Open a project folder…"));
 
   return div().id("churn-studio-switcher").size_full().flex().flex_col().items_start().text_color(t.foreground)
-    .on_mouse_down("left", () => closeSelf())
+    .on_mouse_down("left", (_e, cx) => {
+      closeSelf();
+      cx.stop_propagation();
+    })
     .child(card);
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  isOld, STALE_AFTER, callChurn, checkOrder, checkTarget, joinProjects, lockTarget, readState, suggestProject,
+  isOld, STALE_AFTER, callChurn, checkOrder, checkTarget, followed, joinProjects, lockTarget, outsideOf, readState, suggestProject,
 } from "./project.js";
 
 const factories = [
@@ -103,4 +103,21 @@ test("records are old only when the last read failed and the good one is past th
   assert.equal(isOld("stale", 0, STALE_AFTER), true);
   assert.equal(isOld("stale", 0, STALE_AFTER - 1), false);
   assert.equal(isOld("ready", 0, STALE_AFTER), false);
+});
+
+test("a selected workspace shows its project, or else its folder", () => {
+  const registered = { repo: "/work/app", registered: true };
+  assert.deepEqual(followed(registered, "/work/app/src", null), { project: "/work/app", outside: null });
+  assert.deepEqual(followed(null, "/work/site/src", "/work/site"),
+    { project: "/work/site", outside: { path: "/work/site", git: true } });
+  assert.deepEqual(followed(null, "/tmp/notes", null), { project: "/tmp/notes", outside: { path: "/tmp/notes", git: false } });
+});
+
+test("a folder with no factory shows until another project is picked or it is onboarded", () => {
+  const view = followed(null, "/work/site", "/work/site");
+  assert.equal(outsideOf(view, []), view.outside);
+  assert.equal(outsideOf(view, [{ repo: "/work/site", registered: false }]), view.outside);
+  assert.equal(outsideOf(view, [{ repo: "/work/site", registered: true }]), null);
+  assert.equal(outsideOf({ ...view, project: "all" }, []), null);
+  assert.equal(outsideOf({ project: "/work/app" }, []), null);
 });

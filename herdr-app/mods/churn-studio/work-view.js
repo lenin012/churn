@@ -5,7 +5,7 @@ import { readTextFile, run } from "herdr";
 import { openItem } from "./attention-view.js";
 import * as C from "./controls.js";
 import { accentButton, ago, icon, MONO, path, press, raisedButton, text, tint } from "./ui.js";
-import { checksOf, currentStation, explain, featureOf, stagesOf } from "./work.js";
+import { asSentence, checksOf, currentStation, explain, featureOf, stagesOf } from "./work.js";
 
 const STATION_NAMES = { request: "Request", plan: "Plan", build: "Build", review: "Review", test: "Test", gate: "Gate" };
 const TASK_TONE = { waiting: "muted", running: "working", passed: "done", failed: "blocked" };
@@ -20,6 +20,8 @@ const RESULT_TONE = {
   stopped: "muted",
 };
 
+// The last lines of a log that show before "Show more".
+const SHOWN = 8;
 const two = (n) => String(n).padStart(2, "0");
 
 function when(iso) {
@@ -43,14 +45,15 @@ const panel = (t) => div().flex().flex_col().min_w(0).rounded(9).border(1).borde
 const panelTitle = (title) => div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(title);
 const mono = (value, color) => text(value, 12, color).font_family(MONO).min_w(0).truncate();
 
-function notice(view, t, order, item, check, width) {
+function notice(view, t, order, item, check, width, cx) {
   const at = STATION_NAMES[currentStation(order)];
   const lead = item && (LEADS[item.action] ?? (at ? `Blocked at ${at}` : "Blocked"));
   const reason = item && order.reason;
-  const why = reason ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}` : explain(order);
+  const why = reason ? asSentence(reason) : explain(order);
+  // Only while the log holds more than shows: else the press would change nothing.
+  const more = check && !view.unfolded.has(`log ${order.order}`) && logOf(view, check, cx)?.length > SHOWN;
   const buttons = [
-    check && raisedButton(t, `read-${order.order}`, "Read failed check", (cx) => {
-      view.checks.set(order.order, check.name);
+    more && raisedButton(t, `read-${order.order}`, "Read failed check", (cx) => {
       view.unfolded.add(`log ${order.order}`);
       cx.notify();
     }, { icon: path("file") }),
@@ -127,15 +130,17 @@ function tailOf(view, path, key, cx) {
   return view.tails.get(key);
 }
 
+const logOf = (view, check, cx) => tailOf(view, check.logPath, `${check.logPath} ${check.ranAt}`, cx);
+
 function logPanel(view, t, order, check, cx) {
-  const all = tailOf(view, check.logPath, `${check.logPath} ${check.ranAt}`, cx);
+  const all = logOf(view, check, cx);
   const key = `log ${order.order}`;
   const full = view.unfolded.has(key);
-  const lines = all ? all.slice(full ? 0 : -8) : ["Reading the log…"];
+  const lines = all ? all.slice(full ? 0 : -SHOWN) : ["Reading the log…"];
   return panel(t)
     .child(h_flex().flex_none().h(28).gap(8).items_center()
       .child(panelTitle(`${check.name} · ${check.commit}`))
-      .when((all?.length ?? 0) > 8, (el) => el.child(C.tool(t, `log-${order.order}`, full ? "Show less" : "Show more", (cx) => {
+      .when((all?.length ?? 0) > SHOWN, (el) => el.child(C.tool(t, `log-${order.order}`, full ? "Show less" : "Show more", (cx) => {
         if (!view.unfolded.delete(key)) view.unfolded.add(key);
         cx.notify();
       }))))
@@ -191,7 +196,7 @@ export function details(view, t, project, order, id, live, item, cx, width = vie
   const column = (child, grow) => (stacked ? child : child.flex_1().flex_basis(0).flex_grow(grow));
 
   return v_flex().flex_none().p(14).gap(10).border_t(1).border_color(t.border)
-    .child(notice(view, t, order, item, picked, width))
+    .child(notice(view, t, order, item, picked, width, cx))
     .child(stageLine(t, order, width))
     .child(div().flex().flex_none().gap(10)
       .when(stacked, (el) => el.flex_col())

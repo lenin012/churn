@@ -11,7 +11,7 @@ import {
   accentButton, ago, backdrop, badge, card, COLUMNS, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, MONO,
   path, radio, raisedButton, sheet, text, tint,
 } from "./ui.js";
-import { checksOf, explain, quietLine, shortId, workList } from "./work.js";
+import { asSentence, checksOf, explain, quietLine, shortId, workList } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
 
@@ -29,10 +29,7 @@ const KINDS = {
 const SORTS = [["oldest", "Oldest first"], ["newest", "Newest first"]];
 
 // A card holds the first sentence of a reason: the rest says how, and the panel shows it whole.
-const sentence = (value) => {
-  const first = value.split(/(?<=[.!?])\s/)[0];
-  return `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? "" : "."}`;
-};
+const sentence = (value) => asSentence(value.split(/(?<=[.!?])\s/)[0]);
 
 // The curator's own question says more than that it has one.
 function happened(item) {
@@ -57,7 +54,9 @@ export function showOrder(view, item, cx) {
 export function needCard(view, t, item) {
   const [kind, mark] = KINDS[item.action] ?? [item.action, "alert"];
   const where = item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id);
-  const failed = item.kind === "order" && checksOf(item.record).some((check) => !check.ok);
+  // Not beside the order's own column: it shows the check already.
+  const beside = !shared(OPEN) && view.panelWidth >= COLUMNS && shared("churn.studio.view")?.open?.[`${item.repo}\n${item.id}`];
+  const failed = item.kind === "order" && !beside && checksOf(item.record).some((check) => !check.ok);
   const fact = (label, value) =>
     h_flex().flex_none().items_start().line_height(1.45)
       .child(div().flex_none().w(112).text_size(12).text_color(t.muted).child(label))
@@ -335,7 +334,7 @@ function content(t, current) {
     return [...rows, ...draft(t, record)];
   }
   const paths = record.ownerAction?.protectedPaths ?? [];
-  const rows = [part(t, "Why it waits", prose(record.reason || explain(record)))];
+  const rows = [part(t, "Why it waits", prose(record.reason ? asSentence(record.reason) : explain(record)))];
   if (record.branch) {
     rows.push(part(t, "Branch", box(t).child(div().whitespace_normal().text_size(12).font_family(MONO).child(record.branch))));
   }
@@ -358,7 +357,7 @@ export function actionDialog(view, t = theme()) {
   const [kind, mark] = KINDS[item.action] ?? [item.action, "alert"];
   const where = item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id);
   const retry = open.attempted && isKeyed(open.action);
-  const sends = Boolean(SEND[open.action]) && Boolean(current.form) && !current.done && !current.busy;
+  const sends = Boolean(SEND[open.action]) && Boolean(current.form) && !current.done;
   const main = open.action === "Approve"
     // Approval is read and answered in a terminal.
     ? dialogButton(t, "studio-approve", "Approve in a terminal…", () => {
@@ -367,11 +366,15 @@ export function actionDialog(view, t = theme()) {
       closeSelf();
     }, { kind: "primary", icon: path("terminal") })
     : sends && dialogButton(t, "studio-send", retry ? "Retry with the same key" : SEND[open.action],
-      (cx) => send(current, cx), { kind: "primary", icon: path(open.action === "Merge" ? "git-merge" : "send") });
+      (cx) => send(current, cx),
+      { kind: "primary", icon: path(open.action === "Merge" ? "git-merge" : "send"), off: Boolean(current.busy) });
+  // A request is read after the dialog opens, so its height is set before.
+  const read = item.kind === "request";
 
-  return root.child(sheet(t, 640)
+  return root.child(sheet(t, 640).when(read, (el) => el.h(640))
     .child(dialogHead(t, open.action, closeSelf))
     .child(div().id("action-body").flex().flex_col().min_h(0).overflow_y_scroll().px(24).py(12).gap(16)
+      .when(read, (el) => el.flex_1())
       .child(h_flex().flex_none().gap(10).items_center()
         .child(iconTile(mark, t.blocked, tint(t.blocked)))
         .child(v_flex().flex_1().min_w(0).gap(1)
@@ -380,8 +383,9 @@ export function actionDialog(view, t = theme()) {
             .child(`${kind} · ${open.target.label} · ${where} · ${ago(item.record.updatedAt)}`))))
       .children(content(t, current)))
     .child(v_flex().flex_none().px(24).pt(8).pb(20).gap(10)
-      .when(Boolean(current.message), (el) => el.child(prose(current.message, t.blocked)))
-      .when(Boolean(current.busy), (el) => el.child(prose(current.busy, t.muted)))
+      // Two lines are kept for a message, so that none moves the buttons.
+      .child(div().id("action-message").flex_none().h(40).overflow_y_scroll()
+        .child(current.busy ? prose(current.busy, t.muted) : prose(current.message, t.blocked)))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(open.target.repo))
         .child(dialogButton(t, "studio-back", "Cancel", closeSelf))

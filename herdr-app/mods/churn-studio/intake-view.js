@@ -9,8 +9,10 @@ import { chooseOrigin, dismiss, draftOf, editDraft, originOf, refreshed, setKind
 import { OPEN, SUMMARY } from "./native.js";
 import { lockTarget } from "./project.js";
 import { backdrop, dialogButton, dialogHead, icon, label, MONO, path, radio, sheet, text } from "./ui.js";
+import { shortId } from "./work.js";
 
 const SAVE_AFTER = 500;
+const HEIGHT = 690;
 
 const CHOICES = [
   ["request", "message", "Describe a request", "Say what you want in your own words."],
@@ -19,9 +21,9 @@ const CHOICES = [
 ];
 const GOES = { request: "a new request", order: "a work order", small: "a small change" };
 const NEXT = {
-  request: "The curator reads it. Its questions or draft show under Needs you.",
-  order: "The factory plans it, then builds, reviews and lands it. It shows in the work list.",
-  small: "The factory builds, reviews and lands it. It shows in the work list.",
+  request: "Questions or a draft come to Needs you.",
+  order: "The factory plans and builds it. It is in the work list.",
+  small: "The factory builds it. It is in the work list.",
 };
 
 // Each send of a project's draft has this name, so that a dialog opened again still hears of it.
@@ -268,7 +270,7 @@ function origins(view, t, draft) {
   }
   if (view.work.confirm === "owner") {
     rows.push(h_flex().flex_none().gap(12).items_center()
-      .child(note("Some of this looks pasted. Did you write all of it yourself?", t.accent).flex_1())
+      .child(note("Some of this looks pasted. Did you write all of it yourself?", t.accent).flex_1().min_w(0))
       .child(dialogButton(t, "studio-origin-confirm", "Yes, I wrote it", (cx) => {
         syncDraft(view, cx);
         set(chooseOrigin(draftIn(view), "owner", { confirmed: true }), cx);
@@ -287,9 +289,10 @@ function outcome(view, t, draft) {
   // `work.sent` outlasts the draft that text typed meanwhile starts.
   const sent = work.sent ?? (state === "sent" ? { id, kind: draft.kind } : null);
   if (sent && state !== "unknown") {
+    const name = sent.kind === "request" ? shortId(sent.id) : sent.id;
     return [h_flex().flex_none().gap(12).items_center()
-      .child(note(`Handed in as ${sent.id}. ${NEXT[sent.kind]}`, t.done).flex_1())
-      .child(dialogButton(t, "studio-work-show", `Show ${sent.id}`, () => {
+      .child(note(`Handed in as ${name}. ${NEXT[sent.kind]}`, t.done).flex_1().min_w(0))
+      .child(dialogButton(t, "studio-work-show", "Show it", () => {
         work.sent = sent;
         show(view);
       }))];
@@ -336,23 +339,24 @@ export function workDialog(view, t = theme()) {
   const discarding = work.confirm === "discard";
   const written = Boolean(draft.text || draft.title);
 
-  const body = div().id("work-body").flex().flex_col().min_h(0).overflow_y_scroll().px(24).py(12).gap(16)
+  const body = div().id("work-body").flex().flex_col().flex_1().min_h(0).overflow_y_scroll().px(24).py(12).gap(16)
     .child(h_flex().flex_none().gap(10).items_stretch().children(CHOICES.map((c) => tile(view, t, draft, c, locked || !work.fields))))
     .child(repository(view, t, locked));
   if (work.fields) {
     body
+      .when(draft.kind !== "request", (el) => el.child(part(t, "Title", C.field(t, work.fields.title).h(34))))
+      // The line under the field is there from the start, so that typing moves nothing.
+      .child(part(t, "What do you want?", C.field(t, work.fields.text).h(104))
+        .child(note(locked ? "Changes to the text are not saved until this send is settled."
+          : "Drafts are saved as plain text in the Herdr home.", t.muted)))
+      .when(!locked, (el) => el.child(origins(view, t, draft)))
+      .children(outcome(view, t, draft))
       .when(draft.kind === "small", (el) => el.child(note(
         "A small change goes through the factory. A direct edit in the owner console is an uncommitted change in your checkout.",
-        t.muted)))
-      .when(draft.kind !== "request", (el) => el.child(part(t, "Title", C.field(t, work.fields.title).h(34))))
-      .child(part(t, "What do you want?", C.field(t, work.fields.text).h(104))
-        .when(written, (el) => el.child(note("Drafts are saved as plain text in the Herdr home.", t.muted)))
-        .when(locked, (el) => el.child(note("Changes to the text are not saved until this send is settled.", t.muted))))
-      .when(!locked, (el) => el.child(origins(view, t, draft)))
-      .children(outcome(view, t, draft));
+        t.muted)));
   }
 
-  const foot = h_flex().flex_none().px(24).pt(8).pb(20).gap(8).items_center()
+  const foot = h_flex().flex_none().h(68).px(24).pt(8).pb(20).gap(8).items_center()
     .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).text_color(discarding ? t.blocked : t.muted)
       .child(discarding ? "Discard this draft? It cannot be brought back."
         : work.target ? `Goes to ${work.target.label} as ${GOES[draft.kind]}.` : "Choose a repository first."));
@@ -372,5 +376,6 @@ export function workDialog(view, t = theme()) {
         (cx) => send(view, false, cx), { kind: "primary", icon: path("send") })));
   }
   return backdrop(view, "churn-studio-new-work", close)
-    .child(sheet(t, 640).child(dialogHead(t, "New Work", close)).child(body).child(foot));
+    // One height for every state, so that the dialog never moves.
+    .child(sheet(t, 640).h(HEIGHT).child(dialogHead(t, "New Work", close)).child(body).child(foot));
 }

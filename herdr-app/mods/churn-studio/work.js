@@ -102,6 +102,15 @@ export function workGroups(projects) {
   }));
 }
 
+// A reason as Churn records it, written as a sentence.
+export const asSentence = (value) => `${value.charAt(0).toUpperCase()}${value.slice(1)}${/[.!?]$/.test(value) ? "" : "."}`;
+
+// The row the arrow keys go to in a dropdown list of `[value, label]`, around both ends.
+export function stepChoice(choices, at, by) {
+  const place = choices.findIndex(([value]) => value === at);
+  return choices[(place + by + choices.length) % choices.length][0];
+}
+
 export const shortId = (request) => `REQ-${request.slice(-3)}`;
 // How many completed orders show before "Show more".
 const COMPLETED_SHOWN = 3;

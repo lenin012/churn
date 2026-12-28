@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, InputState, v_flex } from "gpui-base";
-import { checking, exec, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
+import { checking, exec, panes, props, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { readProjects, sendAction } from "./actions.js";
 import { actionDialog, initAction, openItem, outcomeMessage, overview } from "./attention-view.js";
 import { attentionOf, badgeOf } from "./attention.js";
@@ -14,11 +14,11 @@ import {
 } from "./native.js";
 import { isOnboarding } from "./onboard.js";
 import { approveRepository, chooseRepository, onboardPanel, openOnboarding } from "./onboard-view.js";
-import { callChurn, isOld, joinProjects, readState } from "./project.js";
+import { callChurn, followed, isOld, joinProjects, outsideOf, readState, suggestProject } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
 import { CONTENT, header as factoryHeader, NARROW, overviewBody } from "./factory-view.js";
 import { paneHead } from "./pane-view.js";
-import { initSideMenu, sideMenu } from "./side-menus.js";
+import { initSideMenu, place, sideMenu } from "./side-menus.js";
 import { sidebarOrders } from "./side-model.js";
 import { initSide, rail, sidebar } from "./side-view.js";
 import { initTabList, initTabs, tabList, tabStrip } from "./tabs-view.js";
@@ -98,6 +98,10 @@ export default class ChurnStudio extends View {
     this.checks = new Map();
     this.unfolded = new Set();
     this.openList = null;
+    this.listAt = null;
+    this.listFocus = cx.focus_handle();
+    // Whether the newly selected workspace is being looked at.
+    this.following = false;
     // The text filter of the work list: the factory view's own.
     this.query = null;
     this.action = null;
@@ -158,6 +162,7 @@ export default class ChurnStudio extends View {
 
   // The layout's factory view does what the bar and the overlays ask.
   serve(cx) {
+    this.follow(cx);
     // The bar's New Work: this waits for the first read, to know the projects.
     const opened = shared(NEW_WORK);
     if (opened && this.projects) {
@@ -189,6 +194,32 @@ export default class ChurnStudio extends View {
       }
       cx.notify();
     }
+  }
+
+  // The panel goes to the project of each workspace as it is selected. What the switcher picks stays until then.
+  follow(cx) {
+    const space = spaces().find((s) => s.active);
+    if (!space || !this.projects || this.following || viewState().space === space.id) return;
+    this.following = true;
+    cx.spawn(async (cx) => {
+      const folder = place(space, panes());
+      const project = suggestProject(space, this.projects.filter((p) => p.registered), folder);
+      let top = null;
+      // Folders of another machine are not read.
+      if (!project && !space.machine && folder) {
+        const found = await exec("git", ["-C", folder, "rev-parse", "--show-toplevel"], { timeout: 9000 }).catch(() => null);
+        if (found?.code === 0) top = found.stdout.trim();
+      }
+      this.following = false;
+      // Another one was selected meanwhile: the next turn takes it.
+      if (spaces().find((s) => s.active)?.id !== space.id) return;
+      const next = followed(project, folder || space.name, top);
+      // The onboarding of this very folder stays: its own terminal is a new workspace.
+      if (this.onboard && !this.onboard.busy && this.onboard.repo?.top !== next.project) this.onboard = null;
+      this.openList = null;
+      setShared(OPEN, false);
+      this.change({ ...next, space: space.id }, cx);
+    });
   }
 
   answer(token, result, cx, unheard) {
@@ -332,7 +363,7 @@ export default class ChurnStudio extends View {
   render(cx) {
     const role = props()?.role;
     if (role === "bar") return bar(this);
-    if (role === "factory") return this.factory(cx);
+    if (role === "factory") return this.shielded(this.factory(cx));
     if (role === "tabs") return tabStrip(this, cx);
     if (role === "tab-list") return tabList(this);
     if (role === "pane-head") return paneHead(this);
@@ -348,6 +379,18 @@ export default class ChurnStudio extends View {
 
   changeView(change) {
     changeView(change);
+  }
+
+  // While a dropdown is open, a press beside it closes it and does nothing else.
+  shielded(content) {
+    const close = (_e, cx) => {
+      this.openList = null;
+      cx.stop_propagation();
+      cx.notify();
+    };
+    return v_flex().size_full().min_h(0).relative().child(content)
+      .when(Boolean(this.openList), (el) => el.child(div().id("studio-shield").absolute().top(0).left(0).size_full()
+        .on_mouse_down("left", close).on_mouse_down("right", close)));
   }
 
   change(change, cx) {
@@ -399,6 +442,8 @@ export default class ChurnStudio extends View {
         missing: this.state === "missing",
       }, t));
     }
+    const outside = this.projects && !shared(OPEN) && outsideOf(view, this.projects);
+    if (outside) return page(this.outsidePage(t, outside));
     const empty = this.emptyPage(t);
     if (empty) return page(empty);
 
@@ -431,6 +476,23 @@ export default class ChurnStudio extends View {
   // The last error, without its full stop.
   problem() {
     return (Object.values(this.errors)[0]?.message ?? "").replace(/[.\s]+$/, "");
+  }
+
+  // The selected workspace's folder has no factory.
+  outsidePage(t, { path: folder, git }) {
+    const name = folder.split("/").filter(Boolean).at(-1);
+    return emptyState(t, {
+      id: "studio-outside",
+      mark: "folder",
+      title: git ? `${name} isn't onboarded yet` : "No project in this folder",
+      line: git
+        ? "Onboard this repository and the factory can take work for it."
+        : "The factory works on Git repositories. Open a project folder to see its work.",
+      buttons: [git
+        ? { id: "outside-onboard", label: `Onboard ${name}`, action: (cx) => openOnboarding(this, folder, cx) }
+        : { id: "outside-open", label: "Open a project", action: (cx) => chooseRepository(this, "open", cx) }],
+      link: { id: "outside-all", label: "See all projects", action: (_e, cx) => this.change({ project: ALL }, cx) },
+    });
   }
 
   // Null: there are records to show.

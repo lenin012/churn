@@ -92,8 +92,13 @@ terminal and Open folder show `sheet` first, so the new terminal is seen.
 (the sidebar was folded because the window is narrow), each under the
 `churn.studio` prefix.
 
-`churn.studio.view` is `{ project, closed }`: `project` is a repository path,
+`churn.studio.view` is `{ project, closed, space, outside }`: `project` is a repository path,
 `"all"`, or null while nothing is chosen (only then is one suggested).
+
+The panel follows the selected workspace (`follow` in `main.js`). `space` is the last one it followed, so what
+the switcher picks stays until another is selected. The project is the one `suggestProject` gives among the
+registered ones. With none, `project` is the folder itself and `outside` is `{ path, git }`: the panel offers to
+onboard a Git repository, and says that any other folder has no project. A remote folder is not read.
 
 ## Projects and targets
 
@@ -163,6 +168,14 @@ A window takes its size from `window.json` in its home at start, so another widt
   New Work, and `churn.studio.show` (`{ at, what }`) opens `projects`, `menu`,
   `guide`, `action` (with `id` and `action`) or `side-menu` (with `space` or
   `machine`).
+
+## Dropdowns and dialogs in use
+
+- A dialog keeps its size and the place of its controls while it is open. Lines that appear later have their room
+  from the start, and a dialog whose content comes later has a set height.
+- A press that closes a dropdown, menu or dialog does nothing else. In the factory view a clear layer takes it
+  while a dropdown is open; it does not cover the bar, the sidebar or the terminals.
+- A dropdown takes Up, Down, Enter and Escape.
 
 ## Owner actions
 
