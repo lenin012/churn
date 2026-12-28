@@ -168,10 +168,10 @@ A request keeps the origin it was created with, and only a drafted request can b
 - Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/delegated-intake.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
 
 ### orders-26
-A clean draft of the owner's own request is handed in by itself; an external request, a feature, a draft with an assumption and a draft with a lane wait for the owner's Hand in.
-- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`
+A clean draft of the owner's own request is handed in by itself; an external request, a feature, a draft with an assumption, a draft that rests on a delegated answer and a draft with a lane wait for the owner's Hand in.
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`; none states the part about a delegated answer.
 - Code: `packages/cli/src/curate.ts:237-244`, `packages/cli/src/curate.ts:418-419`
-- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/state.test.ts`
+- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/state.test.ts`; the part about a delegated answer has no test.
 
 ### orders-27
 One curator run works on a request at a time; a killed run fails the request, and a late result is ignored.
@@ -216,7 +216,7 @@ An event with a recorded decision is never asked again; a foreman's run that fai
 - Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/foreman-stand-in.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`
 
 ### orders-34
-An open order that is not held and for which nothing runs, waits or is decided becomes blocked with a reason, unless its tasks are all settled and it lacks no approval that it needs.
+An open order that is not held and for which nothing runs, waits or is decided becomes blocked with a reason, unless it has a task, its tasks are all settled, its newest event is not a failed merge and it lacks no approval that it needs.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
 - Code: `packages/cli/src/db.ts:2954-2973`
 - Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
