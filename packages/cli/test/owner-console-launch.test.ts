@@ -11,7 +11,7 @@ import {
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { delimiter, join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Role, UserConfig } from "@churn/contracts";
 import { attach, type Context, type Model, type Pi, type Provider } from "../assets/owner-console/attach.ts";
@@ -201,6 +201,29 @@ test("a work console has the gateway's token and models, and no sign-in", { time
   assert.equal(readFileSync(join(seen.agent, "models.json"), "utf8"), MODELS);
   assert.deepEqual(readdirSync(workDir).sort(), ["auth.json", "models.json", "settings.json"]);
   assert.equal(readFileSync(join(workDir, "settings.json"), "utf8"), "{}");
+});
+
+test("a work console opens again beside pi's empty auth.json, and not beside a sign-in", { timeout: TEST_LIMIT_MS }, async () => {
+  configure("work");
+  const auth = join((await open(gatewayed)).agent, "auth.json");
+  try {
+    writeFileSync(auth, "{}");
+    await open(gatewayed);
+    for (const [i, text] of [AUTH, "", "[]"].entries()) {
+      writeFileSync(auth, text);
+      const { address } = await hc.run({
+        name: `beside${i}`,
+        cwd: gatewayed,
+        labels: {},
+        command: { argv: [process.execPath, cli, "console"] },
+        env: environment,
+      });
+      assert.equal((await finished(address)).exit_code, 1, text);
+      assert.match((await hc.read(address, 50)).replace(/\s+/g, " "), /is a sign-in beside the gateway/);
+    }
+  } finally {
+    rmSync(auth, { force: true });
+  }
 });
 
 test("the route's models follow the side and the console settings", async () => {
@@ -657,7 +680,7 @@ test("the real pi shows the floor and /churn", { skip: withoutPi, timeout: TEST_
 });
 
 /** `churn console` with the real pi, and what the owner sees and presses in it. */
-async function realConsole(t: TestContext, name: string, cwd: string, ...args: string[]) {
+async function realConsole(name: string, cwd: string, ...args: string[]) {
   const { CHURN_PI: _, ...env } = environment;
   const { address } = await hc.run({
     name,
@@ -672,8 +695,7 @@ async function realConsole(t: TestContext, name: string, cwd: string, ...args: s
       // The terminal wraps lines, so all white space counts as one space.
       await until(async () => found(last = (await hc.read(address, 60)).replace(/\s+/g, " ")), what);
     } catch (error) {
-      t.diagnostic(last);
-      throw error;
+      throw new Error(`${(error as Error).message}; the screen: ${last}`);
     }
   };
   const shows = (text: string) => screen((shown) => shown.includes(text), text);
@@ -685,19 +707,28 @@ async function realConsole(t: TestContext, name: string, cwd: string, ...args: s
     await shows(line);
     await press("enter");
   };
-  /** Selects a model with `/model`. For one outside its scope pi may open the picker, where Tab shows all. */
-  const select = async (model: string, seen: string) => {
-    await submit(`/model ${model}`);
-    await screen((shown) => shown.includes(seen) || shown.includes("Scope:"), seen);
-    if (last.includes(seen)) return;
-    await press("tab");
+  /** Selects a model in the picker of `/model`, which opens on the allowed ones. Tab shows all. */
+  const select = async (id: string, seen: string, all = false) => {
+    // What is typed next must reach the picker and never the editor, so an earlier picker must be gone first.
+    await screen((shown) => !shown.includes("Scope:"), "no picker");
+    await submit("/model");
+    await shows("Scope:");
+    if (all) await press("tab");
+    await type(id);
     await press("enter");
     await shows(seen);
   };
-  return { screen, shows, press, submit, select, kill: () => hc.kill(address) };
+  /** Submits a prompt that must not be sent. Pi would show a sent one in the transcript. */
+  const withheld = async (line: string, why: string) => {
+    await submit(line);
+    await screen((shown) => !shown.includes(line) && shown.includes(`churn: no inference: ${why}`), `${line} to be refused`);
+    // Time for a request to arrive, if there were one.
+    await delay(2_000);
+  };
+  return { screen, shows, press, submit, select, withheld, kill: () => hc.kill(address) };
 }
 
-test("the real pi opens a personal console on Astra and switches to Sol", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {
+test("the real pi opens a personal console on Astra and switches to Sol", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
   configure("personal");
   // Made up, and not expired, so that pi does not try to refresh it. No prompt is ever submitted here: it would go to
   // the live service.
@@ -706,13 +737,12 @@ test("the real pi opens a personal console on Astra and switches to Sol", { skip
       type: "oauth", access: "made-up", refresh: "made-up", expires: Date.now() + 86_400_000, accountId: "made-up",
     },
   }));
-  const pi = await realConsole(t, "real-personal", repo);
+  const pi = await realConsole("real-personal", repo);
   try {
     await pi.shows(`model: ${astra}`);
     // The widget is drawn again every 15 seconds.
-    await pi.select(sol, `model: ${sol}`);
-    const unapproved = "openai-codex/gpt-6-luna";
-    await pi.select(unapproved, `churn: no inference: ${unapproved} is not one of this console's models`);
+    await pi.select("gpt-6.2-sol", `model: ${sol}`);
+    await pi.select("gpt-6-luna", "churn: no inference: openai-codex/gpt-6-luna is not one of this console's models", true);
   } finally {
     await pi.kill();
     writeFileSync(join(signIn, "auth.json"), AUTH);
@@ -761,8 +791,9 @@ async function scriptedServer() {
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, replies, server };
 }
 
-test("the real pi reads, applies only the chosen patch, and stays on the allowed model", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async (t) => {
-  const checkout = project(join(root, "smoke"), "work");
+/** A work console with the real pi, whose gateway is a local server, in a checkout with one committed note. */
+async function workConsole(name: string) {
+  const checkout = project(join(root, name), "work");
   const note = join(checkout, "note.txt");
   writeFileSync(note, "synthetic note\n");
   git(checkout, "add", "note.txt");
@@ -775,15 +806,24 @@ test("the real pi reads, applies only the chosen patch, and stays on the allowed
       anthropic: { baseUrl: url, api: "anthropic-messages", models: [{ id: "claude-test" }, { id: "claude-other" }] },
     },
   }));
-  const approved = "anthropic/claude-test";
-  const unapproved = "anthropic/claude-other";
-  let pi = await realConsole(t, "real-work", checkout);
+  const pi = await realConsole(name, checkout);
   /** One prompt of the owner, with the replies that answer it. */
   const turn = async (prompt: string, ...scripted: typeof replies) => {
     replies.push(...scripted);
     await pi.submit(prompt);
     await pi.shows(scripted.at(-1) as string);
   };
+  const close = () => {
+    server.close();
+    writeFileSync(join(workDir, "models.json"), MODELS);
+  };
+  return { checkout, note, url, requests, pi, turn, close };
+}
+
+const approved = "anthropic/claude-test";
+
+test("the real pi reads, and applies only the chosen patch", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+  const { checkout, note, requests, pi, turn, close } = await workConsole("real-edit");
   const menu = async () => {
     await pi.submit("/churn");
     await pi.shows("Refresh");
@@ -796,6 +836,7 @@ test("the real pi reads, applies only the chosen patch, and stays on the allowed
     await turn("propose", [["propose_edit", { summary: "one change", edits }]], answer);
     assert.equal(readFileSync(note, "utf8"), "synthetic note\n");
     await menu();
+    await pi.shows("Return to read-only");
     // `Review direct edit` is second, after `New request`.
     await pi.press("down");
     await pi.press("enter");
@@ -820,6 +861,10 @@ test("the real pi reads, applies only the chosen patch, and stays on the allowed
     // Cancel is first.
     await pi.press("enter");
     await backToMenu("Cancel: change nothing");
+    await pi.screen(
+      (shown) => shown.includes("assistant: read-only") && !shown.includes("Return to read-only"),
+      "the console to be read-only after Cancel",
+    );
     await pi.press("escape");
     assert.equal(git(checkout, "status", "--porcelain"), "");
 
@@ -850,24 +895,50 @@ test("the real pi reads, applies only the chosen patch, and stays on the allowed
     });
     assert.equal(floor.status, 0, floor.stderr);
     assert.deepEqual(JSON.parse(floor.stdout).requests, []);
+  } finally {
+    await pi.kill();
+    close();
+  }
+});
 
-    await pi.select(unapproved, `churn: no inference: ${unapproved} is not one of this console's models`);
+test("the real pi sends nothing to an unapproved model or another address, also on resume", { skip: withoutPi, timeout: TEST_LIMIT_MS }, async () => {
+  const { checkout, url, requests, turn, close, ...first } = await workConsole("real-route");
+  let { pi } = first;
+  const elsewhere = await scriptedServer();
+  try {
+    await pi.shows(`model: ${approved}`);
+    // Without an answer there is no session to continue.
+    await turn("read", "first answer");
+
+    const unapproved = "anthropic/claude-other";
+    const refusal = `${unapproved} is not one of this console's models`;
+    await pi.select("claude-other", `churn: no inference: ${refusal}`, true);
     const asked = requests.length;
-    await pi.submit("hello");
-    // The notice of the selection says the same, so it is the wait that gives a request the time to arrive.
-    await pi.shows("churn: no inference");
-    await delay(2_000);
+    await pi.withheld("unapproved prompt", refusal);
     assert.equal(requests.length, asked);
 
     await pi.kill();
-    pi = await realConsole(t, "real-work-continued", checkout, "--continue");
+    pi = await realConsole("real-route-continued", checkout, "--continue");
+    await pi.shows("first answer");
     await pi.shows(`model: ${approved}`);
     await delay(2_000);
     assert.equal(requests.length, asked);
+
+    await pi.select("claude-other", `churn: no inference: ${refusal}`, true);
+    await pi.withheld("resumed prompt", refusal);
+    assert.equal(requests.length, asked);
+
+    // The console's own copy now leads to another server, which `/model` reads again.
+    const models = join(consoleFolder(CHURN_STATE_DIR!, checkout), "work", "models.json");
+    writeFileSync(models, readFileSync(models, "utf8").replace(url, elsewhere.url));
+    const changed = "Churn changed since this console started";
+    await pi.select("claude-test", `churn: no inference: ${changed}`);
+    await pi.withheld("rerouted prompt", changed);
+    assert.deepEqual([requests.length, elsewhere.requests.length], [asked, 0]);
   } finally {
     await pi.kill();
-    server.close();
-    writeFileSync(join(workDir, "models.json"), MODELS);
+    elsewhere.server.close();
+    close();
   }
 });
 

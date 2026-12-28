@@ -124,6 +124,16 @@ function writeSettings(dir: string) {
   writeFileSync(file, JSON.stringify({ ...settings, cacheWarming: "off" }, null, 2), { mode: 0o600 });
 }
 
+/** Pi itself leaves an `auth.json` with an empty object where there was none. Only that one, or none, holds no sign-in. */
+function holdsNoSignIn(file: string): boolean {
+  if (!existsSync(file)) return true;
+  try {
+    return JSON.stringify(JSON.parse(readFileSync(file, "utf8"))) === "{}";
+  } catch {
+    return false;
+  }
+}
+
 /** The route's own agent directory, never one of the roles'. */
 function prepareAgentDir(folder: string, { route, auth, models }: Access): string {
   const dir = route.kind === "personal" ? agentDir(folder, auth) : privateDir(join(folder, route.kind));
@@ -131,7 +141,7 @@ function prepareAgentDir(folder: string, { route, auth, models }: Access): strin
     throw new Error(`${join(dir, "models.json")} could move the model route: move it away`);
   }
   if (route.kind === "work") {
-    if (existsSync(join(dir, "auth.json"))) {
+    if (!holdsNoSignIn(join(dir, "auth.json"))) {
       throw new Error(`${join(dir, "auth.json")} is a sign-in beside the gateway: move it away`);
     }
     writeFileSync(join(dir, "models.json"), readFileSync(models!), { mode: 0o600 });

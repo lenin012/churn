@@ -284,6 +284,8 @@ export function controls(
     // Cancel is first, so that a second Enter cannot apply.
     const action = await ctx.ui.select("Apply this patch to the main checkout?", [CANCEL, APPLY, FACTORY]);
     if (action === FACTORY) return useFactory(ctx, shown.proposal, shown.patch);
+    if (action === CANCEL) return drop(shown.proposal);
+    // Escape keeps the proposal.
     if (action !== APPLY) return;
     let result: Awaited<ReturnType<typeof direct.apply>>;
     try {

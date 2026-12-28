@@ -65,9 +65,13 @@ export function plan(repo: string, edits: Edit[]): Change[] {
   const changes = new Map<string, Change>();
   const folded = new Map<string, string>();
   for (const { path, old, new: next } of edits) {
-    const other = folded.get(path.toLowerCase());
-    if (other !== undefined && other !== path) refuse(path, `differs from ${JSON.stringify(other)} only by letter case`);
-    folded.set(path.toLowerCase(), path);
+    // Some file systems take these for one file.
+    const fold = path.normalize("NFC").toLowerCase();
+    const other = folded.get(fold);
+    if (other !== undefined && other !== path) {
+      refuse(path, `differs from ${JSON.stringify(other)} only by letter case or Unicode form`);
+    }
+    folded.set(fold, path);
     if (old === next) refuse(path, "has an edit that changes nothing");
 
     let change = changes.get(path);

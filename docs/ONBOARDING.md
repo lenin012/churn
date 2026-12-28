@@ -545,7 +545,7 @@ console:
   allowedModels: [anthropic/<model-a>, anthropic/<model-b>]
 ```
 
-In the console, `/model <provider>/<model>` switches between the allowed models, and Ctrl+P cycles through them. Pi can also show other models. On one of those the console says so and sends nothing. It never changes the model for you, also not after a failed request. A model in the list may still be one that your account cannot use: that shows only when you send a message.
+In the console, `/model` opens a list of the allowed models to choose from, and Ctrl+P cycles through them. Tab in the list also shows Pi's other models. On one of those the console says so and sends nothing. It never changes the model for you, also not after a failed request. A model in the list may still be one that your account cannot use: that shows only when you send a message.
 
 ### The `/churn` controls
 
@@ -586,8 +586,8 @@ A work order drafted from an owner request with no assumptions is handed in by i
 For a small change that you do not want to send through the factory, ask the assistant for it. The assistant can only propose it: a proposal changes nothing, and only one waits at a time.
 
 1. Choose **Review direct edit**. It shows the assistant's summary, the files and the whole diff. Control and invisible characters show as `<U+XXXX>`, and tabs as `⇥`.
-2. Enter goes on to the choices. Escape goes back and applies nothing.
-3. To decline, choose **Cancel: change nothing**, which is first. Nothing is written without a new review.
+2. Enter goes on to the choices. Escape goes back, applies nothing and keeps the proposal.
+3. To decline, choose **Cancel: change nothing**, which is first. It writes nothing and drops the proposal. To change your mind, ask the assistant for a new one.
 4. To change the files, choose **Apply this patch**. It writes what the diff showed. If a file, the session, the config or the proposal changed since you were shown it, nothing is applied, and you ask for a new proposal.
 5. **Use the factory instead** opens the summary and the diff as external text for a new request. Nothing is submitted until you confirm.
 

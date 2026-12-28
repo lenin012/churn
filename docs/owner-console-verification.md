@@ -15,17 +15,18 @@ Two runs of one test, recorded in [the real Pi load check](owner-console-pi-load
 
 ## Smoke test with the real Pi
 
-Two tests in `packages/cli/test/owner-console-launch.test.ts`, whose names start with `the real pi opens a personal console` and `the real pi reads, applies`, launch `churn console` in a test hc session and press keys in it. They need `hc` and `pi` on the `PATH`, and a `pi` whose catalog has `openai-codex/gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`. **Without `pi` they are skipped, and a skipped test proves nothing:** check in the output that both ran.
+Three tests in `packages/cli/test/owner-console-launch.test.ts`, whose names start with `the real pi opens a personal console`, `the real pi reads, and applies` and `the real pi sends nothing to an unapproved model`, launch `churn console` in a test hc session and press keys in it. They need `hc` and `pi` on the `PATH`, and a `pi` whose catalog has `openai-codex/gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`. **Without `pi` they are skipped, and a skipped test proves nothing:** check that `pi --version` works where they run.
 
 - **Personal**, with a made-up sign-in and no prompt: the console opens on Astra, `/model` selects Sol, and an unapproved model gives the refusal.
-- **Work**, against a local Anthropic server with scripted replies: the tools of the request, a scripted read, scripted `bash` and `write` calls that change nothing, a cancelled and an applied direct edit, a New request that is left, no request after an unapproved model, and `--continue` on the default.
+- **Work, direct edit**, against a local Anthropic server with scripted replies: the tools of the request, a scripted read, scripted `bash` and `write` calls that change nothing, a direct edit that Cancel drops and one that is applied, and a New request that is left.
+- **Work, route**, against the same kind of server: no request on an unapproved model. Then, after `--continue`: the default model, again no request on an unapproved model, and no request to either server once the console's `models.json` leads to a second one.
 
 **They cannot show** live access to Astra or Sol, or that your account may use them, a real sign-in or its refresh, a real gateway, a real model's use of the tools, or herdr-app.
 
 | Result | Real hc |
 |---|---|
-| Personal smoke test | not verified |
-| Work smoke test | not verified |
+| Personal smoke test | passed on 2026-12-27, Pi 1.11.0, Git tree `e06ca4e` |
+| Work smoke tests, direct edit and route | both passed in the same run |
 | Live Astra access | not verified |
 | Live Sol access | not verified |
 
@@ -76,4 +77,4 @@ Measure the console's part apart from Churn's own time and from the calls that h
 
 ## Also not verified
 
-As [the load check](owner-console-pi-load.md#not-checked) lists: signed-in routing, the work route, reload and compaction, `/new`, `/resume` and `/fork`, and narrow widths. The finished extension loads in real Pi, but these have not been seen at work there: the menu's requests and orders, submitting, answering and handing in, notices, the briefing, `churn_evidence` and the History view. Tests with a stand-in for Pi cover them.
+As [the load check](owner-console-pi-load.md#not-checked) lists, beyond what the smoke tests show: signed-in routing, the work route with a real gateway, reload and compaction, `/new`, `/resume` and `/fork`, and narrow widths. The finished extension loads in real Pi, but these have not been seen at work there: the menu's requests and orders, submitting, answering and handing in, notices, the briefing, `churn_evidence` and the History view. Tests with a stand-in for Pi cover them.

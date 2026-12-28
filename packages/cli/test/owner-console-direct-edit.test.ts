@@ -162,18 +162,27 @@ test("escape, cancel and Return to read-only write nothing", async (t) => {
   assert.match(console.notices.at(-1)!, /a\.txt, src\/b\.sh proposed, not applied/);
   await console.run(choose("Review direct edit"), reply(false));
   await console.run(...review, reply(undefined));
-  await console.run(...review, (dialog) => {
-    assert.deepEqual(dialog.options, ["Cancel: change nothing", "Apply this patch", "Use the factory instead"]);
-    return "Cancel: change nothing";
-  });
-  // The proposal is still there, until it is dropped.
-  await console.run(choose("Return to read-only"), (dialog) => {
+
+  const readOnly: Step = (dialog) => {
     assert.deepEqual(dialog.options!.slice(0, 2), ["New request", "Review direct edit"]);
     assert.ok(!dialog.options!.includes("Return to read-only"));
     assert.match(dialog.title, /assistant: read-only/);
-    return "Refresh";
-  });
-  await console.run(choose("Review direct edit"));
+    return "Review direct edit";
+  };
+  // Escape kept the proposal, and this drops it.
+  await console.run(choose("Return to read-only"), readOnly);
+  assert.match(console.notices.at(-1)!, /no direct edit is proposed/);
+
+  await console.propose();
+  await console.run(
+    ...review,
+    (dialog) => {
+      assert.deepEqual(dialog.options, ["Cancel: change nothing", "Apply this patch", "Use the factory instead"]);
+      return "Cancel: change nothing";
+    },
+    readOnly,
+  );
+  assert.match(console.notices.at(-1)!, /no direct edit is proposed/);
   console.unchanged();
 });
 
@@ -300,6 +309,7 @@ test("a refused edit writes nothing", (t) => {
     [[{ path: "link.txt", old: "one", new: "1" }], /not a regular file/],
     [[create("src")], /not a regular file/],
     [[create("x"), create("X")], /letter case/],
+    [[create("\u00e9.txt"), create("e\u0301.txt")], /Unicode form/],
     [[{ path: "latin1.txt", old: "a", new: "b" }], /UTF-8/],
     [[{ path: "nul.txt", old: "a", new: "c" }], /UTF-8/],
     [[{ path: "a.txt", old: "one", new: "\0" }], /UTF-8/],
