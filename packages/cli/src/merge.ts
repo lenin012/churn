@@ -8,7 +8,7 @@ import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import {
-  changedChecks, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
+  changedDeclarations, type Check,definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
   addMerge, approvedOwnerGate, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
@@ -128,7 +128,8 @@ export async function merge(orderId: string): Promise<void> {
  * Otherwise the owner's merge, and one that lands nothing, require the checks that the tasks name. The foreman's also requires those that failed before, and every
  * declared check when the tasks name none. A factory with a project home always has the full gate, and a check that its
  * tasks name and it no longer declares is dropped. An order in a named lane always has the full gate too. `factory` is
- * the approved one, as the order's lane sees it.
+ * the approved one, as the order's lane sees it. With `layeredChecks` enabled the gate is full too, but no check of
+ * level `full` runs here, whatever names it.
  */
 async function prove(
   db: Db,
@@ -149,7 +150,11 @@ async function prove(
   const known = (names: string[]) => (homed ? names.filter((name) => Object.hasOwn(definition.checks, name)) : names);
   let required = known(requiredChecks(db, order.orderId));
   const target = await wtDriver.resolve(order.repo, `refs/heads/${targetName}`);
+  const layered = Boolean(definition.layeredChecks?.enabled);
+  /** A check that no ordinary merge runs. A name that is no longer declared is none of them, so it is still refused. */
+  const deferred = (name: string) => layered && definition.checks[name]?.level === "full";
   const full =
+    layered ||
     homed ||
     order.lane !== null ||
     isLanding(db, order.orderId) ||
@@ -157,8 +162,8 @@ async function prove(
     Object.values(definition.checks).some((check) => check.workerDefault === false || check.runFiles);
   if (full && head === target) return [];
   if (head !== target && (full || by === "foreman")) {
-    const declared = Object.keys(definition.checks);
-    if (!required.length && !declared.length && by === "foreman") {
+    const declared = Object.keys(definition.checks).filter((name) => !deferred(name));
+    if (required.every(deferred) && !declared.length && by === "foreman") {
       const why = "no check proved it: its tasks name none and the factory declares none; only the owner merges it";
       throw ownerMerge(why, order, targetName, []);
     }
@@ -170,6 +175,7 @@ async function prove(
     // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
   }
+  required = required.filter((name) => !deferred(name));
   // A lane's own check reads evidence outside the commit, so only its run in this merge counts.
   const own = ownChecks(factory.shared, definition);
   const ran = new Map<string, boolean>();
@@ -187,7 +193,8 @@ async function prove(
   if (homeCommit !== null && order.homeCommit !== homeCommit) {
     const before = (await loadFactory(order.repo, order.homeCommit, { lane: order.lane })).definition.checks;
     picked = Object.entries(definition.checks)
-      .filter(([name, spec]) => spec.runFiles && !isDeepStrictEqual(before[name]?.runFiles, spec.runFiles))
+      .filter(([name, spec]) =>
+        !deferred(name) && spec.runFiles && !isDeepStrictEqual(before[name]?.runFiles, spec.runFiles))
       .map(([name, spec]) => ({ name, file: fileToProve({ name, ...spec }, worktree, head) }));
   }
   const runs = [...required.map((name) => ({ name, file: undefined })), ...picked];
@@ -428,7 +435,7 @@ async function land(
       const after = await definitionAt(order.repo, head);
       // Also in the commit that is landed onto, whatever the checkout holds.
       landingDefinition(order, before);
-      const changed = changedChecks(declaredChecks(before), declaredChecks(after));
+      const changed = changedDeclarations(before, after);
       if (changed.length) declared = { ...gateChecks(order.lane, before, after, changed), changed };
       if (declared && by === "foreman") {
         const why = `changes the declared checks ${changed.join(", ")}; only the owner merges it`;

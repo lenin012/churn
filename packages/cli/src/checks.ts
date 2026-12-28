@@ -9,7 +9,7 @@ import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
-import { commitSource, directorySource, loadDefinition } from "@churn/definition";
+import { commitSource, declaredChecks, directorySource, loadDefinition } from "@churn/definition";
 import { type StatePaths, writeFileAtomic } from "@churn/journal";
 import { alive, type Db, fileProof, findPass, newestPassedRun, type Order, recordPass } from "./db.ts";
 import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
@@ -142,6 +142,16 @@ export function changedChecks(before: Record<string, CheckSpec>, after: Record<s
   return [...new Set([...Object.keys(after), ...Object.keys(before)])].filter(
     (name) => !isDeepStrictEqual(before[name], after[name]) || keptBefore.indexOf(name) !== keptAfter.indexOf(name),
   );
+}
+
+/**
+ * The checks that differ between two definitions. Turning `layeredChecks` on or off changes what an ordinary merge
+ * proves, so it changes every check of both.
+ */
+export function changedDeclarations(before: FactoryDefinition, after: FactoryDefinition): string[] {
+  const [was, is] = [declaredChecks(before), declaredChecks(after)];
+  if (Boolean(before.layeredChecks?.enabled) === Boolean(after.layeredChecks?.enabled)) return changedChecks(was, is);
+  return ["x-churn.layeredChecks", ...new Set([...Object.keys(is), ...Object.keys(was)])];
 }
 
 /** The first file, by path, that `commit` has for a `runFiles` check. The worktree holds `commit`. */

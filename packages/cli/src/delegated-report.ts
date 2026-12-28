@@ -35,7 +35,10 @@ export async function checksOfLandings(
   return (commit, home, lane) => {
     const definition = found.get(`${commit}:${home}`);
     if (!definition || (lane !== null && !Object.hasOwn(definition.lanes ?? {}, lane))) return;
-    return laneDefinition(definition, lane).checks;
+    const { checks, layeredChecks } = laneDefinition(definition, lane);
+    if (layeredChecks?.enabled) return checks;
+    // Without the switch a level means nothing, so what reads these finds one only where it counts.
+    return Object.fromEntries(Object.entries(checks).map(([name, { level: _, ...spec }]) => [name, spec]));
   };
 }
 
@@ -70,15 +73,17 @@ function unproved(db: Db, repo: string, orderId: string, files: string[], checks
   const declared = checksOf(commit!, home, lane);
   if (!declared) return { unknown: "the checks of the landed commit cannot be read" };
   const full = home !== null || lane !== null || isLanding(db, orderId) || Boolean(oneOrderFeature(db, orderId)) ||
-    Object.values(declared).some((check) => check.workerDefault === false || check.runFiles);
+    Object.values(declared).some((check) => check.workerDefault === false || check.runFiles || check.level);
   const named = requiredChecks(db, orderId);
-  const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
-    // A project home drops a check that it no longer declares.
-    .filter((name) => home === null || Object.hasOwn(declared, name));
-  if (!required.length) return { unknown: "no check is required of it" };
   const passed = (name: string, proof: string, command: string | undefined) =>
     hasPassingProof(db, orderId, proof, commit!, full ? "merge" : undefined,
       home === null ? undefined : { commit: home, command: command! });
+  const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
+    // A project home drops a check that it no longer declares.
+    .filter((name) => home === null || Object.hasOwn(declared, name))
+    // An ordinary merge of layered checks runs no `full` one, so it answers only where a merge did run it.
+    .filter((name) => declared[name]?.level !== "full" || passed(name, name, declared[name]!.run));
+  if (!required.length) return { unknown: "no check is required of it" };
   const failed = required.find((name) => !passed(name, name, declared[name]?.run));
   if (failed !== undefined) return `check ${failed} has no passed proof on the landed commit`;
   for (const file of files) {

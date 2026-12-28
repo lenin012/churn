@@ -12,7 +12,7 @@ import {
   factoryIdProblem, homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
 } from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
-import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
+import { changedDeclarations, type Check,firstFile, logName, runCheck } from "./checks.ts";
 import { lock, openDb, quietRefusal, readyHomePatches, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
 import { changedPaths, isApplied, patchedTree, scratchOf } from "./home-patch.ts";
 import { commitGit, questions } from "./onboard.ts";
@@ -387,7 +387,7 @@ function showDiff(dir: string, from: string, to: string): void {
 }
 
 function showChanged(before: FactoryDefinition, after: FactoryDefinition): string[] {
-  const changed = changedChecks(declaredChecks(before), declaredChecks(after));
+  const changed = changedDeclarations(before, after);
   console.log(changed.length
     ? `\nchanged checks: ${changed.join(", ")}. Every check runs before the approval, with your rights`
     : "\nno check changed: no command runs");
