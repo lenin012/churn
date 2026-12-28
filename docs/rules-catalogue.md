@@ -780,7 +780,13 @@ Each failing period gets one repair draft, an external request in the lane `inte
 - Code: `packages/cli/src/periodic-full-checks.ts:154-215`, `packages/cli/src/db.ts:3091-3115`, `packages/cli/src/delegated-hand-in.ts:185-191`
 - Tests: `packages/cli/test/integration/full-check-repair-draft.test.ts`
 
-**Counts:** 40 entries. Covered by unit or rules tests: 1. Covered only by integration tests: 36. Gaps: 3 (landing-06, landing-16, landing-28).
+### landing-41
+Without a project home, only the owner's merge lands the order of a lane definition, which the draft that was handed in for it says it is, even when no protected path changes.
+- ADR: `docs/adr/0086-author-lane-definitions-through-intake.md`
+- Code: `packages/cli/src/merge.ts:442-455`, `packages/cli/src/db.ts:3837-3849`
+- Tests: `packages/cli/test/integration/merge-candidate-checks.test.ts`
+
+**Counts:** 41 entries. Covered by unit or rules tests: 1. Covered only by integration tests: 37. Gaps: 3 (landing-06, landing-16, landing-28).
 
 ## Allowance
 
@@ -1169,11 +1175,11 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 | Orders and tasks | 50 | 6 | 44 | 0 |
 | Holds and waits | 15 | 0 | 15 | 0 |
 | Retries and review limits | 19 | 0 | 19 | 0 |
-| Landing | 40 | 1 | 36 | 3 |
+| Landing | 41 | 1 | 37 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
 | Lanes | 22 | 5 | 17 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **185** | **14** | **166** | **5** |
+| **Total** | **186** | **14** | **167** | **5** |
 
 ## Defects
 

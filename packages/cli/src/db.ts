@@ -8,7 +8,7 @@ import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
-import type { FeatureDraft } from "./draft.ts";
+import type { FeatureDraft, LaneDefinitionDraft, OrderDraft } from "./draft.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -3832,6 +3832,20 @@ export function requestEntries(db: Db, requestId: string): RequestRow["entries"]
     .map(({ kind, body, at }) => (
       { kind: kind as RequestRow["entries"][number]["kind"], ...JSON.parse(body as string), at: at as string }
     ));
+}
+
+/**
+ * The lane edit that the order was handed in to make, from the newest work order draft of its request. Nothing that a
+ * worker can write, such as its branch or its report, says that an order makes one.
+ */
+export function laneDefinitionOf(db: Db, orderId: string): LaneDefinitionDraft | undefined {
+  const row = db
+    .prepare(
+      `SELECT body FROM request_orders JOIN request_entries USING (request_id)
+       WHERE order_id = ? AND kind = 'order' ORDER BY request_entries.rowid DESC LIMIT 1`,
+    )
+    .get(orderId);
+  return row && (JSON.parse(row.body as string) as { order: OrderDraft }).order.lane_definition;
 }
 
 /**

@@ -10,9 +10,9 @@ import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
-import { passOrRun, pickFiles, readSelections } from "./checks.ts";
+import { definitionAt, passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock,
+  attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, laneDefinitionOf, lock,
   openDb, orderOfAttempt, orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn,
   settleNotStarted, workOf,
 } from "./db.ts";
@@ -463,7 +463,14 @@ export async function attempt(runDir: string): Promise<void> {
   } else if (result === "reported" && summary.outcome === "done") {
     try {
       if (!record.homePatch) {
-        checked = await prove(db, record, runDir, commit);
+        const proofs = await prove(db, record, runDir, commit);
+        // The last task of a lane edit must leave a definition that loads. A planner has not made the edit yet, so no
+        // more is asked here.
+        if (laneDefinitionOf(db, orderOfAttempt(db, record.id).orderId) && isLastTask(db, record.id)) {
+          await definitionAt(record.worktree, git(record.worktree, "rev-parse", "HEAD").trim());
+        }
+        // Only now, so that a definition that does not load fails the attempt.
+        checked = proofs;
       } else {
         await assertAttemptAdmitted(record);
         if (record.homePatch.makes && !isLastTask(db, record.id)) {

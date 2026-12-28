@@ -8,17 +8,18 @@ import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import {
-  changedDeclarations, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
+  changedChecks, changedDeclarations, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
   addMerge, addPendingLanding, approvedOwnerGate, blockOrder, type Db, dropPendingLanding, failedChecks, featureOf,
   fileProof, fixStep, foremanOrder, hasMerge, hasOwnerGateRecord, hasPassingProof, mergedCommit,
-  homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
+  homePatchOf, isLanding, laneDefinitionOf, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
   transaction, workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
+import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
@@ -335,6 +336,33 @@ async function proveChanged(
   return [...failed].map(([name, logPath]) => ({ name, logPath }));
 }
 
+/**
+ * Why the change from `before` to `after` is not the lane edit that was proposed. The stages are not compared: the owner
+ * may have revised them, and reads the diff. `landed` is a merge killed after its fast-forward, which has only the result.
+ */
+export function laneEditProblem(
+  { operation, lane }: LaneDefinitionDraft,
+  before: FactoryDefinition,
+  after: FactoryDefinition,
+  landed: boolean,
+): string | undefined {
+  if (!landed) {
+    const wrong = operationProblem(operation, lane, Object.keys(before.lanes ?? {}));
+    if (wrong) return wrong;
+  }
+  const lanes = after.lanes ?? {};
+  const present = Object.hasOwn(lanes, lane);
+  if (operation === "remove") {
+    if (present) return `the lane "${lane}" is to be removed, but is still declared`;
+  } else if (!present) {
+    return `the lane "${lane}" is to be ${operation === "add" ? "added" : "changed"}, but is not declared`;
+  } else if (operation === "change" && !landed && isDeepStrictEqual(before.lanes![lane], lanes[lane])) {
+    return `the lane "${lane}" is to be changed, but is as it was`;
+  }
+  const checks = changedChecks(before.checks, after.checks);
+  if (checks.length) return `a lane edit keeps the factory-wide checks, but this changes ${checks.join(", ")}`;
+}
+
 /** The paths that the branch changes and that match a gitignore-style pattern. Git's own matcher decides. */
 export async function protectedChanges(worktree: string, target: string, patterns: string[]): Promise<string[]> {
   // Without a pattern, `ls-files -i` fails.
@@ -411,6 +439,19 @@ async function land(
     assertWorktree(factory);
     refuseUnreviewedSlice();
     if (targetName() !== target || !(await wtDriver.isAncestor(order.repo, pinned, head))) continue;
+    // Loaded here only for a lane edit, so that another order meets its errors in the usual order.
+    const proposal = !feature && factory.homeCommit === null ? laneDefinitionOf(db, order.orderId) : undefined;
+    if (proposal) {
+      const before = await definitionAt(order.repo, pinned);
+      const after = await definitionAt(order.repo, head);
+      const problem = laneEditProblem(proposal, before, after, head === pinned);
+      if (problem) throw new Error(`.factory/factory.yaml: ${problem}`);
+      if (by === "foreman") {
+        const changed = await protectedChanges(worktree.path, pinned, definition.protectedPaths);
+        const why = `changes the definition of lane "${proposal.lane}"; only the owner merges it`;
+        throw ownerMerge(why, order, target, [...new Set(changed)]);
+      }
+    }
     if (by === "foreman") {
       // The patterns are the main checkout's, so a branch cannot loosen them.
       const changed = await protectedChanges(worktree.path, pinned, definition.protectedPaths);

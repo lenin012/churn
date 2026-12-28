@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
 import { logName } from "../../src/checks.ts";
-import { addMerge, fileProof, newestAttempt, recordProof } from "../../src/db.ts";
+import { addMerge, createRequest, fileProof, finishRequest, newestAttempt, recordProof } from "../../src/db.ts";
+import type { LaneDefinitionDraft, OrderDraft } from "../../src/draft.ts";
 import { mergeRun } from "../../src/merge.ts";
 import {
   blocked, deliver, enroll, ledger, mainHead, merged, model, options, orderOf, rows, slice, withDb,
@@ -53,6 +54,49 @@ function commitChecks(dir: string, checks: Checks) {
 }
 commitChecks(repo, placeholders);
 
+/** Declares these entries of `x-churn.lanes` in the factory in `dir`, and commits. */
+function commitLanes(dir: string, lanes: string) {
+  const path = join(dir, factoryFile);
+  writeFileSync(path, readFileSync(path, "utf8").replace("\nblueprint:\n", () => `\n  lanes:\n${lanes}blueprint:\n`));
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "lanes");
+}
+
+/** The lane `docs`, built by `builder`, with `extra` lines of its own. */
+const docsLane = (builder = "implementer", extra = "") => `    docs:
+      goal: Write docs.
+${extra}      blueprint:
+        worker: foreman
+        start: { to: implement }
+        stages:
+          implement:
+            worker: ${builder}
+            prompt: Write.
+            x-churn: { checks: [install, typecheck, test] }
+            to: review
+          review:
+            worker: reviewer
+            prompt: Review.
+            to:
+              - stage: implement
+                when: Changes.
+                x-churn: { outcomes: [changes_requested] }
+              - stage: end
+                when: Approved.
+                x-churn: { outcomes: [approve] }
+`;
+
+/** Links the order to a request whose draft adds the lane `docs`. */
+function linkLaneDraft(slug: string) {
+  const lane_definition: LaneDefinitionDraft =
+    { operation: "add", lane: "docs", goal: "Write docs.", stages: [], new_roles: [], checks: [], approvals: [] };
+  withDb((db) => {
+    const requestId = createRequest(db, { repo, text: "Add a docs lane." });
+    finishRequest(db, requestId, { kind: "order", order: { lane_definition } as OrderDraft });
+    db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)").run(`t/${slug}`, requestId);
+  });
+}
+
 const worktree = (slug: string) => `${repo}.churn-${slug}`;
 const headOf = (slug: string) => git(worktree(slug), "rev-parse", "HEAD");
 const clearLedger = () => writeFileSync(ledger, "");
@@ -70,8 +114,8 @@ async function attempt(role: string, slug: string, script: string) {
   await finished(terminal);
 }
 
-/** A reviewed work order whose branch declares `checks` and has `files`. */
-async function standalone(slug: string, checks?: Checks, files: string[] = []) {
+/** A reviewed work order whose branch declares `checks`, has `files`, and declares `lanes`. */
+async function standalone(slug: string, checks?: Checks, files: string[] = [], lanes?: string) {
   commitChecks(repo, placeholders);
   await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
   for (const file of files) {
@@ -79,6 +123,7 @@ async function standalone(slug: string, checks?: Checks, files: string[] = []) {
     writeFileSync(join(worktree(slug), file), "yes\n");
   }
   if (checks) commitChecks(worktree(slug), checks);
+  if (lanes) commitLanes(worktree(slug), lanes);
   // The goal in the review's brief holds the implementer's script, so this one names its role.
   await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
   clearLedger();
@@ -304,4 +349,57 @@ test("a slice's changed checks are proved when the whole feature lands on main",
   const names = ["install", "typecheck", "test"];
   assert.deepEqual(ran(), lines("candidate", landed, ...names));
   assert.deepEqual(mergeProofs(landing).filter(({ commit_sha }) => commit_sha === landed), passes(landed, ...names));
+});
+
+const brokenLanes: [string, string, string, RegExp][] = [
+  ["a role that does not exist", "no-role", docsLane("nobody"), /\.factory\/factory\.yaml\/x-churn\/lanes\/docs\//],
+  [
+    "a lane check with a factory-wide name",
+    "taken-name",
+    docsLane("implementer", "      checks:\n        typecheck: { run: 'true' }\n"),
+    /\.factory\/factory\.yaml\/x-churn\/lanes\/docs\/checks\/typecheck/,
+  ],
+];
+
+for (const [name, slug, lanes, diagnostic] of brokenLanes) {
+  test(`a lane edit with ${name} lands for no one`, limit, async () => {
+    await standalone(slug, undefined, [], lanes);
+    linkLaneDraft(slug);
+    const main = mainHead();
+    for (const mergeIt of [foremanMerge, ownerMerge]) {
+      await mergeIt(slug);
+      assert.equal(orderOf(slug).state, "blocked");
+      assert.match(orderOf(slug).reason!, diagnostic);
+      assert.equal(mainHead(), main);
+    }
+    assert.deepEqual(ran(), []);
+  });
+}
+
+test("the foreman leaves a lane edit to the owner, whose merge runs the checks and lands it", limit, async () => {
+  await standalone("docs-lane", undefined, [], docsLane());
+  linkLaneDraft("docs-lane");
+  const main = mainHead();
+  const head = headOf("docs-lane");
+  await foremanMerge("docs-lane");
+
+  assert.equal(orderOf("docs-lane").state, "blocked");
+  assert.equal(orderOf("docs-lane").reason, 'merge: changes the definition of lane "docs"; only the owner merges it');
+  assert.equal(mainHead(), main);
+  assert.deepEqual(ran(), []);
+  assertHandoff("docs-lane");
+
+  await ownerMerge("docs-lane");
+
+  assertLanded("docs-lane", head);
+  assert.deepEqual(ran(), lines("placeholder", head, "install", "typecheck", "test"));
+});
+
+test("a title alone makes no order a lane edit", limit, async () => {
+  await standalone("add-a-lane");
+  withDb((db) => db.prepare("UPDATE orders SET title = 'add a lane' WHERE order_id = 't/add-a-lane'").run());
+  const head = headOf("add-a-lane");
+  await foremanMerge("add-a-lane");
+
+  assertLanded("add-a-lane", head);
 });
