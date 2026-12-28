@@ -1,8 +1,12 @@
 // A direct edit (ADR 0077): the exact text of a few files of the checkout, shown as a patch and written as shown.
 // Node built-ins only and no UI, so that nothing but the owner's choice stands between `preview` and `apply`.
 import { randomUUID } from "node:crypto";
-import { chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import type { Context, Pi } from "./attach.ts";
+import { type Binding, fingerprint } from "./binding.ts";
 import type { Exec } from "./client.ts";
 
 export interface Edit {
@@ -185,4 +189,102 @@ export function apply(repo: string, changes: Change[]): { written: string[]; err
     }
   }).map(({ path }) => path);
   return { written, ...(error && { error }) };
+}
+
+/** What the assistant proposes. It is inert: it holds no approval, and it is kept in memory only. */
+export interface Proposal {
+  summary: string;
+  edits: Edit[];
+  session: string | undefined;
+}
+
+export interface Preview {
+  proposal: Proposal;
+  changes: Change[];
+  patch: string;
+}
+
+const EDIT = {
+  type: "object",
+  properties: { path: { type: "string" }, old: { type: "string" }, new: { type: "string" } },
+  required: ["path", "old", "new"],
+  additionalProperties: false,
+};
+
+/** The one direct edit that may be pending, and `propose_edit`, which records it. Only the owner's `apply` writes. */
+export function directEdit(pi: Pi, binding: Binding) {
+  let pending: Proposal | undefined;
+  let applying = false;
+
+  /** Why this console may not write, or nothing. */
+  const blocked = (): string | undefined => {
+    if (!binding.side) return "no side is declared, so this console writes nothing";
+    if (fingerprint(binding) !== binding.fingerprint) {
+      return "Churn changed since this console started: quit and run `churn console` again";
+    }
+    try {
+      if (realpathSync(binding.repo) === binding.repo) return undefined;
+    } catch {
+      // Said below.
+    }
+    return "the checkout is not where it was when this console started";
+  };
+
+  pi.registerTool({
+    name: "propose_edit",
+    label: "Propose a direct edit",
+    description: "Proposes one small change of files of this checkout. It changes nothing: only the owner applies it. " +
+      "Each `old` must occur exactly once; an empty `old` creates a new file. It replaces an earlier proposal.",
+    parameters: {
+      type: "object",
+      properties: { summary: { type: "string" }, edits: { type: "array", minItems: 1, items: EDIT } },
+      required: ["summary", "edits"],
+      additionalProperties: false,
+    },
+    async execute(_toolCallId, { summary, edits }: { summary: string; edits: Edit[] }, _signal, _onUpdate, ctx) {
+      const why = blocked();
+      if (why !== undefined) throw new Error(why);
+      // So that the model learns of a mismatch.
+      const paths = plan(binding.repo, edits).map(({ path }) => path).join(", ");
+      pending = { summary, edits, session: ctx?.sessionManager.getSessionId() };
+      ctx?.ui.notify(`churn: direct edit of ${paths} proposed, not applied: /churn → Review direct edit`, "info");
+      const text = "Nothing was changed. The owner may review this under /churn → Review direct edit, and apply it or not.";
+      return { content: [{ type: "text", text }], details: undefined };
+    },
+  });
+
+  return {
+    status: (): "read-only" | "proposed" | "applying" => (applying ? "applying" : pending ? "proposed" : "read-only"),
+    proposal: () => pending,
+    clear(): void {
+      pending = undefined;
+    },
+
+    /** The patch of the pending proposal, against the files as they are now. */
+    async preview(): Promise<Preview> {
+      const proposal = pending;
+      if (!proposal) throw new Error("no direct edit is proposed");
+      const exec: Exec["exec"] = (command, args, options) => pi.exec(command, args, options);
+      // The console's folder holds its sessions.
+      return { proposal, ...await preview(exec, dirname(binding.sessions), binding.repo, proposal.edits) };
+    },
+
+    /** Writes what `shown` showed, once, if it is still what is proposed. `draw` shows that it is being applied. */
+    async apply(shown: Preview, ctx: Context, draw: () => void): Promise<{ written: string[]; error?: Error }> {
+      applying = true;
+      try {
+        draw();
+        await new Promise((resolve) => setImmediate(resolve));
+        // No `await` from here on.
+        if (shown.proposal !== pending) throw new Error("the proposal was replaced or dropped since it was shown");
+        if (ctx.sessionManager.getSessionId() !== pending.session) throw new Error("the session changed since the proposal");
+        const why = blocked();
+        if (why !== undefined) throw new Error(why);
+        pending = undefined;
+        return apply(binding.repo, shown.changes);
+      } finally {
+        applying = false;
+      }
+    },
+  };
 }

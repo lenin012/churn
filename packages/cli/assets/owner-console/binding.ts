@@ -10,8 +10,8 @@ export type Route =
   | { kind: "work"; model: string; models: string[]; baseUrl: string }
   | { kind: "none"; reason: string };
 
-/** The only tools of the console's assistant (ADR 0077): each one reads. */
-export const TOOLS = ["read", "grep", "find", "ls", "churn_evidence"];
+/** The only tools of the console's assistant (ADR 0077): none writes. `propose_edit` only records a proposal. */
+export const TOOLS = ["read", "grep", "find", "ls", "churn_evidence", "propose_edit"];
 
 export interface Binding {
   /** The canonical main checkout. */

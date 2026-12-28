@@ -9,7 +9,7 @@ The console of [0075](0075-a-pi-owner-console-is-a-client.md) is a Pi with Pi's 
 
 ## Decision
 
-**The assistant has a fixed read-only tool list:** `read`, `grep`, `find`, `ls` and `churn_evidence`. The launch allows no other, and the extension blocks any other call.
+**The assistant has a fixed read-only tool list:** `read`, `grep`, `find`, `ls`, `churn_evidence` and `propose_edit`, which only records a proposal in memory. The launch allows no other, and the extension blocks any other call.
 
 **The factory is the normal route.** The assistant agrees the scope with the owner and writes it as one message. The owner submits it as external text from `/churn`, and hands it in.
 

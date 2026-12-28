@@ -147,7 +147,7 @@ test("a console runs in the main checkout, with the account's sign-in and nothin
   assert.equal(seen.cwd, repo);
   assert.deepEqual(seen.args, [
     "--no-extensions", "-e", seen.extension,
-    "--no-builtin-tools", "--tools", "read,grep,find,ls,churn_evidence",
+    "--no-builtin-tools", "--tools", "read,grep,find,ls,churn_evidence,propose_edit",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
     "--append-system-prompt", GUIDANCE,
     "--agent-dir", seen.agent, "--session-dir", join(folder, "sessions"),

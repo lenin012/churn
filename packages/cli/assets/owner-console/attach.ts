@@ -7,6 +7,7 @@ import { type Binding, extensionFiles, fingerprint, TOOLS } from "./binding.ts";
 import { briefing } from "./briefing.ts";
 import type { Exec } from "./client.ts";
 import { controls, type Widths } from "./controls.ts";
+import { directEdit } from "./direct-edit.ts";
 
 export interface Model {
   provider: string;
@@ -86,6 +87,8 @@ export interface Pi extends Exec {
       toolCallId: string,
       params: any,
       signal?: AbortSignal,
+      onUpdate?: unknown,
+      ctx?: Context,
     ): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
   }): void;
 }
@@ -93,6 +96,12 @@ export interface Pi extends Exec {
 const unchanged = (binding: Binding) => fingerprint(binding) === binding.fingerprint;
 
 const normal = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).href.replace(/\/+$/, "") : url);
+
+const ASSISTANT_STATUS = {
+  "read-only": "assistant: read-only",
+  proposed: "direct edit proposed, not applied: /churn → Review direct edit",
+  applying: "direct edit is being applied",
+};
 
 const catalog = (provider: Provider) => provider.getAllModels?.() ?? provider.getModels();
 
@@ -274,7 +283,11 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
       "warning",
     );
   });
-  pi.on("session_tree", (_event, ctx) => seal(ctx.model));
+  const direct = directEdit(pi, binding);
+  pi.on("session_tree", (_event, ctx) => {
+    direct.clear();
+    seal(ctx.model);
+  });
 
   // A second barrier behind the launch's `--tools`.
   pi.on("tool_call", (event: { toolName: string }) =>
@@ -323,6 +336,7 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
       `churn: ${basename(dirname(binding.repo))}/${basename(binding.repo)} · side ${binding.side ?? "none"}`,
       why === undefined ? `model: ${ctx.model!.provider}/${ctx.model!.id}` : `inference is off: ${why}`,
       ...allowedLine(),
+      ASSISTANT_STATUS[direct.status()],
     ];
   };
 
@@ -334,15 +348,19 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
     );
     return [`allowed: ${names.join(", ")} · /model switches; account access is not checked until a message is sent`];
   };
-  const floor = controls(pi, binding, widths, head);
+  const floor = controls(pi, binding, widths, head, direct);
   const briefed = briefing(pi, binding, floor.read);
 
   pi.on("session_start", async (event: { reason?: string }, ctx) => {
+    direct.clear();
     seal(ctx.model);
     briefed(event.reason, ctx);
     if (ctx.mode === "tui") await floor.start(ctx);
   });
-  pi.on("session_shutdown", () => floor.stop());
+  pi.on("session_shutdown", () => {
+    direct.clear();
+    floor.stop();
+  });
 
   pi.registerCommand("churn", {
     description: "The factory's floor and requests",

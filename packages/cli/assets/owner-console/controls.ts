@@ -7,6 +7,7 @@ import type { Context } from "./attach.ts";
 import type { Binding } from "./binding.ts";
 import { historyLines } from "./briefing.ts";
 import { consoleClient, type Exec, type Floor, type Outcome } from "./client.ts";
+import type { directEdit, Preview, Proposal } from "./direct-edit.ts";
 import { curating, monitor, needsOwner, shownState } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
 
@@ -26,6 +27,11 @@ const FILE = "From a file";
 const ASSISTANT = "From the assistant's last message";
 const RETRY = "Retry with the same key";
 const DROP = "Drop the record";
+const REVIEW = "Review direct edit";
+const READ_AGAIN = "Return to read-only";
+const CANCEL = "Cancel: change nothing";
+const APPLY = "Apply this patch";
+const FACTORY = "Use the factory instead";
 
 /** Records are data: nothing in them may reach the terminal as a control sequence. */
 const plain = (text: string) => text.replaceAll("\t", "  ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
@@ -122,7 +128,13 @@ function lastAnswer(ctx: Context): string | undefined {
   return undefined;
 }
 
-export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx: Context) => string[]) {
+export function controls(
+  pi: Exec,
+  binding: Binding,
+  widths: Widths,
+  head: (ctx: Context) => string[],
+  direct: ReturnType<typeof directEdit>,
+) {
   const client = consoleClient(pi, binding);
   /** The texts sent from this console, so that a retry need not ask for them again. */
   const texts = new Map<string, string>();
@@ -213,14 +225,74 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
       note(ctx, "a submission of this text has an unknown outcome: this would be a second one. To retry it, open it " +
         "under `unknown write`.", "warning");
     }
-    if (!(await confirmed(ctx, "Submit a new request", external ? "external" : "owner", "new", "none"))) return;
+    if (!(await confirmed(ctx, "Submit a new request", external ? "external" : "owner", "new", "none"))) return false;
     texts.set(hash, text);
     report(ctx, await client.submit(text, { external }));
+    return true;
   }
 
   async function newRequest(ctx: Context) {
     const written = await textFrom(ctx, true);
     if (written) await submitNew(ctx, written.text, written.external);
+  }
+
+  /** Drops this proposal, and not one that has replaced it. */
+  const drop = (proposal: Proposal) => {
+    if (direct.proposal() === proposal) direct.clear();
+  };
+
+  async function useFactory(ctx: Context, proposal: Proposal, patch?: string) {
+    const text = await ctx.ui.editor(
+      "From the assistant: sent as external text",
+      `${proposal.summary}\n\n${patch ?? JSON.stringify(proposal.edits, null, 2)}`,
+    );
+    // Once it is a request, it is not also applied from here.
+    if (text?.trim() && await submitNew(ctx, text, true)) drop(proposal);
+  }
+
+  async function notApplied(ctx: Context, proposal: Proposal, why: string, differing: string[], patch?: string) {
+    drop(proposal);
+    const files = differing.length
+      ? `These files hold the new text, uncommitted: ${differing.join(", ")}`
+      : "No file holds the new text.";
+    note(ctx, `the direct edit was not applied: ${why}\n${files}\nAsk the assistant for a revised proposal.`, "warning");
+    const action = await ctx.ui.select("The direct edit was not applied", [FACTORY, "Back"]);
+    if (action === FACTORY) await useFactory(ctx, proposal, patch);
+  }
+
+  async function reviewEdit(ctx: Context) {
+    const proposal = direct.proposal();
+    if (!proposal) return note(ctx, "no direct edit is proposed: ask the assistant for one small change");
+    let shown: Preview;
+    try {
+      shown = await direct.preview();
+    } catch (error) {
+      return notApplied(ctx, proposal, (error as Error).message, []);
+    }
+    const lines = [
+      "Direct edit, not applied",
+      "",
+      "Summary, in the assistant's words:",
+      ...indented(shown.proposal.summary),
+      "",
+      "Files:",
+      ...shown.changes.map(({ path }) => `  ${path}`),
+      "",
+      ...shown.patch.split("\n"),
+    ];
+    if (!(await show(ctx, widths, lines))) return;
+    // Cancel is first, so that a second Enter cannot apply.
+    const action = await ctx.ui.select("Apply this patch to the main checkout?", [CANCEL, APPLY, FACTORY]);
+    if (action === FACTORY) return useFactory(ctx, shown.proposal, shown.patch);
+    if (action !== APPLY) return;
+    let result: Awaited<ReturnType<typeof direct.apply>>;
+    try {
+      result = await direct.apply(shown, ctx, () => widget(ctx, []));
+    } catch (error) {
+      return notApplied(ctx, shown.proposal, (error as Error).message, [], shown.patch);
+    }
+    if (result.error) return notApplied(ctx, shown.proposal, result.error.message, result.written, shown.patch);
+    note(ctx, `applied: ${result.written.join(", ")} changed, uncommitted in the checkout ${binding.repo}`);
   }
 
   async function openRequest(ctx: Context, id: string) {
@@ -376,14 +448,17 @@ export function controls(pi: Exec, binding: Binding, widths: Widths, head: (ctx:
         if (notices) items.push([`Acknowledge notices (${notices})`, async () => watching?.acknowledge(floor!)]);
         if (floor) items.push(["History", async () => void (await show(ctx, widths, historyLines(floor!)))]);
         const title = [...head(ctx), ...lines, ...(binding.side ? [] : [READ_ONLY])].join("\n");
-        const choice = await ctx.ui.select(title, [
-          ...(binding.side ? ["New request"] : []),
-          ...items.map(([label]) => label),
-          "Refresh",
-          "Close",
-        ]);
+        const own: Item[] = binding.side
+          ? [
+            ["New request", newRequest],
+            [REVIEW, reviewEdit],
+            ...(direct.status() === "proposed" ? [[READ_AGAIN, async () => direct.clear()] satisfies Item] : []),
+          ]
+          : [];
+        const all = [...own, ...items];
+        const choice = await ctx.ui.select(title, [...all.map(([label]) => label), "Refresh", "Close"]);
         if (choice === undefined || choice === "Close") return;
-        const open = choice === "New request" ? newRequest : items.find(([label]) => label === choice)?.[1];
+        const open = all.find(([label]) => label === choice)?.[1];
         try {
           await open?.(ctx);
         } catch (error) {
