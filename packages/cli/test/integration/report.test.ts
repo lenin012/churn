@@ -67,6 +67,7 @@ function order(db: Db, slug: string, f: Fixture = {}) {
 
 interface Run {
   to?: number | null; role?: string; task?: number; k?: number; result?: string; stoppedBy?: string; outcome?: string;
+  summary?: string;
   /** Whether the outbox has its start. */
   started?: boolean;
 }
@@ -80,10 +81,11 @@ function attempt(db: Db, slug: string, from: number, head: string | null, r: Run
      VALUES (?, ?, ?, ?, 'b', 'passed', '[]', ?, ?)`,
   ).run(`${orderId}#${task}`, orderId, task, role, at(from), at(from));
   db.prepare(
-    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, stopped_by, outcome, minutes,
-       started_at, ended_at, base_commit, head_commit) VALUES (?, ?, ?, 1, '/nowhere', ?, ?, ?, 30, ?, ?, 'base', ?)`,
-  ).run(id, orderId, `${orderId}#${task}`, r.result ?? "reported", r.stoppedBy ?? null, r.outcome ?? null, at(from),
-    to === null ? null : at(to), head);
+    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, stopped_by, outcome, summary,
+       minutes, started_at, ended_at, base_commit, head_commit)
+       VALUES (?, ?, ?, 1, '/nowhere', ?, ?, ?, ?, 30, ?, ?, 'base', ?)`,
+  ).run(id, orderId, `${orderId}#${task}`, r.result ?? "reported", r.stoppedBy ?? null, r.outcome ?? null,
+    r.summary ?? null, at(from), to === null ? null : at(to), head);
   if (r.started) change(db, "attempt.started", slug, from, { id, orderId });
 }
 
@@ -209,6 +211,24 @@ for (const [minute, cause] of [[50, "conflict"], [60, "check"], [70, "review"]] 
   event(db, "unmerged", minute, { cause }, "merge_failed");
 }
 
+// Reviews and the kinds of their findings, in the repository `/kinds`.
+for (const [slug, lane] of [["kinds-a", "a"], ["kinds-landed", "b"], ["kinds-open", "b"], ["kinds-c", "c"],
+  ["kinds-d", "d"]] as const) {
+  order(db, slug, { repo: "/kinds", lane, merged: slug === "kinds-landed" ? ["x", 40] : undefined });
+}
+const firstFindings = ["- required [missing-test] a.ts:1: x", "- required [wrong-behavior] new: a.ts:2: y",
+  "- note: a.ts:3: z", "- fixed [outside-plan] a.ts:4: w", "- required [style] a.ts:5: v"].join("\n");
+for (const [slug, task, minute, outcome, summary] of [
+  ["kinds-a", 1, 11, "changes_requested", firstFindings],
+  ["kinds-a", 2, 21, "changes_requested", "required [missing-test] a.ts:1: x"],
+  ["kinds-landed", 1, 31, "too_large", "required [outside-plan] a.ts:1: x"],
+  ["kinds-landed", 2, 35, "approve", "required [other] a.ts:1: x"],
+  ["kinds-open", 1, 33, "changes_requested", "No kind here."],
+  ["kinds-c", 1, 36, "changes_requested", "No kind here."],
+] as const) {
+  attempt(db, slug, minute - 1, null, { role: "reviewer", task, k: task, to: minute, outcome, summary });
+}
+
 /** A blocked order whose latest block, if it has one, began at `minute`. */
 function stuck(slug: string, minute: number | null, f: { cause?: string; action?: string; updated?: number } = {}) {
   order(db, slug, { repo: "/blocks", state: "blocked", updated: f.updated ?? minute ?? 0 });
@@ -296,6 +316,8 @@ test("first-pass yield and rework", () => {
   assert.deepEqual([all.firstPassYield, ...lanes.map((lane) => lane.firstPassYield)], [0.5, 0, 1]);
   assert.deepEqual(all.rework.reviewChangesByOrder.map(({ orderId, count }) => `${orderId} ${count}`),
     ["t/clean 0", "t/twice 0", "t/resumed 0", "t/reviewed 2", "t/retried 0", "t/unmerged 0"]);
+  assert.equal(all.rework.requiredFindingsByKind, null);
+  assert.equal(all.rework.reviewsWithoutRecordedKinds, 2);
   assert.deepEqual(all.rework.mergeFailuresByCause, { conflict: 1, check: 1, review: 1 });
   assert.deepEqual(all.rework.attemptsByResult, { reported: 7, stopped: 1, no_report: 1 });
   assert.deepEqual(all.rework.abnormalAttemptsByResult, { stopped: 1, no_report: 1 });
@@ -304,6 +326,25 @@ test("first-pass yield and rework", () => {
   assert.deepEqual(edge.mergeFailuresByCause, { conflict: 1, check: 1 });
   assert.deepEqual(edge.attemptsByResult, { no_report: 1, reported: 1 });
   assert.deepEqual(full("/yield", 70, 71).rework.mergeFailuresByCause, { review: 1 });
+});
+
+test("required findings are counted by kind, in every review of the window that did not approve", () => {
+  const found = reportOf("/kinds", ms(0), ms(100));
+  const counted = ({ rework }: typeof found.overall) =>
+    [rework.requiredFindingsByKind, rework.reviewsWithoutRecordedKinds];
+  assert.deepEqual(counted(found.overall), [{ "missing-test": 2, "wrong-behavior": 1, "outside-plan": 1 }, 2]);
+  assert.deepEqual(found.lanes.map((lane) => [lane.lane, ...counted(lane)]), [
+    ["a", { "missing-test": 2, "wrong-behavior": 1 }, 0],
+    ["b", { "outside-plan": 1 }, 1],
+    ["c", null, 1],
+    ["d", {}, 0],
+  ]);
+  assert.deepEqual(counted(full("/kinds", 21, 31)), [{ "missing-test": 1 }, 0]);
+  const [, , , c, d] = reportText(found).split(/^(?=Lane )/m);
+  assert.match(c!, /requiredFindingsByKind: not recorded\n/);
+  assert.match(d!, /requiredFindingsByKind: none\n/);
+  assert.deepEqual(found.overall.rework.reviewChangesByOrder, [{ orderId: "t/kinds-landed", count: 1 }]);
+  assert.equal(found.overall.firstPassYield, 0);
 });
 
 test("standalone orders and features count once each, by lane", () => {
@@ -407,6 +448,7 @@ function expected(output: number[], lead: number, p90: number, share: number, id
     firstPassYield: null,
     rework: {
       reviewChangesByOrder: ids.map((id) => ({ orderId: `t/${id}`, count: 0 })),
+      requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
       mergeFailuresByCause: {}, attemptsByResult: { reported }, abnormalAttemptsByResult: {},
     },
     ownerBlocks: {
@@ -459,6 +501,8 @@ ${title}
   rework:
     reviewChangesByOrder:
 ${ids.map((id) => `      - orderId: t/${id}, count: 0`).join("\n")}
+    requiredFindingsByKind: none
+    reviewsWithoutRecordedKinds: 0
     mergeFailuresByCause: none
     attemptsByResult:
       reported: ${reported}
@@ -533,7 +577,8 @@ test("without records the report is empty, and creates no state", () => {
       timeShares: { workersByRole: {}, mergeGate: null, waitingForOwner: null, ...unrecorded },
       firstPassYield: null,
       rework: {
-        reviewChangesByOrder: [], mergeFailuresByCause: {}, attemptsByResult: {}, abnormalAttemptsByResult: {},
+        reviewChangesByOrder: [], requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
+        mergeFailuresByCause: {}, attemptsByResult: {}, abnormalAttemptsByResult: {},
       },
       ownerBlocks: { topKinds: [], unknownKindCount: 0, blockedNow: [] },
     },

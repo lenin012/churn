@@ -7,11 +7,30 @@ import { after, test } from "node:test";
 import {
   addInput, blockOrder, claimAttempt, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setMerged,
 } from "../../src/db.ts";
+import { requiredKinds } from "../../src/report.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-report-records-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-test("the report reads only its repository, and only structured records", () => {
+test("only a line that records a required finding of a known kind counts", () => {
+  for (const [line, kinds] of [
+    ["required [wrong-behavior] a.ts:1: x", ["wrong-behavior"]],
+    ["- required [missing-test] a.ts:1: x", ["missing-test"]],
+    ["2. required [weakened-check] a.ts:1: x", ["weakened-check"]],
+    ["**required [outside-plan]** a.ts:1: x", ["outside-plan"]],
+    ["- **required** [other] a.ts:1: x", ["other"]],
+    ["required [wrong-behavior] new: a.ts:1: x", ["wrong-behavior"]],
+    ["- required [other] a.ts:1: x\n- required [other] a.ts:2: y", ["other", "other"]],
+    ["note: a.ts:1: x", []],
+    ["fixed [missing-test] a.ts:1: x", []],
+    ["required [style] a.ts:1: x", []],
+    ["required: a.ts:1: x", []],
+    ["> required [other] a.ts:1: x", []],
+    ["The earlier required [other] finding is gone.", []],
+  ] as const) assert.deepEqual(requiredKinds(line), kinds, line);
+});
+
+test("the report reads only its repository, and the one text it reads is that of review reports", () => {
   const db = openDb(join(root, "report.sqlite"));
   const claim = (repo: string, slug: string) =>
     claimAttempt(db, {
@@ -25,6 +44,14 @@ test("the report reads only its repository, and only structured records", () => 
     addInput(db, id, "more");
     recordMergeFailure(db, id, { cause: "conflict", files: [] }, 3);
     setMerged(db, id, "commit");
+  }
+  const review = db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, outcome, summary, minutes,
+       started_at, ended_at) VALUES (?, ?, ?, 1, '/nowhere', 'reported', ?, ?, 1, 'at', 'end')`,
+  );
+  for (const [slug, k, outcome] of [["mine", 1, "changes_requested"], ["theirs", 1, "changes_requested"],
+    ["mine", 2, "approve"]] as const) {
+    review.run(`${slug}/reviewer/${k}`, `t/${slug}`, `t/${slug}#1`, outcome, `${outcome} of ${slug}`);
   }
   const requestId = createRequest(db, { repo: "/repo", text: "x" });
   db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(requestId);
@@ -44,6 +71,11 @@ test("the report reads only its repository, and only structured records", () => 
   assert.equal(records.orders[1]!.handedInAt, updated_at);
   assert.deepEqual(records.attempts.map((a) => [a.attemptId, a.taskId, a.outcome, a.stoppedBy]), [
     ["mine/implementer/1", "t/mine#1", null, null],
+    ["mine/reviewer/1", "t/mine#1", "changes_requested", null],
+    ["mine/reviewer/2", "t/mine#1", "approve", null],
+  ]);
+  assert.deepEqual(records.reviewReports, [
+    { orderId: "t/mine", endedAt: "end", summary: "changes_requested of mine" },
   ]);
   assert.deepEqual(records.startedAttempts, ["mine/implementer/1"]);
   assert.deepEqual(records.changes.map((c) => [c.name, c.orderId]), [

@@ -16,6 +16,14 @@ const rounded = (share: number) => Math.round(share * 10_000) / 10_000;
 const tally = (values: string[]) =>
   Object.fromEntries([...Map.groupBy(values, (value) => value)].map(([value, all]) => [value, all.length]));
 
+const KINDS = ["wrong-behavior", "missing-test", "weakened-check", "outside-plan", "other"];
+
+/** The kind of each finding line of a review report that records a required finding with a known kind (ADR 0092). */
+export function requiredKinds(summary: string): string[] {
+  const lines = summary.matchAll(/^[-+#\d.)*_` \t]*(?:new[*_` \t:]*)?[Rr]equired[*_` \t:]*\[([a-z-]+)\]/gm);
+  return [...lines].map((line) => line[1]!).filter((kind) => KINDS.includes(kind));
+}
+
 /**
  * The groups and full runs of the repository in one database; none, at any schema version, if it has no records there.
  * A database that is not asked stays as it is.
@@ -39,6 +47,7 @@ function recordsIn(path: string, repo: string) {
           orders,
           attempts: own(records.attempts),
           gates: own(records.gates),
+          reviewReports: own(records.reviewReports),
           changes: own(records.changes),
           events: own(records.events),
           ownerGates: own(records.ownerGates),
@@ -189,6 +198,8 @@ function closureOf(group: Group, from: number, to: number) {
     failures: group.events.filter((e) => e.kind === "merge_failed" && inWindow(e.at)).map((e) => String(e.cause)),
     results: group.attempts.filter((a) => a.endedAt && inWindow(a.endedAt)).map((a) => a.result),
     blocks: blocksOf(group, from, to),
+    reviewKinds: group.reviewReports.filter((review) => inWindow(review.endedAt))
+      .map((review) => requiredKinds(review.summary ?? "")),
   };
 }
 
@@ -206,6 +217,8 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
   const roles = [...new Set(landed.flatMap((group) => [...group.roles.keys()]))].sort();
   const passes = landed.map((group) => group.firstPass);
   const results = groups.flatMap((group) => group.results);
+  const reviews = groups.flatMap((group) => group.reviewKinds);
+  const required = reviews.flat();
   const kinds = groups.flatMap((group) => group.blocks.kinds);
   const topKinds = Object.entries(tally(kinds.filter((kind) => kind !== null)))
     .sort(([a, m], [b, n]) => n - m || (a < b ? -1 : 1))
@@ -238,6 +251,8 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
       : rounded(passes.filter(Boolean).length / passes.length),
     rework: {
       reviewChangesByOrder: landed.map(({ orderId, reviews }) => ({ orderId, count: reviews })),
+      requiredFindingsByKind: reviews.length && !required.length ? null : tally(required),
+      reviewsWithoutRecordedKinds: reviews.filter((found) => !found.length).length,
       mergeFailuresByCause: tally(groups.flatMap((group) => group.failures)),
       attemptsByResult: tally(results),
       abnormalAttemptsByResult: tally(results.filter((result) => result !== "reported")),

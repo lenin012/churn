@@ -5182,7 +5182,8 @@ export function timingRecords(db: Db) {
 
 /**
  * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
- * the same factory id share a database. Only structured columns and fields are read, never a reason or other text.
+ * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
+ * except the summaries of the reviews that did not approve, from which the report counts finding kinds (ADR 0092).
  */
 export function reportRecords(db: Db, repo: string) {
   const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
@@ -5195,7 +5196,12 @@ export function reportRecords(db: Db, repo: string) {
       orders,
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
-      changes: all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
+      reviewReports: all<{ orderId: string; endedAt: string; summary: string | null }>(
+        `SELECT order_id AS orderId, ended_at AS endedAt, summary FROM attempts
+         WHERE result = 'reported' AND outcome IN ('changes_requested', '${TOO_LARGE}') AND order_id IN ${ofRepo}
+         ORDER BY rowid`,
+      ),
+      changes:all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
         `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
          WHERE name IN ('order.blocked', 'order.reopened', 'order.merged') AND json_extract(data, '$.id') IN ${ofRepo}
          ORDER BY seq`,

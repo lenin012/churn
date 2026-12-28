@@ -668,6 +668,7 @@ A review sends findings back at most twice. The third request for changes since 
 - **Waiting for a worker, waiting for another order, held:** not recorded, because no complete history is kept.
 - **First-pass yield:** the part of landed groups with no review asking for changes, no failed merge and no retry of a task; not recorded if one group may hide a failed merge, as with a block without an owner gate or work from before the outbox.
 - **Review changes:** for each landed group, the reviews in its whole life that asked for changes or found it too large.
+- **Required findings by kind:** the required findings, counted by the kind that the reviewer recorded, in every review that ended in the window and asked for changes or found the change too large, landed or not; a finding that a repeat review reports again counts again, reviews with no recorded kind are counted apart, and if no review has one, the kinds are not recorded.
 - **Merge failures:** recorded failures in the window by cause; one at the attempts cap or of a direct order only blocks and is missing.
 - **Attempts by result:** attempts that ended in the window; abnormal ones are all but `reported`.
 - **Owner blocks:** the five most frequent kinds of block begun in the window, a count of those of unknown kind (a past block's kind is kept only if an owner gate opened with it), and every order blocked now with its recorded kind and age.
