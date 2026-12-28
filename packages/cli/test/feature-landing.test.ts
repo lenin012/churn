@@ -1,10 +1,10 @@
 // A whole feature from hand-in to the default branch: the stand-in foreman against a fake model, which answers only it.
 import { git, repo, until } from "./env.ts";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  attemptsOf, briefOf, commitOnMain, deliver, enroll, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
+  attemptsOf, briefOf, commitOnMain, deliver, enroll, held, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
   mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs,
 } from "./feature-landing-env.ts";
 
@@ -71,12 +71,21 @@ test("two ready features and a diagnostic take turns, and the diagnostic proves 
   // Holds the line until the diagnostic and a landing wait in it together.
   const release = holdLine();
   try {
-    await enroll("A diagnosed feature", [slice("s1", "queue-one", [])], "write diagnosed yes\nchurn check test");
-    await enroll("A plain feature", [slice("s1", "queue-two", [])], "write plain yes");
-    await until(() => inLine() === 3, "the diagnostic and a landing to wait");
-    assert.deepEqual(ledgerLines().filter(({ check }) => check !== "typecheck"), []);
+    try {
+      await enroll("A diagnosed feature", [slice("s1", "queue-one", [])], "write diagnosed yes\nchurn check test");
+      await enroll("A plain feature", [slice("s1", "queue-two", [])], "write plain yes");
+      await until(() => inLine() === 3, "the diagnostic and a landing to wait");
+      assert.deepEqual(ledgerLines().filter(({ check }) => check !== "typecheck"), []);
+      // Whichever goes first stays in its check, so that the other would have to overlap it to start.
+      writeFileSync(held, "");
+    } finally {
+      release();
+    }
+    const starts = () => ledgerLines().filter(({ edge, check }) => edge === "start" && check !== "typecheck");
+    await until(() => starts().length > 0, "the first turn to start");
+    assert.deepEqual([starts().length, inLine()], [1, 2]);
   } finally {
-    release();
+    rmSync(held, { force: true });
   }
   for (const slug of landings) await merged(slug);
 

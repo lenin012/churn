@@ -13,10 +13,12 @@ import { type Call, fakeModel } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
 
 export const ledger = join(root, "ledger");
-/** A check that records its start and end. It takes a while, so that two that overlap show it. */
+/** A check waits between its two records while this file exists, which it normally does not. */
+export const held = join(root, "held");
+/** A check that records its start and end. */
 const logged = (name: string, extra = "", then = "") => {
   const line = (edge: string) => `echo "${edge} ${name} $(git branch --show-current) $(git rev-parse HEAD)" >> ${ledger}`;
-  return `{ run: '${line("start")}; sleep 1; ${line("end")}${then}'${extra} }`;
+  return `{ run: '${line("start")}; while test -e ${held}; do sleep 0.1; done; ${line("end")}${then}'${extra} }`;
 };
 // The test check fails while a file `need-X` has no `X` beside it, and once for the file `flaky` outside the repository.
 export const flaky = join(root, "flaky");
