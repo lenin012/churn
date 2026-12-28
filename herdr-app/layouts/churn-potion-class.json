@@ -1,0 +1,212 @@
+{
+  "id": "root",
+  "type": "row",
+  "title": "Factory (Potion class)",
+  "preview": "layouts/churn-potion-class.svg",
+  "theme": "churn-potion-class",
+  "font": "JetBrains Mono",
+  "font_size": 14,
+  "ui_font": "Geist",
+  "terminal_padding": [
+    8,
+    10
+  ],
+  "background": "canvas",
+  "options": {
+    "motion": {
+      "kind": "switch",
+      "label": "Status motion",
+      "description": "Working agents pulse gently.",
+      "default": true
+    },
+    "artwork": {
+      "kind": "switch",
+      "label": "Header artwork",
+      "description": "Show the small picture in the header.",
+      "default": true
+    },
+    "settled_orders": {
+      "kind": "switch",
+      "label": "Expand merged orders",
+      "default": false
+    }
+  },
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "block",
+      "size": {
+        "px": 208
+      },
+      "min": 164,
+      "max": 320,
+      "content": {
+        "mod": "churn-skins",
+        "props": {
+          "role": "sidebar",
+          "skin": "potion-class"
+        }
+      }
+    },
+    {
+      "id": "work",
+      "type": "column",
+      "resizable": false,
+      "children": [
+        {
+          "id": "work-top",
+          "type": "row",
+          "size": {
+            "px": 52
+          },
+          "resizable": false,
+          "background": "canvas",
+          "children": [
+            {
+              "id": "churn-header",
+              "type": "block",
+              "content": {
+                "mod": "churn-skins",
+                "props": {
+                  "role": "header",
+                  "skin": "potion-class"
+                }
+              }
+            },
+            {
+              "id": "factory-bar",
+              "type": "block",
+              "size": {
+                "px": 216
+              },
+              "content": {
+                "mod": "churn-carbon-bar"
+              }
+            }
+          ]
+        },
+        {
+          "id": "body",
+          "type": "row",
+          "divider": {
+            "width": 1,
+            "color": "border",
+            "hover": "accent"
+          },
+          "children": [
+            {
+              "id": "factory",
+              "type": "block",
+              "size": {
+                "weight": 2
+              },
+              "min": 320,
+              "content": {
+                "mod": "churn-carbon-desk"
+              }
+            },
+            {
+              "id": "console",
+              "type": "column",
+              "size": {
+                "weight": 1
+              },
+              "min": 280,
+              "padding": [
+                0,
+                8
+              ],
+              "children": [
+                {
+                  "id": "tabs",
+                  "type": "block",
+                  "size": {
+                    "px": 36
+                  },
+                  "content": {
+                    "mod": "tabs"
+                  }
+                },
+                {
+                  "id": "main",
+                  "type": "block",
+                  "background": "canvas",
+                  "padding": 0,
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 6,
+                      "radius": 8,
+                      "background": "background",
+                      "lone": true,
+                      "focus_lone": false,
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "header": {
+                        "content": {
+                          "mod": "churn-skins",
+                          "props": {
+                            "role": "pane",
+                            "skin": "potion-class"
+                          }
+                        },
+                        "height": 30,
+                        "position": "top",
+                        "reveal": "always"
+                      }
+                    }
+                  }
+                },
+                {
+                  "id": "panel",
+                  "type": "column",
+                  "hidden": true,
+                  "size": {
+                    "px": 220
+                  },
+                  "min": 120,
+                  "max": 480,
+                  "children": [
+                    {
+                      "id": "panel-body",
+                      "type": "stack",
+                      "active": "files",
+                      "children": [
+                        {
+                          "id": "files",
+                          "type": "block",
+                          "content": {
+                            "mod": "files",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
