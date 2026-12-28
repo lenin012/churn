@@ -239,13 +239,13 @@ test("a sibling lane's changed check sees neither variable", options, async () =
   ]);
 });
 
-test("this repository declares both lanes beside its own blueprint", async () => {
+test("this repository declares its lanes beside its own blueprint", async () => {
   // Asking wt for the default branch would write to this repository's git config.
   const loaded = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
   assert.deepEqual(loaded.problems, []);
   assert.ok(loaded.ok);
   const { lanes, stages, checks } = loaded.definition;
-  assert.deepEqual(Object.keys(lanes!), ["architecture", "studio-layout"]);
+  assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "studio-layout"]);
   const lane = lanes!["studio-layout"]!;
   assert.equal(lane.start, "plan");
   assert.deepEqual(Object.values(lane.stages).map((stage) => [stage.name, stage.role, stage.checks]), [
