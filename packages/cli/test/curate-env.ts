@@ -30,7 +30,7 @@ You are the curator of the test factory.
 `,
 });
 // The foreman of a handed in order. With no script it takes no action, so the order ends blocked and no worker starts.
-await fakeModel(CHURN_STATE_DIR!, HOME!);
+export const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 
 // The commands, with a stand-in for pi that does what the request text says, or the script file of its session.
 const standIn = join(root, "pi.mjs");

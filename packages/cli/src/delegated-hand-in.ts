@@ -101,6 +101,9 @@ export function compareDraft(
   try {
     const { kinds, results, files, decisions, assumptions } = claims(draft);
     const reasons: string[] = [];
+    if (draft.kind === "order" && (draft.order as OrderDraft).lane_definition) {
+      reasons.push("It changes a lane definition, which only the owner hands in.");
+    }
     const criteria = new Map(grant.criteria.map((criterion) => [collapse(criterion.text), criterion]));
     const covered = new Set<string>();
     let strays = false;

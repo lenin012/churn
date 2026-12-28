@@ -1698,7 +1698,7 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 export function handIn(
   db: Db,
   requestId: string,
-  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null; lane?: string | null },
+  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null; lane?: string | null; homePatch?: boolean },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
   featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
 ): { orderId: string; slug: string; waits: boolean }[] {
@@ -1717,7 +1717,7 @@ export function handIn(
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
-        homeCommit: factory.homeCommit, lane: factory.lane,
+        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch,
       });
       made.set(id, orderId);
       if (feature) {
@@ -1743,6 +1743,30 @@ export function handIn(
     db.prepare("UPDATE requests SET state = 'handed_in', lane = ?, updated_at = ? WHERE request_id = ?")
       .run(factory.lane ?? null, now(), requestId);
     return orders;
+  });
+}
+
+/** The open and blocked orders of a repository's lane. */
+export function ordersInLane(db: Db, repo: string, lane: string): { order: string; title: string; state: string }[] {
+  return db
+    .prepare(
+      `SELECT order_id AS "order", title, state FROM orders
+       WHERE repo = ? AND lane = ? AND state IN ('open', 'blocked') ORDER BY rowid`,
+    )
+    .all(repo, lane)
+    .map((row) => ({ ...row }) as { order: string; title: string; state: string });
+}
+
+/** Stores a newer draft of a request that still waits, which changes its revision. */
+export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
+  transaction(db, () => {
+    const at = now();
+    const { changes } = db
+      .prepare("UPDATE requests SET updated_at = ? WHERE request_id = ? AND state = 'drafted'")
+      .run(at, requestId);
+    if (!changes) return;
+    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)").run(
+      requestId, JSON.stringify({ order }), at);
   });
 }
 

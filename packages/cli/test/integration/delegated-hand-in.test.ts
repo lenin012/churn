@@ -209,6 +209,23 @@ test("a confirmation hands in the lane that the owner saw", () => withLane(async
   assert.equal(made.db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(orders[0]!.order)!.lane, "docs");
 }));
 
+test("only a confirmation hands in a lane definition, also in a factory without lanes", async () => {
+  const lane_definition = {
+    operation: "add" as const, lane: "docs", goal: "Write docs.", stages: [], new_roles: [], checks: [], approvals: [],
+  };
+  const made = setUp({ ...draft, lane_definition });
+  const revision = made.revision();
+  await assert.rejects(handInDelegated(made.intake, made.by(), { requestId: made.requestId, revision }),
+    (error: unknown) => refused("ineligible")(error) && /only the owner hands in/.test((error as Error).message));
+  assert.equal(made.orders(), 0);
+
+  const { confirmationId } = confirmAction(made.db, authority,
+    { action: "hand_in", target: made.requestId, revision, input: null });
+  const { orders } = await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
+    { requestId: made.requestId, revision });
+  assert.equal(made.db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(orders[0]!.order)!.lane, null);
+});
+
 /** A foreman that has the script implemented and reviewed, and then merges. */
 function landing(script: string, approved: () => void) {
   let tasks = 0;

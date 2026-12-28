@@ -1,18 +1,20 @@
 // The owner hands in the lane of new work (ADR 0081). The curator tests' repository, with two lanes.
 import {
-  blocked, clean, ended, handedIn, handIn, listed, newestOrder, orderCount, proposing, rows, settled, sliced, submit,
-  wakes,
+  blocked, clean, ended, handedIn, handIn, listed, model, newestOrder, orderCount, proposing, rows, settled, sliced,
+  submit, wakes,
 } from "../curate-env.ts";
-import { churn, configure, git, PROJECT_STATE_DIR, repo, root, worker } from "../env.ts";
+import { churn, configure, git, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../../src/curate.ts";
 import type { CuratorResult } from "../../src/curator.ts";
-import { createRequest, finishRequest, openDb } from "../../src/db.ts";
-import type { FeatureDraft } from "../../src/draft.ts";
+import { createRequest, finishRequest, openDb, ordersInLane } from "../../src/db.ts";
+import type { FeatureDraft, LaneDefinitionDraft } from "../../src/draft.ts";
+import { withPreview } from "../../src/lane-authoring.ts";
 import { order } from "../../src/order.ts";
+import { waking } from "../wait-state.ts";
 import { pathsOfRequest } from "../../src/state.ts";
 
 /** `docs` has one stage; `hotfix` is reviewed and verified, so a feature is one work order there. */
@@ -189,4 +191,170 @@ test("without lanes a clean owner draft is still handed in by itself", async () 
   await handedIn(id);
   assert.equal(laneOfRequest(id), null);
   await blocked(newestOrder().slug);
+});
+
+const commitFactory = (text: string) => {
+  writeFileSync(factoryFile, text);
+  git(repo, "commit", "-q", "--allow-empty", "-am", "factory");
+};
+
+/** A draft of a lane definition, with the preview that the owner read. */
+function laneDraft(title: string, operation: LaneDefinitionDraft["operation"], lane: string,
+  affected: ReturnType<typeof ordersInLane> = []): CuratorResult {
+  const lane_definition = { operation, lane, goal: "Release it.", stages: [], new_roles: [], checks: [], approvals: [] };
+  const scope = { change: [".factory/factory.yaml"], add: [], leave: [] };
+  return { kind: "order", order: withPreview({ ...clean, title, scope, lane_definition }, affected) };
+}
+
+for (const [name, factory] of [["with lanes", withLanes], ["without lanes", laneFree]] as const) {
+  test(`${name}, Hand in makes one order of a lane definition, in no lane`, async () => {
+    commitFactory(factory);
+    const id = drafted(laneDraft(`Add a lane ${name}`, "add", "release"));
+    const before = orderCount();
+    const run = (...args: string[]) => {
+      const result = churn(["curate", "hand-in", id, ...args]);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const first = run("--key", `lane ${name}`);
+    const [made] = JSON.parse(first).orders;
+    assert.equal(run("--key", `lane ${name}`), first);
+    assert.deepEqual(JSON.parse(run()).orders, []);
+    assert.equal(orderCount(), before + 1);
+    assert.equal(laneOfRequest(id), null);
+    assert.equal(rows("SELECT lane FROM orders WHERE order_id = ?", made.order)[0].lane, null);
+    await blocked(made.slug);
+  });
+}
+
+test("a lane definition takes no --lane, and adds no lane that was declared meanwhile", () => {
+  commitFactory(withLanes);
+  const before = orderCount();
+  for (const [lane, args, message] of [
+    ["release", ["--lane", "docs"], /takes no --lane/],
+    ["docs", [], /the lane "docs" is already declared/i],
+  ] as const) {
+    const result = churn(["curate", "hand-in", drafted(laneDraft("Refused lane", "add", lane)), ...args]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+  }
+  assert.equal(orderCount(), before);
+});
+
+test("a new order in a lane refuses its removal once, and the refreshed draft is handed in", async () => {
+  commitFactory(withLanes);
+  const db = openDb(database);
+  const shown = ordersInLane(db, repo, "hotfix");
+  db.close();
+  const id = drafted(laneDraft("Remove the hotfix lane", "remove", "hotfix", shown));
+  const goal = join(root, "late.md");
+  writeFileSync(goal, "A goal.\n");
+  const late = churn(["order", "--title", "Late hotfix", "--goal-file", goal, "--lane", "hotfix"]);
+  assert.equal(late.status, 0, late.stderr);
+  const added = JSON.parse(late.stdout);
+  await blocked(added.slug);
+  const before = orderCount();
+
+  const refused = churn(["curate", "hand-in", id]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /more orders are now in lane "hotfix"/);
+  assert.equal(orderCount(), before);
+  const { state, entries } = listed(id);
+  assert.equal(state, "drafted");
+  assert.ok(entries.at(-1).order.affected_orders.some(({ order }: { order: string }) => order === added.order));
+
+  const [made] = handIn(id);
+  assert.equal(orderCount(), before + 1);
+  await blocked(made!.slug);
+});
+
+/** `laneFree` under the automatic merge policy, so that the foreman would merge what it may. */
+const automatic = laneFree.replace("    target: main\n", "    target: main\n    policy: auto\n");
+/** `text` with the lane `release`, built by `builder`. */
+const withRelease = (text: string, builder: string) => text.replace("\nblueprint:\n", () => `
+  lanes:
+    release:
+      goal: Release it.
+      blueprint:
+        worker: foreman
+        start: { to: release-work }
+        stages:
+          release-work: { worker: ${builder}, prompt: Do it., x-churn: { checks: [fixed] }, to: end }
+blueprint:
+`);
+
+/**
+ * Hands in a draft that adds the lane `release`, and has the order's implementer make `edit` in `tree` of its worktree.
+ * With `merges`, the foreman then asks to merge.
+ */
+async function writeLane(title: string, tree: string, edit: (file: string) => void, merges: boolean) {
+  const slug = title.toLowerCase().replaceAll(" ", "-");
+  const marker = join(root, `${slug}.started`);
+  const go = join(root, `${slug}.go`);
+  // A patch order may change nothing of the code, and runs no check.
+  const fix = tree ? "" : "write fixed yes\n";
+  const stub = `write ${marker} yes\n${fix}wait ${go}\nsay Done.\\nOUTCOME: done`;
+  model.scripts[slug] = (prompt) => {
+    if (prompt.includes("a new work order")) {
+      return [["add_task", { role: "implementer", brief: `Do it.\n\nstub:\n${stub}` }], ["start_attempt", { task: 1 }]];
+    }
+    return merges && prompt.includes("(implementer) ended.") ? [["merge", {}]] : [];
+  };
+  const [made] = handIn(drafted(laneDraft(title, "add", "release")));
+  assert.equal(made!.slug, slug);
+  await until(() => existsSync(marker), `${slug} to start`);
+  edit(join(`${repo}.churn-${slug}`, tree, ".factory/factory.yaml"));
+  writeFileSync(go, "");
+  return made!;
+}
+
+const options = { timeout: TEST_LIMIT_MS };
+const settledOrder = (order: string, state: string) =>
+  until(
+    () => rows("SELECT state FROM orders WHERE order_id = ?", order)[0].state === state && !waking(order) &&
+      !rows("SELECT 1 FROM merges").length,
+    `${order} to be ${state}`,
+  );
+const reasonOf = (order: string) => rows("SELECT reason FROM orders WHERE order_id = ?", order)[0].reason;
+
+test("a written lane loads, and waits for the owner's merge", options, async () => {
+  commitFactory(automatic);
+  const text = withRelease(automatic, "implementer");
+  const made = await writeLane("Write the release lane", "", (file) => writeFileSync(file, text), true);
+  await settledOrder(made.order, "blocked");
+  assert.match(reasonOf(made.order), /changes the definition of lane "release"; only the owner merges it/);
+  assert.equal(readFileSync(factoryFile, "utf8"), automatic);
+
+  const result = churn(["merge", made.order]);
+  assert.equal(result.status, 0, result.stderr);
+  await settledOrder(made.order, "merged");
+  assert.equal(readFileSync(factoryFile, "utf8"), text);
+});
+
+test("an invalid lane fails the attempt with its diagnostic", options, async () => {
+  commitFactory(automatic);
+  const text = withRelease(automatic, "nobody");
+  const made = await writeLane("Write a broken lane", "", (file) => writeFileSync(file, text), false);
+  await settledOrder(made.order, "blocked");
+  const [{ payload }] = rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'attempt_ended'", made.order);
+  assert.match(JSON.parse(payload).error, /invalid factory definition at .*\.factory\/factory\.yaml\/x-churn\/lanes\/release/);
+});
+
+test("with a home, the order gives a patch and leaves the approved home as it is", options, async () => {
+  commitFactory(automatic);
+  const home = join(root, "lane-home");
+  git(root, "clone", "-q", repo, home);
+  const approved = git(home, "rev-parse", "HEAD");
+  configure(`factories:\n  - path: ${repo}\n    home: { path: ${home}, commit: "${approved}" }\n`);
+  try {
+    const text = withRelease(automatic, "implementer");
+    const made = await writeLane("Add a home lane", ".churn-home", (file) => writeFileSync(file, text), false);
+    await settledOrder(made.order, "merged");
+    const [{ patch_path: patch }] = rows("SELECT patch_path FROM home_patches WHERE order_id = ?", made.order);
+    assert.match(readFileSync(patch, "utf8"), /^\+ {4}release:$/m);
+    assert.equal(git(home, "rev-parse", "HEAD"), approved);
+    assert.equal(git(home, "status", "--porcelain"), "");
+  } finally {
+    configure();
+  }
 });

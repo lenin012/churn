@@ -161,6 +161,8 @@ export interface OrderDraft {
   lane_reason?: string;
   /** A change to a lane itself; such an order is in no lane. */
   lane_definition?: LaneDefinitionDraft;
+  /** The orders in a lane to be removed, as the owner was shown them. Only Churn writes it. */
+  affected_orders?: { order: string; title: string; state: string }[];
   title: string;
   kind: "feat" | "fix" | "refactor" | "docs" | "test" | "chore" | "spike";
   need: string;

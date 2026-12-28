@@ -9,13 +9,14 @@ import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DelegatedAnswer, type DraftFeature, type DraftOrder, failRequest,
-  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, requestById, requestEntries, requestRevision,
-  type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
+  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, refreshDraft, requestById,
+  requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
-import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
+import { type FeatureDraft, operationProblem, type OrderDraft, type Questions } from "./draft.ts";
+import { laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
 import { REPAIR_LANE } from "./periodic-full-checks.ts";
@@ -325,6 +326,34 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   });
 }
 
+/** The newest draft's lane definition, if it has one. */
+function laneDraftOf(entries: RequestRow["entries"]): OrderDraft | undefined {
+  const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature");
+  const order = entry?.kind === "order" ? (entry.order as OrderDraft) : undefined;
+  return order?.lane_definition ? order : undefined;
+}
+
+/** The one work order that writes a lane definition. */
+function laneOrderOf(entries: RequestRow["entries"], homeCommit: string | null): DraftOrder[] {
+  const draft = laneDraftOf(entries)!;
+  const { title, kind, need, scope, decided } = draft;
+  const goal = laneOrderGoal(draft, decisionsOf(decided, entries), homeCommit, laneGuide());
+  const files = [...scope.change, ...scope.add];
+  return [{ id: "order", title, slug: slugOf(title), goal, after: [], kind, need, files }];
+}
+
+/** A lane is to be removed, and holds orders that the draft did not show. */
+class StalePreviewError extends Error {
+  order: OrderDraft;
+  affected: NonNullable<OrderDraft["affected_orders"]>;
+  constructor(order: OrderDraft, affected: NonNullable<OrderDraft["affected_orders"]>) {
+    const lane = order.lane_definition!.lane;
+    super(`more orders are now in lane "${lane}"; read the refreshed draft and hand it in again`);
+    this.order = order;
+    this.affected = affected;
+  }
+}
+
 /**
  * Whether the newest draft is a feature that becomes one work order (ADR 0063). One with a spike does not: its slices
  * stay orders of their own, since a spike goes to another worker.
@@ -400,7 +429,8 @@ export interface HandedIn {
  * its own, or returns an earlier result without it.
  *
  * In a factory with lanes the orders go to `lane`, or else to the one that the draft proposes, and nothing is made of an
- * `automatic` hand-in: the owner accepts the lane.
+ * `automatic` hand-in: the owner accepts the lane. Nor of one for a draft with a lane definition, which makes one order
+ * on the top-level blueprint (ADR 0086).
  */
 export async function handInDraft(
   paths: StatePaths,
@@ -419,13 +449,29 @@ export async function handInDraft(
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
   assertPi(config, definition);
   // The factory may have gained lanes since the caller read it.
-  if (automatic && definition.lanes) return [];
+  if (automatic && (definition.lanes || laneDraftOf(requestEntries(db, requestId)))) return [];
   const leadPid = definition.roles.lead ? process.pid : undefined;
   // Its lane and route are fixed here, in the transaction that makes its orders.
   const make = () => {
     const made = { id: definition.id, hash, leadPid, homeCommit };
     // No lane is chosen for one already handed in, so that a repeat neither fails nor changes it.
     if (requestById(db, requestId).state !== "drafted") return handIn(db, requestId, made, ordersOf);
+    const laneDraft = laneDraftOf(requestEntries(db, requestId));
+    if (laneDraft) {
+      if (lane !== undefined) {
+        throw new LaneError(`a lane definition runs on the top-level blueprint, so request ${requestId} takes no --lane`);
+      }
+      const { operation, lane: id } = laneDraft.lane_definition!;
+      const wrong = operationProblem(operation, id, Object.keys(definition.lanes ?? {}));
+      if (wrong) throw new LaneError(wrong);
+      if (operation === "remove") {
+        const shown = new Set(laneDraft.affected_orders?.map(({ order }) => order));
+        const affected = ordersInLane(db, repo, id);
+        if (affected.some(({ order }) => !shown.has(order))) throw new StalePreviewError(laneDraft, affected);
+      }
+      const factory = { ...made, lane: null, homePatch: homeCommit !== null };
+      return handIn(db, requestId, factory, (entries) => laneOrderOf(entries, homeCommit));
+    }
     const draft = requestEntries(db, requestId).findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
     const repair = isRepairRequest(db, requestId);
     if (repair && lane !== undefined && lane !== REPAIR_LANE) {
@@ -457,7 +503,14 @@ export async function handInDraft(
     orders = make();
     return { request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) };
   };
-  const result = commit ? commit(hand, definition) : once(db, "curate hand-in", key, hand).result;
+  let result: HandedIn;
+  try {
+    result = commit ? commit(hand, definition) : once(db, "curate hand-in", key, hand).result;
+  } catch (error) {
+    // After the rollback, so that the newer draft stays.
+    if (error instanceof StalePreviewError) refreshDraft(db, requestId, withPreview(error.order, error.affected));
+    throw error;
+  }
   committed?.(result);
   if (definition.roles.lead) {
     // A second hand-in creates none.
