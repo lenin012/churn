@@ -55,6 +55,6 @@ test("only the owner's 'merge' after an approval leads to the merge", () => {
 });
 
 test("the prompts name the landed catalogue and the full check", () => {
-  assert.ok(lane.stages.work!.prompt.includes("git show main:docs/rules-catalogue.md"));
+  assert.ok(lane.stages.work!.prompt.includes("git --no-pager show --no-textconv main:docs/rules-catalogue.md"));
   assert.ok(lane.stages.review!.prompt.includes("churn full-check <commit>"));
 });

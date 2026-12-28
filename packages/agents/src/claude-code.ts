@@ -56,6 +56,15 @@ function shellRules({ allow, deny }: { allow: string[]; deny: string[] }, unlist
   ].join("\n\n");
 }
 
+/**
+ * Claude Code runs its read-only Git forms with no rule, and those can start a configured helper. So a role whose Git
+ * rules all say `--no-pager` is denied every plain `git <command>`, and a redirect of the output.
+ */
+function plainGitDenied({ unlisted, allow }: Role["permissions"]) {
+  if (unlisted !== "deny" || !allow.some((rule) => rule.startsWith("Bash(git --no-pager "))) return [];
+  return [...[..."abcdefghijklmnopqrstuvwxyz"].map((letter) => `Bash(git ${letter}*)`), "Bash(git *>*)"];
+}
+
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
@@ -93,6 +102,7 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
     deny: [
       ...role.permissions.deny,
       ...alwaysDenied,
+      ...plainGitDenied(role.permissions),
       `Bash(${churnPath} *)`,
       // Denied by name, so that the classifier under `unlisted: auto` cannot allow `churn rm`.
       ...(write ? [] : ["Edit", "Write", "NotebookEdit", "Bash(churn rm *)"]),

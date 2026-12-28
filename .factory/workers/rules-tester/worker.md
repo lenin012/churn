@@ -13,10 +13,7 @@ x-churn:
       - Grep
       - Glob
       - "Bash(npm ci)"
-      - "Bash(git diff *)"
-      - "Bash(git status *)"
-      - "Bash(git log *)"
-      - "Bash(git show *)"
+      - "Bash(git --no-pager show --no-textconv main:docs/rules-catalogue.md)"
       - "Bash(ls *)"
       - mcp__ai-memory__memory_query
       - mcp__ai-memory__memory_read_page

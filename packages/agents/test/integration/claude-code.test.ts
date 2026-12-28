@@ -59,9 +59,167 @@ async function livePermissions(name: string) {
   const { request, adapter } = sandbox(liveRoles[name]!);
   const { argv } = await adapter.prepare(request);
   const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
-  const permitted = (command: string) => !matches(deny, command) && matches(allow, command);
-  return { request, permitted, mode: argv[argv.indexOf("--permission-mode") + 1] };
+  // As the harness judges: every part on its own, and some reads need no rule.
+  const readOnly = /^(ls|cat|git (diff|log|show|status|blame|ls-files))( |$)/;
+  const permitted = (command: string) =>
+    command
+      .split(/&&|\|\||[|;&\n]/)
+      .map((part) => part.trim())
+      .every((part) => !matches(deny, part) && (matches(allow, part) || readOnly.test(part)));
+  return { request, permitted, allow: allow as string[], deny: deny as string[], mode: argv[argv.indexOf("--permission-mode") + 1] };
 }
+
+const diffForm =
+  "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options";
+const lsForm = "git --no-pager -c core.fsmonitor=false ls-files --";
+const logForm = "git --no-pager log --no-show-signature --no-ext-diff --no-textconv --max-count=50 --stat --";
+const showForm = "git --no-pager show --no-show-signature --no-ext-diff --no-textconv --submodule=short --end-of-options";
+const catalogue = "git --no-pager show --no-textconv main:docs/rules-catalogue.md";
+
+/** Each Git read: its rule, one use of it, its plain spelling, where its options end, and what the use prints. */
+const gitForms = {
+  diff: { rule: `Bash(${diffForm} *)`, read: `${diffForm} main`, plain: "git diff main...HEAD", marker: "--end-of-options", prints: /\+committed\n\+staged/ },
+  ls: { rule: `Bash(${lsForm} *)`, read: `${lsForm} docs`, plain: "git ls-files", marker: "-- ", prints: /docs\/rules-catalogue\.md/ },
+  log: { rule: `Bash(${logForm} *)`, read: `${logForm} a.txt`, plain: "git log --stat", marker: "-- ", prints: /committed change/ },
+  show: { rule: `Bash(${showForm} *)`, read: `${showForm} HEAD`, plain: "git show HEAD", marker: "--end-of-options", prints: /committed change/ },
+  catalogue: { rule: `Bash(${catalogue})`, read: catalogue, plain: "git show main:docs/rules-catalogue.md", marker: "main:", prints: /the catalogue/ },
+};
+
+const gitRoles: Record<string, (keyof typeof gitForms)[]> = {
+  implementer: ["diff", "ls"],
+  planner: ["log"],
+  architect: ["log"],
+  "tester-fixer": ["diff", "show"],
+  "rules-tester": ["catalogue"],
+};
+
+test("gives each live role only its Git reads, in the spelling that starts no helper", async () => {
+  for (const [name, forms] of Object.entries(gitRoles)) {
+    const { permitted, allow } = await livePermissions(name);
+    assert.deepEqual(allow.filter((rule) => rule.startsWith("Bash(git ")), forms.map((form) => gitForms[form].rule), name);
+    for (const command of ["git mv a b", "git status", "hc ls"]) assert.ok(!permitted(command), `${name}: ${command}`);
+    for (const form of forms) {
+      const { read, plain, marker } = gitForms[form];
+      assert.ok(permitted(read), `${name}: ${read}`);
+      for (const command of [
+        plain,
+        ...["--output=x", "--ext-diff", "--textconv", "--show-signature"].map((o) => read.replace(marker, `${o} ${marker}`)),
+        read.replace("git ", "git -p "),
+        read.replace("git ", "git -c core.pager=x "),
+        read.replace(" --no-pager", ""),
+        `${read} > x`,
+        `${read} | tee x`,
+        `${read}; git version`,
+      ]) {
+        assert.ok(!permitted(command), `${name}: ${command}`);
+      }
+    }
+  }
+});
+
+test("denies no plain Git command to a role that lists plain Git rules", async () => {
+  for (const name of ["integration", "layout-renderer", "spiker"]) {
+    const { permitted, deny } = await livePermissions(name);
+    assert.ok(!deny.includes("Bash(git a*)") && !deny.includes("Bash(git *>*)"), name);
+    assert.ok(permitted("git status"), name);
+  }
+});
+
+test("runs each Git read without starting a helper or writing the index", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-git-reads-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repository = join(root, "repo");
+  const marks = join(root, "marks");
+  mkdirSync(join(repository, "docs"), { recursive: true });
+  mkdirSync(marks);
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const sh = (command: string) => spawnSync("sh", ["-c", command], { cwd: repository, env, encoding: "utf8", timeout: 60_000 });
+  const git = (args: string[], input?: string) => {
+    const run = spawnSync("git", args, { cwd: repository, env, input, encoding: "utf8", timeout: 60_000 });
+    assert.equal(run.status, 0, `git ${args.join(" ")}: ${run.stderr}`);
+    return run.stdout.trim();
+  };
+  const write = (path: string, body: string) => writeFileSync(join(repository, path), body);
+  const commit = (message: string) => {
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", message]);
+  };
+
+  git(["init", "-q", "-b", "main"]);
+  git(["config", "user.name", "Test"]);
+  git(["config", "user.email", "test@example.test"]);
+  git(["config", "commit.gpgsign", "false"]);
+  write(".gitattributes", "*.txt diff=marked filter=marked\n");
+  write("a.txt", "base\n");
+  write("docs/rules-catalogue.md", "the catalogue\n");
+  commit("base");
+
+  git(["switch", "-q", "-c", "work"]);
+  write("a.txt", "base\ncommitted\n");
+  git(["add", "-A"]);
+  const who = "Test <test@example.test> 1700000000 +0000";
+  const signed = git(["hash-object", "-t", "commit", "-w", "--stdin"], [
+    `tree ${git(["write-tree"])}`,
+    `parent ${git(["rev-parse", "HEAD"])}`,
+    `author ${who}`,
+    `committer ${who}`,
+    "gpgsig -----BEGIN PGP SIGNATURE-----",
+    " ",
+    " c2lnbmF0dXJl",
+    " -----END PGP SIGNATURE-----",
+    "",
+    "committed change",
+    "",
+  ].join("\n"));
+  git(["update-ref", "HEAD", signed]);
+
+  git(["switch", "-q", "main"]);
+  write("b.txt", "only main\n");
+  commit("moved");
+  git(["switch", "-q", "work"]);
+  write("a.txt", "base\ncommitted\nstaged\n");
+  git(["add", "-A"]);
+  write("a.txt", "base\ncommitted\nstaged\nunstaged\n");
+
+  const helpers = {
+    "diff.external": "",
+    "diff.marked.textconv": 'cat "$1"',
+    "filter.marked.clean": "cat",
+    "core.fsmonitor": "exit 1",
+    "gpg.program": "exit 1",
+  };
+  for (const [key, body] of Object.entries(helpers)) {
+    const script = join(root, key);
+    writeFileSync(script, `#!/bin/sh\ntouch '${join(marks, key)}'\n${body}\n`, { mode: 0o755 });
+    git(["config", key, script]);
+  }
+  git(["config", "log.showSignature", "true"]);
+
+  // Plain Git starts every helper, so the fixture proves something.
+  for (const command of ["git diff", "git diff --no-ext-diff", "git status", "git show HEAD"]) sh(command);
+  assert.deepEqual(readdirSync(marks).sort(), Object.keys(helpers).sort());
+
+  const index = () => readFileSync(join(repository, ".git/index"));
+  for (const { read, prints } of Object.values(gitForms)) {
+    rmSync(marks, { recursive: true });
+    mkdirSync(marks);
+    const before = index();
+    const run = sh(read);
+    assert.equal(run.status, 0, `${read}: ${run.stderr}`);
+    assert.match(run.stdout, prints, read);
+    assert.deepEqual(readdirSync(marks), [], read);
+    assert.ok(index().equals(before), read);
+  }
+
+  for (const command of [diffForm, showForm].flatMap((form) => [`${form} --output=x`, `${form} HEAD --output=x`])) {
+    assert.notEqual(sh(command).status, 0, command);
+    assert.ok(!existsSync(join(repository, "x")), command);
+  }
+});
 
 test("lets the live implementer run setup and the bare check, and no named check or test command", async () => {
   const { request, permitted, mode } = await livePermissions("implementer");
@@ -100,7 +258,7 @@ test("lets the live reviewer run no check", async () => {
 test("lets the live tester-fixer run the check forms, on named files too, and no test command", async () => {
   const { request, permitted, mode } = await livePermissions("tester-fixer");
   assert.equal(mode, "dontAsk");
-  for (const command of ["npm ci", "git show HEAD", "churn check", ...checkForms]) assert.ok(permitted(command), command);
+  for (const command of ["npm ci", `${showForm} HEAD`, "churn check", ...checkForms]) assert.ok(permitted(command), command);
   for (const command of testCommands) assert.ok(!permitted(command), command);
 
   const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");

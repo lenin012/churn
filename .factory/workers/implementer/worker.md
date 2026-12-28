@@ -11,11 +11,9 @@ x-churn:
       - Grep
       - Glob
       - "Bash(npm ci)"
-      - "Bash(git diff *)"
-      - "Bash(git status *)"
-      - "Bash(git log *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false ls-files -- *)"
       - "Bash(ls *)"
-      - "Bash(git mv *)"
       - "Bash(mkdir -p packages/*)"
       - mcp__ai-memory__memory_query
       - mcp__ai-memory__memory_read_page
