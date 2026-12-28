@@ -76,6 +76,10 @@ export function readState(projects, error) {
   return projects.length ? "ready" : "empty";
 }
 
+// Reads run at most 50 s apart, so records this old missed two or more of them.
+export const STALE_AFTER = 120_000;
+export const isOld = (state, dataAt, now) => state === "stale" && now - dataAt >= STALE_AFTER;
+
 // The rules of churn-carbon-desk/workspace.js.
 export function suggestProject(space, projects, cwd) {
   if (!space || space.machine) return null;

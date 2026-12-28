@@ -1,4 +1,4 @@
-// An order opened in place, and the section heading. `view` is the ChurnStudio copy that draws them.
+// An order opened in place. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { readTextFile, run } from "herdr";
@@ -27,15 +27,6 @@ function when(iso) {
   if (Number.isNaN(d.getTime())) return "";
   const day = d.toDateString() === new Date().toDateString() ? "" : `${d.getMonth() + 1}/${d.getDate()} `;
   return `${day}${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
-// Left-aligned, with the chevron before the title and the count at the right.
-export function heading(view, t, id, title, count, open, action) {
-  return view
-    .row(t, id, `${open ? "Hide" : "Show"} ${title}, ${count}`, false, action)
-    .child(icon(open ? "chevron-down" : "chevron-right", 14, t.muted))
-    .child(div().flex_1().min_w(0).pl(6).font_semibold().text_color(t.muted).child(title))
-    .child(div().flex_none().text_color(t.muted).child(`${count}`));
 }
 
 const MARKS = {

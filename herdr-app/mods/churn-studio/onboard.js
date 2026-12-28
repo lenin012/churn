@@ -14,16 +14,6 @@ export const COMMANDS = {
 // Without the installed `churn`, as the README runs it.
 export const FIRST_COMMAND = 'node "$CHURN_HOME/packages/cli/src/main.ts" onboard "$PWD"';
 
-// From "Before you start" in docs/ONBOARDING.md.
-export const PREREQUISITES = [
-  "The machine setup in the README's Set up (once) is done.",
-  "It belongs to this installation's side: work or personal.",
-  "It has at least one commit.",
-  "Its checks pass on a clean checkout today, and its suite is short.",
-  "It is on its default branch.",
-  "It has no .factory/.",
-];
-
 // The states in which each command may be started.
 const ALLOWED = { onboard: ["new", "launched", "registered", "missing-churn"], approve: ["patch-ready"] };
 
@@ -34,6 +24,12 @@ export function checkPath(path) {
   return path;
 }
 
+// Host, owner and name of a remote. Never the URL: it may hold a password.
+export function remoteName(url) {
+  const found = /^(?:[a-z+]+:\/\/)?(?:[^@/]*@)?([^/:]+)(?::\d+\/|[:/])(.+?)(?:\.git)?\/?$/i.exec(url);
+  return found ? `${found[1]}/${found[2]}` : "";
+}
+
 // Read only. `path` is what was picked, `top` the top folder of its repository.
 export async function inspect(exec, path) {
   checkPath(path);
@@ -42,12 +38,18 @@ export async function inspect(exec, path) {
   const found = await git(path, "rev-parse", "--show-toplevel");
   if (found.code !== 0) return { path, top: null, branch: "", commit: false, factory: false };
   const top = checkPath(line(found));
-  const [branch, head, factory] = await Promise.all([
+  const [branch, head, factory, remote, status] = await Promise.all([
     git(top, "branch", "--show-current"),
     git(top, "rev-parse", "--verify", "--quiet", "HEAD"),
     git(top, "ls-files", "--cached", "--others", "--", ".factory"),
+    git(top, "config", "--get", "remote.origin.url"),
+    // No optional locks and no fsmonitor, as Churn reads: the index stays as it is and nothing of the repository runs.
+    exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", top, "status", "--porcelain"]),
   ]);
-  return { path, top, branch: line(branch), commit: head.code === 0, factory: line(factory) !== "" };
+  return {
+    path, top, branch: line(branch), commit: head.code === 0, factory: line(factory) !== "",
+    remote: remoteName(line(remote)), changed: line(status).split("\n").filter(Boolean).length,
+  };
 }
 
 // Null: nothing was picked. Folders are on this computer, so a remote `machine` gets no picker.
@@ -77,6 +79,35 @@ export function onboardState(repo, projects, launch) {
   return launch?.repo === repo.top ? "launched" : "new";
 }
 
+// The step of the onboarding page that each state is at; 6: all five are done.
+const STEPS = {
+  "not-git": 2, "no-commit": 2, "has-factory": 2, "missing-churn": 3, new: 3, launched: 3, registered: 3,
+  adapting: 4, "needs-you": 4, "patch-ready": 5, ready: 6,
+};
+// `state` is null while the factory data is not current: then the repository is still being checked.
+export const currentStep = (repo, state) => (repo ? STEPS[state] ?? 2 : 1);
+export const stepState = (step, current) => (step < current ? "done" : step === current ? "current" : "later");
+
+export const adaptOrder = (project) => project?.orders.find((o) => o.slug === SLUG) ?? null;
+// A patch of a later order waits for approval too, but that project has long been onboarded.
+export function isOnboarding(project) {
+  const adapt = adaptOrder(project);
+  return Boolean(adapt?.homePatch) || ["open", "blocked"].includes(adapt?.state);
+}
+
+// What Studio can read of the repository without writing. `churn onboard` checks more, in the terminal.
+// Changes in the working tree are reported, not refused (ADR 0061).
+export const repoChecks = (repo) => [
+  { label: "Remote", value: repo.remote || "No origin remote", ok: true },
+  { label: "Current branch", value: repo.branch || "Detached HEAD", ok: Boolean(repo.branch) },
+  {
+    label: "Working tree",
+    value: repo.changed ? `${repo.changed} changed ${repo.changed === 1 ? "file" : "files"}` : "Clean",
+    ok: true,
+  },
+  { label: "Factory in the repository", value: repo.factory ? "Has .factory/" : "None yet", ok: !repo.factory },
+];
+
 export function openTerminal(run, repo) {
   checkPath(repo);
   run("space.new", { name: repo.split("/").filter(Boolean).at(-1) ?? repo, folder: repo, machine: "" });
@@ -94,7 +125,7 @@ export async function start({ exec, run }, kind, repo) {
   const state = onboardState(inspected, projects, null);
   // A repository that is not ready for a factory is not started, with or without Churn.
   const usable = inspected.top && inspected.commit;
-  if (!usable || !ALLOWED[kind].includes(state)) return { state, command: null };
+  if (!usable || !ALLOWED[kind].includes(state)) return { state, repo: inspected, command: null };
   openTerminal(run, inspected.top);
-  return { state, command: state === "missing-churn" ? FIRST_COMMAND : COMMANDS[kind] };
+  return { state, repo: inspected, command: state === "missing-churn" ? FIRST_COMMAND : COMMANDS[kind] };
 }

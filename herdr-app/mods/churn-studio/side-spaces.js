@@ -9,7 +9,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { hc, machines, panes, run, shared, spaces } from "herdr";
 import * as C from "./controls.js";
-import { openFolder, resizeSidebar, RAIL_WIDTH, showTerminals, SUMMARY } from "./native.js";
+import { addMachine, openFolder, resizeSidebar, RAIL_WIDTH, showTerminals, SUMMARY } from "./native.js";
 import { openSideMenu, place } from "./side-menus.js";
 import { machineGroups, moveIndex, spaceNeeds } from "./side-model.js";
 import { icon, path, text } from "./ui.js";
@@ -135,7 +135,7 @@ export function workspaces(view, t) {
         .pl(27));
   }
   if (!all.length) rows.push(quietRow(t, "side-open-folder", "folder", "Open a folder", (cx) => openFolder(null, cx)));
-  rows.push(quietRow(t, "side-connect", "plug", "Connect to a machine", () => run("mod.open", { name: "machine-add" })));
+  rows.push(quietRow(t, "side-connect", "plug", "Connect to a machine", addMachine));
 
   const shown = all.find((s) => s.active)?.id;
   if (shown !== view.revealed && active >= 0) {

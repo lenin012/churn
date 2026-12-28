@@ -117,8 +117,7 @@ the factory view's own field.
 - From a panel width of 860 (`WIDE` in `factory-view.js`) the groups are full tables with a header, and the
   station cards list two ids. Below it, rows are compact.
 - Under a station or text filter, empty groups are not drawn.
-- With no project, the welcome and the notice are centred in the factory panel. A copy with no `role`
-  (`mod.open`) is the menu.
+- A copy with no `role` (`mod.open`) is the menu.
 
 ## Dialogs and popovers
 
@@ -136,8 +135,7 @@ the factory view's own field.
 
 ## Owner actions
 
-- The project switcher and New Work are in the bar. The welcome shows only while
-  no project is registered.
+- The project switcher and New Work are in the bar, except in the first run.
 - `churn.studio.open` says whether the factory view shows what needs the owner;
   the bar sets it. `churn.studio.summary` is `{ needs, at, orders, projects }`; the bar reads Churn
   itself only when that is older than 60 s.
@@ -150,15 +148,36 @@ the factory view's own field.
 
 ## Onboarding
 
-- Entry points: the welcome (only while no project is registered) and the project
-  list. The welcome has no terminal controls; those stay in the bar.
-- Neither `AGENTS.md` nor `herdr.d.ts` says that `argv` reaches a program
-  literally. So `onboard.js` passes no `argv`: the terminal opens in the
-  repository through `folder`, and the owner runs a fixed command that names it
-  as `"$PWD"`. To launch directly, first confirm the quoting in Herdr.
-- `churn.studio.onboard` is `{ repo, at }`, set when an onboarding terminal opens.
-- Approval reads the patch again first. Its prompt stays in the terminal.
-- `churn.studio.welcomed` is no longer used.
+- The page (`onboard-view.js`) has five steps; `currentStep` in `onboard.js` says which state is at which.
+- Ways in: the empty state and the first run ("Onboard a repository"), "Set up the factory" in the first run's
+  bar, the project switcher ("Onboard a repository…", and picking a project that is being onboarded), and "See
+  the steps" above the work of such a project. A project is being onboarded while its first order
+  (`adapt-the-factory`) is open or blocked, or its patch waits.
+- **Only the owner approves the patch, and only in a terminal. Studio never runs `churn home approve`.** "Approve
+  in a terminal" opens a terminal in the repository and shows the command; the owner types it and answers its
+  question.
+- Neither `AGENTS.md` nor `herdr.d.ts` says that `argv` reaches a program literally. So `onboard.js` passes no
+  `argv`: the terminal opens in the repository through `folder`, and the owner runs a fixed command that names
+  it as `"$PWD"`. To launch directly, first confirm the quoting in Herdr.
+- `churn.studio.onboard` is `{ repo, at }`, set when an onboarding terminal opens. It is all Studio knows of the
+  start, so the step says "Terminal opened", not "Started".
+- The checks are what a read-only `git` says. Churn prints no result of its own checks that a mod could read, and
+  knows no test command before the first order. Only the host and path of a remote are shown, never its URL.
+- Approval reads the patch again first.
+
+## Empty states and the first run
+
+- `emptyState` in `ui.js` draws them all.
+- First run: no workspace, and no registered project in `churn.studio.summary` (`firstRun` in `native.js`). With
+  a registered project but no workspace, the factory still shows its work.
+- `fitEmpty` (run by the bar's timer) hides `sheet` and `rail` in the first run, and shows the block
+  `no-terminals` in place of `main` while there is no workspace. `churn.studio.firstrun` says that it hid them.
+- Records are stale when the last read failed and the last good one is 2 minutes old (`STALE_AFTER`); before
+  that, the status line says so. Churn is read on this computer only, so there is no "Connect to the machine".
+- The install guide is the README's "Set up (once)" on the repository's GitHub page (`INSTALL_GUIDE`).
+- `test/churn.sh` stages these states: put `missing`, `broken`, `empty`, `quiet`, `onboarding` or `patch` in
+  `$CHURN_STATE_DIR/stand-in`. The last two need a Git repository at `$HOME/code/docs-site` of the Herdr process.
+  A fresh `HC_SESSION` has no workspace.
 
 ## New Work and the command guide
 
@@ -188,6 +207,7 @@ Chosen from the screenshots of steps 2 and 5 (`.hc-reports/studio-shots/`):
 - Text is 11, 12, 13 or 15; spacing 4, 8, 12 or 16; one `button` in `native.js`.
 - Escape closes the top dialog or popover. In the factory view it closes
   onboarding, then "Needs you".
+- Text is also 26 for "Welcome to Churn Studio", as the mockup draws it.
 
 Not seen running, for whoever runs the latest build:
 
@@ -205,7 +225,7 @@ Not seen running, for whoever runs the latest build:
 - Shown mode comes from `layout()`, never from a stored copy.
 - `factory` has no `max` and no `px`, so it fills the row when `sheet` is hidden.
   Dragging the divider saves a click that may change this: verify it.
-- Keep the ids `sidebar`, `tabs`, `sheet`, `main`, `panel`, `panel-body`, `files`,
+- Keep the ids `sidebar`, `tabs`, `sheet`, `main`, `no-terminals`, `panel`, `panel-body`, `files`,
   `changes`, `sheet-left-margin` and `sheet-right-margin`: shipped mods use them.
 
 ## Ported from Herdr Power Tools

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { choose, COMMANDS, FIRST_COMMAND, inspect, onboardState, openTerminal, start } from "./onboard.js";
+import {
+  choose, COMMANDS, currentStep, FIRST_COMMAND, inspect, isOnboarding, onboardState, openTerminal, remoteName, repoChecks,
+  start, stepState,
+} from "./onboard.js";
 
 const PATH = `/tmp/my repo "a" 'b' $(rm x); y`;
 const repo = { path: PATH, top: PATH, branch: "main", commit: true, factory: false };
@@ -85,4 +88,29 @@ test("every state", () => {
   ];
   for (const [state, inspected, projects] of cases) assert.equal(onboardState(inspected, projects, null), state);
   assert.equal(onboardState(repo, [], at), "launched");
+});
+
+test("the page's step follows the state", () => {
+  assert.equal(currentStep(null, null), 1);
+  assert.equal(currentStep(repo, null), 2);
+  const steps = { "has-factory": 2, new: 3, "missing-churn": 3, adapting: 4, "needs-you": 4, "patch-ready": 5, ready: 6 };
+  for (const [state, step] of Object.entries(steps)) assert.equal(currentStep(repo, state), step);
+  assert.deepEqual([3, 4, 5].map((step) => stepState(step, 4)), ["done", "current", "later"]);
+});
+
+test("a project is being onboarded until its first order merged and no patch waits", () => {
+  assert.equal(isOnboarding(project([adapt("open")])), true);
+  assert.equal(isOnboarding(project([adapt("merged", { homePatch: {} })])), true);
+  assert.equal(isOnboarding(project([adapt("merged")])), false);
+  assert.equal(isOnboarding(project([{ order: "a/docs", slug: "docs", state: "merged", homePatch: {} }])), false);
+  assert.equal(isOnboarding(project()), false);
+});
+
+test("the checks show no password of a remote", () => {
+  assert.equal(remoteName("https://me:secret@example.com/you/docs-site.git"), "example.com/you/docs-site");
+  assert.equal(remoteName("git@example.com:you/docs-site.git"), "example.com/you/docs-site");
+  assert.equal(remoteName("ssh://git@example.com:22/you/docs-site"), "example.com/you/docs-site");
+  assert.equal(remoteName("/tmp/bare.git"), "");
+  assert.deepEqual(repoChecks({ remote: "", branch: "main", changed: 1, factory: true }).map((c) => [c.value, c.ok]),
+    [["No origin remote", true], ["main", true], ["1 changed file", true], ["Has .factory/", false]]);
 });

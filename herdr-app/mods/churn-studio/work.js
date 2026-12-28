@@ -194,6 +194,9 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 export const totalLine = ({ found, total }) =>
   found === total ? plural(total, "order") : `${found} of ${plural(total, "order")}`;
 export const shownLine = ({ open }) => `${open.shown} of ${plural(open.all, "open order")}`;
+export const quietLine = (count) =>
+  `${count ? `${plural(count, "order")} ${count === 1 ? "is" : "are"}` : "Nothing is"} in progress. ` +
+  "The factory will ask when a decision is yours.";
 export const hiddenLine = (count) =>
   `${plural(count, "order")} at other stations ${count === 1 ? "is" : "are"} hidden by this filter.`;
 

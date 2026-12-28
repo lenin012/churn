@@ -5,8 +5,17 @@
 # An order, reply, request or answer whose text says "fail" fails, as does a merge or a hand-in of an id
 # that says it.
 # With CHURN_STAND_IN=held, the roster is one allowance-held order with nothing running, and there is no request.
+# A file $CHURN_STATE_DIR/stand-in holds the same kind of word, and changes it while Herdr runs:
+#   missing     churn is not installed
+#   broken      every read fails
+#   empty       no factory is registered
+#   quiet       orders are in progress or waiting, and nothing needs the owner
+#   onboarding  also $HOME/code/docs-site, whose first order is being worked on
+#   patch       also docs-site, whose patch waits for approval
 dir="$(cd "$(dirname "$0")" && pwd)"
 log="${TMPDIR:-/tmp}/churn-stand-in.log"
+mode="$CHURN_STAND_IN"
+if [ -f "$CHURN_STATE_DIR/stand-in" ]; then mode="$(cat "$CHURN_STATE_DIR/stand-in")"; fi
 { printf 'churn'; printf " '%s'" "$@"; echo; } >>"$log"
 start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # The start of this minute, so that the count of seconds moves between reads.
@@ -17,9 +26,49 @@ allowance_held="$(cat <<EOF
   "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]}
 EOF
 )"
+case "$mode" in
+  missing) exit 127 ;;
+  broken) echo "stand-in: the records database cannot be opened" >&2; exit 1 ;;
+  empty)
+    case "$1 $2" in
+      "factories --json") echo '{"factories":[]}'; exit ;;
+      "roster --json") echo '{"repos":[]}'; exit ;;
+      "curate list") echo '{"requests":[]}'; exit ;;
+    esac ;;
+  quiet)
+    work() {
+      printf '{"order":"churn/%s","slug":"%s","title":"%s","state":"open","mergeable":false,"mergedCommit":null,"reason":null,"branch":"churn/%s","updatedAt":"%s","tasks":[{"n":1,"role":"%s","state":"%s","attempts":[%s],"proofs":[]}]}' \
+        "$1" "$1" "$2" "$1" "$start" "$3" "$4" "$5"
+    }
+    now() { printf '{"attempt":"%s","terminal":null,"result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"%s","endedAt":null,"headCommit":null}' "$1" "$start"; }
+    case "$1 $2" in
+      "factories --json") echo '{"factories":[{"repo":"/tmp/demo/churn","name":"churn"}]}'; exit ;;
+      "curate list") echo '{"requests":[]}'; exit ;;
+      "roster --json")
+        printf '{"repos":[{"repo":"/tmp/demo/churn","name":"churn","running":4,"orders":[%s,%s,%s,%s]}]}\n' \
+          "$(work requeue "Requeue jobs when a send fails" implementer running "$(now a)")" \
+          "$(work loader "Drop the old config loader" reviewer running "$(now b)")" \
+          "$(work login "Fix the flaky login test" tester-fixer running "$(now c)")" \
+          "$(work export "Export the roster" planner running "$(now d)")"
+        exit ;;
+    esac ;;
+esac
+# A repository that is being onboarded, for the last two modes.
+docs="$HOME/code/docs-site"
+docs_factory=
+docs_orders=
+if [ "$mode" = onboarding ] || [ "$mode" = patch ]; then
+  docs_factory=",{\"repo\":\"$docs\",\"name\":\"docs-site\"}"
+  if [ "$mode" = onboarding ]; then
+    adapt='"state":"open","mergedCommit":null,"tasks":[{"n":1,"role":"implementer","state":"running","attempts":[{"attempt":"adapt/implementer/1","terminal":null,"result":"running","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"'$start'","endedAt":null,"headCommit":null}],"proofs":[]}]'
+  else
+    adapt='"state":"merged","mergedCommit":"3e1f9ab","homePatch":true,"tasks":[]'
+  fi
+  docs_orders=",{\"repo\":\"$docs\",\"name\":\"docs-site\",\"running\":1,\"orders\":[{\"order\":\"docssite/adapt-the-factory\",\"slug\":\"adapt-the-factory\",\"title\":\"Adapt the factory to this repository\",\"mergeable\":false,\"reason\":null,\"branch\":\"churn/adapt-the-factory\",\"updatedAt\":\"$start\",$adapt}]}"
+fi
 case "$1" in
   factories)
-    echo '{"factories":[{"repo":"/tmp/demo/churn","name":"churn"},{"repo":"/tmp/demo/other","name":"other"}]}'
+    printf '{"factories":[{"repo":"/tmp/demo/churn","name":"churn"},{"repo":"/tmp/demo/other","name":"other"}%s]}\n' "$docs_factory"
     exit ;;
   order | say)
     for file; do :; done
@@ -53,7 +102,7 @@ case "$1" in
         printf '{"request":"%s","orders":[{"order":"churn/demo","slug":"demo"}]}\n' "$3"
         exit ;;
       list)
-        if [ "$CHURN_STAND_IN" = held ]; then echo '{"requests":[]}'; exit; fi
+        if [ "$mode" = held ]; then echo '{"requests":[]}'; exit; fi
         cat <<EOF
 {"requests":[
 {"request":"00000000-0000-0000-0000-000000000008","repo":"/tmp/demo/no-orders","name":"no-orders","text":"Let me see, for each repository, which checks fail most often, how long each one takes, and whether a failure was fixed by the next attempt or needed me.\nA table is enough.","state":"running","reason":null,"createdAt":"$minute","updatedAt":"$minute","entries":[]},
@@ -142,7 +191,7 @@ EOF
         exit 1 ;;
     esac ;;
 esac
-if [ "$CHURN_STAND_IN" = held ]; then
+if [ "$mode" = held ]; then
   printf '{"repos":[{"repo":"/tmp/demo/other","name":"other","running":0,"orders":[\n%s]}]}\n' "$allowance_held"
   exit
 fi
@@ -279,6 +328,6 @@ cat <<EOF
   "tasks":[{"n":1,"role":"implementer","state":"failed",
     "attempts":[{"attempt":"cancelled-one/implementer/1","terminal":null,"result":"not_started","outcome":null,"summary":"wt: branch already exists","changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:00:00Z","endedAt":null,"headCommit":null},
      {"attempt":"cancelled-one/implementer/2","terminal":"t18","result":"stopped","stoppedBy":"cancel","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:10:00Z","endedAt":"2026-12-22T08:20:00Z","headCommit":null}],
-    "proofs":[]}]}]}
+    "proofs":[]}]}]}$docs_orders
 ]}
 EOF

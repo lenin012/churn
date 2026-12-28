@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callChurn, checkOrder, checkTarget, joinProjects, lockTarget, readState, suggestProject } from "./project.js";
+import {
+  isOld, STALE_AFTER, callChurn, checkOrder, checkTarget, joinProjects, lockTarget, readState, suggestProject,
+} from "./project.js";
 
 const factories = [
   { repo: "/work/app", name: "app" },
@@ -95,4 +97,10 @@ test("a removed project, a remote space and a duplicated order id are refused", 
   assert.throws(() => checkOrder(target, "gone/one", list), /not an order of/);
   byRepo(list, "/play/app").orders = [{ order: "app/one" }];
   assert.throws(() => checkOrder(target, "app/one", list), /two repositories/);
+});
+
+test("records are old only when the last read failed and the good one is past the limit", () => {
+  assert.equal(isOld("stale", 0, STALE_AFTER), true);
+  assert.equal(isOld("stale", 0, STALE_AFTER - 1), false);
+  assert.equal(isOld("ready", 0, STALE_AFTER), false);
 });

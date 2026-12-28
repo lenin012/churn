@@ -8,18 +8,21 @@ import { ASK, DRAFTS, openDialog, RESULT } from "./host.js";
 import { restoreDrafts, submit } from "./intake.js";
 import { closeWork, initWork, workDialog } from "./intake-view.js";
 import { closeMenu, initMenu, menu } from "./menu-view.js";
-import { bar, button, NEW_WORK, OPEN, showAsked, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
-import { SLUG } from "./onboard.js";
-import { approveRepository, chooseRepository, onboardPanel } from "./onboard-view.js";
-import { callChurn, joinProjects, readState } from "./project.js";
+import {
+  bar, button, firstRun, fitEmpty, newTerminal, NEW_WORK, noTerminals, OPEN, openInstallGuide, showAsked, SUMMARY,
+  SUMMARY_AGE, welcome,
+} from "./native.js";
+import { isOnboarding } from "./onboard.js";
+import { approveRepository, chooseRepository, onboardPanel, openOnboarding } from "./onboard-view.js";
+import { callChurn, isOld, joinProjects, readState } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
-import { heading } from "./work-view.js";
 import { header as factoryHeader, overviewBody } from "./factory-view.js";
 import { paneHead } from "./pane-view.js";
 import { initSideMenu, sideMenu } from "./side-menus.js";
 import { sidebarOrders } from "./side-model.js";
 import { initSide, rail, sidebar } from "./side-view.js";
 import { initTabList, initTabs, tabList, tabStrip } from "./tabs-view.js";
+import { ago, emptyState, icon, path, raisedButton, text, tint } from "./ui.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -54,7 +57,7 @@ function writeSummary(projects, at) {
     label: p.label,
     registered: p.registered,
     needs: badgeOf(items, p.repo),
-    onboarding: p.orders.some((o) => o.slug === SLUG && (o.state === "open" || o.state === "blocked")),
+    onboarding: isOnboarding(p),
   }));
   // For the sidebar, which is a copy of its own.
   const orders = sidebarOrders(projects, items);
@@ -107,13 +110,20 @@ export default class ChurnStudio extends View {
     if (role === "tab-list") initTabList(this, cx);
     if (role === "bar") {
       this.watchSummary(cx);
-      cx.timer.every(200, () => showAsked(this));
+      cx.timer.every(200, () => {
+        showAsked(this);
+        fitEmpty();
+      });
     }
     if (role !== "factory") return;
 
     this.query = InputState.new({ placeholder: "Filter orders" });
     this.query.on("change", (_e, cx) => cx.notify());
     this.sent = shared("churn.sent");
+    // Paths under it are shown with "~".
+    cx.spawn(async () => {
+      this.home = (await exec("sh", ["-c", 'printf %s "$HOME"'])).stdout;
+    });
     // A send that a restart cut off is not known to have failed or arrived.
     setShared(DRAFTS, restoreDrafts(shared(DRAFTS)));
     this.refresh(cx, true);
@@ -166,6 +176,10 @@ export default class ChurnStudio extends View {
       this.onboard = null;
       if (asked.type === "repository") chooseRepository(this, asked.purpose, cx);
       if (asked.type === "approve") approveRepository(this, asked.repo, cx);
+      // A project that is being onboarded opens on its steps.
+      if (asked.type === "project" && isOnboarding(this.projects?.find((p) => p.repo === asked.repo))) {
+        openOnboarding(this, asked.repo, cx);
+      }
       cx.notify();
     }
   }
@@ -290,6 +304,8 @@ export default class ChurnStudio extends View {
         }
       }));
       this.loading = false;
+      // Without Churn the last summary is of nothing.
+      if (!this.projects && Object.values(this.errors)[0]?.kind === "missing") setShared(SUMMARY, null);
       const current = !Object.keys(this.errors).length;
       if (current) this.dataAt = Date.now();
       if (changed) {
@@ -314,6 +330,7 @@ export default class ChurnStudio extends View {
     if (role === "tab-list") return tabList(this);
     if (role === "pane-head") return paneHead(this);
     if (role === "side") return sidebar(this);
+    if (role === "no-terminals") return noTerminals();
     if (role === "rail") return rail();
     if (role === "switcher") return switcher(this);
     if (role === "new-work") return workDialog(this);
@@ -339,13 +356,6 @@ export default class ChurnStudio extends View {
     }
     const t = theme();
     const view = viewState();
-    // Studio works without a factory, which is all the card says.
-    const card = this.onboard || this.state === "loading" || this.projects?.some((p) => p.registered)
-      ? null
-      : welcome({
-        onboard: (_e, cx) => chooseRepository(this, "onboard", cx),
-        existing: (_e, cx) => chooseRepository(this, "open", cx),
-      }, t);
     const root = v_flex()
       .id("churn-studio-factory")
       .size_full()
@@ -370,17 +380,20 @@ export default class ChurnStudio extends View {
         cx.notify();
       });
 
-    // With no project there is no work to show: the welcome and the notice take the panel.
-    if (!this.projects?.length) {
-      return root.child(v_flex().flex_none().min_h("100%").justify_center().items_center()
-        .child(v_flex().w_full().max_w(520).gap(12)
-          .when(Boolean(card), (el) => el.child(card))
-          .when(Boolean(this.onboard), (el) => el.child(onboardPanel(this, t)))
-          .child(h_flex().flex_none().gap(8).items_center()
-            .child(div().flex_1().min_w(0).child(this.statusLine(t)))
-            .child(this.refreshButton(t)))
-          .child(this.workspaceList(t, view))));
+    const page = (child) => root.child(v_flex().flex_none().min_h("100%").justify_center().items_center().child(child));
+    if (this.onboard) {
+      return root.gap(12)
+        .when(this.state === "stale", (el) => el.child(this.statusLine(t)))
+        .child(onboardPanel(this, t));
     }
+    if (firstRun()) {
+      return page(welcome({
+        onboard: (_e, cx) => chooseRepository(this, "onboard", cx),
+        missing: this.state === "missing",
+      }, t));
+    }
+    const empty = this.emptyPage(t);
+    if (empty) return page(empty);
 
     const scope = view.project === null || view.project === ALL
       ? this.projects
@@ -390,19 +403,83 @@ export default class ChurnStudio extends View {
     const gone = view.project !== null && view.project !== ALL && !scope.length;
     const project = this.projects.find((p) => p.repo === view.project);
     // "Needs you" is a page of its own, over every project, with its own header.
-    const page = needsYou && !this.onboard;
+    const old = isOld(this.state, this.dataAt, Date.now());
     const body = root
       .gap(12)
-      .when(!page, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
-      .when(Boolean(this.flash) || this.state === "stale" || this.state === "unavailable", (el) => el.child(this.statusLine(t)))
-      .when(Boolean(card), (el) => el.child(card));
-    if (this.onboard) return body.child(onboardPanel(this, t));
-    if (needsYou) return body.child(overview(this, t, items, view));
+      .when(!needsYou, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
+      .when(old, (el) => el.child(this.staleBanner(t)))
+      .when(!old && (Boolean(this.flash) || this.state === "stale"), (el) => el.child(this.statusLine(t)));
+    const why = () => div().flex_none().whitespace_normal().line_height(1.5).text_size(13).text_color(t.muted)
+      .child(`The last read failed: ${this.problem()}. Your terminals still work.`);
+    if (needsYou) return body.child(overview(this, t, items, view)).when(old, (el) => el.child(why()));
     const live = new Set(terminals().map((terminal) => terminal.address));
     return body
       .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
         .child(`The selected project is no longer listed: ${view.project}`)))
-      .children(overviewBody(this, scope, view, items, live, cx));
+      .when(isOnboarding(project), (el) => el.child(this.onboardingNote(t, project)))
+      .children(overviewBody(this, scope, view, items, live, cx))
+      .when(old, (el) => el.child(why()));
+  }
+
+  // The last error, without its full stop.
+  problem() {
+    return (Object.values(this.errors)[0]?.message ?? "").replace(/[.\s]+$/, "");
+  }
+
+  // Null: there are records to show.
+  emptyPage(t) {
+    if (this.projects?.length) return null;
+    const onboard = (purpose) => (cx) => chooseRepository(this, purpose, cx);
+    if (this.state === "loading") return text("Reading the factory…", 13, t.muted);
+    if (this.state === "missing") {
+      return emptyState(t, {
+        id: "studio-missing",
+        mark: "layout",
+        title: "The factory isn't set up here",
+        line: "Churn isn't installed on this computer. Terminals work as usual.",
+        buttons: [
+          { id: "empty-guide", label: "Open the install guide", action: openInstallGuide },
+          { id: "empty-terminal", label: "Open a terminal", icon: "terminal", action: newTerminal },
+        ],
+      });
+    }
+    if (this.state === "unavailable") {
+      // Churn is read on this computer only, so there is no machine to connect to.
+      return emptyState(t, {
+        id: "studio-unreadable",
+        mark: "alert",
+        tone: t.ansi1,
+        title: "Can't read the factory's records",
+        line: `The records didn't load: ${this.problem()}. Your terminals aren't affected.`,
+        buttons: [{ id: "empty-retry", label: "Try again", icon: "refresh", action: (cx) => this.refresh(cx, true) }],
+      });
+    }
+    return emptyState(t, {
+      id: "studio-no-projects",
+      mark: "folder",
+      title: "No projects yet",
+      line: "Onboard a repository and the factory can take work for it.",
+      buttons: [
+        { id: "empty-onboard", label: "Onboard a repository", icon: "plus", action: onboard("onboard") },
+        { id: "empty-open", label: "Open a project", action: onboard("open") },
+      ],
+    });
+  }
+
+  staleBanner(t) {
+    return h_flex().flex_none().h(40).pl(12).pr(8).gap(8).items_center().rounded(8).border(1)
+      .border_color(tint(t.blocked, "66")).bg(tint(t.blocked, "17"))
+      .child(icon("clock", 14, t.blocked))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).child(`Showing records from ${ago(this.dataAt)}`))
+      .child(raisedButton(t, "stale-refresh", "Refresh", (cx) => this.refresh(cx, true), { icon: path("refresh") }));
+  }
+
+  onboardingNote(t, project) {
+    return h_flex().flex_none().h(40).pl(12).pr(8).gap(8).items_center().rounded(8).border(1)
+      .border_color(t.border).bg(t.surface)
+      .child(icon("layout", 14, t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).child("This project is being onboarded."))
+      .child(raisedButton(t, "onboarding-steps", "See the steps", (cx) => openOnboarding(this, project.repo, cx)));
   }
 
   // Closes what was opened last. False: there was nothing to close.
@@ -411,14 +488,6 @@ export default class ChurnStudio extends View {
     else if (shared(OPEN)) setShared(OPEN, false);
     else return false;
     return true;
-  }
-
-  refreshButton(t) {
-    const read = this.dataAt ? `Last read ${age(this.dataAt)}` : "Not read yet";
-    // The status line may clip a long error, so the tooltip holds it whole.
-    const problem = this.state === "stale" || this.state === "unavailable" ? ` ${this.notice()}` : "";
-    const tip = `Refresh factory data. ${read}.${problem}`;
-    return button(t, "studio-refresh", tip, (_e, cx) => this.refresh(cx, true), { tip }).child("↻");
   }
 
   // Always the same height, so that a read moves nothing. The spinner is Studio's only motion.
@@ -452,31 +521,5 @@ export default class ChurnStudio extends View {
 
   row(t, id, label, on, action) {
     return button(t, id, label, action, { on }).justify_start();
-  }
-
-  section(t, view, id, title, rows) {
-    const closed = Boolean(view.closed[id]);
-    return v_flex()
-      .flex_none()
-      .gap(4)
-      .child(heading(this, t, `studio-section-${id}`, title, rows.length, !closed, (_e, cx) => {
-        changeView({ closed: { ...view.closed, [id]: !closed } });
-        cx.notify();
-      }))
-      .when(!closed, (el) => el.children(rows));
-  }
-
-  workspaceList(t, view) {
-    const rows = spaces().map((space) => {
-      const machine = space.machine ?? "This computer";
-      const current = space.active ? " · Current" : "";
-      return this.row(t, `studio-workspace-${space.id}`, `Workspace ${space.name} on ${machine}`, space.active, () => {
-        showTerminals();
-        run("space.select", { id: space.id });
-      }).child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().child(space.name))
-        .child(div().truncate().text_color(t.muted).child(`${machine}${current}`)));
-    });
-    return this.section(t, view, "workspaces", "Workspaces", rows);
   }
 }

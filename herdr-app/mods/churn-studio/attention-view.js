@@ -8,10 +8,10 @@ import { ask, closeSelf, openDialog, RESULT } from "./host.js";
 import { OPEN } from "./native.js";
 import { lockTarget } from "./project.js";
 import {
-  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, dropdown, icon, iconTile, label, MONO, path, radio,
-  raisedButton, sheet, text, tint,
+  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, MONO,
+  path, radio, raisedButton, sheet, text, tint,
 } from "./ui.js";
-import { checksOf, explain, shortId } from "./work.js";
+import { checksOf, explain, quietLine, shortId, workList } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
 
@@ -41,7 +41,7 @@ function happened(item) {
 }
 
 // Opens the factory view with the order unfolded, where its failed check is.
-function showOrder(view, item, cx) {
+export function showOrder(view, item, cx) {
   const state = shared("churn.studio.view");
   setShared(OPEN, false);
   view.query?.set_value("");
@@ -78,6 +78,25 @@ function needCard(view, t, item) {
       .child(fact("What to do next", item.next)));
 }
 
+// With no decision left, the page says what the factory is doing.
+function quiet(view, t, state) {
+  const working = workList(view.projects, []).groups.find((g) => g.group === "In progress").count;
+  return v_flex().flex_none().pt(96).child(emptyState(t, {
+    id: "studio-quiet",
+    face: path("face"),
+    title: "Nothing needs you",
+    line: quietLine(working),
+    link: working > 0 && {
+      id: "see-progress",
+      label: "See work in progress",
+      action: (_e, cx) => {
+        setShared(OPEN, false);
+        view.change({ project: "all", filter: null, groups: { ...state.groups, "In progress": true } }, cx);
+      },
+    },
+  }));
+}
+
 export function overview(view, t, items, state) {
   const sorted = items.toSorted((a, b) => (a.record.updatedAt ?? "").localeCompare(b.record.updatedAt ?? ""));
   if (state.sort === "newest") sorted.reverse();
@@ -94,13 +113,14 @@ export function overview(view, t, items, state) {
         cx.notify();
       }))
       .child(text("Needs you", 18).font_bold())
-      .child(badge(items.length, t.canvas, t.blocked))
+      .when(items.length > 0, (el) => el.child(badge(items.length, t.canvas, t.blocked)))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted)
         .child(items.length
           ? `Every decision that is yours, across ${projects} ${projects === 1 ? "project" : "projects"}.`
-          : "Nothing needs you."))
-      .child(dropdown(view, { ...t, raised: t.surface }, "needs-sort", SORTS.find(([value]) => value === state.sort)[1], SORTS,
-        state.sort, (sort, cx) => view.change({ sort }, cx))))
+          : ""))
+      .when(items.length > 0, (el) => el.child(dropdown(view, { ...t, raised: t.surface }, "needs-sort",
+        SORTS.find(([value]) => value === state.sort)[1], SORTS, state.sort, (sort, cx) => view.change({ sort }, cx)))))
+    .when(!items.length, (el) => el.child(quiet(view, t, state)))
     .child(v_flex().flex_none().gap(12).children(rows.map((row) =>
       h_flex().flex_none().gap(12).items_stretch()
         .children(row.map((item) => needCard(view, t, item)))

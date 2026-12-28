@@ -14,7 +14,8 @@ import {
   theme,
 } from "herdr";
 import * as C from "./controls.js";
-import { icon, path, press, text } from "./ui.js";
+import { ask } from "./host.js";
+import { emptyState, icon, path, press, text } from "./ui.js";
 
 const NARROW = 480;
 // Whether the factory view shows what needs the owner.
@@ -99,7 +100,7 @@ export function showTerminals() {
   if (!isShown("sheet")) run("layout.show", { id: "sheet" });
 }
 
-function newTerminal() {
+export function newTerminal() {
   const space = activeSpace();
   showTerminals();
   if (space) run("tab.new", { space: space.id });
@@ -164,19 +165,10 @@ export function button(t, id, label, action, { primary = false, on = false, tip 
     .on_click(action);
 }
 
-function control(t, { id, label, tip = label, image, text = label, compact = false, on = false, primary = false, action }) {
-  return button(t, id, label, action, { primary, on, tip })
-    .h(28)
-    .gap(4)
-    .justify_center()
-    .text_size(12)
-    .when(Boolean(image), (el) => el.child(svg(image).size(12).flex_none()))
-    .when(!compact || !image, (el) => el.child(text));
-}
-
 // The window's top bar.
 export function bar(view, t = theme()) {
   const compact = view.width !== undefined && view.width < 1100;
+  const first = firstRun();
   const mode = viewMode();
   const project = shared("churn.studio.view")?.project;
   const name = shared(OPEN) || !project || project === "all" ? "All projects" : project.split("/").at(-1);
@@ -206,51 +198,113 @@ export function bar(view, t = theme()) {
       .when(!compact, (el) => el.child(h_flex().gap(4)
         .child(text("Churn", 13.5).font_bold())
         .child(text("Studio", 13.5, t.muted)))))
-    .child(boxed("bar-project", `Project ${name}`, () => openSwitcher(view)).px(11)
-      .when(Boolean(shared(SWITCHER)), (el) => el.border_color(t.accent))
+    .when(!first, (el) => el.child(boxed("bar-project", `Project ${name}`, () => openSwitcher(view)).px(11)
+      .when(Boolean(shared(SWITCHER)), (b) => b.border_color(t.accent))
       .child(icon("folder", 15, t.muted))
       .child(text(name, 13).font_semibold())
-      .child(icon("chevron-down", 13, t.muted)))
+      .child(icon("chevron-down", 13, t.muted))))
     .child(h_flex().flex_1().min_w(0).justify_center()
       .child(boxed("bar-search", "Search or run a command", () => run("app.palette"))
         .w_full().max_w(340).px(11).justify_start().overflow_hidden()
         .child(icon("search", 15, t.muted))
         .child(text("Search or run a command", 13, t.muted).min_w(0).truncate())))
-    .child(C.segmented({ ...t, background: t.surface, raised: t.selected }, "studio-mode",
-      MODES.map((item) => [item.id, compact ? "" : item.label, { icon: path(item.icon), tip: item.tip, name: item.tip }]),
-      mode, (id, cx) => setMode(MODES.find((item) => item.id === id), cx)).h(31).items_center().rounded(9))
-    .child(C.button(t, "studio-bar-new-work", "New Work", (cx) => {
-      run("layout.show", { id: "factory" });
-      setShared(NEW_WORK, Date.now());
-      cx.notify();
-    }, { kind: "primary", icon: path("plus") }).h(31).font_semibold().text_size(13))
+    .when(!first, (el) => el
+      .child(C.segmented({ ...t, background: t.surface, raised: t.selected }, "studio-mode",
+        MODES.map((item) => [item.id, compact ? "" : item.label, { icon: path(item.icon), tip: item.tip, name: item.tip }]),
+        mode, (id, cx) => setMode(MODES.find((item) => item.id === id), cx)).h(31).items_center().rounded(9))
+      .child(C.button(t, "studio-bar-new-work", "New Work", (cx) => {
+        run("layout.show", { id: "factory" });
+        setShared(NEW_WORK, Date.now());
+        cx.notify();
+      }, { kind: "primary", icon: path("plus") }).h(31).font_semibold().text_size(13)))
+    .when(first, (el) => el.child(press("studio-set-up", "Set up the factory",
+      () => ask({ type: "repository", purpose: "onboard" }))
+      .h(31).px(12).gap(8).rounded(8).hover((s) => s.bg(t.hover))
+      .child(icon("layout", 15, t.muted))
+      .child(text("Set up the factory", 13, t.muted).font_semibold())))
     .child(C.button({ ...t, raised: t.surface }, "studio-new-terminal", "Terminal", newTerminal,
-      { icon: path("plus"), name: "New terminal" }).h(31).px(13).font_semibold().text_size(13))
+      { icon: path("plus"), name: "New terminal", kind: first ? "primary" : undefined }).h(31).px(13).font_semibold().text_size(13))
     .child(press("studio-more", "More", () => openMenu(view))
       .size(28).rounded(6).justify_center().hover((s) => s.bg(t.hover))
       .when(Boolean(shared(MENU)), (el) => el.bg(t.selected))
       .child(icon("ellipsis", 16, t.muted)));
 }
 
-// Shown while no project is registered. `onboard` and `existing` are click handlers.
-export function welcome({ onboard, existing }, t = theme()) {
-  return v_flex()
-    .flex_none()
-    .p(16)
-    .gap(12)
-    .items_center()
-    .rounded(11)
-    .border(1)
-    .border_color(t.border)
-    .bg(t.background)
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Welcome to Churn Studio"))
-    .child(div().whitespace_normal().text_color(t.foreground)
-      .child("Churn runs coding agents on your repository and lands their work only after it passes its checks."))
-    .child(h_flex()
-      .flex_wrap()
-      .justify_center()
-      .gap(8)
-      .child(control(t, { id: "welcome-onboard", label: "Onboard repository", primary: true, action: onboard }))
-      .child(control(t, { id: "welcome-existing", label: "Open existing project", primary: true, action: existing })))
-    .child(div().whitespace_normal().text_color(t.muted).child("Request → Plan → Implement → Review → Land"));
+const INSTALL_GUIDE = "https://github.com/lenin012/churn#set-up-once";
+export const openInstallGuide = (cx) => cx.open_url(INSTALL_GUIDE);
+export const addMachine = () => run("mod.open", { name: "machine-add" });
+
+// The first run: no workspace, and no project with a factory yet.
+export const firstRun = () => !spaces().length && !shared(SUMMARY)?.projects?.some((project) => project.registered);
+
+// Set when the first run hid the terminals, so that they come back with the first workspace.
+const HID_SHEET = "churn.studio.firstrun";
+// The first run takes the whole centre, and a terminal area with nothing open says what to do.
+export function fitEmpty() {
+  if (firstRun()) {
+    if (isShown("sheet") || !isShown("factory")) {
+      run("layout.show", { id: "factory" });
+      run("layout.hide", { id: "sheet" });
+      run("layout.hide", { id: "rail" });
+      setShared(HID_SHEET, true);
+    }
+  } else if (shared(HID_SHEET)) {
+    showTerminals();
+    setShared(HID_SHEET, false);
+  }
+  const none = !spaces().length;
+  if (none === isShown("no-terminals")) return;
+  run(none ? "layout.show" : "layout.hide", { id: "no-terminals" });
+  run(none ? "layout.hide" : "layout.show", { id: "main" });
+}
+
+// The terminal area with no terminal in it.
+export function noTerminals(t = theme()) {
+  return v_flex().size_full().items_center().justify_center().bg(t.canvas).text_color(t.foreground)
+    .child(emptyState(t, {
+      id: "studio-no-terminals",
+      mark: "terminal",
+      title: "No terminals open",
+      line: "Open a shell here, or connect to a machine.",
+      buttons: [
+        { id: "empty-new-terminal", label: "New terminal", icon: "plus", action: newTerminal },
+        { id: "empty-connect", label: "Connect to a machine", icon: "plug", action: addMachine },
+      ],
+    }));
+}
+
+// The centre of the first run. `missing`: Churn is not installed.
+export function welcome({ onboard, missing }, t = theme()) {
+  const way = (id, mark, title, note, action, first = false) =>
+    press(id, `${title}. ${note}`, action)
+      .flex_1().min_w(0).min_h(74).p(16).gap(14).rounded(10).border(1)
+      .border_color(first ? t.accent : t.border).bg(t.surface).hover((s) => s.bg(t.hover))
+      .child(h_flex().flex_none().size(40).rounded(10).items_center().justify_center().bg(first ? t.solid : t.raised)
+        .child(icon(mark, 18, first ? t.solid_foreground : t.foreground)))
+      .child(v_flex().flex_1().min_w(0).items_start().gap(3)
+        .child(text(title, 13.5).font_semibold())
+        .child(div().w_full().whitespace_normal().line_height(1.45).text_size(12.5).text_color(t.muted).child(note)));
+  const row = (...ways) => h_flex().w_full().gap(12).items_stretch().children(ways);
+
+  return v_flex().id("studio-welcome").flex_none().w_full().max_w(632).items_center()
+    .child(image("mods/churn-studio/icons/mark.svg").size(56).flex_none())
+    .child(div().flex_none().mt(20).text_size(26).font_bold().child("Welcome to Churn Studio"))
+    .child(div().flex_none().mt(8).text_size(14).text_color(t.muted)
+      .child("Your terminals and your software factory, in one window."))
+    .child(v_flex().flex_none().w_full().mt(24).gap(12)
+      .child(row(
+        way("welcome-terminal", "terminal", "Open a terminal", "Start a shell on this computer.", newTerminal, true),
+        way("welcome-folder", "folder", "Open a folder", "Make a workspace from a project folder.",
+          (_e, cx) => openFolder(null, cx))))
+      .child(row(
+        way("welcome-machine", "plug", "Connect to a machine", "Work on a remote machine over SSH.", addMachine),
+        way("welcome-onboard", "layout", "Onboard a repository", "Set the factory up for a repository.", onboard))))
+    .when(missing, (el) => el.child(h_flex().flex_none().w_full().mt(28).px(16).py(12).gap(12).items_center()
+      .rounded(10).border(1).border_color(t.input).border_dashed()
+      .child(icon("layout", 14, t.muted))
+      .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).text_color(t.muted)
+        .child("Churn isn't installed on this computer. Studio works as a terminal app until it is."))
+      .child(press("welcome-guide", "Install guide", (_e, cx) => openInstallGuide(cx))
+        .h(24).px(8).rounded(6).hover((s) => s.bg(t.hover))
+        .child(text("Install guide", 12.5, t.muted).font_semibold()))));
 }

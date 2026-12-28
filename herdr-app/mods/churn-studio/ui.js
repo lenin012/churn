@@ -1,6 +1,6 @@
 // The brand's parts, drawn from the theme: icons, pills, chips and buttons.
-import { div, svg } from "gpui-kit";
-import { Button, h_flex, Popover } from "gpui-base";
+import { div, image, svg } from "gpui-kit";
+import { Button, h_flex, Popover, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import * as C from "./controls.js";
 
@@ -17,8 +17,9 @@ export const tint = (color, alpha = "26") => `${color.slice(0, 7)}${alpha}`;
 export const text = (value, size = 13, color = theme().foreground) =>
   div().flex_none().text_size(size).text_color(color).child(value);
 
-export const pill = (label, color) =>
-  h_flex().flex_none().h(22).px(8).rounded(11).items_center().bg(tint(color))
+export const pill = (label, color, mark) =>
+  h_flex().flex_none().h(22).px(8).gap(6).rounded(11).items_center().bg(tint(color))
+    .when(Boolean(mark), (el) => el.child(icon(mark, 13, color)))
     .child(text(label, 12, color).font_semibold());
 
 export const badge = (count, color, fill = tint(color)) =>
@@ -98,3 +99,26 @@ export const radio = (t, on) =>
     .when(on, (el) => el.bg(t.accent).child(div().size(6).rounded(3).bg(t.accent_foreground)));
 
 export const label = (t, value) => text(value, 13, t.muted).font_semibold();
+
+export const tilde = (path, home) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
+
+// The place of a region that has nothing to show, or cannot tell. `mark`: an icon in a tile, or `face`, the path of
+// an image in its place. `buttons`: up to two of `{ id, label, icon, action }`, the first one primary.
+export function emptyState(t, { id, mark, face, tone = t.muted, title, line, buttons = [], link }) {
+  const top = face
+    ? image(face).w(40).h(58).flex_none()
+    : h_flex().flex_none().size(40).rounded(10).items_center().justify_center()
+      .bg(tone === t.muted ? t.raised : tint(tone)).child(icon(mark, 18, tone));
+  return v_flex().id(id).flex_none().w_full().px(24).items_center()
+    .child(top)
+    .child(div().flex_none().mt(16).text_center().text_size(15).font_semibold().child(title))
+    .child(div().flex_none().mt(8).w_full().max_w(300).whitespace_normal().text_center().line_height(1.5).text_size(13)
+      .text_color(t.muted).child(line))
+    .when(buttons.length > 0, (el) => el.child(h_flex().flex_none().mt(16).gap(8).flex_wrap().justify_center()
+      .children(buttons.map((b, i) => C.button(t, b.id, b.label, b.action,
+        { kind: i ? undefined : "primary", icon: b.icon && path(b.icon), place: "panel" })
+        .h(32).px(12).rounded(8).font_semibold().text_size(13)))))
+    .when(Boolean(link), (el) => el.child(press(link.id, link.label, link.action)
+      .mt(12).h(32).px(12).rounded(8).hover((s) => s.bg(t.hover))
+      .child(text(link.label, 13, t.muted).font_semibold())));
+}

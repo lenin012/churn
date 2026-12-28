@@ -46,7 +46,7 @@ function pick(view, repo) {
   run("layout.show", { id: "factory" });
   setShared(OPEN, false);
   view.changeView({ project: repo });
-  ask({ type: "project" });
+  ask({ type: "project", repo });
   closeSelf();
 }
 

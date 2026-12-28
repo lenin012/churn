@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
+  quietLine, afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
   stagesOf, stationCounts, totalLine, workGroups, workList,
 } from "./work.js";
 
@@ -217,4 +217,11 @@ test("a waiting order names what it comes after", () => {
   assert.equal(afterOf(order("app/a")), "");
   assert.equal(afterOf(order("app/a", { waitsFor: [{ slug: "first" }] })), "After first");
   assert.equal(afterOf(order("app/a", { waitsFor: [{ slug: "first" }, { slug: "next" }] })), "After first +1");
+});
+
+test("the line under \"Nothing needs you\" counts the work in progress", () => {
+  const rest = " The factory will ask when a decision is yours.";
+  assert.equal(quietLine(0), `Nothing is in progress.${rest}`);
+  assert.equal(quietLine(1), `1 order is in progress.${rest}`);
+  assert.equal(quietLine(4), `4 orders are in progress.${rest}`);
 });

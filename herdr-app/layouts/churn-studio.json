@@ -119,6 +119,18 @@
                   },
                   "children": [
                     {
+                      "id": "no-terminals",
+                      "type": "block",
+                      "hidden": true,
+                      "background": "canvas",
+                      "content": {
+                        "mod": "churn-studio",
+                        "props": {
+                          "role": "no-terminals"
+                        }
+                      }
+                    },
+                    {
                       "id": "main",
                       "type": "block",
                       "background": "canvas",
