@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="sans-serif" font-size="5">
+  <rect x="0" y="0" width="320" height="200" fill="#1d1d1b"/>
+  <!-- sidebar -->
+  <text x="6" y="30" fill="#a8a8a0">Spaces</text>
+  <rect x="4" y="34" width="48" height="11" rx="2" fill="#252523"/>
+  <text x="9" y="41" fill="#efefea">lantern</text>
+  <text x="9" y="53" fill="#a8a8a0">paper-kite</text>
+  <text x="6" y="112" fill="#a8a8a0">Agents</text>
+  <circle cx="9" cy="121" r="2" fill="#ffd400"/>
+  <rect x="14" y="119" width="30" height="3" rx="1" fill="#a8a8a0"/>
+  <!-- one top row: shipped tabs, then the Studio bar -->
+  <rect x="62" y="6" width="34" height="14" rx="3" fill="#252523"/>
+  <text x="68" y="15" fill="#efefea">zsh ×</text>
+  <text x="101" y="15" fill="#a8a8a0">+</text>
+  <text x="156" y="15" fill="#a8a8a0">Terminals</text>
+  <text x="185" y="15" fill="#a8a8a0">Factory</text>
+  <rect x="208" y="7" width="20" height="12" rx="3" fill="#252523"/>
+  <text x="212" y="15" fill="#efefea">Both</text>
+  <text x="235" y="15" fill="#a8a8a0">+  ▤</text>
+  <text x="258" y="15" fill="#ff9a82">Needs you 1</text>
+  <text x="304" y="15" fill="#a8a8a0">⋯</text>
+  <!-- terminal -->
+  <rect x="62" y="24" width="124" height="170" rx="4" fill="#121211"/>
+  <text x="68" y="34" fill="#a8a8a0">zsh  ~/lantern</text>
+  <rect x="68" y="44" width="70" height="3" rx="1" fill="#a8a8a0"/>
+  <rect x="68" y="52" width="46" height="3" rx="1" fill="#a8a8a0"/>
+  <rect x="68" y="60" width="4" height="6" fill="#efefea"/>
+  <!-- factory: one header -->
+  <text x="194" y="33" fill="#efefea" font-weight="bold">▸ lantern</text>
+  <rect x="237" y="26" width="30" height="10" rx="3" fill="#ffd400"/>
+  <text x="240" y="33" fill="#171716">New Work</text>
+  <text x="270" y="33" fill="#ff9a82">Needs you 1</text>
+  <text x="308" y="33" fill="#a8a8a0">↻</text>
+  <!-- connected stations -->
+  <path d="M202 49H302" stroke="#54544e" stroke-width="1"/>
+  <g stroke="#a8a8a0" fill="#1d1d1b">
+    <circle cx="202" cy="49" r="3"/>
+    <circle cx="222" cy="49" r="3"/>
+    <circle cx="242" cy="49" r="3" fill="#ffd400" stroke="#ffd400"/>
+    <circle cx="262" cy="49" r="3" fill="#ff9a82" stroke="#ff9a82"/>
+    <circle cx="282" cy="49" r="3"/>
+    <circle cx="302" cy="49" r="3"/>
+  </g>
+  <g fill="#efefea" font-size="4" text-anchor="middle">
+    <text x="202" y="58">Request</text><text x="222" y="58">Plan</text><text x="242" y="58">Build</text>
+    <text x="262" y="58">Review</text><text x="282" y="58">Test</text><text x="302" y="58">Gate</text>
+    <text x="202" y="65">0</text><text x="222" y="65">0</text><text x="242" y="65">2</text>
+    <text x="262" y="65">1 !</text><text x="282" y="65">0</text><text x="302" y="65">0</text>
+  </g>
+  <text x="194" y="75" fill="#a8a8a0">2 active, 1 waiting, 1 need you.</text>
+  <!-- groups -->
+  <text x="194" y="88" fill="#efefea">▾ Needs you</text><text x="306" y="88" fill="#a8a8a0">1</text>
+  <text x="200" y="98" fill="#efefea">Sort the reading list</text><text x="292" y="98" fill="#ff9a82">Reply</text>
+  <text x="194" y="113" fill="#efefea">▾ In progress</text><text x="306" y="113" fill="#a8a8a0">2</text>
+  <text x="200" y="123" fill="#efefea">Export as a table</text><text x="300" y="123" fill="#ffd400">2 min</text>
+  <text x="200" y="134" fill="#efefea">Remember the filter</text><text x="300" y="134" fill="#ffd400">8 min</text>
+  <text x="194" y="149" fill="#a8a8a0">▸ Waiting</text><text x="306" y="149" fill="#a8a8a0">1</text>
+  <text x="194" y="161" fill="#a8a8a0">▸ Completed</text><text x="306" y="161" fill="#a8a8a0">4</text>
+</svg>
