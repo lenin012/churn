@@ -3088,14 +3088,30 @@ export function applyFullPass(db: Db, repo: string, commit: string) {
   db.prepare("UPDATE full_check_periods SET closed_at = ? WHERE repo = ? AND closed_at IS NULL").run(at, repo);
 }
 
-/** The newest judged commit failed. It opens a failing period if none is open. */
+/**
+ * The newest judged commit failed. It opens a failing period if none is open, and returns the one that it opened, with
+ * the commit that the failing range starts from.
+ */
 export function applyFullFailure(db: Db, repo: string, commit: string, runId: string) {
   db.prepare("UPDATE full_check_projects SET status_commit = ? WHERE repo = ?").run(commit, repo);
-  db.prepare(
-    `INSERT INTO full_check_periods (period_id, repo, since_commit, since_at, from_commit, run_id)
-     SELECT ?, repo, ?, ?, COALESCE(last_pass_commit, opted_in_commit), ? FROM full_check_projects WHERE repo = ?
-     ON CONFLICT (repo) WHERE closed_at IS NULL DO NOTHING`,
-  ).run(randomUUID(), commit, now(), runId, repo);
+  const row = db
+    .prepare(
+      `INSERT INTO full_check_periods (period_id, repo, since_commit, since_at, from_commit, run_id)
+       SELECT ?, repo, ?, ?, COALESCE(last_pass_commit, opted_in_commit), ? FROM full_check_projects WHERE repo = ?
+       ON CONFLICT (repo) WHERE closed_at IS NULL DO NOTHING
+       RETURNING period_id, from_commit`,
+    )
+    .get(randomUUID(), commit, now(), runId, repo);
+  return row && { periodId: row.period_id as string, from: row.from_commit as string };
+}
+
+export function setPeriodRequest(db: Db, periodId: string, requestId: string) {
+  db.prepare("UPDATE full_check_periods SET request_id = ? WHERE period_id = ?").run(requestId, periodId);
+}
+
+/** Whether the request is the repair draft of a failing period, open or closed. */
+export function isRepairRequest(db: Db, requestId: string): boolean {
+  return db.prepare("SELECT 1 FROM full_check_periods WHERE request_id = ?").get(requestId) !== undefined;
 }
 
 /** `homeCommit` is the approved commit of the project home that the merge landed under. */

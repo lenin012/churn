@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { FactoryDefinition } from "@churn/contracts";
-import { factoryId, laneDefinition, resolveLane } from "@churn/definition";
+import { factoryId, LaneError, laneDefinition, resolveLane } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DelegatedAnswer, type DraftFeature, type DraftOrder, failRequest,
-  finishRequest, grantById, handIn, lock, once, openDb, requestById, requestEntries, requestRevision, type RequestRow,
-  requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
+  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, requestById, requestEntries, requestRevision,
+  type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
@@ -18,6 +18,7 @@ import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
+import { REPAIR_LANE } from "./periodic-full-checks.ts";
 import { canonical, sourceFor } from "./project-home.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
@@ -218,8 +219,10 @@ export async function curateRun(requestId: string): Promise<void> {
         .map((entry) => entry.text as string);
       const work = workOf(db, requestId);
       const prompt = promptFor(text, entries, origin, work && grantById(db, work.grantId));
-      lanes = definition.lanes &&
-        Object.fromEntries(Object.entries(definition.lanes).map(([id, { goal }]) => [id, goal]));
+      // A repair draft keeps its lane, so an answer to it is offered no other.
+      const repair = isRepairRequest(db, requestId);
+      const offered = Object.entries(definition.lanes ?? {}).filter(([id]) => !repair || id === REPAIR_LANE);
+      lanes = offered.length ? Object.fromEntries(offered.map(([id, { goal }]) => [id, goal])) : undefined;
       const run = { paths, id: requestId, repo, prompt, answers, lanes, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
@@ -424,7 +427,12 @@ export async function handInDraft(
     // No lane is chosen for one already handed in, so that a repeat neither fails nor changes it.
     if (requestById(db, requestId).state !== "drafted") return handIn(db, requestId, made, ordersOf);
     const draft = requestEntries(db, requestId).findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
-    const chosen = resolveLane(definition, lane ?? ((draft.order ?? draft.feature) as OrderDraft | FeatureDraft).lane);
+    const repair = isRepairRequest(db, requestId);
+    if (repair && lane !== undefined && lane !== REPAIR_LANE) {
+      throw new LaneError(`request ${requestId} repairs failing full checks, and its draft keeps its lane "${REPAIR_LANE}"`);
+    }
+    const proposed = repair ? REPAIR_LANE : lane ?? ((draft.order ?? draft.feature) as OrderDraft | FeatureDraft).lane;
+    const chosen = resolveLane(definition, proposed);
     const routed = laneDefinition(definition, chosen);
     const reviewer = reviewRole(routed);
     const verifier = reviewer ? verifyRole(routed) : undefined;

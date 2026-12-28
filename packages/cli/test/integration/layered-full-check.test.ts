@@ -118,14 +118,14 @@ function fullCheck(rev: string) {
 }
 
 /**
- * Every row of the database, the checkout's Git state, and the runtime selection. Without `all`, the records of full
- * runs, which a full check writes while the switch is on, are left out.
+ * Every row of the database, the checkout's Git state, and the runtime selection. Without `all`, what a full check
+ * writes while the switch is on is left out: the records of full runs, and the repair draft of a failing one.
  */
 function state(all = false) {
   const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
-      .filter(({ name }) => all || !String(name).startsWith("full_check_"));
+      .filter(({ name }) => all || !/^(full_check_\w+|requests|request_entries|outbox|sqlite_sequence)$/.test(String(name)));
     return {
       db: tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
       git: [git(repo, "for-each-ref"), git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"),
