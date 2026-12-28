@@ -72,10 +72,11 @@ async function livePermissions(name: string) {
 const diffForm =
   "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options";
 const lsForm = "git --no-pager -c core.fsmonitor=false ls-files --";
-const logForm = "git --no-pager log --no-show-signature --no-ext-diff --no-textconv --max-count=50 --stat --";
-const showForm = "git --no-pager show --no-show-signature --no-ext-diff --no-textconv --submodule=short --end-of-options";
+const logForm = "git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat --";
+const showForm =
+  "git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options";
 const catalogue = "git --no-pager show --no-textconv main:docs/rules-catalogue.md";
-const movedForm = "git --no-pager log --no-show-signature --oneline --end-of-options";
+const movedForm = "git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options";
 
 /** Each Git read: its rule, one use of it, its plain spelling, where its options end, and what the use prints. */
 const gitForms = {
@@ -201,21 +202,39 @@ test("runs each Git read without starting a helper or writing the index", (t) =>
     git(["config", key, script]);
   }
   git(["config", "log.showSignature", "true"]);
+  git(["config", "format.pretty", "%G? %s"]);
 
   // Plain Git starts every helper, so the fixture proves something.
   for (const command of ["git diff", "git diff --no-ext-diff", "git status", "git show HEAD"]) sh(command);
   assert.deepEqual(readdirSync(marks).sort(), Object.keys(helpers).sort());
 
-  const index = () => readFileSync(join(repository, ".git/index"));
-  for (const { read, prints } of Object.values(gitForms)) {
+  const started = (command: string) => {
     rmSync(marks, { recursive: true });
     mkdirSync(marks);
+    return { run: sh(command), marks: readdirSync(marks) };
+  };
+  const index = () => readFileSync(join(repository, ".git/index"));
+  for (const { read, prints } of Object.values(gitForms)) {
     const before = index();
-    const run = sh(read);
+    const { run, marks } = started(read);
     assert.equal(run.status, 0, `${read}: ${run.stderr}`);
     assert.match(run.stdout, prints, read);
-    assert.deepEqual(readdirSync(marks), [], read);
+    assert.deepEqual(marks, [], read);
     assert.ok(index().equals(before), read);
+  }
+
+  // `format.pretty` can verify signatures, and `:a.txt` reads the index. Without its option, each form starts the helper.
+  for (const [command, option, helper] of [
+    [`${logForm} a.txt`, " --pretty=medium", "gpg.program"],
+    [`${showForm} HEAD`, " --pretty=medium", "gpg.program"],
+    [`${showForm} :a.txt`, " -c core.fsmonitor=false", "core.fsmonitor"],
+    [`${movedForm} HEAD..main :a.txt`, " -c core.fsmonitor=false", "core.fsmonitor"],
+  ] as const) {
+    const without = command.replace(option, "");
+    assert.deepEqual(started(without).marks, [helper], without);
+    const before = index();
+    assert.deepEqual(started(command).marks, [], command);
+    assert.ok(index().equals(before), command);
   }
 
   for (const command of [

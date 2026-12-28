@@ -14,7 +14,7 @@ x-churn:
       - Glob
       - "Bash(npm ci)"
       - "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)"
-      - "Bash(git --no-pager show --no-show-signature --no-ext-diff --no-textconv --submodule=short --end-of-options *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false show --no-show-signature --pretty=medium --no-ext-diff --no-textconv --submodule=short --end-of-options *)"
       - "Bash(ls *)"
       - mcp__ai-memory__memory_query
       - mcp__ai-memory__memory_read_page

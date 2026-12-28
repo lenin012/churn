@@ -57,8 +57,8 @@ function shellRules({ allow, deny }: { allow: string[]; deny: string[] }, unlist
 }
 
 /**
- * Claude Code runs its read-only Git forms with no rule, and those can start a configured helper. So a role whose Git
- * rules all say `--no-pager` is denied every plain `git <command>`, and a redirect of the output.
+ * Claude Code runs its read-only Git forms with no rule, and those can start a configured helper. So a role with
+ * any `git --no-pager` rule is denied every plain `git <command>`, and a redirect of the output.
  */
 function plainGitDenied({ unlisted, allow }: Role["permissions"]) {
   if (unlisted !== "deny" || !allow.some((rule) => rule.startsWith("Bash(git --no-pager "))) return [];
