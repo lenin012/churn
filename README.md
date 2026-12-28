@@ -165,6 +165,16 @@ Two limits to know before you use it:
 
 [The owner console](docs/ONBOARDING.md#13-the-owner-console) in the onboarding guide has the controls, the limits and what to do after a refusal.
 
+## Update Churn
+
+Until you say otherwise, `churn` runs your copy of this repository as it is, so a pull or a landing there changes it. To run a commit that you choose instead, set up your terminal as in step 1 of [Give a repository its factory](#give-a-repository-its-factory) and run this from your copy:
+
+```sh
+churn update
+```
+
+It checks the commit at the tip of the default branch with the full test suite, backs up every database, and switches. From then on only `churn update` changes what runs, and `churn update --rollback` goes back. Read [Update Churn](docs/ONBOARDING.md#update-churn) in the onboarding guide before the first time, and [ADR 0082](docs/adr/0082-installations-run-owner-selected-releases.md) for what it costs.
+
 ## If something goes wrong
 
 - An order marked `blocked` has stopped and shows why. Fix the cause, press **Reply**, and say what to do.

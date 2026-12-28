@@ -67,6 +67,7 @@ These rules say how the runtime behaves now. ADRs 0049, 0050, 0052, 0053 and 006
 - Features handed in before ADR 0052, and the slices of the rollout that built it, keep landing on the default branch through the gate of [ADR 0048](docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md).
 - Each project has its own test line and excludes only itself ([ADR 0050](docs/adr/0050-each-project-has-one-test-line.md)). A tester-fixer's `churn check` runs, other than the typecheck, take turns in it. They are diagnostics, not merge proofs.
 - Only the owner's merge lands a change to a protected path. A change reaches the default branch only with every declared check passed on the exact commit that lands. Only the owner's merge may land a change to `turbo.json`, because it controls whether check results can be reused.
+- A landing does not change the runtime of an installation with a runtime release ([ADR 0082](docs/adr/0082-installations-run-owner-selected-releases.md)); only the owner's `churn update` does. An order still tests its own worktree.
 
 ## Decisions
 

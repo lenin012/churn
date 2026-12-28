@@ -313,7 +313,97 @@ Then accept Claude Code's trust question with `cd <checkout> && claude`, and run
 
 ## 6. Roll out and undo
 
-Upgrading to a Churn with project homes changes every `churn.sqlite`. Before you upgrade, hold new work, wait until nothing runs, and back up each database with SQLite's backup, not a file copy. Old code refuses the upgraded database, so a plain Git revert is not enough.
+A newer Churn can change every `churn.sqlite`, and older code refuses the changed database, so a plain Git revert is not enough. With a runtime release, `churn update` backs up each database before it switches. Without one, hold new work, wait until nothing runs, and back up each database with SQLite's backup, not a file copy, before you pull.
+
+### Update Churn
+
+A **runtime release** is a checked copy of one Churn commit ([ADR 0082](adr/0082-installations-run-owner-selected-releases.md)). Until you take one, `churn` runs your checkout of Churn as it is. After that, a pull or a landing in the checkout changes nothing: only `churn update` does. Run it in a terminal of your own, not in a worker, a check, a driver session or the owner console.
+
+**The first update.**
+
+1. Pull your checkout of Churn, so that it has this command.
+2. Stop everything that runs older Churn code and could start work: driver sessions, the owner console, the dashboard, herdr-app's factory panels, and any other checkout of Churn that uses this state.
+3. Run it from the checkout, which must be the main checkout and not a linked worktree:
+
+   ```sh
+   cd "$CHURN_HOME" && churn update
+   ```
+
+The checkout becomes the **source**. The update takes the tip of its default branch, installs a copy, runs every check of that commit in full, backs up the databases, and switches. It prints `left the source checkout, took <commit>`. It takes as long as a full install and test suite.
+
+**Later updates** work from any folder. The update fetches nothing, so pull the source first.
+
+```sh
+churn update
+churn update --commit <rev>
+```
+
+`--commit` takes a commit, branch or tag of the source. Uncommitted changes are never taken.
+
+**Roll back** to the release that you left:
+
+```sh
+churn update --rollback
+```
+
+A second rollback goes forward again. If the previous release cannot open some database, because the current one migrated it, the command names the databases and the time of the backup, and changes nothing. To put them back as they were:
+
+```sh
+churn update --rollback --restore-backup
+```
+
+**A restore loses every database record written since that time:** orders, tasks, attempts, requests and the outbox of the restored databases. Git commits, branches, worktrees and order folders stay as they are, so some of that work may have no record. Databases that the previous release can open are not touched. The discarded records stay in a new backup set.
+
+**After a switch,** restart what keeps running: each driver session, the owner console and the dashboard. They go on with the code that they started with.
+
+**Two installations,** each with its own `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR`, select their releases apart, even from one source. Set both variables and update each one. Its first update runs from the checkout, as above.
+
+**What runs now.** `churn roster --json` has `release` with `commit`, `takenAt` and `ahead`, and the dashboard shows the same under **Runtime release**. `ahead` is how many commits the source's default branch has that the release lacks. It is `null` when the source cannot tell. Without a runtime release there is no `release` field.
+
+**Where things are,** under the state folder, `~/.local/state/churn` unless `CHURN_STATE_DIR` says otherwise:
+
+| What | Where |
+|---|---|
+| The selection | `releases/current.json` |
+| A release | `releases/<commit>-<random>/runtime` |
+| Its install and check logs | `releases/<commit>-<random>/logs/` |
+| A backup set | `releases/backups/<id>/` |
+
+Nothing deletes old releases or backups. A client that started earlier may still use an old release, so remove one only when you know that none does, and never the current or the previous one.
+
+**Refusals.** A refused update or rollback says `The runtime release is unchanged` when it is.
+
+| Refusal | Remedy |
+|---|---|
+| `` `churn update` is the owner's: … (<variable> is set) `` | Run it in your own terminal. |
+| `… is not a main checkout: run this from the Churn in <path>` or `<dir> is not in the main checkout: run it in <path>` | For the first update, run it in that folder. |
+| `the source of Churn, <path>, is not the top of a Git main checkout` | Put the checkout back at that path. No command changes the source; it is `source` in `releases/current.json`. |
+| `the default branch of <source> is not known: give --commit <rev>` | Give the commit. |
+| `<source> has no commit <rev>` | Fetch it into the source, or give another. |
+| `<operation> <id> of project <project> is active` | Wait for it, or stop it. If nothing runs it, `churn reconcile` settles it. |
+| `another churn command is running; try again` or `an update is switching the runtime release; try again` | Try again when it has ended. |
+| `check <name> failed, log <path>` or `check <name> timed out, …` | Read the log. Fix the commit or your machine, and update again. `npm ci` is reported the same way. |
+| `commit <sha> cannot be a release: …`, `… declares no check …` or `invalid factory definition at <sha>` | Take another commit. |
+| `the checks changed the copy of <sha>, …` | A check writes to the checkout. Fix it in the source. |
+| `commit <sha> cannot open <database>, …` | The commit is older than your data, or its migrations differ. Take a newer one, or use `churn update --rollback`. |
+| `cannot back up <database>: …` | Fix what it reports, such as a full disk or a damaged database. |
+| `another update ran meanwhile, …` | Run it again. |
+| `there is no previous release to roll back to` | The first release has none. |
+| `commit <sha> cannot open <databases>. …` | Keep the current release, or add `--restore-backup` and accept the loss. |
+| `the backup <path> has no copy of <database>` | The database was made since the update, and is never deleted. Keep the current release. |
+| `the copy of <database>, <file>, is missing or altered`, `there is no backup of …` or `… cannot open the copy of …` | Put the backup file back as it was, or keep the current release. |
+| `a rollback has not finished …` | Fix what stopped it, then run `churn update --rollback --restore-backup`. Until then every command but `update` is refused. |
+
+**A broken or missing release** stops every command, `update` too, with a message such as `the selected Churn release, commit <sha>, is missing from <path>`. Repair it in that folder. To make it again:
+
+```sh
+git init <path>
+git -C <path> fetch <source> <sha>
+git -C <path> checkout --detach <sha>
+cd <path> && npm ci
+```
+
+### Undo a project home
 
 To undo a home for one repository:
 

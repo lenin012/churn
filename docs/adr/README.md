@@ -93,7 +93,8 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | standalone order | A work order that is not part of a feature. |
 | hand in | The step that turns a draft into work orders. Nothing starts before it. |
 | hold | The owner's stop on one work order: no attempt starts until it is released. The stop on all new starts is the allowance hold. |
-| release | The owner's end of a hold, or of the lead's waits. |
+| release | The owner's end of a hold, or of the lead's waits. A runtime release is another thing. |
+| runtime release | The checked copy of one Churn commit that an installation runs, taken by `churn update` (ADR 0082). Never just "release". |
 | wait | One work order waiting for another: required when the draft says so, else the lead's. |
 | merge | The run that lands a work order: its turn in the test line, every declared check on the commit, then the merge target moves to exactly that commit. |
 | landing | A change reaching its target branch. A final landing reaches the merge target. |
@@ -193,3 +194,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0079](0079-supervise-delegated-work.md) | A one-shot run supervises delegated work | proposed |
 | [0080](0080-bound-delegated-spending.md) | A monetary ceiling reserves the worst case before each paid launch | proposed |
 | [0081](0081-one-factory-can-declare-lanes.md) | One factory can declare lanes | proposed |
+| [0082](0082-installations-run-owner-selected-releases.md) | An installation runs the Churn release that its owner selects | proposed |

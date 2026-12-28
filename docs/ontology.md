@@ -8,6 +8,7 @@ Each line holds the lines indented under it.
 
 ```
 installation                      one user config, with a side (work or personal)
+├─ runtime release                the commit of Churn that it runs, once the owner has taken one
 └─ project                        one registered code repository and its factory
    ├─ factory                     the declared team and workflow: .factory/
    │  ├─ role                     workers/<name>/: curator, lead, foreman, planner, implementer, reviewer, tester-fixer, spiker
