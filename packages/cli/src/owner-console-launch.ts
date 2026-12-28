@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { gatewayToken, replaceProcess } from "@churn/agents";
 import type { UserConfig } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { type Binding, extensionFiles, fingerprint, type Route, TOOLS } from "../assets/owner-console/binding.ts";
+import {
+  type Binding, DELEGATED_TOOLS, extensionFiles, fingerprint, type Route, TOOLS,
+} from "../assets/owner-console/binding.ts";
 import { GUIDANCE } from "../assets/owner-console/briefing.ts";
 import { configDir } from "./admission.ts";
 import { assertInCheckout, driverProject } from "./driver-project.ts";
@@ -233,7 +235,7 @@ export async function ownerConsole(dir = process.cwd(), options: { continue?: bo
     // Only tests set CHURN_PI.
     process.env.CHURN_PI ?? "pi",
     "--no-extensions", "-e", join(snapshot, "extension.ts"),
-    "--no-builtin-tools", "--tools", TOOLS.join(","),
+    "--no-builtin-tools", "--tools", [...TOOLS, ...DELEGATED_TOOLS].join(","),
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
     "--append-system-prompt", GUIDANCE,
     "--agent-dir", agent,

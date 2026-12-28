@@ -513,7 +513,7 @@ These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/chu
 
 ## 13. The owner console
 
-`churn console [<repo>] [--continue]` opens an interactive Pi in the main checkout of a registered project ([ADR 0075](adr/0075-a-pi-owner-console-is-a-client.md)). Its assistant only reads: a change goes to the factory, or you apply an exact patch yourself ([ADR 0077](adr/0077-the-owner-console-reviews-exact-patches.md)). `--continue` takes up the newest session of this console. It opens on the default model, also when the session was last on another one. [The verification procedure](owner-console-verification.md) says what has and has not been seen to work.
+`churn console [<repo>] [--continue]` opens an interactive Pi in the main checkout of a registered project ([ADR 0075](adr/0075-a-pi-owner-console-is-a-client.md)). Its assistant only reads, unless you let it work on requests (see [Autopilot](#autopilot)). It never writes files: a change goes to the factory, or you apply an exact patch yourself ([ADR 0077](adr/0077-the-owner-console-reviews-exact-patches.md)). `--continue` takes up the newest session of this console. It opens on the default model, also when the session was last on another one. [The verification procedure](owner-console-verification.md) says what has and has not been seen to work.
 
 ### Setup
 
@@ -549,13 +549,14 @@ In the console, `/model` opens a list of the allowed models to choose from, and 
 
 ### The `/churn` controls
 
-A widget shows the project, the side, the model or why there is none, the allowed models, whether a direct edit is proposed, the counts, and the new notices. `/churn` opens the menu:
+A widget shows the project, the side, the model or why there is none, the allowed models, the assistant's mode, whether a direct edit is proposed, the counts, and the new notices. `/churn` opens the menu:
 
 | Entry | Does |
 |---|---|
 | `New request` | Submits a request. It is first: the factory is the normal way to change code. |
 | `Review direct edit` | Shows the patch that the assistant proposed, and lets you apply it (see [Direct edits](#direct-edits)). Not without a side. |
-| `Return to read-only` | Drops the proposal that waits. Shown only while one does. |
+| `Return to read-only` | Drops the proposal that waits. Shown only while one does. It does not change the assistant's mode. |
+| `Autopilot` | The assistant's mode, your grants and the decisions they ask of you (see [Autopilot](#autopilot)). Not without a side. |
 | `asked:`, `drafted:`, `failed:` | Shows the request whole. Then **Answer**, **Hand in** or **Revise**, or **Retry with an answer**. |
 | `run ended:` | A request whose curator was killed. Run `churn curate list --json` in another terminal: it marks the request `failed:`, and then you can retry it here. |
 | `held:`, `needs you:` | Shows why the order waits, and the command to run where there is one. A blocked order is under `needs you:`. |
@@ -583,7 +584,7 @@ A work order drafted from an owner request with no assumptions is handed in by i
 
 ### Direct edits
 
-For a small change that you do not want to send through the factory, ask the assistant for it. The assistant can only propose it: a proposal changes nothing, and only one waits at a time.
+For a small change that you do not want to send through the factory, ask the assistant for it. In every mode the assistant can only propose it: a proposal changes nothing, and only one waits at a time.
 
 1. Choose **Review direct edit**. It shows the assistant's summary, the files and the whole diff. Control and invisible characters show as `<U+XXXX>`, and tabs as `⇥`.
 2. Enter goes on to the choices. Escape goes back, applies nothing and keeps the proposal.
@@ -592,6 +593,33 @@ For a small change that you do not want to send through the factory, ask the ass
 5. **Use the factory instead** opens the summary and the diff as external text for a new request. Nothing is submitted until you confirm.
 
 **An applied change is uncommitted in your main checkout.** It has no proof, no review and no landing: read it, test it and commit it yourself. An edit of a file that the console is bound to, such as `factory.yaml` of a checkout without a home, needs a restart of the console (see Recovery). A direct edit cannot delete or rename a file or change its mode.
+
+### Autopilot
+
+`/churn`, `Autopilot` shows your grants, then lets you choose the assistant's mode ([ADR 0078](adr/0078-delegated-factory-authority.md)).
+
+| Mode | The assistant may |
+|---|---|
+| **Read-only** | Read. It is the default. |
+| **Assisted** | Submit, answer, revise or hand in one request at a time. Each call first shows you the action, the request, its revision, its origin and the whole text. It runs only if you say yes. |
+| **Autopilot** | Do the same without asking, as far as the one live grant that you pick allows. It cannot write its own text for a revision. |
+
+The mode is kept in memory only. After a start, a reload, a change of session, or a change of anything that the console is bound to, it is Read-only again. What you type in the chat gives no permission.
+
+**A grant** says what the factory may do without you. Choose **New grant**, and type the outcome, the criteria (one per line, with `visual:` before one that needs eyes) and the paths (a file or `dir/**`, with `!` before one to leave alone). Then pick the permissions, the choices it may make, the retries, the work at once, the hours, and an optional monetary ceiling. It shows the whole grant before you issue it. A live grant moves its work also with the console closed, in every mode.
+
+To stop it, open the grant and choose **Pause** or **Revoke**. Both stop new operations, launches and landings by the foreman. Running work finishes, and the console names it. **Resume** takes up a paused grant. A revoke is final. Neither undoes a landing.
+
+**These always come back to you**, as a decision under `Autopilot` or as a blocked order:
+
+- a question about breaking or changing behavior, or one with no kind;
+- a draft that does not match the criteria word for word after correction, or that leaves the grant's paths;
+- a protected path, a failed or missing approval, and anything else that only your `churn merge` or reply moves;
+- a failure that looks like sign-in, access or quota, and work whose retries are used up.
+
+A grant without a ceiling reads **No monetary ceiling**: nothing limits what it spends but the retries, the work at once, the expiry and the allowance. Churn has no enforceable price for any route today, so **a grant with a ceiling pauses at its first paid launch**.
+
+**A deadline waits for the next Churn process.** Nothing sleeps until a grant expires or a piece of work stalls. It is seen when some `churn` command or factory run happens next.
 
 ### How current the floor is
 

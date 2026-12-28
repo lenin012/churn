@@ -99,6 +99,21 @@ export type GrantOp =
   | { op: "confirm"; action: string; target: string; revision: string | null; input: unknown }
   | { op: "resolve"; packetId: string; stateKey: string; choice: string };
 
+/** What `churn delegate-run` takes: under one grant or one confirmation. */
+export type DelegatedOp = { session: string; model: string | null; grantId?: string; confirmationId?: string } & (
+  | { op: "submit"; requestId: string; text: string }
+  | { op: "answer"; requestId: string; revision: string; choices: number[]; justification: string }
+  | { op: "revise"; requestId: string; revision: string; text?: string }
+  | { op: "hand_in"; requestId: string; revision: string }
+);
+
+/** What `churn delegate-run` printed. */
+export interface Delegated {
+  done: "delegate";
+  request: string;
+  orders?: { order: string; slug: string }[];
+}
+
 /** What `churn grant-run` printed. */
 export interface Granted {
   done: GrantOp["op"];
@@ -155,7 +170,8 @@ export function consoleClient(pi: Exec, binding: Binding) {
     intent: Omit<Intent, "textHash">,
     text: string | null,
     retries: (operation: Operation) => boolean,
-    granted?: GrantOp["op"],
+    /** What the result line of an internal command says is done. */
+    done?: string,
   ): Promise<Outcome<T> | undefined> {
     if (writing) return undefined;
     writing = true;
@@ -174,18 +190,18 @@ export function consoleClient(pi: Exec, binding: Binding) {
       const textHash = text === null ? null : createHash("sha256").update(text).digest("hex");
       const { operation, retried } = records.begin({ ...intent, textHash }, retries);
       const { command, request, revision, origin } = operation;
-      const grant = command === "grant-run";
+      const internal = command.endsWith("-run");
       const outcome = await call<T>([
         ...command.split(" "),
-        // The text of a grant names what it changes.
-        ...(grant || request === null ? [] : [request]),
+        // The text of an internal command names what it changes.
+        ...(internal || request === null ? [] : [request]),
         ...(textFile === undefined ? [] : ["--text-file", textFile]),
         "--repo", binding.repo,
-        ...(grant || revision === null ? [] : ["--if-current", revision]),
+        ...(internal || revision === null ? [] : ["--if-current", revision]),
         "--key", operation.key,
         ...(command === "curate new" && origin === "external" ? ["--external"] : []),
-      ], grant
-        ? (value) => value?.done === granted
+      ], internal
+        ? (value) => value?.done === done
         : (value) => typeof value?.request === "string" && (request === null || value.request === request));
       // A refused retry says nothing of the call before it, which may have committed.
       if (outcome.kind === "refused" && retried) return { kind: "unknown", reason: outcome.reason };
@@ -242,6 +258,20 @@ export function consoleClient(pi: Exec, binding: Binding) {
         JSON.stringify(operation),
         () => true,
         operation.op,
+      ),
+
+    /** One operation of the assistant. Never retried: one with an unknown outcome is the owner's to look at. */
+    delegate: (operation: DelegatedOp) =>
+      write<Delegated>(
+        {
+          command: "delegate-run",
+          request: operation.requestId,
+          revision: "revision" in operation ? operation.revision : null,
+          origin: "external",
+        },
+        JSON.stringify(operation),
+        () => false,
+        "delegate",
       ),
 
     /** The writes whose outcome is not known. */

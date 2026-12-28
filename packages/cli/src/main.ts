@@ -12,6 +12,7 @@ import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { serveDashboard } from "./dashboard-server.ts";
 import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
 import { grantRun } from "./grant-run.ts";
@@ -302,6 +303,12 @@ async function main() {
     Object.keys(values).every((name) => ["text-file", "repo", "key"].includes(name))
   ) {
     await grantRun({ textFile: values["text-file"], repo: values.repo, key: values.key });
+  } else if (
+    // What the owner console's `delegate` tool runs, and no owner operation.
+    command === "delegate-run" && !first && values["text-file"] && values.repo && values.key &&
+    Object.keys(values).every((name) => ["text-file", "repo", "key"].includes(name))
+  ) {
+    await delegateRun({ textFile: values["text-file"], repo: values.repo, key: values.key });
   } else if (command === "lead-run" && first) {
     // What `churn order` and a hand-in start in the background, if the factory has a lead. `--again` is for a queue that
     // has changed since: it takes the orders that the lead made wait, too.

@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 /** What must all be the same for a retry to use the key again. */
 export interface Intent {
-  command: "curate new" | "curate answer" | "curate hand-in" | "grant-run";
+  command: "curate new" | "curate answer" | "curate hand-in" | "grant-run" | "delegate-run";
   /** For `grant-run`, the grant or packet, and nothing for a new grant. */
   request: string | null;
   /** For `grant-run`, the grant's version or the packet's state key. */

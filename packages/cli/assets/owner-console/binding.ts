@@ -13,6 +13,9 @@ export type Route =
 /** The only tools of the console's assistant (ADR 0077): none writes. `propose_edit` only records a proposal. */
 export const TOOLS = ["read", "grep", "find", "ls", "churn_evidence", "propose_edit"];
 
+/** Registered and active only after the owner leaves Read-only (ADR 0078). */
+export const DELEGATED_TOOLS = ["delegate"];
+
 export interface Binding {
   /** The canonical main checkout. */
   repo: string;

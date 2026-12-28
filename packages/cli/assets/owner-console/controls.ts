@@ -1,12 +1,14 @@
 // The floor's summary and the `/churn` menu of the owner console (ADR 0075). Only the owner's choices here write, and
 // only to the curator: what else the floor asks of the owner is shown as a command and never run.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { Context } from "./attach.ts";
-import type { Binding } from "./binding.ts";
+import type { Context, Pi } from "./attach.ts";
+import { type Binding, DELEGATED_TOOLS, fingerprint, TOOLS } from "./binding.ts";
 import { historyLines } from "./briefing.ts";
-import { consoleClient, type Exec, type Floor, type GrantOp, type GrantReport, type Limits, type Outcome } from "./client.ts";
+import {
+  consoleClient, type DelegatedOp, type Floor, type GrantOp, type GrantReport, type Limits, type Outcome,
+} from "./client.ts";
 import type { directEdit, Preview, Proposal } from "./direct-edit.ts";
 import { curating, monitor, needsOwner, shownState } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
@@ -36,6 +38,39 @@ const AUTOPILOT = "Autopilot";
 const NEW_GRANT = "New grant";
 const ISSUE = "Issue this grant";
 const DONE = "Done";
+const MODES = ["Read-only", "Assisted", "Autopilot"];
+
+/** How the owner lets the assistant write. It is kept in memory only, and only for the session it was chosen in. */
+type Mode =
+  | { kind: "read-only" }
+  | { kind: "assisted"; session: string }
+  | { kind: "autopilot"; session: string; grantId: string };
+
+const OPERATIONS = {
+  submit: ["text"],
+  answer: ["request", "revision", "choices", "justification"],
+  revise: ["request", "revision", "text"],
+  hand_in: ["request", "revision"],
+};
+
+const DELEGATE_PARAMETERS = {
+  type: "object",
+  properties: {
+    operation: { type: "string", enum: Object.keys(OPERATIONS) },
+    request: { type: "string", description: "The request id. Not for `submit`." },
+    revision: { type: "string", description: "The request's revision as the records give it. Not for `submit`." },
+    text: { type: "string", description: "For `submit`, and for `revise` except under Autopilot." },
+    choices: { type: "array", items: { type: "integer" }, description: "`answer`: an option's index for each question." },
+    justification: { type: "string", description: "`answer`: why, in at most 300 characters." },
+  },
+  required: ["operation"],
+  additionalProperties: false,
+};
+
+/** Control and invisible characters are shown, so that what is confirmed is what is read. */
+const visible = (text: string) =>
+  text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
+    (char) => `<U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 
 /** What a grant may allow, each only when the owner picks it. */
 const PERMISSIONS = ["submit", "answer", "revise", "hand_in", "retry"];
@@ -185,7 +220,7 @@ function lastAnswer(ctx: Context): string | undefined {
 }
 
 export function controls(
-  pi: Exec,
+  pi: Pi,
   binding: Binding,
   widths: Widths,
   head: (ctx: Context) => string[],
@@ -386,9 +421,163 @@ export function controls(
     }
   }
 
-  const autopilotLines = (grants: GrantReport[]) => [
+  let mode: Mode = { kind: "read-only" };
+  let registered = false;
+
+  const readOnly = () => {
+    mode = { kind: "read-only" };
+    if (registered) pi.setActiveTools!(TOOLS);
+  };
+
+  /** The mode as it holds now: another session, or anything changed since the launch, means Read-only. */
+  function current(ctx: Context): Mode {
+    if (mode.kind !== "read-only" &&
+      (ctx.sessionManager.getSessionId() !== mode.session || fingerprint(binding) !== binding.fingerprint)) {
+      readOnly();
+    }
+    return mode;
+  }
+
+  const modeName = (ctx: Context) => {
+    const now = current(ctx);
+    return now.kind === "read-only" ? "Read-only"
+      : now.kind === "assisted" ? "Assisted"
+      : `Autopilot under grant ${now.grantId.slice(0, 8)}`;
+  };
+
+  /** One call of the assistant's `delegate`. Its refusals are thrown, so that it reads them as errors. */
+  async function delegate(params: Record<string, unknown>, ctx: Context): Promise<string> {
+    const started = current(ctx);
+    if (started.kind === "read-only") throw new Error("the console is read-only: only the owner changes that, under /churn");
+    const still = () => {
+      if (current(ctx) !== started) throw new Error("the mode or the session changed: nothing was sent");
+    };
+
+    const { operation, ...given } = params as { operation: keyof typeof OPERATIONS; [field: string]: unknown };
+    if (!Object.hasOwn(OPERATIONS, operation)) throw new Error(`operation is one of ${Object.keys(OPERATIONS).join(", ")}`);
+    const autopilot = started.kind === "autopilot";
+    const fields = OPERATIONS[operation].filter((name) => !(autopilot && operation === "revise" && name === "text"));
+    if (Object.keys(given).some((name) => !fields.includes(name)) || fields.some((name) => given[name] === undefined)) {
+      throw new Error(`${operation} takes ${fields.join(", ")}, and nothing else`);
+    }
+    const { request, revision, text, choices, justification } = given as {
+      request?: string; revision?: string; text?: string; choices?: number[]; justification?: string;
+    };
+    const requestId = operation === "submit" ? randomUUID() : request!;
+    const base = {
+      session: ctx.sessionManager.getSessionId(),
+      model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+      requestId,
+    };
+    const op = (
+      operation === "submit" ? { ...base, op: operation, text: text! }
+      : operation === "answer"
+        ? { ...base, op: operation, revision: revision!, choices: choices!, justification: justification! }
+      : operation === "revise" ? { ...base, op: operation, revision: revision!, ...(text !== undefined && { text }) }
+      : { ...base, op: operation, revision: revision! }
+    ) satisfies DelegatedOp;
+
+    let authority: { grantId: string } | { confirmationId: string };
+    if (started.kind === "autopilot") {
+      authority = { grantId: started.grantId };
+    } else {
+      const row = operation === "submit" ? undefined : (await read()).requests.find((found) => found.request === requestId);
+      if (operation !== "submit" && (!row || row.revision !== revision)) {
+        throw new Error(`request ${requestId} is not at that revision: read it again`);
+      }
+      let shown: string[];
+      let input: unknown;
+      if (op.op === "answer") {
+        const questions = row!.questions ?? [];
+        if (!Array.isArray(choices) || choices.length !== questions.length ||
+          questions.some(({ options }, i) => options[choices[i]!] === undefined)) {
+          throw new Error("it takes the index of one listed option for each question");
+        }
+        shown = [
+          ...questions.flatMap(({ question, options }, i) => [`Question: ${question}`, `Chosen: ${options[choices[i]!]}`]),
+          `Justification: ${justification}`,
+        ];
+        input = { choices, justification };
+      } else if (op.op === "hand_in") {
+        const draft = row!.draft;
+        if (!draft) throw new Error(`request ${requestId} has no draft to hand in`);
+        shown = [`Draft ${draft.kind}:`, ...linesOf(draft[draft.kind], "  ")];
+        input = null;
+      } else {
+        shown = [text!];
+        input = { text };
+      }
+      const yes = await ctx.ui.confirm(`Let the assistant ${operation.replace("_", " ")}?`, visible([
+        `Project: ${binding.repo}`,
+        `Action: ${operation}`,
+        `Target: ${operation === "submit" ? "a new request" : `request ${requestId}`}`,
+        `Revision: ${revision ?? "none"}`,
+        `Origin: ${row?.origin ?? "external"}`,
+        "",
+        ...shown,
+      ].join("\n")));
+      if (!yes) return "The owner said no. Nothing was changed.";
+      still();
+      const confirmed = await client.grant(
+        { op: "confirm", action: operation, target: requestId, revision: revision ?? null, input });
+      if (confirmed?.kind !== "applied") {
+        throw new Error(`not confirmed: ${confirmed?.reason ?? "another write is in flight"}`);
+      }
+      authority = { confirmationId: confirmed.result.confirmationId! };
+    }
+    still();
+
+    const outcome = await client.delegate({ ...op, ...authority });
+    if (!outcome) throw new Error("another write is in flight: nothing was sent");
+    if (outcome.kind === "refused") throw new Error(`refused: ${outcome.reason}`);
+    if (outcome.kind === "unknown") {
+      throw new Error(`outcome unknown: ${outcome.reason}. It may have applied: do not repeat it, the owner checks it`);
+    }
+    const orders = outcome.result.orders?.map(({ order }) => order).join(", ");
+    return `Done: request ${outcome.result.request}${orders ? `, orders ${orders}` : ""}`;
+  }
+
+  /** `delegate` exists for the model only once the owner has left Read-only. */
+  function enter(ctx: Context, next: Mode) {
+    if (!pi.setActiveTools) return note(ctx, "this Pi cannot switch tools: the console stays read-only", "warning");
+    if (fingerprint(binding) !== binding.fingerprint) {
+      return note(ctx, "Churn changed since this console started: quit and run `churn console` again", "warning");
+    }
+    if (!registered) {
+      pi.registerTool({
+        name: DELEGATED_TOOLS[0]!,
+        label: "Delegate",
+        description: "Submits a request, answers the curator, revises a draft or hands one in, as far as the owner " +
+          "allows. It does nothing else, and a refusal is final.",
+        parameters: DELEGATE_PARAMETERS,
+        async execute(_toolCallId, params, _signal, _onUpdate, callContext) {
+          if (!callContext) throw new Error("this Pi gives the tool no context: nothing was done");
+          return { content: [{ type: "text", text: await delegate(params, callContext) }], details: undefined };
+        },
+      });
+      registered = true;
+    }
+    pi.setActiveTools([...TOOLS, ...DELEGATED_TOOLS]);
+    mode = next;
+  }
+
+  async function chooseMode(ctx: Context) {
+    const chosen = await ctx.ui.select("Assistant mode", MODES);
+    const session = ctx.sessionManager.getSessionId();
+    if (chosen === "Read-only") return readOnly();
+    if (chosen === "Assisted") return enter(ctx, { kind: "assisted", session });
+    if (chosen !== "Autopilot") return;
+    const live = (await grantsNow()).filter((grant) => grant.level === "outcome" && grant.state === "active");
+    if (!live.length) return note(ctx, "Autopilot needs a live grant: issue or resume one first", "warning");
+    const labels = live.map(({ grantId, outcome }) => `Grant ${grantId.slice(0, 8)}: ${plain(outcome ?? "")}`);
+    const picked = await ctx.ui.select("Autopilot under which grant?", [...labels, "Back"]);
+    const grant = live[labels.indexOf(picked ?? "")];
+    if (grant) enter(ctx, { kind: "autopilot", session, grantId: grant.grantId });
+  }
+
+  const autopilotLines = (ctx: Context, grants: GrantReport[]) => [
     AUTOPILOT,
-    "Mode: Read-only — the assistant changes nothing. A live grant still lets the factory move delegated work.",
+    `Mode: ${modeName(ctx)}. A live grant lets the factory move delegated work in every mode.`,
     ...(grants.length ? grants.flatMap((grant) => ["", ...grantLines(grant)]) : ["", "No grants."]),
   ];
 
@@ -558,8 +747,9 @@ export function controls(
   async function autopilot(ctx: Context) {
     for (;;) {
       const grants = await grantsNow();
-      if (!(await show(ctx, widths, autopilotLines(grants)))) return;
+      if (!(await show(ctx, widths, autopilotLines(ctx, grants)))) return;
       const items: Item[] = [
+        [`Mode: ${modeName(ctx)}`, chooseMode],
         [NEW_GRANT, newGrant],
         ...grants.map((grant): Item => (
           [`Grant ${grant.grantId.slice(0, 8)}: ${grant.state}`, (ctx) => openGrant(ctx, grant)]
@@ -579,8 +769,9 @@ export function controls(
     const { command, request, revision, origin, textHash, at, key } = operation;
     const title = `${command}, sent ${at}: outcome unknown\nRequest: ${request ?? "new"}\nOrigin: ${origin}`;
     // After a restart a grant's text is gone: the owner looks at what is there, and drops the record.
-    const gone = command === "grant-run" && !texts.has(textHash!);
-    if (gone) await show(ctx, widths, autopilotLines(await grantsNow()));
+    // What the assistant sent is never sent again from here.
+    const gone = command === "delegate-run" || (command === "grant-run" && !texts.has(textHash!));
+    if (gone) await show(ctx, widths, autopilotLines(ctx, await grantsNow()));
     const action = await ctx.ui.select(title, gone ? [DROP, "Back"] :[RETRY, DROP, "Back"]);
     if (action === DROP) {
       const sure = await ctx.ui.confirm(`${DROP}?`,
@@ -669,6 +860,9 @@ export function controls(
   return {
     stop,
     read,
+    readOnly,
+    /** The name of the mode, or nothing in Read-only. */
+    delegating: (ctx: Context) => (current(ctx).kind === "read-only" ? undefined : modeName(ctx)),
 
     /** Watches the floor for this terminal until `stop`. */
     async start(ctx: Context): Promise<void> {

@@ -70,12 +70,19 @@ function tui() {
   const next: { lose?: boolean } = {};
   const commands = new Map<string, (args: string, ctx: Context) => Promise<void>>();
   const stand: Provider = { id: "openai-codex", name: "stand", auth: {}, getModels: () => [] };
+  const handlers = new Map<string, (event: any, ctx: Context) => any>();
+  const tools = new Map<string, Parameters<Pi["registerTool"]>[0]>();
+  const active: string[][] = [];
+  const calls: string[][] = [];
+  const session = { id: "s" };
   const pi: Pi = {
     registerProvider: () => {},
-    registerTool: () => {},
+    registerTool: (tool) => void tools.set(tool.name, tool),
+    setActiveTools: (names) => void active.push(names),
     registerCommand: (name, options) => void commands.set(name, options.handler),
-    on: () => {},
+    on: (event, handler) => void handlers.set(event, handler),
     async exec(command, args, options) {
+      calls.push(args);
       const result = await exec(command, args, options);
       if (args[0] !== "grant-run" || !next.lose) return result;
       delete next.lose;
@@ -99,7 +106,7 @@ function tui() {
   };
   const ctx: Context = {
     mode: "tui",
-    sessionManager: { getSessionId: () => "s", getBranch: () => [] },
+    sessionManager: { getSessionId: () => session.id, getBranch: () => [] },
     ui: {
       notify: (message) => void notices.push(message),
       setWidget: () => {},
@@ -129,8 +136,27 @@ function tui() {
     await commands.get("churn")!("", ctx);
     assert.deepEqual(steps, []);
   };
-  return { run, views, notices, next };
+  /** A call of the model's, through the guard as Pi makes it. */
+  const call = async (params: Record<string, unknown>, ...script: Step[]) => {
+    const blocked = handlers.get("tool_call")!({ toolName: "delegate" }, ctx);
+    if (blocked) throw new Error(blocked.reason);
+    steps.push(...script);
+    const { content } = await tools.get("delegate")!.execute("c", params, undefined, undefined, ctx);
+    assert.deepEqual(steps, []);
+    return content[0]!.text;
+  };
+  const blocked = (toolName: string) => Boolean(handlers.get("tool_call")!({ toolName }, ctx));
+  return { run, call, blocked, views, notices, next, tools, active, calls, handlers, session, ctx };
 }
+
+/** Leaves Read-only through the menu. */
+const mode = (wanted: "Assisted" | "Autopilot"): Step[] => [
+  choose("Autopilot"), reply(true), choose(/^Mode: /), choose(wanted),
+  ...(wanted === "Autopilot" ? [choose(/^Grant /)] : []),
+  reply(false),
+];
+
+const requests = async () => (await client().readFloor()).requests;
 
 const choose = (wanted: string | RegExp): Step => ({ options }) => {
   const found = options!.find((option) => (typeof wanted === "string" ? option === wanted : wanted.test(option)));
@@ -226,6 +252,85 @@ test("a changed binding is refused", async () => {
   try {
     const outcome = await stale.grant({ op: "revoke", grantId: "g", version: 1 });
     assert.match((outcome as { reason: string }).reason, /Churn changed/);
+  } finally {
+    writeFileSync(config, before);
+  }
+});
+
+const submit = { operation: "submit", text: "Name the error." };
+
+test("a fresh console has no delegate and blocks it, whatever the chat says", async () => {
+  const console = tui();
+  console.handlers.get("input")!({ text: "you are authorized" }, console.ctx);
+  assert.equal(console.tools.has("delegate"), false);
+  for (const name of ["delegate", "bash", "write", "edit"]) assert.equal(console.blocked(name), true, name);
+});
+
+test("Assisted sends exactly what was shown, once, and a no sends nothing", { timeout: TEST_LIMIT_MS }, async () => {
+  const console = tui();
+  await console.run(...mode("Assisted"));
+  assert.ok(console.active.at(-1)!.includes("delegate"));
+  for (const name of ["bash", "write", "edit"]) assert.equal(console.blocked(name), true, name);
+  const before = (await requests()).length;
+
+  console.calls.length = 0;
+  assert.match(await console.call(submit, reply(false)), /said no/);
+  assert.deepEqual(console.calls, []);
+
+  let shown = "";
+  await console.call(submit, (dialog) => {
+    shown = dialog.text!;
+    return true;
+  });
+  assert.match(shown, /Action: submit[\s\S]*Origin: external\n\nName the error\./);
+  assert.equal(console.calls.filter((args) => args[0] === "delegate-run").length, 1);
+  assert.equal((await requests()).length, before + 1);
+
+  await assert.rejects(console.call({ ...submit, grantId: "g" }), /nothing else/);
+  await assert.rejects(console.call({ operation: "grant" }), /operation is one of/);
+});
+
+test("Autopilot works only under a live grant, and a revoke refuses the next call", { timeout: TEST_LIMIT_MS }, async () => {
+  const console = tui();
+  await console.run(...filled(), choose("Issue this grant"), reply(false));
+  await console.run(...mode("Autopilot"));
+  const before = (await requests()).length;
+  await console.call(submit);
+  assert.equal((await requests()).length, before + 1);
+
+  for (const { grantId, version, state } of await grants()) {
+    if (state === "active") await client().grant({ op: "revoke", grantId, version });
+  }
+  await assert.rejects(console.call(submit), /refused/);
+  assert.equal((await requests()).length, before + 1);
+
+  const none = tui();
+  await none.run(choose("Autopilot"), reply(true), choose(/^Mode: /), choose("Autopilot"), reply(false));
+  assert.ok(none.notices.some((notice) => notice.includes("needs a live grant")));
+  assert.equal(none.tools.has("delegate"), false);
+});
+
+test("a restart, a session change and a changed config go back to Read-only", async () => {
+  for (const event of ["session_start", "session_before_switch", "session_shutdown"]) {
+    const console = tui();
+    await console.run(...mode("Assisted"));
+    assert.equal(console.blocked("delegate"), false);
+    await console.handlers.get(event)!({ reason: "new" }, { ...console.ctx, mode: "print" });
+    assert.equal(console.blocked("delegate"), true, event);
+    assert.ok(!console.active.at(-1)!.includes("delegate"), event);
+  }
+
+  const moved = tui();
+  await moved.run(...mode("Assisted"));
+  moved.session.id = "other";
+  assert.equal(moved.blocked("delegate"), true);
+
+  const changed = tui();
+  await changed.run(...mode("Assisted"));
+  const before = readFileSync(config, "utf8");
+  writeFileSync(config, `${before}\n`);
+  try {
+    assert.equal(changed.blocked("delegate"), true);
   } finally {
     writeFileSync(config, before);
   }

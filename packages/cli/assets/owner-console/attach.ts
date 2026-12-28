@@ -3,7 +3,7 @@
 // built-in providers and width helpers.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
-import { type Binding, extensionFiles, fingerprint, TOOLS } from "./binding.ts";
+import { type Binding, DELEGATED_TOOLS, extensionFiles, fingerprint, TOOLS } from "./binding.ts";
 import { briefing } from "./briefing.ts";
 import type { Exec } from "./client.ts";
 import { controls, type Widths } from "./controls.ts";
@@ -78,6 +78,8 @@ export interface Pi extends Exec {
   registerProvider(provider: Provider): void;
   registerCommand(name: string, options: { description: string; handler(args: string, ctx: Context): Promise<void> }): void;
   on(event: string, handler: (event: any, ctx: Context) => unknown): void;
+  /** Without it the console cannot leave Read-only. */
+  setActiveTools?(names: string[]): void;
   registerTool(tool: {
     name: string;
     label: string;
@@ -286,12 +288,13 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
   const direct = directEdit(pi, binding);
   pi.on("session_tree", (_event, ctx) => {
     direct.clear();
+    floor.readOnly();
     seal(ctx.model);
   });
 
-  // A second barrier behind the launch's `--tools`.
-  pi.on("tool_call", (event: { toolName: string }) =>
-    TOOLS.includes(event.toolName)
+  // A second barrier behind the launch's `--tools`. `delegate` passes only after the owner has left Read-only.
+  pi.on("tool_call", (event: { toolName: string }, ctx) =>
+    TOOLS.includes(event.toolName) || (DELEGATED_TOOLS.includes(event.toolName) && floor.delegating(ctx) !== undefined)
       ? undefined
       : { block: true, reason: `churn: the console only reads, and ${event.toolName} is not one of its tools` });
 
@@ -316,6 +319,7 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
   });
 
   pi.on("session_before_switch", (event: { reason: string; targetSessionFile?: string }, ctx) => {
+    floor.readOnly();
     const target = event.targetSessionFile;
     const allowed = snapshotUnchanged(binding) &&
       (target === undefined ? event.reason === "new" : ownSession(binding, target));
@@ -325,6 +329,7 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
   });
 
   pi.on("session_before_fork", (_event, ctx) => {
+    floor.readOnly();
     if (snapshotUnchanged(binding)) return undefined;
     ctx.ui.notify("churn: the console's extension changed: restart `churn console`", "warning");
     return { cancel: true };
@@ -336,8 +341,16 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
       `churn: ${basename(dirname(binding.repo))}/${basename(binding.repo)} · side ${binding.side ?? "none"}`,
       why === undefined ? `model: ${ctx.model!.provider}/${ctx.model!.id}` : `inference is off: ${why}`,
       ...allowedLine(),
-      ASSISTANT_STATUS[direct.status()],
+      ...assistantLines(ctx),
     ];
+  };
+
+  /** The mode, and whether a direct edit waits, which is the owner's in every mode. */
+  const assistantLines = (ctx: Context): string[] => {
+    const mode = floor.delegating(ctx);
+    const status = direct.status();
+    if (mode === undefined) return [ASSISTANT_STATUS[status]];
+    return [`assistant: ${mode}`, ...(status === "read-only" ? [] : [ASSISTANT_STATUS[status]])];
   };
 
   const allowedLine = (): string[] => {
@@ -353,12 +366,14 @@ export function attach(pi: Pi, builtins: Provider[], registered: string[], width
 
   pi.on("session_start", async (event: { reason?: string }, ctx) => {
     direct.clear();
+    floor.readOnly();
     seal(ctx.model);
     briefed(event.reason, ctx);
     if (ctx.mode === "tui") await floor.start(ctx);
   });
   pi.on("session_shutdown", () => {
     direct.clear();
+    floor.readOnly();
     floor.stop();
   });
 

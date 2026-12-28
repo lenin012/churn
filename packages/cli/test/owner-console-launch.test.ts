@@ -154,7 +154,7 @@ test("a console runs in the main checkout, with the account's sign-in and nothin
   assert.equal(seen.cwd, repo);
   assert.deepEqual(seen.args, [
     "--no-extensions", "-e", seen.extension,
-    "--no-builtin-tools", "--tools", "read,grep,find,ls,churn_evidence,propose_edit",
+    "--no-builtin-tools", "--tools", "read,grep,find,ls,churn_evidence,propose_edit,delegate",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline",
     "--append-system-prompt", GUIDANCE,
     "--agent-dir", seen.agent, "--session-dir", join(folder, "sessions"),
@@ -282,7 +282,7 @@ test("without a side, or without a sign-in, the console opens with no model", { 
   assert.equal(unsided.binding.route.kind, "none");
   assert.ok(!unsided.args.includes("--model"));
   assert.ok(unsided.args.includes("--no-builtin-tools"));
-  assert.equal(unsided.value("--tools"), TOOLS.join(","));
+  assert.equal(unsided.value("--tools"), `${TOOLS.join(",")},delegate`);
   assert.equal(unsided.value("--append-system-prompt"), GUIDANCE);
   assert.ok(!existsSync(join(unsided.agent, "auth.json")));
 

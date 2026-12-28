@@ -1,19 +1,22 @@
 // What the assistant may do with a request: read it, submit one, answer the curator and revise a draft (ADR 0078).
 // Every write goes through `act`, and none is the owner's reply: nothing here releases delegated work.
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { directorySource } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
-import type { Authority } from "./admission.ts";
+import { type Authority, authorityOf } from "./admission.ts";
 import { startRun } from "./curate.ts";
 import {
-  addAnswer, createRequest, type Db, linkWork, requestById, requestEntries, requestRevision, type RequestRow,
-  requestRows, workOf,
+  addAnswer, confirmationById, createRequest, type Db, grantById, hasRequest, linkWork, openDb, requestById,
+  requestEntries, requestRevision, type RequestRow, requestRows, workOf,
 } from "./db.ts";
-import { compareDraft, currentDraft } from "./delegated-hand-in.ts";
+import { compareDraft, currentDraft, handInDelegated } from "./delegated-hand-in.ts";
 import { act, covers, DelegationError, liveGrant, type Operation, type Scope } from "./delegation.ts";
+import { superviseDetached } from "./detach.ts";
 import { KINDS, type Questions } from "./draft.ts";
 import { canonical } from "./project-home.ts";
-import { loadFactory } from "./start.ts";
+import { loadFactory, mainCheckout } from "./start.ts";
+import { dbDirs, pathsForNew } from "./state.ts";
 
 /** Who asks, and under what. The action, target, revision and input of the operation are set here. */
 export type By = Pick<Operation, "id" | "grantId" | "confirmationId" | "actor" | "model" | "session">;
@@ -159,7 +162,10 @@ function inBranch(repo: string, branch: string, name: string): boolean {
   }
 }
 
-/** Answers the curator's questions under a grant, with listed options only: all of them, or none. */
+/**
+ * Answers the curator's questions with listed options only: all of them, or none. Under a grant, only those that it
+ * makes eligible; with a confirmation, those that the owner saw.
+ */
 export async function answerDelegated(
   intake: Intake,
   by: By,
@@ -167,8 +173,8 @@ export async function answerDelegated(
     { requestId: string; revision: string; choices: number[]; justification: string },
 ) {
   const { db, authority } = intake;
-  const { grantId, session } = by;
-  if (!grantId) throw new DelegationError("bad_input", "only a grant answers by choice");
+  const { grantId, confirmationId, session } = by;
+  if (!grantId && !confirmationId) throw new DelegationError("bad_input", "an answer needs a grant or a confirmation");
   if (!justification.trim() || justification.length > MAX_JUSTIFICATION) {
     throw new DelegationError("bad_input", `a justification has 1 to ${MAX_JUSTIFICATION} characters`);
   }
@@ -180,20 +186,105 @@ export async function answerDelegated(
   const operation = { ...by, action: "answer", target: requestId, revision, input: { choices, justification } };
   return curated(intake, operation, () => {
     const { entries } = rowOf(db, authority, requestId);
-    const grant = liveGrant(db, grantId, authority, { session });
-    const refusal = eligibleAnswer(entries, choices, {
-      choices: grant.choices,
-      scope: grant.scope,
-      publicNames,
-      exists: (name) => inBranch(authority.repo, branch, name),
-    });
-    if (refusal) throw new DelegationError("ineligible", refusal);
-    const questions = (entries.at(-1)!.questions as Questions["questions"]).map(({ question, options }, i) =>
-      ({ question, options, chosen: options[choices[i]!]! }));
+    const newest = entries.at(-1);
+    const asked = newest?.kind === "questions" ? (newest.questions as Questions["questions"]) : [];
+    if (grantId) {
+      const grant = liveGrant(db, grantId, authority, { session });
+      const refusal = eligibleAnswer(entries, choices, {
+        choices: grant.choices,
+        scope: grant.scope,
+        publicNames,
+        exists: (name) => inBranch(authority.repo, branch, name),
+      });
+      if (refusal) throw new DelegationError("ineligible", refusal);
+    } else if (!asked.length || choices.length !== asked.length || asked.some((q, i) => !q.options[choices[i]!])) {
+      throw new DelegationError("ineligible", "it takes one listed option for each question that waits");
+    }
+    const questions = asked.map(({ question, options }, i) => ({ question, options, chosen: options[choices[i]!]! }));
     const text = questions.map(({ chosen }, i) => `${i + 1}. ${chosen}`).join("\n");
     delegate(db, authority, by, requestId);
-    addAnswer(db, requestId, text, { grantId, operationId: by.id, questions, justification });
+    addAnswer(db, requestId, text, { grantId, confirmationId, operationId: by.id, questions, justification });
   });
+}
+
+type DelegatedOp = { session: string; model: string | null } & ({ grantId: string } | { confirmationId: string }) & (
+  | { op: "submit"; requestId: string; text: string }
+  | { op: "answer"; requestId: string; revision: string; choices: number[]; justification: string }
+  | { op: "revise"; requestId: string; revision: string; text?: string }
+  | { op: "hand_in"; requestId: string; revision: string }
+);
+
+const FIELDS = {
+  submit: ["requestId", "text"],
+  answer: ["requestId", "revision", "choices", "justification"],
+  revise: ["requestId", "revision"],
+  hand_in: ["requestId", "revision"],
+};
+
+/** Exactly one of the operations of the assistant, with its own fields and no others. */
+function parseDelegated(json: string): DelegatedOp {
+  const value = JSON.parse(json);
+  const fail = (): never => {
+    throw new DelegationError("bad_input", "not a delegated operation");
+  };
+  if (!Object.hasOwn(FIELDS, value?.op)) return fail();
+  const authority = ["grantId", "confirmationId"].filter((name) => value[name] !== undefined);
+  const required = ["op", "session", "model", ...FIELDS[value.op as keyof typeof FIELDS], ...authority];
+  const optional = value.op === "revise" ? ["text"] : [];
+  if (authority.length !== 1 || required.some((name) => value[name] === undefined)) return fail();
+  if (Object.keys(value).some((name) => !required.includes(name) && !optional.includes(name))) return fail();
+  for (const name of [...required, ...optional]) {
+    const field = value[name];
+    if (field === undefined || (name === "model" && field === null)) continue;
+    if (name === "choices") {
+      if (!Array.isArray(field) || !field.every(Number.isInteger)) return fail();
+    } else if (typeof field !== "string") return fail();
+  }
+  return value;
+}
+
+/**
+ * `churn delegate-run`: one operation of the owner console's assistant, under a grant or a confirmation. It knows no
+ * owner operation. `key` is the operation's id.
+ */
+export async function delegateRun({ textFile, repo: dir, key }: { textFile: string; repo: string; key: string }) {
+  const operation = parseDelegated(readFileSync(textFile, "utf8"));
+  const repo = mainCheckout(dir);
+  // Both assert admission.
+  const { definition } = await loadFactory(repo);
+  const authority = await authorityOf(repo);
+  const { op, session, model, requestId } = operation;
+  const under: { grantId?: string; confirmationId?: string } = "grantId" in operation
+    ? { grantId: operation.grantId }
+    : { confirmationId: operation.confirmationId };
+  const by: By = { id: key, ...under, actor: "assistant", session, ...(model !== null && { model }) };
+
+  // The database of the request, or for a new one that of its grant or confirmation.
+  const holds = (db: Db) =>
+    op !== "submit" ? hasRequest(db, requestId)
+    : under.grantId ? Boolean(grantById(db, under.grantId))
+    : Boolean(confirmationById(db, under.confirmationId!));
+  const paths = dbDirs().find((paths) => {
+    const db = openDb(paths.db);
+    try {
+      return holds(db);
+    } finally {
+      db.close();
+    }
+  }) ?? pathsForNew(authority.repo, definition.id);
+  const db = openDb(paths.db);
+  try {
+    const intake = { db, paths, authority };
+    const done =
+      operation.op === "submit" ? submitDelegated(intake, by, operation)
+      : operation.op === "answer" ? await answerDelegated(intake, by, operation)
+      : operation.op === "revise" ? await reviseDelegated(intake, by, operation)
+      : await handInDelegated(intake, by, operation);
+    console.log(JSON.stringify({ done: "delegate", ...done }));
+    superviseDetached(db, paths, authority.repo);
+  } finally {
+    db.close();
+  }
 }
 
 /**
