@@ -88,7 +88,7 @@ export function sidebar(view, t = theme()) {
       cx.notify();
     })
     .children(workspaces(view, t))
-    .children(orders(t, width))
+    .children(orders(t))
     .child(div().flex_none().mx(8).mb(8).h(1).bg(t.border))
     .child(foot(t, "side-help", "help", "Help", () => run("app.help")))
     .child(foot(t, "side-settings", "sliders", "Settings", () => run("app.settings"))

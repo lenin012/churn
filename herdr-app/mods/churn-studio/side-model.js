@@ -42,14 +42,6 @@ export function age(ms) {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
-// "Needs you" where the row holds it beside the whole name, else "You". The widths are estimates for
-// 13 px names and a 12 px note, as nothing here can measure text.
-export function needsLabel(name, station, sidebarWidth) {
-  // The margins and padding of the row, its icon and two gaps.
-  const room = sidebarWidth - 63;
-  return `${name} · ${station}`.length * 6.2 + 58 <= room ? "Needs you" : "You";
-}
-
 // Machines as groups, this computer first. `machines` are Herdr's, `known` those of `hc machine ls`.
 export function machineGroups(spaces, machines, known) {
   const remote = new Set(

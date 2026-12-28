@@ -100,11 +100,14 @@
                   "id": "tabs",
                   "type": "block",
                   "size": {
-                    "px": 38
+                    "px": 39
                   },
                   "background": "chrome",
                   "content": {
-                    "mod": "sheet-tabs"
+                    "mod": "churn-studio",
+                    "props": {
+                      "role": "tabs"
+                    }
                   }
                 },
                 {
@@ -137,7 +140,10 @@
                           "lone": true,
                           "header": {
                             "content": {
-                              "mod": "sheet-pane"
+                              "mod": "churn-studio",
+                              "props": {
+                                "role": "pane-head"
+                              }
                             },
                             "program_background": true,
                             "height": 32

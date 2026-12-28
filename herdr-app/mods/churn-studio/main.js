@@ -15,9 +15,11 @@ import { callChurn, joinProjects, readState } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
 import { heading } from "./work-view.js";
 import { header as factoryHeader, overviewBody } from "./factory-view.js";
+import { paneHead } from "./pane-view.js";
 import { initSideMenu, sideMenu } from "./side-menus.js";
 import { sidebarOrders } from "./side-model.js";
 import { initSide, rail, sidebar } from "./side-view.js";
+import { initTabList, initTabs, tabList, tabStrip } from "./tabs-view.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -89,8 +91,10 @@ export default class ChurnStudio extends View {
     this.action = null;
     this.flash = "";
     this.onboard = null;
-    if (checking()) return;
     const role = props()?.role;
+    // The strip needs its handles before the first draw, also under `herdr-app check`.
+    if (role === "tabs") initTabs(this, cx);
+    if (checking()) return;
     // `mod.open churn-studio` gives no role: it is the menu.
     if (!role || role === "menu") initMenu(this, cx);
     if (role === "switcher") initSwitcher(this, cx);
@@ -98,6 +102,7 @@ export default class ChurnStudio extends View {
     if (role === "action") initAction(this, cx);
     if (role === "side") initSide(this, cx);
     if (role === "side-menu") initSideMenu(this, cx);
+    if (role === "tab-list") initTabList(this, cx);
     if (role === "bar") {
       this.watchSummary(cx);
       cx.timer.every(200, () => showAsked(this));
@@ -301,6 +306,9 @@ export default class ChurnStudio extends View {
     const role = props()?.role;
     if (role === "bar") return bar(this);
     if (role === "factory") return this.factory(cx);
+    if (role === "tabs") return tabStrip(this, cx);
+    if (role === "tab-list") return tabList(this);
+    if (role === "pane-head") return paneHead(this);
     if (role === "side") return sidebar(this);
     if (role === "rail") return rail();
     if (role === "switcher") return switcher(this);

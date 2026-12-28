@@ -231,6 +231,40 @@ After a Herdr release, check against the shipped `sheet-side`, `spaces` and
 indexes; the `hc machine ls --json` shape and states; the `worktree` and
 `machine-add` mods; the icon rail's width and `layout.resize`.
 
+### Tab strip and pane header
+
+Commit `95cf11b`. `tabs-names` and `pane-names` are clones of Herdr's `sheet-tabs` and `sheet-pane` (0.1.19
+in their `mod.json`, 0.1.21 in their headers and notes). Ported against herdr-app 0.1.21. They are roles of
+`churn-studio` (`tabs`, `pane-head`, `tab-list`), so icons, theme helpers and the licence stay in one mod.
+
+| Studio file | From `packages/hide-names/mods/` |
+|---|---|
+| `tabs-view.js` | `tabs-names/main.js`, and Files and Changes from `panels.js` |
+| `pane-view.js` | `pane-names/main.js` |
+| `tabs-model.js` | tab label and drop gap from `tabs-names/main.js`; pane name and folder from `pane-names/main.js` |
+| `shortcut.js` | `pane-names/shortcut.js`, unchanged but for `tipWithKey` |
+| `icons/zoom.svg`, `icons/unzoom.svg` | `pane-names/` |
+
+Studio's own: the looks, "Shell" for a shell, "ssh · folder" on another machine, the three split and panel
+buttons (Files and Changes show beside them while the panel is open), the close button only under the pointer,
+and the branch in the folder's tooltip.
+
+Left out: hidden names; holiday pictures; the Editor, Search, Issues and Databases buttons, their key
+commands and Toolbar labels; the "List all tabs" button (the overflow counts still list what is out of view);
+the tab that joins the sheet and takes a program's colour; the sidebar's rail sync and the
+`sheet-left-margin` block (Studio's sidebar does its own folding); the margin for macOS window buttons (the
+bar is above the strip); `terminalHistory`.
+
+After a Herdr release, check against the shipped `sheet-tabs` and `sheet-pane`: the `spaces()` tab and
+`panes()` fields; `tab.move` indexes; `pane.split`, `pane.zoom` and `pane.close`; `layout.select` on
+`panel-body`; the `menu` and `new-menu` mods' props; `program_background`.
+
+## Fonts
+
+herdr-app 0.1.21 bundles one face of Geist, Regular (400), so every heavier weight draws as Regular under
+`ui_font: "Geist"`. Studio keeps asking for the mockup's weights. Static Geist Medium, SemiBold and Bold
+files (OFL) in `mods/churn-studio/fonts/` would give them; Herdr loads a mod's `fonts/` folder.
+
 ## Capability gaps
 
 - `run()` gives no terminal address or exit code. (`herdr-app do`, a shell command,

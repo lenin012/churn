@@ -14,5 +14,12 @@ Copyright 2026 Stefano Ginella, licensed under the Apache License, Version 2.0
   modified for Churn Studio.
 - side-orders.js and side-model.js hold parts ported from packages/hide-names/mods/side-names/agents.js, and
   side-model.js parts of spaces.js (commit 95cf11b), modified for Churn Studio.
+- tabs-view.js is ported from packages/hide-names/mods/tabs-names/main.js and panels.js (commit 95cf11b),
+  modified for Churn Studio.
+- pane-view.js is ported from packages/hide-names/mods/pane-names/main.js (commit 95cf11b), modified for
+  Churn Studio.
+- tabs-model.js holds parts ported from both of those main.js files (commit 95cf11b), modified for Churn Studio.
+- shortcut.js is packages/hide-names/mods/pane-names/shortcut.js (commit 95cf11b), with one function added.
+- icons/zoom.svg and icons/unzoom.svg are copies from packages/hide-names/mods/pane-names/ (commit 95cf11b).
 
 Herdr Power Tools includes files derived from Herdr (https://herdr.dev), also under the Apache License, Version 2.0.

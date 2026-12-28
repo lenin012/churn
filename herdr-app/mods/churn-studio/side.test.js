@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attentionOf } from "./attention.js";
-import { age, agentRows, machineGroups, moveIndex, needsLabel, neighbor, sidebarOrders, spaceNeeds } from "./side-model.js";
+import { age, agentRows, machineGroups, moveIndex, neighbor, sidebarOrders, spaceNeeds } from "./side-model.js";
 
 const task = (role, state, result, startedAt = "2026-12-28T10:00:00Z") =>
   ({ role, state, attempts: result ? [{ result, startedAt }] : [], proofs: [] });
@@ -26,12 +26,6 @@ test("every order that needs the owner is listed first, and then those in progre
   ]);
   assert.equal(rows[2].since, Date.parse("2026-12-28T10:00:00Z"));
   assert.equal(rows[0].since, null);
-});
-
-test("the word for an order that waits is shorter when the row is narrow", () => {
-  assert.equal(needsLabel("rate-limit", "Test", 231), "Needs you");
-  assert.equal(needsLabel("owner-unproved", "Gate", 231), "You");
-  assert.equal(needsLabel("owner-unproved", "Gate", 320), "Needs you");
 });
 
 test("ages", () => {

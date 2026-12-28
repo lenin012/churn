@@ -9,7 +9,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, run, setAgentOrder, setShared, shared } from "herdr";
 import { OPEN, showTerminals, SUMMARY } from "./native.js";
-import { age, agentRows, needsLabel } from "./side-model.js";
+import { age, agentRows } from "./side-model.js";
 import { sectionHeading, sidebarRow } from "./side-spaces.js";
 import { icon, text } from "./ui.js";
 
@@ -32,8 +32,8 @@ function showOrder(order) {
 
 const note = (t, value) => text(value, 12, t.muted);
 
-function orderRow(t, order, width, now) {
-  const said = order.needs ? needsLabel(order.name, order.station, width) : order.since ? age(now - order.since) : "";
+function orderRow(t, order, now) {
+  const said = order.needs ? "Needs you" : order.since ? age(now - order.since) : "";
   const label = `${order.name} · ${order.station}`;
   return sidebarRow(t, `side-order-${order.repo}-${order.id}`, order.needs ? `${label}, needs you` : label,
     () => showOrder(order), { tip: label })
@@ -65,14 +65,14 @@ function agentRow(t, { agent, name, note: said }) {
     .child(note(t, said));
 }
 
-export function orders(t, width) {
+export function orders(t) {
   const summary = shared(SUMMARY);
   // With no registered repository there is no factory, so the plain agents are what there is to list.
   const factory = summary?.projects?.some((project) => project.registered);
   const now = Date.now();
   let rows;
   if (factory) {
-    rows = (summary.orders ?? []).map((order) => orderRow(t, order, width, now));
+    rows = (summary.orders ?? []).map((order) => orderRow(t, order, now));
   } else {
     const found = agentRows(agents(), now);
     setAgentOrder(found.map(({ agent }) => agent.address));
