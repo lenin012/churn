@@ -555,7 +555,7 @@ export const migrations = [
      closed_at TEXT
    );
    CREATE UNIQUE INDEX full_check_open_period ON full_check_periods (repo) WHERE closed_at IS NULL;`,
-  // What a merge was about to fast-forward the default branch to, so that a killed one is finished (ADR 0088).
+  // What a merge was about to fast-forward the default branch to, so that a killed one is finished (ADR 0089).
   `CREATE TABLE default_landings (
      order_id TEXT PRIMARY KEY REFERENCES orders,
      attempt_id TEXT NOT NULL,

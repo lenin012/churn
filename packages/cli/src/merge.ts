@@ -547,7 +547,7 @@ async function land(
 }
 
 /**
- * The landing of a merge that was killed between its fast-forward and its record of the merge (ADR 0088). It only says
+ * The landing of a merge that was killed between its fast-forward and its record of the merge (ADR 0089). It only says
  * what has already landed: the record must be of the order's newest attempt and branch, and its target must still exist
  * and hold the commit, whatever landed on it since.
  */

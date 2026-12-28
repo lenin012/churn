@@ -1,4 +1,4 @@
-# 0088: A merge records its default-branch landing, so that a killed one is finished
+# 0089: A merge records its default-branch landing, so that a killed one is finished
 
 - Status: proposed
 - Date: 2026-12-28
@@ -29,6 +29,7 @@ This covers every order that lands on the default branch: standalone orders, one
 - A merge killed under earlier code has no record and is not recovered.
 - If the killed merge's `wt step push` moves the target only after the restart has looked, the guarded path runs.
 - A merge killed, or failed, before the move leaves its record. If the recorded branch commit later reaches the target by another hand while the other conditions still hold, it is taken as this landing. That commit had passed every guard.
+- With layered checks, a landing whose fast-forward reported a failure after the target moved is finished but, as before, not counted towards the next full run.
 
 ## Alternatives considered
 
