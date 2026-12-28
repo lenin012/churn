@@ -113,7 +113,7 @@ test("nothing planted where pi looks reaches the foreman's model", { skip: witho
 test("nothing planted or hidden reaches the curator's model", { skip: withoutPi, timeout: 60_000 }, async () => {
   model.bodies.length = 0;
   const { definition } = await loadFactory(repo);
-  const question = { field: "title", question: "Which?", options: ["This", "That"], default: "This", blocks: true };
+  const question = { field: "title", question: "Which?", kind: "internal", options: ["This", "That"], default: "This", blocks: true };
   model.scripts[""] = (prompt) =>
     prompt.startsWith("Request from the owner:")
       ? [
