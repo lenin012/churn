@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-27
 - Supersedes: nothing. It extends [0044](0044-a-key-makes-a-command-run-once.md) to Hand in. The owner has not accepted it.
+- Changed in part by: [0079](0079-supervise-delegated-work.md) (proposed)
 - Related: [0035](0035-one-long-lived-driver-per-project.md), [0046](0046-external-requests-wait-for-hand-in.md), [0047](0047-the-project-driver-runs-in-hc.md), [0068](0068-admit-repositories-by-installation-side.md), [0069](0069-project-homes-pin-declarations.md), [0071](0071-work-installations-use-the-model-gateway.md), [0072](0072-start-a-claude-code-driver-session.md)
 
 ## Context

@@ -2,6 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-27
+- Changed in part by: [0079](0079-supervise-delegated-work.md) (proposed)
 
 ## Context
 

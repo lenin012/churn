@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-26
 - Supersedes: one part of [0032](0032-the-curator-turns-a-request-into-work-orders.md), and nothing else in it: that the curator run hands in a single draft with no assumptions, as applied to external requests. It settles follow-up (e) of [0035](0035-one-long-lived-driver-per-project.md).
+- Changed in part by: [0078](0078-delegated-factory-authority.md) (proposed)
 
 ## Context
 

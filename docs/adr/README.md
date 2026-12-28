@@ -68,6 +68,16 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
 | dashboard | The read-only local pages of `churn dashboard`. |
 | station | One of request, plan, build, review, test, gate on the dashboard's line. |
+| grant | The owner's outcome grant: the outcome, criteria, paths, actions, limits and expiry that alone authorize delegated work (ADR 0078). |
+| confirmation | The owner's one-time yes to one exact action, target, revision and input (ADR 0078). |
+| delegated operation | One action on the factory that Churn takes for the owner under a grant or a confirmation. |
+| supervision | Moving delegated work on, by a one-shot run that reads where each request and order stands (ADR 0079). |
+| intent | The stored next delegated operation that supervision is about to perform. |
+| decision packet | What the owner is given to decide something that a grant does not cover. |
+| monetary ceiling | A grant's optional limit on the money that its paid launches may cost (ADR 0080). |
+| reservation | The worst-case cost of one paid launch, held against a monetary ceiling until its usage is known (ADR 0080). |
+| milestone | A point in delegated work that is reported to the owner. |
+| Autopilot | The owner console's delegated work. Its modes are Read-only, where the assistant changes nothing in the factory; Assisted, where the owner confirms each delegated operation; and Autopilot, where the operations that a live grant allows need no confirmation. |
 
 ## Index
 
@@ -150,3 +160,6 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0075](0075-a-pi-owner-console-is-a-client.md) | A Pi owner console is a client of the factory | proposed |
 | [0076](0076-the-owner-console-chooses-its-models.md) | The [owner console](0075-a-pi-owner-console-is-a-client.md) has its own guarded models | proposed |
 | [0077](0077-the-owner-console-reviews-exact-patches.md) | The [owner console](0075-a-pi-owner-console-is-a-client.md) only reads, and the owner applies exact patches | proposed |
+| [0078](0078-delegated-factory-authority.md) | Only an outcome grant authorizes delegated work | proposed |
+| [0079](0079-supervise-delegated-work.md) | A one-shot run supervises delegated work | proposed |
+| [0080](0080-bound-delegated-spending.md) | A monetary ceiling reserves the worst case before each paid launch | proposed |
