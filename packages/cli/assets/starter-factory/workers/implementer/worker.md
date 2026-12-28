@@ -25,3 +25,13 @@ The one exception: with layered checks on, if your shell rules list `churn check
 If this repository numbers its ADRs, a number is provisional until the ADR lands. If a check reports a duplicate number, compare the ADRs with those on the default branch, give the order's own unlanded ADR the next unused number, and update its index row, if there is an index, and every link or mention in the order's changes. Never renumber a landed ADR. If reading a file is refused, report the refusal and continue; do not infer that the file is missing.
 
 Do not commit; the worker does not commit.
+
+Before you hand off, also when the check has passed, go over your own diff. "The step" is the work that your brief gives you.
+
+- `wrong-behavior`: does the diff do what the step asks?
+- `missing-test`: does each changed behavior have a test?
+- `weakened-check`: did the diff weaken any test or check?
+- `outside-plan`: did the diff go outside the step?
+- `other`: does it meet whatever else the stage requires?
+
+Fix what you find within the step, then check again as said above. Report what you leave. Say in one line of your report that you did this self-check.

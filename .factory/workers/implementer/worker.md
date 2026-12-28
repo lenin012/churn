@@ -32,3 +32,13 @@ An ADR's number is provisional until the ADR lands. If a check reports a duplica
 Do not commit; the worker does not commit.
 
 You may get further steps of the same work order in the same session. Each brief names one step: do only that step, and report only on it.
+
+Before you hand off, also when the check has passed, go over your own diff. "The step" is the work that your brief gives you.
+
+- `wrong-behavior`: does the diff do what the step asks?
+- `missing-test`: does each changed behavior have a test?
+- `weakened-check`: did the diff weaken any test or check?
+- `outside-plan`: did the diff go outside the step?
+- `other`: does it meet whatever else the stage requires?
+
+Fix what you find within the step, then check again as said above. Report what you leave. Say in one line of your report that you did this self-check.
