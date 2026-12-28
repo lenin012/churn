@@ -1,5 +1,8 @@
-// The step that a blocked order leaves the owner (ADR 0055), with stub workers in real hc terminals and no model.
-import { finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker } from "../env.ts";
+// The step that a blocked order leaves the owner (ADR 0090), with stub workers in real hc terminals and a fake model.
+import {
+  CHURN_STATE_DIR, finished, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until,
+  worker,
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,10 +10,12 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { wtDriver } from "@churn/wt";
 import {
-  addMerge, blockOrder, createOrder, createRequest, type Db, once, openDb, recordMergeFailure,
+  addInput, addMerge, blockOrder, createOrder, createRequest, type Db, once, openDb, orderHistory, recordMergeFailure,
 } from "../../src/db.ts";
 import { mergeRun } from "../../src/merge.ts";
+import { type Call, fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
+import { pending, waking } from "../wait-state.ts";
 
 const files = foremanFactory();
 const factoryFile = ".factory/factory.yaml";
@@ -18,6 +23,7 @@ files[factoryFile] = files[factoryFile]!
   .replace(/fixed: \{ run: .*\}/, 'fixed: { run: "test ! -e broken" }')
   .replace("  id: t\n", '  id: t\n  protectedPaths: ["guard-*"]\n');
 makeRepo(files);
+const model = await fakeModel(CHURN_STATE_DIR, HOME);
 const options = { timeout: TEST_LIMIT_MS };
 
 function withDb<T>(run: (db: Db) => T): T {
@@ -102,9 +108,57 @@ function assertNotWoken(slug: string) {
   assert.notEqual(spawnSync("pgrep", ["-f", `main.ts (wake-run|merge-run) (--foreman )?t/${slug}$`]).status, 0);
 }
 
-function assertRefused(slug: string, result: ReturnType<typeof say>) {
-  assert.equal(result.status, 1, result.stdout);
-  assert.ok(result.stderr.includes(`\`churn merge t/${slug}\``), result.stderr);
+/** The foreman's two tool calls for one more task, which is the order's `n`th. */
+const delegate = (n: number, role: string, brief: string): Call[] =>
+  [["add_task", { role, brief }], ["start_attempt", { task: n }]];
+
+/** Until the order has `tasks` tasks that passed, and the foreman has nothing left to read. */
+const worked = (slug: string, tasks: number) =>
+  until(
+    () =>
+      rows("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'passed'", `t/${slug}`).length === tasks &&
+      !pending(`t/${slug}`) && !waking(`t/${slug}`),
+    `${slug} to have ${tasks} passed tasks`,
+  );
+
+/** Runs `run` while the factory on main has a review stage, which is committed so that a landing meets a clean checkout. */
+async function withReviewStage(run: () => Promise<void>) {
+  const file = join(repo, factoryFile);
+  const factory = readFileSync(file, "utf8");
+  const reviewer = join(repo, ".factory/workers/reviewer/worker.md");
+  const commit = (message: string) => {
+    git(repo, "add", "-A", ".factory");
+    git(repo, "commit", "-q", "-m", message);
+  };
+  writeFileSync(
+    file,
+    factory.replace(
+      "      x-churn: { checks: [fixed] }\n      to: end\n",
+      `      x-churn: { checks: [fixed] }
+      to: review
+    review:
+      worker: reviewer
+      prompt: Review.
+      to:
+        - stage: work
+          when: Changes.
+          x-churn: { outcomes: [changes_requested] }
+        - stage: end
+          when: Approved.
+          x-churn: { outcomes: [approve] }
+`,
+    ),
+  );
+  mkdirSync(dirname(reviewer), { recursive: true });
+  writeFileSync(reviewer, worker("review"));
+  commit("a review stage");
+  try {
+    await run();
+  } finally {
+    writeFileSync(file, factory);
+    rmSync(dirname(reviewer), { recursive: true, force: true });
+    commit("no review stage");
+  }
 }
 
 /** The roster's step for the owner's merge of `target...churn/<slug>`. Returns the output of the diff it names. */
@@ -145,14 +199,7 @@ test("a protected block names the exact paths and the owner's commands", options
   assert.match(output, /^diff --git a\/plain-file b\/plain-file$/m);
 });
 
-test("a reply is no approval, and changes nothing", options, () => {
-  const before = snapshot("protected");
-  for (const [text, key] of [["approved"], ["merge is approved"], ["approved"], ["approved", "refused"], ["approved", "refused"]]) {
-    assertRefused("protected", say("protected", text!, key));
-    assert.deepEqual(snapshot("protected"), before);
-  }
-  assertNotWoken("protected");
-
+test("a repeat of a reply's key returns the first result, and changes and wakes nothing", options, () => {
   const first = { order: "t/protected", slug: "protected", event: "input:seeded" };
   withDb((db) => once(db, "say", "seeded", () => first));
   const seeded = snapshot("protected");
@@ -173,7 +220,72 @@ test("the owner's merge lands a protected block and leaves no step", options, as
   assert.equal(git(repo, "show", "main:guard-b, c"), "by hand");
 });
 
-test("a block for want of any check is the owner's merge, with no path", options, async () => {
+test("a reviewed change is sent back, revised, reviewed again and stops again", options, () =>
+  withReviewStage(async () => {
+    const review = (verdict: string) => attempt("reviewer", "sent", `stub reviewer:\nsay OUTCOME: ${verdict}`);
+    await implement("sent", "guard-sent", "plain-sent");
+    await review("changes_requested");
+    await implement("sent", "fixed-sent");
+    await review("approve");
+    const main = git(repo, "rev-parse", "main");
+    await foremanMerge("sent", true);
+    assert.equal(orderRow("sent").state, "blocked");
+    const rejections = () => withDb((db) => orderHistory(db, "t/sent").rejections);
+    assert.equal(rejections(), 1);
+    // So that the foreman is asked only about what follows the reply.
+    settle("sent");
+
+    model.scripts.sent = (prompt) => {
+      if (prompt.includes("Event: the owner sent the change back")) {
+        return delegate(5, "implementer", "Revise.\n\nstub:\nwrite revised yes\nsay OUTCOME: done");
+      }
+      return prompt.includes("sent/implementer/3 of task")
+        ? delegate(6, "reviewer", "Review.\n\nstub reviewer:\nsay OUTCOME: approve")
+        : [];
+    };
+    const words = "Also write the file `revised`.\n  Keep $HOME as it is.";
+    // Nothing is awaited up to the merge, so the fake model cannot answer the foreman before it is refused.
+    const sent = say("sent", words, "sent-back");
+    assert.equal(sent.status, 0, sent.stderr);
+    const reply = JSON.parse(sent.stdout);
+    assert.deepEqual(reply, { order: "t/sent", slug: "sent", event: reply.event });
+    assert.match(sent.stderr, /^Taken as a direction to revise: a reply approves and lands nothing\./m);
+    assert.equal(rejections(), 0);
+
+    const counts = () => ["events", "tasks"].map((table) => rows(`SELECT 1 FROM ${table} WHERE order_id = 't/sent'`).length);
+    const before = counts();
+    const repeated = say("sent", words, "sent-back");
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.deepEqual(JSON.parse(repeated.stdout), reply);
+    assert.deepEqual(counts(), before);
+    const early = churn(["merge", "t/sent"]);
+    assert.equal(early.status, 1, early.stdout);
+    assert.match(early.stderr, /no task has revised it/);
+    assert.equal(git(repo, "rev-parse", "main"), main);
+
+    await worked("sent", 6);
+    const briefOf = (attemptId: string) =>
+      readFileSync(join(rows("SELECT run_dir FROM attempts WHERE attempt_id = ?", attemptId)[0]!.run_dir as string, "brief.md"), "utf8");
+    const revision = briefOf("sent/implementer/3");
+    assert.ok(revision.includes(`## The owner's directions\n\n${words}`), revision);
+    const again = briefOf("sent/reviewer/3");
+    assert.ok(again.includes(words), again);
+    assert.match(again, /reported `approve`/);
+    const fix = again.split("## The fix diff")[1]!.split("## The owner's directions")[0]!;
+    assert.deepEqual(fix.match(/^diff --git .*$/gm), ["diff --git a/revised b/revised"]);
+
+    assert.equal(orderRow("sent").state, "open", String(orderRow("sent").reason));
+    await foremanMerge("sent", true);
+    assert.equal(orderRow("sent").state, "blocked");
+    assertOwnerMerge("sent", "main", ["guard-sent"]);
+    assert.equal(git(repo, "rev-parse", "main"), main);
+
+    await ownerMerge("sent");
+    assert.equal(orderRow("sent").state, "merged");
+    assert.equal(git(repo, "show", "main:revised"), "yes");
+  }));
+
+test("a block for want of any check is the owner's merge, with no path, and can be sent back", options, async () => {
   const file = join(repo, factoryFile);
   const factory = readFileSync(file, "utf8");
   writeFileSync(
@@ -189,37 +301,28 @@ test("a block for want of any check is the owner's merge, with no path", options
       "merge: no check proved it: its tasks name none and the factory declares none; only the owner merges it",
     );
     assert.match(assertOwnerMerge("unproved", "main", []), /unproved-file/);
+
+    settle("unproved");
+    model.scripts.unproved = (prompt) =>
+      prompt.includes("Event: the owner sent the change back")
+        ? delegate(2, "implementer", "Revise.\n\nstub:\nwrite revised-unproved yes\nsay OUTCOME: done")
+        : [];
+    const main = git(repo, "rev-parse", "main");
+    const sent = say("unproved", "Add one more file.");
+    assert.equal(sent.status, 0, sent.stderr);
+    await worked("unproved", 2);
+    assert.equal(orderRow("unproved").state, "open", String(orderRow("unproved").reason));
+    assert.equal(git(repo, "rev-parse", "main"), main);
+    await foremanMerge("unproved");
+    assert.match(assertOwnerMerge("unproved", "main", []), /revised-unproved/);
+    assert.equal(git(repo, "rev-parse", "main"), main);
   } finally {
     writeFileSync(file, factory);
   }
 });
 
-test("a feature slice's diff is against its feature branch", options, async () => {
-  const file = join(repo, factoryFile);
-  const factory = readFileSync(file, "utf8");
-  const reviewer = join(repo, ".factory/workers/reviewer/worker.md");
-  writeFileSync(
-    file,
-    factory.replace(
-      "      x-churn: { checks: [fixed] }\n      to: end\n",
-      `      x-churn: { checks: [fixed] }
-      to: review
-    review:
-      worker: reviewer
-      prompt: Review.
-      to:
-        - stage: work
-          when: Changes.
-          x-churn: { outcomes: [changes_requested] }
-        - stage: end
-          when: Approved.
-          x-churn: { outcomes: [approve] }
-`,
-    ),
-  );
-  mkdirSync(dirname(reviewer), { recursive: true });
-  writeFileSync(reviewer, worker("review"));
-  try {
+test("a feature slice's diff is against its feature branch", options, () =>
+  withReviewStage(async () => {
     const target = "churn-feature/a-feature";
     git(repo, "switch", "-q", "-c", target);
     commitOnMain("only-on-feature", "x\n");
@@ -240,11 +343,7 @@ test("a feature slice's diff is against its feature branch", options, async () =
     const output = assertOwnerMerge("slice", target, ["guard-slice"]);
     assert.match(output, /plain-slice/);
     assert.doesNotMatch(output, /only-on-feature/);
-  } finally {
-    writeFileSync(file, factory);
-    rmSync(dirname(reviewer), { recursive: true, force: true });
-  }
-});
+  }));
 
 test("a block of the earlier code is read by its whole reason, and a new one is not", options, () => {
   const texts: [string, string, string[]][] = [
@@ -263,9 +362,14 @@ test("a block of the earlier code is read by its whole reason, and a new one is 
     const shown = rosterOrder(slug);
     assert.deepEqual(shown.ownerAction, { kind: "merge", protectedPaths });
     assert.equal(shown.reason, `${reason}. \`churn merge t/${slug}\``);
-    const before = snapshot(slug);
-    assertRefused(slug, say(slug, "approved"));
-    assert.deepEqual(snapshot(slug), before);
+    // Added and settled in one opening, so that no roster wakes a foreman for it.
+    withDb((db) => {
+      const event = addInput(db, `t/${slug}`, "Rename it.");
+      const stored = db.prepare("SELECT payload FROM events WHERE event_id = ?").get(event)!.payload as string;
+      assert.deepEqual(JSON.parse(stored), { text: "Rename it.", revisesAfter: 0 });
+    });
+    settle(slug);
+    assert.equal(orderRow(slug).state, "open");
 
     bareOrder(`new-${slug}`);
     withDb((db) => blockOrder(db, `t/new-${slug}`, reason));

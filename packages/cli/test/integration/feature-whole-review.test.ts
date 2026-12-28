@@ -2,7 +2,7 @@ import {
   blocked, briefOf, commitOnMain, deliver, ledgerLines, mainHead, mergeFailures, merged, model, options, orderOf, rolesOf,
   rows, testProofs, withDb,
 } from "../feature-landing-env.ts";
-import { git, repo, churn, until } from "../env.ts";
+import { git, repo, root, churn, until } from "../env.ts";
 import { drained, merging, pending, waking } from "../wait-state.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -120,6 +120,43 @@ test("a protected path is asked of the owner once, at the final landing", option
   await until(() => orderOf("guarded").state === "merged", "guarded to merge");
   await merged("guarded");
   assert.equal(testProofs("guarded").length, 1);
+});
+
+test("a one-order feature sent back gets one more tester-fixer task and no second review", options, async () => {
+  const slug = "sent-back";
+  const route = foreman(["guard-e"], "approve");
+  seed(slug, (prompt) =>
+    prompt.includes("Event: the owner sent the change back")
+      ? [
+          ["add_task", { role: "reviewer", brief: "Review it again." }],
+          ["add_task", { role: "tester-fixer", brief: `Revise it.\n\nstub:\nwrite e-revised yes\n${done("Revised.")}` }],
+          ["start_attempt", { task: 5 }],
+        ]
+      : route(prompt),
+  );
+  await blocked(slug);
+  const main = mainHead();
+
+  const words = "Also write `e-revised`.\n  Keep $HOME as it is.";
+  const file = join(root, `${slug}.say`);
+  writeFileSync(file, `${words}\n`);
+  const sent = churn(["say", `t/${slug}`, "--text-file", file]);
+  assert.equal(sent.status, 0, sent.stderr);
+
+  await blocked(slug);
+  assert.match(orderOf(slug).reason!, /changes protected paths guard-e; only the owner merges it/);
+  assert.deepEqual(rolesOf(slug), ["planner", "implementer", "reviewer", "tester-fixer", "tester-fixer"]);
+  assert.equal(rows(`SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND role = 'reviewer'`).length, 1);
+  assert.ok(results(slug).some((result) => result!.includes("a feature gets one review")));
+  const brief = briefOf(`${slug}/tester-fixer/2`);
+  assert.ok(brief.includes(`## The owner's directions\n\n${words}`), brief);
+  assert.equal(mainHead(), main);
+
+  const asked = churn(["merge", `t/${slug}`]);
+  assert.equal(asked.status, 0, asked.stderr);
+  await until(() => orderOf(slug).state === "merged", `${slug} to merge`);
+  await merged(slug);
+  assert.equal(git(repo, "show", "main:e-revised"), "yes");
 });
 
 /** Runs an order to its approval, and leaves the merge to the test. */
