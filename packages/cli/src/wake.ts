@@ -18,7 +18,7 @@ import {
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
-import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
+import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { piAccess, runPi } from "./pi.ts";
@@ -331,6 +331,7 @@ export async function wakeRun(orderId: string): Promise<void> {
     // Under wake.lock, so that the wake after a release sees the start that this queues.
     await giveUpStopped(db, hc, paths).catch((error: Error) => log(error.message));
     await hc.close();
+    superviseDelegated(db, paths);
     db.close();
     unlock?.();
   }

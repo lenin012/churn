@@ -7,7 +7,7 @@ import {
   settleLost, settleStopped, settleUnbegun, type Ticket, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import {
-  admittedOrders, mergeDetached, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork,
+  admittedOrders, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled, wakeWork,
 } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
@@ -56,6 +56,7 @@ export async function reconcile(
     if (!woken.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
   }
   if (unhandled) await wakeUnhandled(db, paths, [...woken, ...lost]);
+  superviseDelegated(db, paths);
   return freed;
 }
 

@@ -1,0 +1,136 @@
+import { configure, makeRepo, repo, root } from "./env.ts";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { statePaths } from "@churn/journal";
+import {
+  createOrder, createRequest, type Db, failRequest, finishRequest, linkWork, openDb, packetRows, requestById,
+  requestEntries, settleEvent, setRunner, supervisionDue,
+} from "../src/db.ts";
+import { submitDelegated } from "../src/delegated-intake.ts";
+import { currentAuthority } from "../src/delegated-spend.ts";
+import { issueGrant, revokeGrant } from "../src/delegation.ts";
+import { superviseDetached } from "../src/detach.ts";
+import type { OrderDraft } from "../src/draft.ts";
+import { project } from "../src/supervision-state.ts";
+import { superviseRun } from "../src/supervision-wake.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo(foremanFactory());
+configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
+
+const authority = await currentAuthority(repo, { account: "personal" });
+const draft: OrderDraft = {
+  title: "Name the error",
+  kind: "feat",
+  need: "An error has no name.",
+  evidence: [],
+  outcome: [{ id: "o1", text: "An error has a name." }],
+  acceptance: [{ outcome: "o1", check: "test", where: "src/a.test.ts", shows: "the name" }],
+  scope: { change: [], add: ["src/a.ts"], leave: [] },
+  decisions: { follows: [], needs_adr: null },
+  assumptions: [],
+  decided: [],
+};
+const minutesLater = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+
+/** Its own state directory, with a grant, and stand-ins for what the run starts. */
+function setUp() {
+  process.env.CHURN_STATE_DIR = mkdtempSync(join(root, "supervised-"));
+  const paths = statePaths(process.env, "t");
+  const db = openDb(paths.db);
+  const { grantId } = issueGrant(db, authority, "issue", {
+    level: "outcome",
+    outcome: "errors have names",
+    criteria: [{ id: "o1", text: "An error has a name.", check: "test", evidence: "automated" }],
+    scope: { paths: ["src/**"], leave: [] },
+    actions: ["submit", "hand_in", "retry"],
+    choices: [],
+    limits: { retries: 1, concurrent: 9, ceilingMicros: null },
+    expiresAt: minutesLater(180).toISOString(),
+  });
+  const woken: string[] = [];
+  const started: string[] = [];
+  const stand = {
+    wake: (_: unknown, { orderId }: { orderId: string }) => void woken.push(orderId),
+    start: (_: unknown, of: Db, id: string) => {
+      setRunner(of, id, process.pid);
+      started.push(id);
+    },
+  };
+  /** A delegated request with a draft that fits, as the curator's run leaves it. */
+  const drafted = () => {
+    const requestId = randomUUID();
+    submitDelegated({ db, paths, authority, start: stand.start }, { id: randomUUID(), grantId, actor: "assistant" },
+      { requestId, text: "name the error" });
+    finishRequest(db, requestId, { kind: "order", order: draft });
+    return requestId;
+  };
+  return { db, paths, grantId, woken, started, stand, drafted };
+}
+
+test("a submitted request goes on to its order by itself, once, also for two runs at once", async () => {
+  const { db, woken, stand, drafted } = setUp();
+  const requestId = drafted();
+  // A run that was killed before its operation committed leaves only the intent.
+  project(db, authority.repo);
+  assert.equal(supervisionDue(db, authority.repo), true);
+  await Promise.all([superviseRun(authority.repo, stand), superviseRun(authority.repo, stand)]);
+  assert.equal(requestById(db, requestId).state, "handed_in");
+  assert.equal(woken.length, 1);
+});
+
+test("a start that was not made after its commit is made once by the next run", async () => {
+  const { db, grantId, started, stand } = setUp();
+  const requestId = createRequest(db, { repo, text: "x", origin: "external" });
+  failRequest(db, requestId, "the disk was full");
+  linkWork(db, { subjectId: requestId, repo: authority.repo, kind: "request", grantId, scope: { paths: [], leave: [] } });
+  await superviseRun(authority.repo, { ...stand, start: () => { throw new Error("killed"); } });
+  assert.equal(requestById(db, requestId).state, "running");
+  setRunner(db, requestId, spawnSync("true").pid!);
+
+  await superviseRun(authority.repo, stand);
+  await superviseRun(authority.repo, stand);
+  assert.deepEqual(started, [requestId]);
+  assert.equal(requestEntries(db, requestId).length, 1);
+});
+
+test("a stall wakes the order once, and then asks the owner", async () => {
+  const { db, grantId, woken, stand } = setUp();
+  const { orderId, eventId } = createOrder(db, {
+    factory: "t", repo, slug: "a", title: "a", goal: "g", direct: false, definitionHash: "",
+  });
+  settleEvent(db, eventId);
+  linkWork(db, { subjectId: orderId, repo: authority.repo, kind: "order", grantId, scope: { paths: [], leave: [] } });
+
+  const due = minutesLater(31);
+  await superviseRun(authority.repo, { ...stand, now: due });
+  await superviseRun(authority.repo, { ...stand, now: due });
+  assert.deepEqual(woken, [orderId]);
+  assert.equal(packetRows(db, authority.repo).length, 0);
+  await superviseRun(authority.repo, { ...stand, now: minutesLater(62) });
+  assert.deepEqual(woken, [orderId]);
+  assert.equal(packetRows(db, authority.repo).length, 1);
+});
+
+test("nothing starts after a revocation or an expiry", async () => {
+  for (const stop of ["revoked", "expired"]) {
+    const { db, grantId, woken, stand, drafted } = setUp();
+    const requestId = drafted();
+    if (stop === "revoked") revokeGrant(db, authority, "revoke", grantId);
+    await superviseRun(authority.repo, { ...stand, ...(stop === "expired" && { now: minutesLater(181) }) });
+    assert.equal(requestById(db, requestId).state, "drafted", stop);
+    assert.deepEqual(woken, [], stop);
+  }
+});
+
+test("a repository without delegated work starts no run", () => {
+  process.env.CHURN_STATE_DIR = mkdtempSync(join(root, "plain-"));
+  const paths = statePaths(process.env, "t");
+  const db = openDb(paths.db);
+  createRequest(db, { repo, text: "x" });
+  assert.equal(superviseDetached(db, paths, authority.repo), undefined);
+});

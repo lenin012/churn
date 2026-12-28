@@ -14,7 +14,7 @@ import {
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
-import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
+import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { canonical, sourceFor } from "./project-home.ts";
@@ -52,9 +52,9 @@ export const isKilled = ({ state, runnerPid }: RequestRow) => state === "running
  * There is no daemon, so a run that was killed is noticed here. The row is read before its pid is tested.
  * `of` limits it to the requests of one repository.
  */
-function failKilled(db: Db, of?: string) {
+export function failKilled(db: Db, of?: string) {
   for (const row of requestRows(db)) {
-    if (of !== undefined && row.repo !== of) continue;
+    if (of !== undefined && canonical(row.repo) !== canonical(of)) continue;
     if (isKilled(row)) failRequest(db, row.requestId, "the curator's run ended without a result", row.runnerPid);
   }
 }
@@ -239,6 +239,7 @@ export async function curateRun(requestId: string): Promise<void> {
       log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
     }
   } finally {
+    superviseDelegated(db, paths);
     db.close();
     unlock?.();
   }

@@ -3645,10 +3645,15 @@ export function dropSupervised(db: Db, subjectId: string): void {
   db.prepare("DELETE FROM supervised WHERE subject_id = ?").run(subjectId);
 }
 
-/** What is pending of a subject and is not about `stateKey` is of a state that has passed. */
+/**
+ * What is pending of a subject and is not about `stateKey` is of a state that has passed. One whose operation is
+ * committed changed the state itself, and stays until its start is made.
+ */
 export function staleIntents(db: Db, subjectId: string, stateKey: string | null): void {
-  db.prepare("UPDATE intents SET state = 'stale' WHERE subject_id = ? AND state = 'pending' AND state_key IS NOT ?")
-    .run(subjectId, stateKey);
+  db.prepare(
+    `UPDATE intents SET state = 'stale' WHERE subject_id = ? AND state = 'pending' AND state_key IS NOT ?
+     AND NOT EXISTS (SELECT 1 FROM operations WHERE operation_id = intents.id AND outcome = 'committed')`,
+  ).run(subjectId, stateKey);
 }
 
 /** One intent for a subject's state and kind. A stale one is pending again when its state is back. */
@@ -3792,6 +3797,42 @@ export function blockFacts(db: Db, orderId: string) {
       .all(orderId)
       .map((proof) => ({ ...proof }) as { name: string; log: string }),
   };
+}
+
+/** The repositories with work that is delegated and not taken back. */
+export function delegatedRepos(db: Db): string[] {
+  return db.prepare("SELECT DISTINCT repo FROM delegated_work WHERE released_at IS NULL").all().map(({ repo }) => repo as string);
+}
+
+/**
+ * Whether a run of supervision has something to do: a new outward event of delegated work, a pending intent, a due time
+ * that has passed, or a delegated request whose run was killed.
+ */
+export function supervisionDue(db: Db, repo: string, now = new Date()): boolean {
+  const found = db
+    .prepare(
+      `WITH work AS (SELECT subject_id, kind FROM delegated_work WHERE repo = ?1 AND released_at IS NULL)
+       SELECT EXISTS (SELECT 1 FROM work) AS delegated,
+         EXISTS (SELECT 1 FROM intents WHERE repo = ?1 AND state = 'pending')
+         OR EXISTS (SELECT 1 FROM supervised WHERE repo = ?1 AND due <= ?2)
+         OR EXISTS (SELECT 1 FROM outbox WHERE seq > coalesce((SELECT cursor FROM supervision WHERE repo = ?1), 0)
+           AND (json_extract(data, '$.id') IN (SELECT subject_id FROM work)
+             OR json_extract(data, '$.orderId') IN (SELECT subject_id FROM work))) AS changed,
+         (SELECT json_group_array(runner_pid) FROM requests
+          WHERE state = 'running' AND request_id IN (SELECT subject_id FROM work WHERE kind = 'request')) AS runners`,
+    )
+    .get(repo, now.toISOString())!;
+  return Boolean(found.delegated) &&
+    (Boolean(found.changed) || (JSON.parse(found.runners as string) as number[]).some((pid) => !alive(pid)));
+}
+
+export function pendingIntents(db: Db, repo: string): string[] {
+  return db.prepare("SELECT id FROM intents WHERE repo = ? AND state = 'pending' ORDER BY rowid").all(repo)
+    .map(({ id }) => id as string);
+}
+
+export function setDue(db: Db, subjectId: string, due: string): void {
+  db.prepare("UPDATE supervised SET due = ? WHERE subject_id = ?").run(due, subjectId);
 }
 
 /** Every grant, and every piece of work delegated under one and not taken back, with what supervision last stored. */

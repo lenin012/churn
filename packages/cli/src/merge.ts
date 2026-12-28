@@ -15,7 +15,7 @@ import {
   workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
-import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
+import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { sourceFor } from "./project-home.ts";
@@ -460,6 +460,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       await turn?.release();
     } finally {
       removeMerge(db, orderId, process.pid);
+      superviseDelegated(db, paths);
       db.close();
       for (const unlock of unlocks.reverse()) unlock();
     }

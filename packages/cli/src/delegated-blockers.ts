@@ -3,10 +3,11 @@
 import { randomUUID } from "node:crypto";
 import type { StatePaths } from "@churn/journal";
 import type { Authority } from "./admission.ts";
-import { approved, startRun } from "./curate.ts";
+import { approved, type HandedIn, startRun } from "./curate.ts";
 import {
-  addAnswer, addPacket, blockFacts, countRetries, type Db, type DelegatedWork, grantById, type Intent, intentById,
-  orderById, ownerHold, reopenDelegated, requestRows, setIntent, transaction,
+  addAnswer, addPacket, alive, blockFacts, countRetries, type Db, type DelegatedWork, grantById, heldForLead,
+  type Intent, intentById, operationById, orderById, orderFacts, ownerHold, reopenDelegated, requestRows, setDue,
+  setIntent, type StoredOperation, transaction, workOf,
 } from "./db.ts";
 import { compareDraft, currentDraft, handInDelegated } from "./delegated-hand-in.ts";
 import { answerDelegated, reviseDelegated } from "./delegated-intake.ts";
@@ -15,7 +16,7 @@ import { act, DelegationError, type Grant, liveGrant } from "./delegation.ts";
 import { wakeDetached } from "./detach.ts";
 import type { Questions } from "./draft.ts";
 import { loadFactory } from "./start.ts";
-import { currentState } from "./supervision-state.ts";
+import { currentState, STALL_MINUTES } from "./supervision-state.ts";
 
 export interface Supervisor {
   db: Db;
@@ -105,7 +106,7 @@ async function retry(
     id: intent.id, grantId, actor: "supervision" as const, action: "retry", target: subjectId, revision,
     input: { state, cause },
   };
-  const { repeated } = act(db, operation, authority, () => {
+  act(db, operation, authority, () => {
     const grant = liveGrant(db, grantId, authority, { now });
     if (counted && countRetries(db, subjectId, grantId) >= grant.limits.retries) {
       throw new DelegationError("over_limit", `its ${grant.limits.retries} retries are used up`);
@@ -113,12 +114,82 @@ async function retry(
     const note = `The run before this one stopped. Try again, within what the owner approved.\n\n${approved(grant)}`;
     if (kind === "request") addAnswer(db, subjectId, note, { grantId, operationId: intent.id, retry: true });
     else reopenDelegated(db, subjectId, note, grantId);
-    setIntent(db, intent.id, "done");
     return { counted };
   }, now);
-  if (repeated) return;
   if (kind === "request") start(paths, db, subjectId);
   else wake(paths, { orderId: subjectId, slug: orderById(db, subjectId).slug });
+  // Only now: a kill before this line leaves the intent, and the next run starts the process again.
+  setIntent(db, intent.id, "done");
+}
+
+/** Whether the grant and its spending allow another launch for the subject. */
+function allowed(
+  { db, bound = boundOf, now = new Date() }: Supervisor,
+  { subjectId, kind, grantId }: DelegatedWork,
+  authority: Authority,
+): boolean {
+  try {
+    liveGrant(db, grantId, authority, { now });
+  } catch (error) {
+    if (!(error instanceof DelegationError)) throw error;
+    return false;
+  }
+  const launch = { launchId: randomUUID(), subjectId, kind: kind === "order" ? "foreman" : "curator" } as const;
+  return !launchRefusal(db, launch, authority, { bound: bound(launch), now });
+}
+
+/** Whether a committed order still waits for the wake that was to follow it. */
+function unwoken(db: Db, orderId: string): boolean {
+  const facts = orderFacts(db, orderId);
+  return Boolean(facts) && facts!.state === "open" && (facts!.unhandled || facts!.queued) && !facts!.foreman &&
+    facts!.runningRole === null && !facts!.held && !facts!.waiting && !heldForLead(db, orderId);
+}
+
+/**
+ * The start that a committed operation still owes, after a run that was killed between the two. Nothing is done again but
+ * that start, and only while the operation's own result waits for it and the grant allows a launch.
+ */
+async function redispatch(supervisor: Supervisor, intent: Intent, operation: StoredOperation) {
+  const { db, paths, wake = wakeDetached, start = startRun } = supervisor;
+  const { definition } = await loadFactory(intent.repo);
+  const authority = await currentAuthority(intent.repo, definition);
+  const grantId = operation.grantId!;
+  if (operation.action === "hand_in") {
+    for (const { order, slug } of (operation.result as HandedIn).orders) {
+      const work = workOf(db, order);
+      if (work && unwoken(db, order) && allowed(supervisor, work, authority)) wake(paths, { orderId: order, slug });
+    }
+    return setIntent(db, intent.id, "done");
+  }
+  const work = workOf(db, intent.subjectId);
+  if (!work || work.grantId !== grantId) return setIntent(db, intent.id, "stale");
+  if (work.kind === "order") {
+    if (unwoken(db, work.subjectId) && allowed(supervisor, work, authority)) {
+      wake(paths, { orderId: work.subjectId, slug: orderById(db, work.subjectId).slug });
+    }
+    return setIntent(db, intent.id, "done");
+  }
+  const row = requestRows(db).find((row) => row.requestId === work.subjectId);
+  const newest = row?.entries.at(-1)?.delegated as { operationId?: string } | undefined;
+  if (row?.state === "running" && !alive(row.runnerPid) && newest?.operationId === intent.id) {
+    if (!allowed(supervisor, work, authority)) return setIntent(db, intent.id, "refused");
+    start(paths, db, work.subjectId);
+  }
+  setIntent(db, intent.id, "done");
+}
+
+/** Wakes a stalled order once, and notes when it is due again. */
+async function recover(supervisor: Supervisor, intent: Intent, subject: Subject, authority: Authority) {
+  const { db, paths, wake = wakeDetached, now = new Date() } = supervisor;
+  const { subjectId, kind } = subject.work;
+  if (kind !== "order" || ownerHold(db, subjectId) || !allowed(supervisor, subject.work, authority)) {
+    return ask(db, intent, subject, "Nothing has happened to it, and no wake is allowed.");
+  }
+  wake(paths, { orderId: subjectId, slug: orderById(db, subjectId).slug });
+  transaction(db, () => {
+    setDue(db, subjectId, new Date(now.getTime() + STALL_MINUTES * 60_000).toISOString());
+    setIntent(db, intent.id, "done");
+  });
 }
 
 /** Handles the pending intent of this id. One whose state has passed is stale, and nothing is done for it. */
@@ -126,6 +197,9 @@ export async function resolveIntent(supervisor: Supervisor, intentId: string): P
   const { db, paths, wake, start, now = new Date() } = supervisor;
   const intent = intentById(db, intentId);
   if (intent?.state !== "pending") return;
+  // Before the state is compared, which the committed operation itself has changed.
+  const operation = operationById(db, intent.repo, intent.id);
+  if (operation?.outcome === "committed") return redispatch(supervisor, intent, operation);
   const subject = currentState(db, intent.subjectId, now);
   if (subject?.stateKey !== intent.stateKey) return setIntent(db, intent.id, "stale");
   const { work, state, revision } = subject;
@@ -151,6 +225,8 @@ export async function resolveIntent(supervisor: Supervisor, intentId: string): P
       else await handInDelegated({ db, paths, authority, wake }, by, at);
     } else if (state === "failed" || state === "blocked") {
       return await retry(supervisor, intent, subject, authority);
+    } else if (state === "stalled" && intent.kind === "recover") {
+      return await recover(supervisor, intent, subject, authority);
     } else {
       return ask(db, intent, subject, `It is ${state}, which only the owner moves.`);
     }

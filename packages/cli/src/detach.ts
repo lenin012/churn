@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
-  type Db, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, unhandledOrders,
+  type Db, delegatedRepos, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, supervisionDue,
+  unhandledOrders,
 } from "./db.ts";
 import { eligibleStarts } from "./worker-allowance.ts";
 
@@ -98,6 +99,15 @@ export async function wakeUnhandled(db: Db, paths: StatePaths, woken: DetachedOr
   for (const order of await admittedOrders(db, unhandledOrders(db))) {
     if (!done.has(order.orderId) && !waking(paths, order)) wakeDetached(paths, order);
   }
+}
+/** Starts a run of supervision of a repository, only when it has something to do. */
+export function superviseDetached(db: Db, paths: StatePaths, repo: string) {
+  if (!supervisionDue(db, repo)) return;
+  return detach(paths, join(paths.root, "supervision"), ["supervise-run", repo], "supervise.log");
+}
+/** `superviseDetached` for each repository of the database that has delegated work. */
+export function superviseDelegated(db: Db, paths: StatePaths) {
+  for (const repo of delegatedRepos(db)) superviseDetached(db, paths, repo);
 }
 export const mergeDetached =(paths: StatePaths, order: DetachedOrder, by: Merger) =>
   detach(paths, paths.order(order.slug), ["merge-run", ...(by === "foreman" ? ["--foreman"] : []), order.orderId], "merge.log");

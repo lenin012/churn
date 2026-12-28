@@ -9,7 +9,7 @@ export type State =
   | "intake" | "asked" | "drafted" | "failed" | "planning" | "building" | "reviewing" | "checking" | "held" | "waiting"
   | "blocked" | "ready" | "landed" | "cancelled" | "stalled";
 
-const STALL_MINUTES = 30;
+export const STALL_MINUTES = 30;
 
 /** Recorded fields only: no title, reason, brief, report or reply. */
 export type Snapshot =
@@ -127,9 +127,14 @@ export function project(db: Db, repo: string, now = new Date()): void {
       const before = stored.get(subjectId);
       stored.delete(subjectId);
       // When it would count as stalled, if nothing happens until then.
-      const due = state !== "stalled" && classify({ ...snapshot, idleMinutes: STALL_MINUTES }) === "stalled"
+      let due = state !== "stalled" && classify({ ...snapshot, idleMinutes: STALL_MINUTES }) === "stalled"
         ? new Date(new Date(lastAt).getTime() + STALL_MINUTES * 60_000).toISOString()
         : null;
+      // A stall that was woken and is one still when that is due goes to the owner.
+      if (state === "stalled" && before?.stateKey === stateKey && before.due !== null) {
+        if (before.due > now.toISOString()) due = before.due;
+        else addIntent(db, { repo, subjectId, stateKey, kind: "escalate", at: now.toISOString() });
+      }
       const since = before?.state === state ? before.since : now.toISOString();
       storeSupervised(db, { subjectId, repo, grantId, state, stateKey, since, due });
       staleIntents(db, subjectId, stateKey);

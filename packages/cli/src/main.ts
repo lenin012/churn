@@ -24,6 +24,7 @@ import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
+import { superviseRun } from "./supervision-wake.ts";
 import { rm } from "./rm.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
@@ -291,6 +292,9 @@ async function main() {
   } else if (command === "curate-run" && first) {
     // What `churn curate new` and `churn curate answer` start in the background.
     await curateRun(first);
+  } else if (command === "supervise-run" && first) {
+    // What the ends of the other runs start in the background, for delegated work.
+    await superviseRun(first);
   } else if (command === "lead-run" && first) {
     // What `churn order` and a hand-in start in the background, if the factory has a lead. `--again` is for a queue that
     // has changed since: it takes the orders that the lead made wait, too.

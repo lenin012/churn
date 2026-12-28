@@ -17,7 +17,7 @@ import {
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
-import { admittedOrders, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
+import { admittedOrders, superviseDelegated, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
 import { assertOnlyCopy, makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
@@ -484,6 +484,7 @@ export async function attempt(runDir: string): Promise<void> {
   const woken = order && !filled.some(({ orderId }) => orderId === order.orderId)
     ? await admittedOrders(db, [order])
     : [];
+  superviseDelegated(db, paths);
   db.close();
 
   const proofs = !checked?.length ? "none" : checked.every(Boolean) ? "passed" : "failed";
