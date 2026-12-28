@@ -228,11 +228,11 @@ function repository(view, t, locked) {
   const { target } = view.work;
   const select = C.control(t, "studio-repository", locked ? null : () => {
     view.choosing = !view.choosing;
-  }, { name: target ? `Repository ${target.label}` : "Choose a repository" })
+  }, { name: target ? `Project ${target.label}` : "Choose a project" })
     .flex().items_center().w_full().h(36).px(12).gap(10).rounded(8).bg(t.background).border_color(t.input)
-    .child(target ? projectLine(t, target) : div().flex_1().text_size(13).text_color(t.muted).child("Choose a repository"))
+    .child(target ? projectLine(t, target) : div().flex_1().text_size(13).text_color(t.muted).child("Choose a project"))
     .child(icon("chevron-down", 14, t.muted));
-  return part(t, "Repository", select)
+  return part(t, "Project", select)
     .when(view.choosing, (el) => el.child(v_flex().id("repositories").flex_none().max_h(190).overflow_y_scroll().p(4).gap(2)
       .rounded(8).border(1).border_color(t.input).bg(t.background)
       .when(!projects.length, (list) => list.child(note("No project is registered. Onboard a repository first.", t.muted).p(6)))
@@ -360,7 +360,7 @@ export function workDialog(view, t = theme()) {
   const foot = h_flex().flex_none().h(68).px(24).pt(8).pb(20).gap(8).items_center()
     .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).text_color(discarding ? t.blocked : t.muted)
       .child(discarding ? "Discard this draft? It cannot be brought back."
-        : work.target ? `Goes to ${work.target.label} as ${GOES[draft.kind]}.` : "Choose a repository first."));
+        : work.target ? `Goes to ${work.target.label} as ${GOES[draft.kind]}.` : "Choose a project first."));
   if (discarding) {
     foot
       .child(dialogButton(t, "studio-work-keep", "Keep it", () => {
