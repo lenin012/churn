@@ -214,12 +214,25 @@ function el(tag, attrs = {}, ...children) {
     el("p", {}, el("code", { text: commit.slice(0, 7) }), " taken ", age(takenAt), " ago"),
     text("p", ahead == null ? "commits ahead unknown" : `${count(ahead, "commit")} ahead of the default branch`, "quiet"));
 
-  function draw({ warnings, needs, line, terminals, landed, allowance, next, release }) {
+  function fullCheck({ repo, lastPass, failingSince, range }) {
+    const at = (mark, none) => (mark
+      ? [el("code", { text: mark.commit.slice(0, 7) }), ", ", age(mark.at), " ago"]
+      : [none]);
+    return el("article", { class: "entry" },
+      el("h3", { text: repo.split("/").at(-1) }),
+      el("dl", { class: "measures" },
+        el("div", {}, text("dt", "Last pass"), el("dd", {}, ...at(lastPass, "none yet"))),
+        el("div", {}, text("dt", "Failing since"), el("dd", {}, ...at(failingSince, "not failing")))),
+      range ? el("p", {}, el("code", { text: `${range.from}..${range.to}` })) : null);
+  }
+
+  function draw({ warnings, needs, line, terminals, landed, allowance, next, release, fullChecks }) {
     const sections = [
       warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
       needs.length ? section("Needs you", ...needs.map(need)) : null,
       section("The line", ...(line.length ? line.map(row) : [emptyLine(landed[0])])),
-      // A dashboard that was started before this script still serves a snapshot without them.
+      // A dashboard that was started before this script still serves a snapshot without these two.
+      fullChecks?.length ? section("Full checks", ...fullChecks.map(fullCheck)) : null,
       terminals ? inventory(terminals) : null,
       landed.length ? section("Landed", ...landed.map(landing)) : null,
       allowance.length ? section("Allowance", ...allowance.map(account)) : null,

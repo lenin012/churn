@@ -354,5 +354,8 @@ cat <<EOF
     "attempts":[{"attempt":"cancelled-one/implementer/1","terminal":null,"result":"not_started","outcome":null,"summary":"wt: branch already exists","changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:00:00Z","endedAt":null,"headCommit":null},
      {"attempt":"cancelled-one/implementer/2","terminal":"t18","result":"stopped","stoppedBy":"cancel","outcome":null,"summary":null,"changedLines":null,"minutes":30,"startedAt":"2026-12-22T08:10:00Z","endedAt":"2026-12-22T08:20:00Z","headCommit":null}],
     "proofs":[]}]}]}$docs_orders
+],"fullChecks":[
+ {"repo":"/tmp/demo/churn","lastPass":{"commit":"4f1c2ab9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5","at":"$start"},"failingSince":null},
+ {"repo":"/tmp/demo/other","lastPass":{"commit":"9a0d3e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d","at":"2026-12-18T15:00:00Z"},"failingSince":{"commit":"c72b815a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e","at":"$start"}}
 ]}
 EOF

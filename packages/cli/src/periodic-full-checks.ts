@@ -6,13 +6,16 @@ import { wtDriver } from "@churn/wt";
 import { admission } from "./admission.ts";
 import {
   applyFullFailure, applyFullPass, claimRun, createRequest, type Db, dropPendingLanding, endRun, finishRequest,
-  fullCheckProject, isFullRunDue, mergeUnderWay, migrations, openAsIs, openDb, optInFullChecks, optOutFullChecks,
+  fullCheckProject, type fullCheckRecords, isFullRunDue, mergeUnderWay, migrations, openAsIs, openDb, optInFullChecks,
+  optOutFullChecks,
   pendingLandings, type RunResult, SchemaMismatch, schemaVersion, setLandingLanded, setPeriodRequest, spendLanding,
   transaction, unspentLandings,
 } from "./db.ts";
 import { fullCheckDetached } from "./detach.ts";
+import { canonical } from "./project-home.ts";
 import { leave, share } from "./release-guard.ts";
 import { loadFactory } from "./start.ts";
+import { firstOfEach } from "./state.ts";
 
 /**
  * Decides the pending landings that a killed or failed merge left: one that `target` holds has landed, and one that it
@@ -108,6 +111,41 @@ export const isAncestor = (repo: string, ancestor: string, descendant: string) =
     throw error;
   }
 };
+
+export interface FullCheckStatus {
+  repo: string;
+  lastPass: { commit: string; at: string } | null;
+  failingSince: { commit: string; at: string } | null;
+  range: { from: string; to: string } | null;
+}
+
+/**
+ * The status of each project whose definition has the switch on. It only reads. `records` are those of every database,
+ * and a project whose definition does not load is left out.
+ */
+export async function fullCheckStatus(
+  projects: { repo: string }[],
+  records: ReturnType<typeof fullCheckRecords>,
+): Promise<FullCheckStatus[]> {
+  // A killed move leaves a project's records in two databases, and the first is in use.
+  const stored = firstOfEach(records, (record) => canonical(record.repo));
+  const statuses = await Promise.all(projects.map(async ({ repo }): Promise<FullCheckStatus[]> => {
+    try {
+      const { definition } = await loadFactory(repo, undefined, { wt: false });
+      if (!definition.layeredChecks?.enabled) return [];
+      const found = stored.find((record) => canonical(record.repo) === canonical(repo));
+      return [{
+        repo,
+        lastPass: found?.last_pass_commit ? { commit: found.last_pass_commit, at: found.last_pass_at! } : null,
+        failingSince: found?.since_commit ? { commit: found.since_commit, at: found.since_at! } : null,
+        range: found?.since_commit ? { from: found.from_commit!, to: found.since_commit } : null,
+      }];
+    } catch {
+      return [];
+    }
+  }));
+  return statuses.flat();
+}
 
 /** The lane that every repair draft is in. */
 export const REPAIR_LANE = "integration";

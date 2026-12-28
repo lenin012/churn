@@ -4,6 +4,7 @@ import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
 import { isApplied, patchCommand } from "./home-patch.ts";
+import type { FullCheckStatus } from "./periodic-full-checks.ts";
 import { homeOf } from "./project-home.ts";
 import { releaseStatus } from "./release-state.ts";
 import { type Factory, loadFactory } from "./start.ts";
@@ -96,14 +97,19 @@ export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promi
 
 /**
  * The roster of the rows of every database, with the allowance holds that the cache under `top` shows, and the runtime
- * release that is selected there.
+ * release that is selected there. `fullChecks` is that of `fullCheckStatus`.
  */
-export async function rosterOf(rows: ReturnType<typeof rosterRows>, top: string) {
+export async function rosterOf(
+  rows: ReturnType<typeof rosterRows>,
+  top: string,
+  fullChecks: FullCheckStatus[] = [],
+) {
   const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
   await addAllowanceHolds(shown, top);
   await addHomePatches(shown);
   const release = await releaseStatus(top);
-  return { ...roster(shown), ...(release && { release }) };
+  const checked = fullChecks.map(({ repo, lastPass, failingSince }) => ({ repo, lastPass, failingSince }));
+  return { ...roster(shown), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
 }
 
 /** The shape that herdr-app's roster mod reads. `rows` are those of every database. */

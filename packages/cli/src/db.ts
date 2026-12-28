@@ -4763,7 +4763,23 @@ export function openRepos(db: Db): string[] {
 
 /** The repositories that have a work order or a request. */
 export function recordRepos(db: Db): string[] {
-  return db.prepare("SELECT repo FROM orders UNION SELECT repo FROM requests").all().map((row) => row.repo as string);
+  return db.prepare("SELECT repo FROM orders UNION SELECT repo FROM requests UNION SELECT repo FROM full_check_projects")
+    .all()
+    .map((row) => row.repo as string);
+}
+
+/** For each opted-in repository, its last full pass and its open failing period. */
+export function fullCheckRecords(db: Db) {
+  return db
+    .prepare(
+      `SELECT p.repo, last_pass_commit, last_pass_at, since_commit, since_at, from_commit FROM full_check_projects p
+       LEFT JOIN full_check_periods f ON f.repo = p.repo AND f.closed_at IS NULL`,
+    )
+    .all()
+    .map((row) => ({ ...row }) as {
+      repo: string; last_pass_commit: string | null; last_pass_at: string | null;
+      since_commit: string | null; since_at: string | null; from_commit: string | null;
+    });
 }
 
 /** What `churn timing` reads: every work order with the feature it belongs to, its attempts, and its merges' checks. */

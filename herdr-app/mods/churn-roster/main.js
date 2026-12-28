@@ -3,6 +3,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, openOverlay, closeOverlay, checking, notify, setBadge, shared, setShared } from "herdr";
+import { fullCheckLines } from "./full-checks.js";
 import { button, featureGroup, orderRow, requestRow } from "./rows.js";
 
 // The shell reads the environment, which a mod cannot.
@@ -23,6 +24,7 @@ function errorLine({ code, stderr }) {
 export default class FactoryRoster extends View {
   init(_props, cx) {
     this.repos = null;
+    this.fullChecks = [];
     this.error = null;
     this.output = null;
     // The requests with a curator run under way.
@@ -98,13 +100,15 @@ export default class FactoryRoster extends View {
     this.stale = false;
     this.readAt = Date.now();
     cx.spawn(async (cx) => {
-      let { repos, output, error, requests, requestsOutput, requestsError } = this;
+      let { repos, fullChecks, output, error, requests, requestsOutput, requestsError } = this;
       const readRoster = async () => {
         try {
           const r = await exec("sh", ["-c", ROSTER], { timeout: 9000 });
           if (r.code !== 0) throw new Error(errorLine(r));
           if (r.stdout !== output) {
-            repos = JSON.parse(r.stdout).repos;
+            const roster = JSON.parse(r.stdout);
+            repos = roster.repos;
+            fullChecks = roster.fullChecks ?? [];
             this.announce(repos);
             this.settle(repos);
           }
@@ -133,7 +137,7 @@ export default class FactoryRoster extends View {
         error !== this.error ||
         requestsOutput !== this.requestsOutput ||
         requestsError !== this.requestsError;
-      Object.assign(this, { repos, output, error, requests, requestsOutput, requestsError, loading: false });
+      Object.assign(this, { repos, fullChecks, output, error, requests, requestsOutput, requestsError, loading: false });
       // Elapsed minutes move on even when the roster does not.
       if (changed || this.running()) cx.notify();
     });
@@ -221,6 +225,17 @@ export default class FactoryRoster extends View {
     }
   }
 
+  fullCheckRows(repo, t) {
+    const entry = this.fullChecks.find((checked) => checked.repo === repo.repo);
+    if (!entry) return [];
+    return [
+      v_flex()
+        .gap(2)
+        .child(div().text_color(t.foreground).child("Full checks"))
+        .children(fullCheckLines(entry).map((line) => div().text_color(t.muted).child(line))),
+    ];
+  }
+
   repoRows(repo, t) {
     // A feature shows as one group, where the order that lands it would be. Its slices show only inside it.
     const features = repo.features ?? [];
@@ -268,6 +283,9 @@ export default class FactoryRoster extends View {
     for (const { repo, name } of this.requests) {
       if (!repos.some((r) => r.repo === repo)) repos.push({ repo, name, running: 0, orders: [] });
     }
+    for (const { repo } of this.fullChecks) {
+      if (!repos.some((r) => r.repo === repo)) repos.push({ repo, name: repo.split("/").at(-1), running: 0, orders: [] });
+    }
     let note = null;
     if (!this.repos) note = this.error ? null : "Loading...";
     else if (!repos.length) note = "No factory work yet. Hand some in with New work order.";
@@ -303,6 +321,7 @@ export default class FactoryRoster extends View {
                     .child(div().text_size(13).font_semibold().text_color(t.foreground).child(repo.name))
                     .child(div().text_color(t.dim).child(`${repo.running} running`)),
                 )
+                .children(this.fullCheckRows(repo, t))
                 .children(this.requests.filter((r) => r.repo === repo.repo).map((r) => requestRow(r, t)))
                 .children(this.repoRows(repo, t)),
             ),

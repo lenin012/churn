@@ -10,8 +10,9 @@ import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos,
 import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
+import { findProjects } from "./dashboard-data.ts";
 import { serveDashboard } from "./dashboard-server.ts";
-import { migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
@@ -23,6 +24,7 @@ import { merge, mergeRun } from "./merge.ts";
 import { moveState } from "./move.ts";
 import { onboard } from "./onboard.ts";
 import { ownerConsole } from "./owner-console-launch.ts";
+import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { enter, leave } from "./release-guard.ts";
@@ -117,16 +119,23 @@ async function reconciled(print: boolean) {
   const hc = createHcDriver();
   try {
     const rows: ReturnType<typeof rosterRows> = [];
+    const checked: ReturnType<typeof fullCheckRecords> = [];
     for (const paths of dbDirs()) {
       const db = openDb(paths.db);
       try {
         await reconcile(db, hc, paths, { unhandled: true });
-        if (print) rows.push(...rosterRows(db));
+        if (print) {
+          rows.push(...rosterRows(db));
+          checked.push(...fullCheckRecords(db));
+        }
       } finally {
         db.close();
       }
     }
-    if (print) console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top)));
+    if (print) {
+      const fullChecks = await fullCheckStatus((await findProjects()).projects, checked);
+      console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top, fullChecks)));
+    }
   } finally {
     await hc.close();
   }

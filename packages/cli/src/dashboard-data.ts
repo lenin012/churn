@@ -10,8 +10,9 @@ import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos 
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
-import { openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
+import { fullCheckRecords, openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
 import { slugOf } from "./order.ts";
+import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings, workProblem } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { rosterOf } from "./roster.ts";
@@ -228,11 +229,15 @@ const unreadWarning = ({ path, kind }: Unread) =>
 /** Everything that the floor page shows. */
 export async function readFloor(now = new Date()) {
   const { found, unread } = readDbs((db) => (
-    { rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db), open: openRepos(db) }
+    {
+      rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
+      checked: fullCheckRecords(db),
+    }
   ));
   const top = statePaths(process.env).top;
+  const checked = found.flatMap((database) => database.checked);
   const recorded = found.flatMap(({ records, requests }) => [...records.orders, ...requests].map((row) => row.repo));
-  const { projects, registered, warnings, config } = await projectsOf(recorded);
+  const { projects, registered, warnings, config } = await projectsOf([...recorded, ...checked.map((row) => row.repo)]);
   const admissions = await admissionWarnings(config, found.flatMap((database) => database.open));
   const homes = await homeLines(config, admissions);
   const records = found.map((database) => database.records);
@@ -244,8 +249,10 @@ export async function readFloor(now = new Date()) {
   const gateways = config ? gatewayWarnings(config) : [];
   const allowance = await allowanceOf(projects, registered, top, now, config);
   const next = nextOf(projects);
+  const fullChecks = await fullCheckStatus(projects, checked);
 
   return {
+    fullChecks,
     at: now.toISOString(),
     warnings: [...warnings, ...admissions, ...gateways, ...homes, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
     needs: needsOf(repos, requests),
