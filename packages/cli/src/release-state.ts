@@ -18,7 +18,7 @@ export interface Selection {
   source: string;
   current: RuntimeRelease;
   previous: RuntimeRelease | null;
-  /** Like a release's `id`, a name under `releases/`. */
+  /** A name under `releases/backups/`. */
   backup: string | null;
 }
 
