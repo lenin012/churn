@@ -1,0 +1,231 @@
+// `churn full-check` runs every check of one commit in a copy of its own, and changes nothing.
+import {
+  churn, cli, finished, git, PROJECT_STATE_DIR, repo, root, started, TEST_LIMIT_MS, until,
+} from "../env.ts";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { CheckSpec } from "@churn/contracts";
+import { createOrder } from "../../src/db.ts";
+import { mainOf, readSelection, selectionFile } from "../../src/release-state.ts";
+import { ledger, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { commit, sourceRepo } from "../release-env.ts";
+
+const limit = { timeout: TEST_LIMIT_MS };
+const factoryFile = ".factory/factory.yaml";
+const held = join(root, "held-full");
+const failing = (name: string) => join(root, `fail-${name}`);
+const command = (name: string, then = "") =>
+  `echo "${name} $(git rev-parse HEAD)" >> ${ledger}; ${then}test ! -e ${failing(name)} || { echo BOOM-${name}; exit 1; }`;
+
+const checks: Record<string, Partial<CheckSpec>> = {
+  install: { run: command("install"), workerDefault: false, level: "merge" },
+  typecheck: { run: command("typecheck"), level: "station" },
+  unit: { run: command("unit"), level: "station", runFiles: { run: command("files"), files: "cases/*.txt" } },
+  integration: { run: command("integration", `while test -e ${held}; do sleep 0.1; done; `), level: "full" },
+};
+
+const lanes = `  lanes:
+    docs:
+      goal: Change the documents.
+      checks:
+        links: ${JSON.stringify({ run: command("links"), level: "merge" })}
+      blueprint:
+        worker: foreman
+        start: { to: write }
+        stages:
+          write:
+            worker: implementer
+            prompt: Write.
+            x-churn: { checks: [typecheck, links] }
+            to: review
+          review:
+            worker: reviewer
+            prompt: Review.
+            to:
+              - stage: write
+                when: Changes.
+                x-churn: { outcomes: [changes_requested] }
+              - stage: end
+                when: Approved.
+                x-churn: { outcomes: [approve] }
+`;
+
+const declare = () => {
+  const path = join(repo, factoryFile);
+  const block = Object.entries(checks).map(([name, spec]) => `    ${name}: ${JSON.stringify(spec)}\n`).join("");
+  writeFileSync(path, readFileSync(path, "utf8")
+    .replace(/  checks:\n(    .*\n)+/, () => `  layeredChecks: { enabled: true }\n  checks:\n${block}`)
+    .replace("\nblueprint:\n", () => `\n${lanes}blueprint:\n`));
+  git(repo, "commit", "-q", "-a", "-m", "checks");
+};
+declare();
+
+const clearLedger = () => writeFileSync(ledger, "");
+const ran = (sha: string) =>
+  (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n") : [])
+    .filter((line) => line.endsWith(sha)).map((line) => line.split(" ")[0]);
+const everything = ["install", "typecheck", "unit", "integration", "links"];
+const worktree = (slug: string) => `${repo}.churn-${slug}`;
+
+async function attempt(role: string, slug: string, script: string) {
+  const { terminal } = started(role, slug, script);
+  await finished(terminal);
+}
+
+/** A reviewed work order of the lane `docs`, with its branch and head. */
+async function reviewed(slug: string) {
+  mkdirSync(PROJECT_STATE_DIR, { recursive: true });
+  withDb((db) => createOrder(db, {
+    factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", lane: "docs",
+  }));
+  await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
+  await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
+  clearLedger();
+  return { branch: git(worktree(slug), "branch", "--show-current"), head: git(worktree(slug), "rev-parse", "HEAD") };
+}
+
+/** The folder of logs that a run printed. Its copy of the commit is gone. */
+function logsOf(stdout: string) {
+  const logs = /^logs in (.*)$/m.exec(stdout)?.[1];
+  assert.ok(logs, stdout);
+  assert.ok(!existsSync(join(dirname(logs), "copy")));
+  return logs;
+}
+const discard = (stdout: string) => rmSync(dirname(logsOf(stdout)), { recursive: true, force: true });
+
+function fullCheck(rev: string) {
+  const result = churn(["full-check", rev]);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  return result.stdout;
+}
+
+/** Every row of the database, the checkout's Git state, and the runtime selection. */
+function state() {
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    return {
+      db: tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]),
+      git: [git(repo, "for-each-ref"), git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"),
+        git(repo, "worktree", "list"), readFileSync(join(repo, ".git/config"), "utf8")],
+      selection: readSelection(process.env.CHURN_STATE_DIR!),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("every level runs on a commit of the default branch and of an order branch", limit, async () => {
+  const { branch, head } = await reviewed("levels");
+  const main = mainHead();
+  const before = state();
+
+  const onMain = fullCheck(main.slice(0, 10));
+  assert.match(onMain, new RegExp(`full check of ${main}, of the branch main`));
+  assert.match(onMain, /running docs:links/);
+  assert.match(onMain, new RegExp(`every check passed on ${main}`));
+  assert.deepEqual(ran(main), everything);
+  discard(onMain);
+
+  for (const rev of [branch, head]) {
+    clearLedger();
+    const onBranch = fullCheck(rev);
+    assert.match(onBranch, new RegExp(`full check of ${head}, of work order t/levels`));
+    assert.match(onBranch, /running links/);
+    assert.deepEqual(ran(head), everything);
+    discard(onBranch);
+  }
+  assert.deepEqual(state(), before);
+});
+
+test("a failure shows its output, the later checks still run, and the exit is 1", limit, () => {
+  const main = mainHead();
+  const before = state();
+  clearLedger();
+  writeFileSync(failing("typecheck"), "");
+  try {
+    const result = churn(["full-check", "main"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /typecheck failed, log .*typecheck\.log/);
+    assert.match(result.stdout, /BOOM-typecheck/);
+    assert.match(result.stdout, new RegExp(`failed on ${main}: typecheck\n`));
+    assert.deepEqual(ran(main), everything);
+    assert.match(readFileSync(join(logsOf(result.stdout), "typecheck.log"), "utf8"), /BOOM-typecheck/);
+    discard(result.stdout);
+  } finally {
+    rmSync(failing("typecheck"));
+  }
+  assert.deepEqual(state(), before);
+});
+
+test("a commit of no branch, a worker and a check are refused", limit, () => {
+  const stray = git(repo, "commit-tree", "HEAD^{tree}", "-m", "stray");
+  clearLedger();
+  assert.match(churn(["full-check", stray]).stderr, /neither the default branch nor .*give a branch name/);
+  assert.match(churn(["full-check", "main"], { CHURN_WORKER: "1" }).stderr, /a worker may run no churn command/);
+  assert.match(churn(["full-check", "main"], { CHURN_CHECK: "1" }).stderr, /a check may not run/);
+  assert.equal(readFileSync(ledger, "utf8"), "");
+});
+
+test("a landing completes while a full check is held open", limit, async () => {
+  const { head } = await reviewed("landing");
+  const base = mainHead();
+  writeFileSync(held, "");
+  const child = spawn(process.execPath, [cli, "full-check", "main"], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
+  const closed = once(child, "close");
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  try {
+    await until(() => ran(base).includes("integration"), "the held check");
+    const merge = churn(["merge", "t/landing"]);
+    assert.equal(merge.status, 0, merge.stderr);
+    await until(() => !rows("SELECT * FROM merges").length, "the merge");
+
+    assert.equal(orderOf("landing").state, "merged", orderOf("landing").reason);
+    assert.equal(mainHead(), head);
+    assert.equal(child.exitCode, null);
+  } finally {
+    rmSync(held);
+  }
+  const [status] = await closed;
+  assert.equal(status, 0, stdout);
+  assert.match(stdout, new RegExp(`every check passed on ${base}`));
+  assert.deepEqual(ran(base), everything);
+  discard(stdout);
+});
+
+test("a failing full check refuses `churn update` and leaves the selected runtime", limit, () => {
+  const factory = (integration: string) => {
+    const files = foremanFactory();
+    const yaml = files[factoryFile]!.replace(/  checks:\n    fixed: .*\n/, () => `  layeredChecks: { enabled: true }
+  checks:
+    fixed: { run: "true", level: station }
+    integration: { run: "${integration}", level: full }
+`);
+    assert.notEqual(yaml, files[factoryFile]);
+    return { ...files, [factoryFile]: yaml };
+  };
+  const source = sourceRepo(join(root, "source"), factory("true"));
+  // For the source's own code, which makes the first update.
+  symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(source, "node_modules"));
+  const top = join(root, "installation");
+  const update = (main: string, cwd: string) => spawnSync(process.execPath, [main, "update"], {
+    cwd, env: { ...process.env, CHURN_STATE_DIR: top }, encoding: "utf8",
+  });
+  const first = update(mainOf(source), source);
+  assert.equal(first.status, 0, first.stderr);
+  const before = readFileSync(selectionFile(top), "utf8");
+
+  commit(source, factory("false"));
+  const refused = update(cli, root);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /check integration failed[\s\S]*runtime release is unchanged/);
+  assert.equal(readFileSync(selectionFile(top), "utf8"), before);
+});

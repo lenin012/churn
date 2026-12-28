@@ -57,7 +57,7 @@ export async function resolveCommit(source: string, rev?: string): Promise<strin
 }
 
 /** The caller's, with no state, configuration or terminal of this installation. */
-function candidateEnvironment(scratch: string): NodeJS.ProcessEnv {
+export function candidateEnvironment(scratch: string): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CHURN_|HC_)/.test(name))),
     CHURN_STATE_DIR: join(scratch, "state"),
@@ -66,6 +66,14 @@ function candidateEnvironment(scratch: string): NodeJS.ProcessEnv {
     HC_SESSION: `cr-${randomBytes(4).toString("hex")}`,
     PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
   };
+}
+
+/** A clone of its own at `commit`, detached: no remote, and no object shared with the source. */
+export function copyAt(source: string, commit: string, dir: string) {
+  git(dirname(dir), "init", "-q", dir);
+  const quiet = ["-c", "core.hooksPath=/dev/null"];
+  git(dir, ...quiet, "fetch", "-q", "--no-tags", source, commit);
+  git(dir, ...quiet, "checkout", "-q", "--detach", commit);
 }
 
 /** Runs one check of the candidate, or throws with its name and log. */
@@ -115,11 +123,7 @@ export async function prepareRelease(top: string, source: string, commit: string
     mkdirSync(logs, { recursive: true, mode: 0o700 });
     const env = candidateEnvironment(scratch);
 
-    // A clone of its own: no remote, and no object shared with the source.
-    git(dirname(runtime), "init", "-q", runtime);
-    const quiet = ["-c", "core.hooksPath=/dev/null"];
-    git(runtime, ...quiet, "fetch", "-q", "--no-tags", source, commit);
-    git(runtime, ...quiet, "checkout", "-q", "--detach", commit);
+    copyAt(source, commit, runtime);
 
     const install = { name: "npm ci", run: "npm ci", timeoutMinutes: INSTALL_MINUTES, required: true };
     await prove(install, runtime, join(logs, "npm-ci.install.log"), env);
