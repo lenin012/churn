@@ -164,11 +164,23 @@ churn say <order id> --text-file <file> --key <key>
 
 ## Merge
 
-A reply is no approval, so never use `churn say` to approve a merge. Show the owner `repos[].orders[].ownerAction.protectedPaths`, if present. Show the owner the diff from the target to the order's branch. If the next step shows a `git diff` command, use that command, which only reads. If you do not know the target, ask the owner, because a slice's target may not be the default branch. Wait for the owner's explicit approval of that diff. If the diff changes after the approval, ask again. When the owner has approved, merge.
+Show the owner `repos[].orders[].ownerAction.protectedPaths`, if present. Show the owner the diff from the target to the order's branch. If the next step shows a `git diff` command, use that command, which only reads. If you do not know the target, ask the owner, because a slice's target may not be the default branch. After reading the diff, the owner has two choices: land it, or send it back.
+
+To land it, wait for the owner's explicit approval of that diff. If the diff changes after the approval, ask again. When the owner has approved, merge.
 
 ```sh
 churn merge <order id>
 ```
+
+To send it back, send the owner's exact words about what to change, with a fresh key. This works at every stop whose `repos[].orders[].ownerAction.kind` is `merge`, whatever the reason. It never approves or lands anything, and the merge is refused until the factory has done the work to revise the change.
+
+```sh
+churn say <order id> --text-file <file> --key <key>
+```
+
+Never send approving words with `churn say`, because they are taken as a direction to revise. If the order stops again, show the owner the new diff and get a new go-ahead. An earlier one does not carry over.
+
+An owner gate is separate: its kind is `reply`, and it takes only the exact answer and code that it shows.
 
 The merge runs in the background, so follow it in the roster. If an open order has a `repos[].orders[].mergeFailure`, wait for the automatic repair. If the order becomes blocked, show the owner the next step. If the target moved, the merge can run the whole gate again.
 
