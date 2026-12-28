@@ -1426,6 +1426,12 @@ export function createOrder(db: Db, order: NewOrder) {
   return transaction(db, () => insertOrder(db, order));
 }
 
+/** The files that a work order's draft named. */
+export function orderFiles(db: Db, orderId: string): string[] {
+  const row = db.prepare("SELECT files FROM orders WHERE order_id = ?").get(orderId);
+  return JSON.parse((row?.files as string | null) ?? "[]");
+}
+
 /** A work order to make from a draft. `after` holds the ids, within the draft, of those it waits for. */
 export interface DraftOrder {
   id: string;

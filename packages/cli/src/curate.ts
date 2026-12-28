@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import type { FactoryDefinition } from "@churn/contracts";
 import { factoryId } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
@@ -373,7 +374,7 @@ function featureOfDraft(
 }
 
 /** What `churn curate hand-in` prints. */
-interface HandedIn {
+export interface HandedIn {
   request: string;
   orders: { order: string; slug: string }[];
 }
@@ -382,13 +383,19 @@ interface HandedIn {
  * Creates the work orders of a request's waiting draft, and wakes those that wait for nothing. With a lead, its run
  * does that. In a factory with a review stage and a verify stage, a feature is one work order, unless it has a spike:
  * then it lands its slices on its own branch. `committed` gets the result, the first one for a repeated key, before
- * anything is started.
+ * anything is started. `commit` replaces the once-per-key transaction: it runs `hand`, which makes the orders, in one of
+ * its own, or returns an earlier result without it.
  */
 export async function handInDraft(
   paths: StatePaths,
   db: Db,
   requestId: string,
-  { key, committed, ...guard }: Guard & { key?: string; committed?: (result: HandedIn) => void } = {},
+  { key, committed, commit, wake = wakeDetached, ...guard }: Guard & {
+    key?: string;
+    committed?: (result: HandedIn) => void;
+    commit?: (hand: () => HandedIn, definition: FactoryDefinition) => HandedIn;
+    wake?: typeof wakeDetached;
+  } = {},
 ) {
   const { repo } = requestById(db, requestId);
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
@@ -412,18 +419,19 @@ export async function handInDraft(
   };
   // Stays empty for a repeated key, so that it starts nothing.
   let orders: ReturnType<typeof handIn> = [];
-  const { result } = once(db, "curate hand-in", key, (): HandedIn => {
+  const hand = (): HandedIn => {
     assertGuard(db, requestId, guard);
     orders = make();
     return { request: requestId, orders: orders.map(({ orderId, slug }) => ({ order: orderId, slug })) };
-  });
+  };
+  const result = commit ? commit(hand, definition) : once(db, "curate hand-in", key, hand).result;
   committed?.(result);
   if (definition.roles.lead) {
     // A second hand-in creates none.
     if (orders.length) leadDetached(db, paths, repo);
   } else {
     // A merge wakes the others.
-    for (const order of orders) if (!order.waits) wakeDetached(paths, order);
+    for (const order of orders) if (!order.waits) wake(paths, order);
   }
   return orders;
 }

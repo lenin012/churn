@@ -9,6 +9,7 @@ import {
   addAnswer, createRequest, type Db, linkWork, requestById, requestEntries, requestRevision, type RequestRow,
   requestRows, workOf,
 } from "./db.ts";
+import { compareDraft, currentDraft } from "./delegated-hand-in.ts";
 import { act, covers, DelegationError, liveGrant, type Operation, type Scope } from "./delegation.ts";
 import { KINDS, type Questions } from "./draft.ts";
 import { canonical } from "./project-home.ts";
@@ -16,12 +17,6 @@ import { loadFactory } from "./start.ts";
 
 /** Who asks, and under what. The action, target, revision and input of the operation are set here. */
 export type By = Pick<Operation, "id" | "grantId" | "confirmationId" | "actor" | "model" | "session">;
-
-/** The only revisions a grant allows. Any other text needs the owner's confirmation. */
-export const CORRECTIONS = {
-  criteria: "Copy each approved criterion word for word as an outcome, and add no other outcome.",
-  paths: "Keep the work within the approved paths, and leave the excluded ones alone. If it cannot be done there, ask.",
-};
 
 interface Intake {
   db: Db;
@@ -201,29 +196,32 @@ export async function answerDelegated(
   });
 }
 
-/** Sends a draft back to the curator: with any text the owner confirmed, or under a grant with a fixed correction. */
-export function reviseDelegated(
+/**
+ * Sends a draft back to the curator: with any text the owner confirmed, or under a grant with the corrections that the
+ * draft at this revision calls for, and no text of the caller's.
+ */
+export async function reviseDelegated(
   intake: Intake,
   by: By,
-  { requestId, revision, text, correction }:
-    { requestId: string; revision: string; text?: string; correction?: keyof typeof CORRECTIONS },
+  { requestId, revision, text }: { requestId: string; revision: string; text?: string },
 ) {
   const { db, authority } = intake;
-  const { grantId, confirmationId } = by;
-  const fixed = correction !== undefined && Object.hasOwn(CORRECTIONS, correction) ? CORRECTIONS[correction] : undefined;
-  const written = confirmationId ? text?.trim() && text : undefined;
-  const answer = confirmationId ? written : text === undefined ? fixed : undefined;
-  const input = confirmationId ? { text } : { correction };
-  const operation = { ...by, action: "revise", target: requestId, revision, input };
+  const { grantId, confirmationId, session } = by;
+  // Read before the transaction, which cannot wait for it.
+  const protectedPaths = grantId ? (await loadFactory(authority.repo)).definition.protectedPaths : [];
+  const operation = { ...by, action: "revise", target: requestId, revision, input: { text } };
+  const corrections = () => {
+    if (text !== undefined) throw new DelegationError("unconfirmed", "a revision's text needs the owner's confirmation");
+    const { state, entries } = rowOf(db, authority, requestId);
+    const grant = liveGrant(db, grantId!, authority, { session });
+    const found = compareDraft(grant, state === "drafted" ? currentDraft(entries) : undefined, protectedPaths);
+    if (found.verdict === "correct") return found.sentences.join("\n");
+    throw new DelegationError("ineligible",
+      found.verdict === "owner" ? found.reasons.join(" ") : "the draft fits, and needs no correction");
+  };
   return curated(intake, operation, () => {
-    if (!answer) {
-      throw confirmationId
-        ? new DelegationError("bad_input", "a revision has a text")
-        : new DelegationError("unconfirmed", `a grant allows only the corrections ${Object.keys(CORRECTIONS).join(", ")}`);
-    }
-    if (!confirmationId && rowOf(db, authority, requestId).state !== "drafted") {
-      throw new DelegationError("bad_input", `${requestId} has no draft to correct`);
-    }
+    if (confirmationId && !text?.trim()) throw new DelegationError("bad_input", "a revision has a text");
+    const answer = confirmationId ? text! : corrections();
     delegate(db, authority, by, requestId);
     addAnswer(db, requestId, answer, { grantId, confirmationId, operationId: by.id });
   });

@@ -1,0 +1,164 @@
+import { configure, makeRepo, repo, root } from "./env.ts";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { statePaths } from "@churn/journal";
+import { handInDraft } from "../src/curate.ts";
+import {
+  createRequest, finishRequest, openDb, requestById, requestEntries, requestRevision, requestRows, workOf,
+} from "../src/db.ts";
+import { compareDraft, handInDelegated, inScope } from "../src/delegated-hand-in.ts";
+import { type By, reviseDelegated } from "../src/delegated-intake.ts";
+import { currentAuthority } from "../src/delegated-spend.ts";
+import { confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant } from "../src/delegation.ts";
+import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
+import { foremanFactory } from "./foreman-factory.ts";
+
+makeRepo(foremanFactory());
+configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
+
+const authority = await currentAuthority(repo, { account: "personal" });
+const criterion = "An error has a name.";
+const grantInput: GrantInput = {
+  level: "outcome",
+  outcome: "errors have names",
+  criteria: [{ id: "o1", text: criterion, check: "test", evidence: "automated" }],
+  scope: { paths: ["src/**"], leave: ["src/keep/**"] },
+  actions: ["hand_in", "revise"],
+  choices: [],
+  limits: { retries: 1, concurrent: 2, ceilingMicros: null },
+  expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+};
+const draft: OrderDraft = {
+  title: "Name the error",
+  kind: "feat",
+  need: "An error has no name.",
+  evidence: [],
+  outcome: [{ id: "o1", text: "An error has\na name." }],
+  acceptance: [{ outcome: "o1", check: "test", where: "src/a.test.ts", shows: "the name" }],
+  scope: { change: [], add: ["src/a.ts"], leave: [] },
+  decisions: { follows: [], needs_adr: null },
+  assumptions: [],
+  decided: [],
+};
+
+function setUp(order: OrderDraft = draft) {
+  const paths = statePaths({ CHURN_STATE_DIR: mkdtempSync(join(root, "hand-in-")) });
+  const db = openDb(paths.db);
+  const { grantId } = issueGrant(db, authority, "issue", grantInput);
+  const requestId = createRequest(db, { repo, text: "name the error", origin: "external" });
+  finishRequest(db, requestId, { kind: "order", order });
+  const woken: [order: string, grant: string | undefined][] = [];
+  const wake = (_: unknown, { orderId }: { orderId: string }) => void woken.push([orderId, workOf(db, orderId)?.grantId]);
+  const by = (): By => ({ id: randomUUID(), grantId, actor: "assistant" });
+  const revision = () => requestRevision(requestRows(db).find((row) => row.requestId === requestId)!)!;
+  const orders = () => db.prepare("SELECT count(*) AS n FROM orders").get()!.n;
+  return { db, paths, grantId, requestId, woken, wake, by, revision, orders, intake: { db, paths, authority, wake } };
+}
+
+const refused = (code: DelegationCode) => (error: unknown) => error instanceof DelegationError && error.code === code;
+
+test("a draft that fits makes its linked order once, and is woken only when linked", async () => {
+  const made = setUp();
+  const by = made.by();
+  const at = { requestId: made.requestId, revision: made.revision() };
+  const first = await handInDelegated(made.intake, by, at);
+  const again = await handInDelegated(made.intake, by, at);
+  assert.equal(made.orders(), 1);
+  assert.equal(again.repeated, true);
+  assert.deepEqual(again.orders, first.orders);
+  assert.deepEqual(made.woken, [[first.orders[0]!.order, made.grantId]]);
+  assert.equal(requestById(made.db, made.requestId).state, "handed_in");
+
+  await assert.rejects(handInDelegated(made.intake, by, { ...at, revision: "other" }), refused("replay"));
+});
+
+test("no order is made of a draft that does not fit, or at another revision", async () => {
+  const drafts: [string, Partial<OrderDraft>][] = [
+    ["one more path", { scope: { change: ["docs/a.md"], add: ["src/a.ts"], leave: [] } }],
+    ["one more outcome", { outcome: [...draft.outcome, { id: "o2", text: "It is faster." }] }],
+    ["a protected path", { scope: { change: [], add: [".factory/config.yaml"], leave: [] } }],
+    ["a weaker proof", { acceptance: [{ ...draft.acceptance[0]!, check: "inspect" }] }],
+    ["a spike", { kind: "spike" }],
+  ];
+  for (const [name, changes] of drafts) {
+    const made = setUp({ ...draft, ...changes });
+    const at = { requestId: made.requestId, revision: made.revision() };
+    await assert.rejects(handInDelegated(made.intake, made.by(), at), refused("ineligible"), name);
+    assert.equal(made.orders(), 0, name);
+    assert.deepEqual(made.woken, [], name);
+  }
+  const made = setUp();
+  const stale = { requestId: made.requestId, revision: "old" };
+  await assert.rejects(handInDelegated(made.intake, made.by(), stale), refused("revision"));
+  assert.equal(made.orders(), 0);
+});
+
+test("the owner's confirmation hands in the revision they saw, and links nothing", async () => {
+  const made = setUp({ ...draft, kind: "spike" });
+  const revision = made.revision();
+  const { confirmationId } = confirmAction(made.db, authority,
+    { action: "hand_in", target: made.requestId, revision, input: null });
+  const { orders } = await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
+    { requestId: made.requestId, revision });
+  assert.deepEqual(made.woken, [[orders[0]!.order, undefined]]);
+});
+
+test("a reworded criterion is corrected with fixed sentences, and nothing else is", async () => {
+  const made = setUp({ ...draft, outcome: [{ id: "o1", text: "Errors are named." }] });
+  const started: string[] = [];
+  const intake = { ...made.intake, start: (_: unknown, __: unknown, id: string) => void started.push(id) };
+  const at = { requestId: made.requestId, revision: made.revision() };
+  const by = made.by();
+  await reviseDelegated(intake, by, at);
+  await reviseDelegated(intake, by, at);
+  assert.deepEqual(started, [made.requestId]);
+  assert.equal(requestEntries(made.db, made.requestId).at(-1)!.text, [
+    `Add an outcome that is this approved criterion, word for word: ${criterion}`,
+    "Remove every outcome that is not one of the approved criteria, word for word.",
+  ].join("\n"));
+
+  const fitting = setUp();
+  await assert.rejects(
+    reviseDelegated({ ...fitting.intake, start: intake.start }, fitting.by(),
+      { requestId: fitting.requestId, revision: fitting.revision() }),
+    refused("ineligible"),
+  );
+});
+
+test("an ordinary hand-in of an external draft works as before", async () => {
+  const made = setUp({ ...draft, kind: "spike" });
+  const orders = await handInDraft(made.paths, made.db, made.requestId, { wake: made.wake });
+  assert.deepEqual(made.woken, [[orders[0]!.orderId, undefined]]);
+});
+
+test("a draft is compared with the grant's criteria, paths and proofs", () => {
+  assert.equal(inScope("src/a.ts", grantInput.scope), true);
+  for (const path of ["src/keep/a.ts", "src/../a.ts", "/src/a.ts", "a.ts", "src/*.ts"]) {
+    assert.equal(inScope(path, grantInput.scope), false, path);
+  }
+  const judge = (changes: Partial<OrderDraft>, protectedPaths: string[] = []) =>
+    compareDraft(grantInput, { kind: "order", at: "", order: { ...draft, ...changes } }, protectedPaths).verdict;
+  assert.equal(judge({}), "fits");
+  assert.equal(judge({}, ["a.ts"]), "owner");
+  assert.equal(judge({ outcome: [] }), "correct");
+  assert.equal(judge({ decisions: { follows: [], needs_adr: "a store" } }), "owner");
+  assert.equal(judge({ assumptions: [{ field: "title", text: "N", kind: "public_name" }] }), "owner");
+  assert.equal(judge({ scope: undefined }), "owner");
+
+  const named = { ...grantInput, criteria: [{ ...grantInput.criteria[0]!, check: "command" as const, text: "`make x` passes." }] };
+  const slice = {
+    title: "t", kind: "feat" as const, change: "c", outcome: "`make x` passes.", touches: ["src/a.ts"], adds: [], after: [],
+  };
+  const feature = (where: string) => compareDraft(named, {
+    kind: "feature", at: "",
+    feature: {
+      title: draft.title, need: draft.need, evidence: [], decisions: draft.decisions, assumptions: [], decided: [],
+      slices: ["s1", "s2"].map((id) => ({ ...slice, id, proof: { check: "command", where, shows: "s" } })),
+    } satisfies FeatureDraft,
+  }, []).verdict;
+  assert.equal(feature("make x"), "fits");
+  assert.equal(feature("make"), "owner");
+});
