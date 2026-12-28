@@ -3153,8 +3153,11 @@ export interface RequestRow extends Request {
 }
 
 /** Inserts a running request and returns its id. */
-export function createRequest(db: Db, request: { repo: string; text: string; origin?: Request["origin"] }): string {
-  const requestId = randomUUID();
+export function createRequest(
+  db: Db,
+  request: { repo: string; text: string; origin?: Request["origin"]; requestId?: string },
+): string {
+  const requestId = request.requestId ?? randomUUID();
   const at = now();
   db.prepare(
     `INSERT INTO requests (request_id, repo, text, origin, state, runner_pid, created_at, updated_at)
@@ -3175,8 +3178,20 @@ export function requestById(db: Db, requestId: string): Request {
   return { ...row } as unknown as Request;
 }
 
-/** Stores the owner's answer, and makes the request running again with this process as its runner. */
-export function addAnswer(db: Db, requestId: string, text: string) {
+/** An answer that the owner did not write: under a grant, or confirmed by them. Exactly one of the two ids is set. */
+export interface DelegatedAnswer {
+  grantId?: string;
+  confirmationId?: string;
+  operationId: string;
+  questions?: { question: string; options: string[]; chosen: string }[];
+  justification?: string;
+}
+
+/**
+ * Stores an answer, the owner's unless `delegated` says whose, and makes the request running again with this process as
+ * its runner.
+ */
+export function addAnswer(db: Db, requestId: string, text: string, delegated?: DelegatedAnswer) {
   transaction(db, () => {
     const { state } = requestById(db, requestId);
     if (state !== "asked" && state !== "drafted" && state !== "failed") throw new Error(`request ${requestId} is ${state}`);
@@ -3184,7 +3199,7 @@ export function addAnswer(db: Db, requestId: string, text: string) {
     db.prepare("UPDATE requests SET state = 'running', reason = NULL, runner_pid = ?, updated_at = ? WHERE request_id = ?")
       .run(process.pid, at, requestId);
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'answer', ?, ?)").run(
-      requestId, JSON.stringify({ text }), at);
+      requestId, JSON.stringify({ text, delegated }), at);
   });
 }
 

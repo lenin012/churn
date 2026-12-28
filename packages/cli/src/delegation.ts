@@ -56,7 +56,8 @@ export interface Grant extends Authority, Pick<GrantInput, "level" | "criteria" 
 export type DelegationCode =
   | "unknown_grant" | "not_outcome" | "repo" | "side" | "account" | "route" | "paused" | "revoked" | "expired"
   | "not_paused" | "bad_path" | "bad_input" | "key_reused" | "replay" | "action" | "request" | "revision" | "over_limit"
-  | "unconfirmed" | "confirmation_mismatch" | "confirmation_used" | "confirmation_expired" | "unpriced" | "exhausted";
+  | "unconfirmed" | "confirmation_mismatch" | "confirmation_used" | "confirmation_expired" | "unpriced" | "exhausted"
+  | "ineligible";
 
 export class DelegationError extends Error {
   readonly code: DelegationCode;
@@ -230,7 +231,7 @@ export function revokeGrant(db: Db, authority: Authority, key: string, grantId: 
   return change(db, authority, key, grantId, what, () => ({ state: "revoked" }));
 }
 
-const covers = (a: string, b: string) => a === b || (a.endsWith("/**") && b.startsWith(a.slice(0, -2)));
+export const covers = (a: string, b: string) => a === b || (a.endsWith("/**") && b.startsWith(a.slice(0, -2)));
 
 /** The patterns that match only what both lists match. */
 const overlap = (a: string[], b: string[]) => [

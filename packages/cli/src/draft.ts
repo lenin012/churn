@@ -44,16 +44,17 @@ const decisions = object({
     description: "A decision that no ADR covers, or one this would change, else null.",
   },
 });
+const decisionKind = {
+  type: "string",
+  enum: Object.keys(KINDS),
+  description: Object.entries(KINDS).map(([kind, meaning]) => `${kind}: ${meaning}`).join(" "),
+};
 const assumptions = {
   type: "array",
   items: object({
     field: text('The field the guess is about, such as "outcome.o1" or "scope.leave".'),
     text: text("The guess."),
-    kind: {
-      type: "string",
-      enum: Object.keys(KINDS),
-      description: Object.entries(KINDS).map(([kind, meaning]) => `${kind}: ${meaning}`).join(" "),
-    },
+    kind: decisionKind,
   }),
   description: "Guesses made instead of asking.",
 };
@@ -162,6 +163,7 @@ export const questions = object({
     items: object({
       field: text("The field of the work order that the answer fills."),
       question: text("The question to the owner."),
+      kind: decisionKind,
       options: {
         type: "array",
         items: { type: "string", minLength: 1 },
@@ -179,7 +181,15 @@ export const questions = object({
 });
 
 export interface Questions {
-  questions: { field: string; question: string; options: string[]; default: string; blocks: boolean }[];
+  questions: {
+    field: string;
+    question: string;
+    /** Absent in questions that were stored before they had one. */
+    kind?: keyof typeof KINDS;
+    options: string[];
+    default: string;
+    blocks: boolean;
+  }[];
 }
 
 export interface Rules {

@@ -7,12 +7,12 @@ import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
-  addAnswer, alive, createRequest, type Db, type DraftFeature, type DraftOrder, failRequest, finishRequest, handIn,
-  lock, once, openDb, requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult,
-  setOneOrderFeature, setRunner,
+  addAnswer, alive, createRequest, type Db, type DelegatedAnswer, type DraftFeature, type DraftOrder, failRequest,
+  finishRequest, grantById, handIn, lock, once, openDb, requestById, requestEntries, requestRevision, type RequestRow,
+  requestRows, savedResult, setOneOrderFeature, setRunner, workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
-import { releaseEnded, replyAuthority } from "./delegation.ts";
+import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
@@ -39,7 +39,7 @@ async function curatorOf(repo: string) {
 }
 
 /** Starts the curator's run on a request in the background, and makes it the request's runner. */
-function startRun(paths: StatePaths, db: Db, requestId: string) {
+export function startRun(paths: StatePaths, db: Db, requestId: string) {
   const pid = curateDetached(paths, requestId);
   if (pid !== undefined) setRunner(db, requestId, pid);
 }
@@ -141,6 +141,27 @@ export async function curateAnswer(
   db.close();
 }
 
+const delegatedOf = (entry: RequestRow["entries"][number]) => entry.delegated as DelegatedAnswer | undefined;
+
+function answerIntro(delegated: DelegatedAnswer | undefined): string {
+  if (!delegated) return "The owner answered:";
+  return delegated.confirmationId
+    ? "Written by the assistant and confirmed by the owner:"
+    : "Answered under the owner's grant, not by the owner:";
+}
+
+/** What the owner approved for a delegated request, which a draft is later held to. */
+function approved(grant: Grant): string {
+  return [
+    "The owner approved the following for this request. These are the owner's words.",
+    `Outcome:\n${grant.outcome}`,
+    `Criteria:\n${grant.criteria.map(({ text }) => `- ${text}`).join("\n")}`,
+    `Paths:\n${grant.scope.paths.map((path) => `- ${path}`).join("\n")}`,
+    ...(grant.scope.leave.length ? [`Paths to leave alone:\n${grant.scope.leave.map((path) => `- ${path}`).join("\n")}`] : []),
+    "Copy each criterion word for word as an outcome, and add no other outcome.",
+  ].join("\n\n");
+}
+
 /**
  * What this run tells pi: the answers that no result has followed, and the request until there is a result.
  *
@@ -150,7 +171,12 @@ export async function curateAnswer(
  * An external request is quoted and named as such, so that pi cannot take its text for the owner's answer or decision,
  * which come as they are.
  */
-function promptFor(text: string, entries: RequestRow["entries"], origin: RequestRow["origin"]): string {
+function promptFor(
+  text: string,
+  entries: RequestRow["entries"],
+  origin: RequestRow["origin"],
+  grant: Grant | undefined,
+): string {
   const unanswered = entries.slice(entries.findLastIndex((entry) => entry.kind !== "answer") + 1);
   const first = unanswered.length === entries.length;
   const request = origin === "owner"
@@ -163,7 +189,8 @@ function promptFor(text: string, entries: RequestRow["entries"], origin: Request
     ];
   return [
     ...request,
-    ...unanswered.map((entry) => `The owner answered:\n\n${entry.text}`),
+    ...(grant ? [approved(grant)] : []),
+    ...unanswered.map((entry) => `${answerIntro(delegatedOf(entry))}\n\n${entry.text}`),
   ].join("\n\n");
 }
 
@@ -184,7 +211,9 @@ export async function curateRun(requestId: string): Promise<void> {
       const access = piAccess(config, definition.account, role);
       const entries = requestEntries(db, requestId);
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
-      const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers, ...access };
+      const work = workOf(db, requestId);
+      const prompt = promptFor(text, entries, origin, work && grantById(db, work.grantId));
+      const run = { paths, id: requestId, repo, prompt, answers, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
         () => currentAuthority(repo, definition));
@@ -200,7 +229,9 @@ export async function curateRun(requestId: string): Promise<void> {
     }
     // A draft of the owner's own request that rests on no guess does not wait for them; an external one always does. It
     // is outside the `try`, whose `failRequest` would fail the run of an answer that came in meanwhile.
-    if (origin === "owner" && result.kind === "order" && !result.order.assumptions.length) {
+    // Nor does one that rests on an answer the owner did not write: they have not seen what it says.
+    const delegated = requestEntries(db, requestId).some(delegatedOf);
+    if (origin === "owner" && !delegated && result.kind === "order" && !result.order.assumptions.length) {
       const orders = await handInDraft(paths, db, requestId);
       log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
     }
@@ -212,18 +243,45 @@ export async function curateRun(requestId: string): Promise<void> {
 
 const section = (heading: string, value: unknown) => `## ${heading}\n\n${JSON.stringify(value, null, 2)}`;
 
-/** What the owner settled: the draft's `decided`, then the questions and answers as they were stored. */
+/**
+ * What was settled: the draft's `decided`, then the questions and answers as they were stored, each under who answered.
+ * The curator does not say whose answer a `decided` entry rests on, so with a delegated answer it is not called the
+ * owner's.
+ */
 function decisionsOf(decided: OrderDraft["decided"], entries: RequestRow["entries"]): string[] {
-  const parts = [
-    ...(decided.length ? [JSON.stringify(decided, null, 2)] : []),
-    ...entries.flatMap((entry) => {
-      if (entry.kind === "answer") return [entry.text as string];
-      if (entry.kind !== "questions") return [];
+  const owner: string[] = [];
+  const granted: string[] = [];
+  const confirmed: string[] = [];
+  // Questions go with the answer that follows them.
+  let asked: string[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "answer") {
+      const delegated = delegatedOf(entry);
+      const answered = !delegated ? owner : delegated.confirmationId ? confirmed : granted;
+      answered.push(...asked, entry.text as string);
+      asked = [];
+    } else if (entry.kind === "questions") {
       // The numbers are those that answers use.
-      return [(entry.questions as Questions["questions"]).map(({ question }, i) => `${i + 1}. ${question}`).join("\n")];
-    }),
+      asked.push((entry.questions as Questions["questions"]).map(({ question }, i) => `${i + 1}. ${question}`).join("\n"));
+    }
+  }
+  owner.push(...asked);
+  const summary = decided.length ? [JSON.stringify(decided, null, 2)] : [];
+  const mixed = granted.length + confirmed.length > 0;
+  if (!mixed) owner.unshift(...summary);
+  const under = (heading: string, note: string, parts: string[]) =>
+    parts.length ? [[`## ${heading}`, note, ...parts].join("\n\n")] : [];
+  const follow = "Follow them; do not reopen them.";
+  return [
+    ...under("The owner's decisions", follow, owner),
+    ...under("Decided under the owner's grant", `The owner did not make these decisions. ${follow}`, granted),
+    ...under("Written by the assistant and confirmed by the owner", follow, confirmed),
+    ...under(
+      "The curator's summary of the answers",
+      "Not all of these answers are the owner's own; the headings above say which.",
+      mixed ? summary : [],
+    ),
   ];
-  return parts.length ? [["## The owner's decisions", "Follow them; do not reopen them.", ...parts].join("\n\n")] : [];
 }
 
 /** The work orders of the newest draft: one per slice of a feature, or one for a single order. */
