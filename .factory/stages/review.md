@@ -1,4 +1,4 @@
-Review the branch with `git diff main...HEAD`.
+Review the branch with `git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main`.
 
 If your brief offers `too_large`, report `approve` if it can be merged as it is. Otherwise report `changes_requested` with each finding on its own line.
 

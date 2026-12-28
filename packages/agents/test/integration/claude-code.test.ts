@@ -75,6 +75,7 @@ const lsForm = "git --no-pager -c core.fsmonitor=false ls-files --";
 const logForm = "git --no-pager log --no-show-signature --no-ext-diff --no-textconv --max-count=50 --stat --";
 const showForm = "git --no-pager show --no-show-signature --no-ext-diff --no-textconv --submodule=short --end-of-options";
 const catalogue = "git --no-pager show --no-textconv main:docs/rules-catalogue.md";
+const movedForm = "git --no-pager log --no-show-signature --oneline --end-of-options";
 
 /** Each Git read: its rule, one use of it, its plain spelling, where its options end, and what the use prints. */
 const gitForms = {
@@ -83,6 +84,7 @@ const gitForms = {
   log: { rule: `Bash(${logForm} *)`, read: `${logForm} a.txt`, plain: "git log --stat", marker: "-- ", prints: /committed change/ },
   show: { rule: `Bash(${showForm} *)`, read: `${showForm} HEAD`, plain: "git show HEAD", marker: "--end-of-options", prints: /committed change/ },
   catalogue: { rule: `Bash(${catalogue})`, read: catalogue, plain: "git show main:docs/rules-catalogue.md", marker: "main:", prints: /the catalogue/ },
+  moved: { rule: `Bash(${movedForm} HEAD..*)`, read: `${movedForm} HEAD..main`, plain: "git log --oneline HEAD..main", marker: "--end-of-options", prints: /moved/ },
 };
 
 const gitRoles: Record<string, (keyof typeof gitForms)[]> = {
@@ -91,6 +93,7 @@ const gitRoles: Record<string, (keyof typeof gitForms)[]> = {
   architect: ["log"],
   "tester-fixer": ["diff", "show"],
   "rules-tester": ["catalogue"],
+  reviewer: ["diff", "catalogue", "moved"],
 };
 
 test("gives each live role only its Git reads, in the spelling that starts no helper", async () => {
@@ -215,7 +218,11 @@ test("runs each Git read without starting a helper or writing the index", (t) =>
     assert.ok(index().equals(before), read);
   }
 
-  for (const command of [diffForm, showForm].flatMap((form) => [`${form} --output=x`, `${form} HEAD --output=x`])) {
+  for (const command of [
+    ...[diffForm, showForm].flatMap((form) => [`${form} --output=x`, `${form} HEAD --output=x`]),
+    `${movedForm} HEAD..--output=x`,
+    `${movedForm} HEAD..main --output=x`,
+  ]) {
     assert.notEqual(sh(command).status, 0, command);
     assert.ok(!existsSync(join(repository, "x")), command);
   }
@@ -250,9 +257,24 @@ test("gives the live implement stage the typecheck and the unit tests, and the s
 });
 
 test("lets the live reviewer run no check", async () => {
-  const { permitted, mode } = await livePermissions("reviewer");
+  const { permitted, deny, mode } = await livePermissions("reviewer");
   assert.equal(mode, "dontAsk");
   for (const command of ["churn check", ...checkForms, ...testCommands]) assert.ok(!permitted(command), command);
+  for (const tool of ["Edit", "Write"]) assert.ok(deny.includes(tool), tool);
+  assert.ok(!permitted("git --no-pager show --no-textconv HEAD:package.json"));
+});
+
+test("permits each live stage the Git commands that its prompt names", async () => {
+  const stages = [live.definition, ...Object.values(live.definition.lanes ?? {})].flatMap((d) => Object.values(d.stages));
+  let named = 0;
+  for (const { name, role, prompt } of stages) {
+    const commands = [...prompt.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]!).filter((c) => c.startsWith("git "));
+    if (!commands.length) continue;
+    const { permitted } = await livePermissions(role);
+    for (const command of commands) assert.ok(permitted(command), `${name} (${role}): ${command}`);
+    named += commands.length;
+  }
+  assert.ok(named > 0);
 });
 
 test("lets the live tester-fixer run the check forms, on named files too, and no test command", async () => {
