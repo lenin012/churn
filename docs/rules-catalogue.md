@@ -16,40 +16,40 @@ In the counts, an entry with both kinds of coverage counts as covered by unit or
 
 ### orders-01
 A database with a newer schema than the program knows, or one that is not Churn's, is refused and left as it is.
-- ADR: none states it.
+- ADR: `docs/adr/0055-blocked-orders-name-the-owner-action.md` names the refusal of a newer schema; none states the rest.
 - Code: `packages/cli/src/db.ts:539-559`
-- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/proofs.test.ts`
+- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/onboard.test.ts`, `packages/cli/test/integration/proofs.test.ts`
 
 ### orders-02
 A command repeated with the same key takes effect once and gives its first answer; a refused command keeps no key, and an empty key is refused.
 - ADR: `docs/adr/0044-a-key-makes-a-command-run-once.md`
 - Code: `packages/cli/src/db.ts:586-604`, `packages/cli/src/main.ts:225`
-- Tests: `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
+- Tests: `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
 - Defect: see [D-04](#defects).
 
 ### orders-03
-A state change and its outward event are written in one transaction, and the event holds only ids and states.
+A state change and its outward event are written in one transaction, and the event holds only ids, states, the repository and the lane.
 - ADR: `docs/adr/0043-the-outbox-holds-outward-events.md`
 - Code: `packages/cli/src/db.ts:612-633`
-- Tests: `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/unit/lane-records.test.ts`
+- Tests: `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/lanes.test.ts`
 
 ### orders-04
-One event starts at most one attempt.
+One event starts at most one attempt; one that was stopped or was put back before its launch does not count.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
 - Code: `packages/cli/src/db.ts:744-745`, `packages/cli/src/db.ts:3221-3222`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/wake.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/release.test.ts`
 
 ### orders-05
-A new order whose slug is taken in its repository gets the slug with a number.
-- ADR: none states it.
-- Code: `packages/cli/src/db.ts:1524-1541`
+A slug is unique among all orders of a project's database, whatever their repository; a new order whose slug is taken gets the slug with a number.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0035-one-long-lived-driver-per-project.md`; none states the number.
+- Code: `packages/cli/src/db.ts:1520-1527`
 - Tests: `packages/cli/test/integration/wake.test.ts`
 
 ### orders-06
 A cancelled order takes no more work: no input, start or task, and its events settle without the foreman.
-- ADR: `docs/adr/0057-cancellation-releases-lead-waits.md`
-- Code: `packages/cli/src/db.ts:709-712`, `packages/cli/src/db.ts:756`, `packages/cli/src/db.ts:3220`
-- Tests: `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`
+- ADR: `docs/adr/0057-cancellation-releases-lead-waits.md`; none states that its events settle.
+- Code: `packages/cli/src/db.ts:709-712`, `packages/cli/src/db.ts:756`, `packages/cli/src/db.ts:1941`, `packages/cli/src/db.ts:3000`, `packages/cli/src/db.ts:3220`, `packages/cli/src/wake.ts:384-391`
+- Tests: `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`
 
 ### orders-07
 The tasks of one work order run one at a time.
@@ -59,8 +59,8 @@ The tasks of one work order run one at a time.
 - Defect: see [D-01](#defects).
 
 ### orders-08
-Only a waiting or failed task that is not retired, and whose role the factory still has, can start.
-- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0058-retired-failures-count-as-settled.md`
+A start that the foreman asks for, or that was queued, takes only a waiting or failed task that is not retired and whose role the factory still has.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0058-retired-failures-count-as-settled.md`; none states the part about the role.
 - Code: `packages/cli/src/db.ts:3225-3232`
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/queue.test.ts`
 
@@ -72,28 +72,28 @@ When `limits.workers` tasks run, a start that the foreman asks for queues; an or
 - Defect: see [D-02](#defects).
 
 ### orders-10
-Queued starts fill free places in the order in which they queued, when an attempt ends and at a wake.
+Queued starts that nothing else holds back fill free places in the order in which they queued, when an attempt ends and at a wake.
 - ADR: `docs/adr/0031-a-work-order-waits-for-a-free-worker.md`
 - Code: `packages/cli/src/db.ts:3313-3324`, `packages/cli/src/attempt.ts:503`, `packages/cli/src/wake.ts:364`
-- Tests: `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/tools.test.ts`
+- Tests: `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`
 
 ### orders-11
 The foreman, curator, lead and driver are never started as workers.
-- ADR: `docs/adr/0026-the-foreman-is-pi-run-per-event.md`, `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0037-a-lead-orders-the-queue.md`
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0037-a-lead-orders-the-queue.md`, `docs/adr/0047-the-project-driver-runs-in-hc.md`
 - Code: `packages/cli/src/start.ts:215-220`
 - Tests: `packages/cli/test/integration/wake.test.ts`
 
 ### orders-12
-An attempt passes its task only if the worker reported `done` and every proof of its role passed.
+An attempt that is not a review passes its task only if the worker reported `done` and every proof of its role passed.
 - ADR: `docs/adr/0007-checks-gates-transitions.md`, `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`
 - Code: `packages/cli/src/attempt.ts:463-490`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/wake.test.ts`
 
 ### orders-13
-An attempt that goes over its minutes or its changed lines, or gives no report, fails with no commit and no proof run.
-- ADR: `docs/adr/0007-checks-gates-transitions.md`
-- Code: `packages/cli/src/attempt.ts:411-412`
-- Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/sf.test.ts`
+An attempt that goes over its minutes or its changed lines, or gives no report, gets no commit and no proof run, and fails its task unless it never began a turn or the allowance ended it.
+- ADR: `docs/adr/0026-the-foreman-is-pi-run-per-event.md` for the minutes, `docs/adr/0045-a-worker-deletes-a-file-with-sf-rm.md` for the changed lines; none states the whole rule.
+- Code: `packages/cli/src/attempt.ts:411-412`, `packages/cli/src/attempt.ts:463-490`
+- Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/sf.test.ts`, `packages/cli/test/integration/review.test.ts`
 
 ### orders-14
 An implementer step of a one-order feature stops above 1,200 changed lines.
@@ -102,28 +102,28 @@ An implementer step of a one-order feature stops above 1,200 changed lines.
 - Tests: `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### orders-15
-An implementer proves only the typecheck; with layered checks it also proves the unit files that its change adds or edits. A factory without a typecheck does not start one.
+An implementer proves only the typecheck; with layered checks it also proves the unit files that its change adds or edits or that it names, and a task that names checks but no typecheck does not start.
 - ADR: `docs/adr/0051-an-implementer-runs-only-the-typecheck.md`, `docs/adr/0084-layered-checks.md`
 - Code: `packages/cli/src/start.ts:343-354`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/agents/test/integration/claude-code.test.ts`
 
 ### orders-16
 A reviewer runs no check.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0084-layered-checks.md`
+- ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0051-an-implementer-runs-only-the-typecheck.md`
 - Code: `packages/cli/src/start.ts:338-339`
 - Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/agents/test/integration/claude-code.test.ts`
 
 ### orders-17
-A tester-fixer needs a typecheck and proves only it at the station.
-- ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
+A tester-fixer needs a typecheck, except in an order for a patch of a project home, and proves only it at the station.
+- ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`; none states the need for a typecheck.
 - Code: `packages/cli/src/start.ts:355-357`, `packages/cli/src/attempt.ts:306-307`
-- Tests: `packages/cli/test/integration/check.test.ts`
+- Tests: `packages/cli/test/integration/check.test.ts`; the refusal without a typecheck has no test.
 
 ### orders-18
 A pass is proof only for the exact tree and command; a failure is run again, and a check that changes files leaves no pass.
 - ADR: `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`
 - Code: `packages/cli/src/checks.ts:187-239`, `packages/cli/src/db.ts:1044-1070`
-- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/proofs.test.ts`
+- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### orders-19
 A pass of picked or named files is never proof of the whole check.
@@ -141,7 +141,7 @@ A worker names only test files that match its check and exist in its worktree; p
 Inside an attempt, `churn check` and `churn rm` are the only commands that a worker may run.
 - ADR: `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`, `docs/adr/0045-a-worker-deletes-a-file-with-sf-rm.md`
 - Code: `packages/cli/src/main.ts:220-224`
-- Tests: `packages/cli/test/integration/sf.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/layered-full-check.test.ts`, `packages/cli/test/integration/conflict.test.ts`, `packages/cli/test/integration/release-update.test.ts`, `packages/agents/test/integration/claude-code.test.ts`
+- Tests: `packages/cli/test/integration/sf.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/layered-full-check.test.ts`, `packages/cli/test/integration/conflict.test.ts`, `packages/cli/test/integration/release-update.test.ts`, `packages/agents/test/integration/claude-code.test.ts`, `packages/cli/test/integration/owner-console-autopilot.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### orders-22
 `churn rm` deletes one file inside the worker's own worktree and nothing else.
@@ -159,31 +159,31 @@ Only the owner retires a failed task, and a retired task counts as settled.
 Cancelling an order stops its attempt and removes its queued start, and a merged order cannot be cancelled.
 - ADR: `docs/adr/0057-cancellation-releases-lead-waits.md`, `docs/adr/0056-owner-holds-and-uncounted-stops.md`
 - Code: `packages/cli/src/db.ts:2288-2374`
-- Tests: `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
+- Tests: `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
 
 ### orders-25
 A request keeps the origin it was created with, and only a drafted request can be handed in, once.
-- ADR: `docs/adr/0046-external-requests-wait-for-hand-in.md`
+- ADR: `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`
 - Code: `packages/cli/src/db.ts:3459-3470`, `packages/cli/src/db.ts:1653-1702`
-- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/delegated-intake.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
+- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/delegated-intake.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
 
 ### orders-26
 A clean draft of the owner's own request is handed in by itself; an external request, a feature, a draft with an assumption and a draft with a lane wait for the owner's Hand in.
 - ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0046-external-requests-wait-for-hand-in.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`
 - Code: `packages/cli/src/curate.ts:237-244`, `packages/cli/src/curate.ts:418-419`
-- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/lanes.test.ts`
+- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/curate-replay.test.ts`, `packages/cli/test/integration/state.test.ts`
 
 ### orders-27
 One curator run works on a request at a time; a killed run fails the request, and a late result is ignored.
-- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`
-- Code: `packages/cli/src/curate.ts:56-61`, `packages/cli/src/curate.ts:207-209`, `packages/cli/src/db.ts:3512-3525`
-- Tests: `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0044-a-key-makes-a-command-run-once.md`; none states the part about a late result.
+- Code: `packages/cli/src/curate.ts:56-61`, `packages/cli/src/curate.ts:207-209`, `packages/cli/src/db.ts:3512-3525`, `packages/cli/src/db.ts:3532-3542`
+- Tests: `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-console-intake.test.ts`, `packages/cli/test/integration/state.test.ts`
 
 ### orders-28
 A draft that adds a public name, or leaves another decision to the owner, must ask before it can be handed in.
 - ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`
 - Code: `packages/cli/src/draft.ts:246-265`
-- Tests: `packages/cli/test/rules/draft.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`
+- Tests: `packages/cli/test/rules/draft.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curator.test.ts`
 
 ### orders-29
 A draft may cite only paths and quotes that exist and ADRs that are not superseded.
@@ -193,15 +193,15 @@ A draft may cite only paths and quotes that exist and ADRs that are not supersed
 
 ### orders-30
 Every outcome of a draft has an acceptance check, an order names at most 10 files, and a slice depends only on earlier slices.
-- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`; none states the acceptance check for every outcome.
 - Code: `packages/cli/src/draft.ts:321-333`, `packages/cli/src/draft.ts:365-402`
 - Tests: `packages/cli/test/rules/draft.test.ts`
 
 ### orders-31
-A new feature without a spike becomes one order; one with a spike becomes an order for each slice and a landing order.
-- ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`, `docs/adr/0052-slices-land-on-a-feature-branch.md`, `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
+On a route with a review and a verify stage and no owner gate, a new feature without a spike becomes one order and one with a spike becomes an order for each slice and a landing order; on any other route it becomes an order for each slice alone.
+- ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`, `docs/adr/0052-slices-land-on-a-feature-branch.md`, `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
 - Code: `packages/cli/src/curate.ts:329-332`, `packages/cli/src/curate.ts:354-384`, `packages/cli/src/curate.ts:434-443`
-- Tests: `packages/cli/test/integration/feature-single-order.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/project-home-pins.test.ts`
+- Tests: `packages/cli/test/integration/feature-single-order.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/project-home-pins.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`
 
 ### orders-32
 The foreman has a merge tool only in a factory whose merge policy is `auto`.
@@ -210,31 +210,31 @@ The foreman has a merge tool only in a factory whose merge policy is `auto`.
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`
 
 ### orders-33
-The foreman is asked once about an event; a run that fails blocks the order instead of asking again.
-- ADR: `docs/adr/0026-the-foreman-is-pi-run-per-event.md`
+An event with a recorded decision is never asked again; a foreman's run that fails blocks the order, and its event is asked again only after the owner's reply.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
 - Code: `packages/cli/src/db.ts:2435-2445`, `packages/cli/src/db.ts:2932-2947`
-- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/foreman-stand-in.test.ts`, `packages/cli/test/integration/state.test.ts`
+- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/foreman-stand-in.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`
 
 ### orders-34
-An open order for which nothing runs, waits or is decided becomes blocked with a reason.
+An open order that is not held and for which nothing runs, waits or is decided becomes blocked with a reason, unless its tasks are all settled and it lacks no approval that it needs.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
 - Code: `packages/cli/src/db.ts:2954-2973`
-- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/outbox.test.ts`
+- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### orders-35
-The owner's input reopens a blocked order.
-- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`
+The owner's input reopens a blocked order, unless the order waits for the owner's merge or the input is no valid answer at its owner gate.
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0055-blocked-orders-name-the-owner-action.md`, `docs/adr/0083-owner-gates-for-reviewed-changes.md`
 - Code: `packages/cli/src/db.ts:1938-1950`, `packages/cli/src/db.ts:2068-2074`
-- Tests: `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`
+- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### orders-36
 An attempt that ended as lost, not started or stopped keeps that result when its wrapper reports late.
-- ADR: `docs/adr/0025-no-daemon-tables-events-herdr-app.md`, `docs/adr/0056-owner-holds-and-uncounted-stops.md`
+- ADR: `docs/adr/0056-owner-holds-and-uncounted-stops.md` and `docs/adr/0060-allowance-ended-attempts-are-not-charged.md` for a stopped one; none states the others.
 - Code: `packages/cli/src/db.ts:971-975`, `packages/cli/src/db.ts:995`
-- Tests: `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/proofs.test.ts`
+- Tests: `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
 
 ### orders-37
-An attempt whose agent never began a turn ends as not started, is not charged, and blocks its order for the owner.
+An attempt whose agent never began a turn ends as not started, is not charged, and blocks its order for the owner, unless the allowance put it back in the queue before its launch.
 - ADR: none states it.
 - Code: `packages/cli/src/db.ts:943-969`
 - Tests: `packages/cli/test/integration/sf.test.ts`, `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/queue.test.ts`
@@ -247,27 +247,27 @@ A check may not run `churn full-check`.
 
 ### orders-39
 The foreman adds a task only for a role that may have one, and the first task of a lane's order at the lane's entry stage.
-- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0081-one-factory-can-declare-lanes.md`
+- ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`; none states the part about the entry stage.
 - Code: `packages/cli/src/foreman.ts:98-119`
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### orders-40
 A run of pi that passes its time limit is killed; the foreman's limit is 3 minutes.
-- ADR: `docs/adr/0026-the-foreman-is-pi-run-per-event.md`
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md` for the curator; none states the foreman's limit.
 - Code: `packages/cli/src/pi.ts:20`, `packages/cli/src/pi.ts:361-363`, `packages/cli/src/pi.ts:402`
-- Tests: `packages/cli/test/integration/profile-pi.test.ts`
+- Tests: `packages/cli/test/integration/profile-pi.test.ts`, `packages/cli/test/integration/curator.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`
 
 ### orders-41
 An order keeps the approved home commit that it was made under, and its starts, retries and named checks use that commit.
 - ADR: `docs/adr/0069-project-homes-pin-declarations.md`
-- Code: `packages/cli/src/db.ts:1530-1536`, `packages/cli/src/start.ts:539-541`
+- Code: `packages/cli/src/db.ts:1530-1536`, `packages/cli/src/start.ts:539-541`, `packages/cli/src/wake.ts:206`
 - Tests: `packages/cli/test/integration/project-home-pins.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### orders-42
-On an installation with a side, a command acts only on a registered repository that names an account allowed in its tree; a refusal writes nothing.
+On an installation with a side, a command acts only on a registered repository that names an account allowed in its tree, except that a reconcile still settles a dead attempt; a refusal writes nothing.
 - ADR: `docs/adr/0068-admit-repositories-by-installation-side.md`
 - Code: `packages/cli/src/admission.ts:65-107`, `packages/cli/src/admission.ts:185-194`, `packages/cli/src/admission.ts:233-249`
-- Tests: `packages/cli/test/integration/profile-admission.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/profile-worker.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`
+- Tests: `packages/definition/test/unit/user-config.test.ts` (the account's tree), `packages/cli/test/integration/profile-admission.test.ts`, `packages/cli/test/integration/profile-actions.test.ts`, `packages/cli/test/integration/profile-worker.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/profile-visibility.test.ts`, `packages/cli/test/integration/driver.test.ts`, `packages/cli/test/integration/driver-floor.test.ts`, `packages/cli/test/integration/project-home-visibility.test.ts`, `packages/cli/test/integration/owner-console-launch.test.ts`, `packages/cli/test/integration/onboard.test.ts`, `packages/cli/test/integration/onboard-preflight.test.ts`
 
 ### orders-43
 Under a grant, a draft is handed in only if it is an external request's, fits the grant's criteria, paths and room, and touches no protected path; with lanes a grant hands in nothing.
@@ -276,10 +276,10 @@ Under a grant, a draft is handed in only if it is an external request's, fits th
 - Tests: `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
 
 ### orders-44
-A paused, revoked or expired grant permits no work, also when the clock goes back after an expiry was seen.
-- ADR: `docs/adr/0078-delegated-factory-authority.md`
-- Code: `packages/cli/src/delegation.ts:299-321`
-- Tests: `packages/cli/test/integration/delegation.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`, `packages/cli/test/integration/owner-console-autopilot.test.ts`
+A paused, revoked or expired grant permits no new work, also when the clock goes back after an expiry was seen.
+- ADR: `docs/adr/0078-delegated-factory-authority.md`; none states the part about the clock.
+- Code: `packages/cli/src/delegation.ts:97-102`, `packages/cli/src/delegation.ts:299-321`
+- Tests: `packages/cli/test/integration/delegation.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`, `packages/cli/test/integration/owner-console-autopilot.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`
 
 ### orders-45
 A repository's records move only while it has no open order, running task, merge, turn in the test line or curator run.
@@ -308,42 +308,42 @@ The tools of a foreman run whose wake has ended do nothing.
 ### orders-49
 A check runs with the wrapper's environment, without the agent's secrets and the worker's mark.
 - ADR: none states it; `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md` says the opposite about the mark.
-- Code: `packages/cli/src/checks.ts:267-288`
+- Code: `packages/cli/src/checks.ts:267-288`, `packages/agents/src/launch.ts:120-135`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/agents/test/integration/launch.test.ts`
 - Defect: see [D-08](#defects).
 
 ### orders-50
-A running attempt whose wrapper is gone, and whose agent had begun, ends as lost: it fails its task, is charged and gives the foreman one event.
+A running attempt whose wrapper is gone, and whose agent had begun, ends as lost: unless the allowance ended it, it fails its task, is charged and gives the foreman one event.
 - ADR: `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`, `docs/adr/0031-a-work-order-waits-for-a-free-worker.md`
 - Code: `packages/cli/src/db.ts:1284-1295`
 - Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/outbox.test.ts`, `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
-**Counts:** 50 entries. Covered by unit or rules tests: 4. Covered only by integration tests: 46. Gaps: 0.
+**Counts:** 50 entries. Covered by unit or rules tests: 6. Covered only by integration tests: 44. Gaps: 0.
 
 ## Holds and waits
 
 ### holds-01
-An order that the owner holds starts no attempt and does not merge until the hold ends; a start for it queues.
+An order that the owner holds starts no attempt and does not merge until the hold ends; a direct start is refused and the foreman's queues.
 - ADR: `docs/adr/0056-owner-holds-and-uncounted-stops.md`
 - Code: `packages/cli/src/db.ts:761`, `packages/cli/src/db.ts:2651-2652`, `packages/cli/src/db.ts:3243-3250`
-- Tests: `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Tests: `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
 
 ### holds-02
 A hold is refused for a merged or cancelled order, for one whose merge has not ended, and until itself, a cancelled order, an order of another project or a cycle.
 - ADR: `docs/adr/0056-owner-holds-and-uncounted-stops.md`
 - Code: `packages/cli/src/db.ts:2174-2228`, `packages/cli/src/db.ts:1814-1835`
-- Tests: `packages/cli/test/integration/release.test.ts`
+- Tests: `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/cancel.test.ts`
 
 ### holds-03
 A hold stops the order's running attempt, and the stop is not charged and gives the foreman no event.
 - ADR: `docs/adr/0056-owner-holds-and-uncounted-stops.md`
-- Code: `packages/cli/src/db.ts:866`, `packages/cli/src/db.ts:875-919`
-- Tests: `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/cancel.test.ts`
+- Code: `packages/cli/src/db.ts:866`, `packages/cli/src/db.ts:875-919`, `packages/cli/src/db.ts:2199-2219`
+- Tests: `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
 
 ### holds-04
 A stopped attempt's task stays running, and the order starts nothing, until the attempt's processes are gone.
 - ADR: `docs/adr/0056-owner-holds-and-uncounted-stops.md`
-- Code: `packages/cli/src/db.ts:762-763`, `packages/cli/src/reconcile.ts:84-111`
+- Code: `packages/cli/src/db.ts:762-763`, `packages/cli/src/db.ts:904-919`, `packages/cli/src/db.ts:3223-3224`, `packages/cli/src/reconcile.ts:84-111`
 - Tests: `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/release.test.ts`
 
 ### holds-05
@@ -361,8 +361,8 @@ When a hold ends, each task that it stopped is queued again once, one at a time,
 ### holds-07
 `churn release` ends the owner's hold and the lead's waits, and keeps the lead from making the order wait again; required waits and a block stay.
 - ADR: `docs/adr/0037-a-lead-orders-the-queue.md`, `docs/adr/0056-owner-holds-and-uncounted-stops.md`
-- Code: `packages/cli/src/db.ts:2271-2282`
-- Tests: `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/state.test.ts`
+- Code: `packages/cli/src/db.ts:2271-2282`, `packages/cli/src/db.ts:1800`
+- Tests: `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/state.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
 
 ### holds-08
 A held order keeps its events for later, and does not become blocked for being idle.
@@ -374,20 +374,20 @@ A held order keeps its events for later, and does not become blocked for being i
 An order starts only when every order that it depends on has merged; a blocked or cancelled one still holds it.
 - ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0057-cancellation-releases-lead-waits.md`
 - Code: `packages/cli/src/db.ts:1705-1721`, `packages/cli/src/db.ts:3243`; a direct `churn start` has no such check, `packages/cli/src/db.ts:739-789`
-- Tests: `packages/cli/test/integration/waits.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
+- Tests: `packages/cli/test/integration/waits.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/cancel.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lead-hand-in.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`, `packages/cli/test/integration/queue.test.ts`
 - Defect: see [D-03](#defects).
 
 ### holds-10
 An order starts once after the last merge that it waited for, also when the wake for it was lost.
 - ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`
-- Code: `packages/cli/src/db.ts:1842-1855`
-- Tests: `packages/cli/test/integration/waits.test.ts`, `packages/cli/test/integration/release.test.ts`
+- Code: `packages/cli/src/db.ts:1842-1855`, `packages/cli/src/db.ts:3313-3324`
+- Tests: `packages/cli/test/integration/waits.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`
 
 ### holds-11
 Each lead run replaces the lead's earlier waits; it leaves alone the waits between slices and an order that the owner released, and may not make a started order wait or make a cycle.
 - ADR: `docs/adr/0037-a-lead-orders-the-queue.md`
 - Code: `packages/cli/src/db.ts:1768-1835`
-- Tests: `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/lead-run.test.ts`, `packages/cli/test/integration/release.test.ts`
+- Tests: `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/lead-run.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lead-hand-in.test.ts`
 
 ### holds-12
 A lead's wait of an outside order on a slice becomes a wait on the order that lands the feature.
@@ -396,10 +396,10 @@ A lead's wait of an outside order on a slice becomes a wait on the order that la
 - Tests: `packages/cli/test/integration/lead-store.test.ts`
 
 ### holds-13
-A new order waits for the lead's run, unless it is the only unfinished order or the factory has no lead.
-- ADR: `docs/adr/0038-a-new-order-waits-for-the-leads-run.md`
-- Code: `packages/cli/src/db.ts:1871-1935`, `packages/cli/src/order.ts:57-61`
-- Tests: `packages/cli/test/integration/lead-hand-in.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/release.test.ts`
+In a factory with a lead a new order waits for the lead's run, which asks no model when there are fewer than two unfinished orders.
+- ADR: `docs/adr/0038-a-new-order-waits-for-the-leads-run.md`, `docs/adr/0037-a-lead-orders-the-queue.md`
+- Code: `packages/cli/src/db.ts:1871-1935`, `packages/cli/src/order.ts:57-61`, `packages/cli/src/lead-pi.ts:19-35`
+- Tests: `packages/cli/test/integration/lead-hand-in.test.ts`, `packages/cli/test/integration/lead-store.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lead-run.test.ts`
 
 ### holds-14
 A repository has one lead run at a time, and a run that fails or dies drops the lead's waits and lets the orders start.
@@ -421,7 +421,7 @@ Cancelling an order removes the lead's waits on it and wakes the orders that not
 A task has at most `limits.attempts` charged attempts; one that did not start, was stopped or was ended by the allowance is not charged.
 - ADR: `docs/adr/0027-intake-wakes-and-the-foremans-three-tools.md`, `docs/adr/0056-owner-holds-and-uncounted-stops.md`, `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`
 - Code: `packages/cli/src/db.ts:865-866`, `packages/cli/src/db.ts:3233-3236`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/wake.test.ts`, `packages/cli/test/integration/owner-stop.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/cancel.test.ts`
 
 ### retries-02
 An order may have `limits.attempts` failed merges since the owner's last input; the next one blocks it.
@@ -442,33 +442,33 @@ A review of a one-order feature whose findings do not fit one task blocks the or
 - Tests: `packages/cli/test/integration/feature-whole-review.test.ts`
 
 ### retries-05
-A one-order feature has one review, whose report goes to one tester-fixer whether it approves or not, and nothing is reviewed again.
+A one-order feature has one review, whose report goes to one tester-fixer whether it approves or not, and nothing is reviewed again unless the owner's input asks for it.
 - ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
 - Code: `packages/cli/src/db.ts:3029-3037`, `packages/cli/src/db.ts:4555-4596`
 - Tests: `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### retries-06
-A review completes only if the change it read is still there, committed and clean, when it ends, and it reported `approve` or asked for changes.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
+A review completes only if the change it read is still there, committed and clean, when it ends, and it reported `approve`, `changes_requested` or `too_large`.
+- ADR: `docs/adr/0049-a-review-approves-each-change.md` for the first two outcomes, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md` for findings too large for one task; none states that the change must still be there.
 - Code: `packages/cli/src/review.ts:157-165`, `packages/cli/src/attempt.ts:456-462`
 - Tests: `packages/cli/test/integration/review.test.ts`
 
 ### retries-07
 An approval covers one change: it survives a clean rebase and is lost by any edit.
 - ADR: `docs/adr/0023-an-approval-covers-one-change.md`, `docs/adr/0049-a-review-approves-each-change.md`
-- Code: `packages/cli/src/review.ts:57-92`, `packages/cli/src/merge.ts:448-454`
-- Tests: `packages/cli/test/integration/review.test.ts`
+- Code: `packages/cli/src/review.ts:57-92`, `packages/cli/src/merge.ts:448-454`, `packages/cli/src/db.ts:2614-2621`
+- Tests: `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 - Defect: see [D-07](#defects).
 
 ### retries-08
 A review needs every task to have passed or be retired, and is not repeated for a task that it already read unless the owner or a stale approval asks.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
+- ADR: `docs/adr/0058-retired-failures-count-as-settled.md`; none states that a review is not repeated.
 - Code: `packages/cli/src/db.ts:3069-3096`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
 
 ### retries-09
 A review that asks for changes leads to at most one fix task for its event.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
+- ADR: none states it.
 - Code: `packages/cli/src/db.ts:3057-3068`
 - Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`
 
@@ -482,16 +482,16 @@ A tester-fixer joins a standalone order only to fix a check that the newest merg
 Only the tester-fixer works on the order that lands a feature, and it gets another task only after a failed merge or the owner's input.
 - ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
 - Code: `packages/cli/src/db.ts:3039-3047`, `packages/cli/src/db.ts:3055`
-- Tests: `packages/cli/test/integration/tools.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`
 
 ### retries-12
 The findings of a review reach the worker that fixes them word for word.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
-- Code: `packages/cli/src/db.ts:3358-3366`
+- ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`; both send the findings back, and neither says word for word.
+- Code: `packages/cli/src/db.ts:3358-3366`, `packages/cli/src/wake.ts:217-236`
 - Tests: `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`
 
 ### retries-13
-A merge whose process died is started once more, at the back of the line; when it dies again, the order is blocked. A death before its checks does not count.
+A merge whose process died is started again at the back of the line, any number of times while it only waited and once after its turn came, and any death after that blocks the order unless it has merged.
 - ADR: `docs/adr/0040-a-dead-merge-is-started-again.md`
 - Code: `packages/cli/src/db.ts:2732-2750`
 - Tests: `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
@@ -503,34 +503,34 @@ After a failed merge, the foreman may not merge again until a later event.
 - Tests: `packages/cli/test/integration/tools.test.ts`
 
 ### retries-15
-An implementer step or the tester-fixer resumes the session before it only if that step succeeded and its size and minutes allow; a reviewer and a planner always start cold.
+An implementer step of a standalone order or a one-order feature, or the tester-fixer of the latter, resumes the session before it only if that step succeeded in the same worktree, account, harness and definition and its size and minutes allow; every other attempt starts cold.
 - ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
 - Code: `packages/cli/src/session.ts:27-84`
 - Tests: `packages/cli/test/integration/implementer-session.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### retries-16
-A task that proves something starts on the current target; a conflict stays in the worktree for the worker, and a file that still holds a marker is not committed.
+A task that proves something starts on the current target, unless its worktree is dirty or already holds a conflict; a conflict stays in the worktree for the worker, and a file that still holds a marker is not committed.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
-- Code: `packages/cli/src/start.ts:374-385`
-- Tests: `packages/cli/test/integration/conflict.test.ts`, `packages/wt/test/integration/wt.test.ts`
+- Code: `packages/cli/src/start.ts:374-385`, `packages/wt/src/index.ts:184-195`
+- Tests: `packages/cli/test/integration/conflict.test.ts`, `packages/wt/test/integration/wt.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/merge-2.test.ts`
 
 ### retries-17
 A review does not start on an unresolved conflict or on uncommitted changes.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
+- ADR: none states it.
 - Code: `packages/cli/src/start.ts:375-378`
-- Tests: `packages/cli/test/integration/review.test.ts`
+- Tests: `packages/cli/test/integration/review.test.ts`; the refusal on a conflict has no test.
 
 ### retries-18
 A check that passes its time limit fails, and its whole process group is killed.
-- ADR: `docs/adr/0007-checks-gates-transitions.md`
-- Code: `packages/cli/src/checks.ts:290`, `packages/cli/src/checks.ts:309-345`
-- Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/test-line.test.ts`
+- ADR: `docs/adr/0033-a-worker-runs-checks-and-a-pass-is-proof.md`; none states that the group is killed.
+- Code: `packages/cli/src/checks.ts:290`, `packages/cli/src/checks.ts:309-345`, `packages/cli/src/checks.ts:376`
+- Tests: `packages/cli/test/integration/proofs.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/release-prepare.test.ts`
 
 ### retries-19
 A retry under a grant counts against the grant's retries and does not start the count of failed merges again.
-- ADR: `docs/adr/0078-delegated-factory-authority.md`
+- ADR: none states it; `docs/adr/0078-delegated-factory-authority.md` only gives a grant limits.
 - Code: `packages/cli/src/delegation.ts:324-328`, `packages/cli/src/db.ts:1393-1394`
-- Tests: `packages/cli/test/integration/delegated-blockers.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
+- Tests: `packages/cli/test/integration/delegated-blockers.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`
 
 **Counts:** 19 entries. Covered by unit or rules tests: 0. Covered only by integration tests: 19. Gaps: 0.
 
@@ -538,34 +538,34 @@ A retry under a grant counts against the grant's retries and does not start the 
 
 ### landing-01
 An order merges only when it is open, has a task, and every task has passed or is retired; the owner may also merge a blocked one.
-- ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`, `docs/adr/0058-retired-failures-count-as-settled.md`
+- ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`, `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0058-retired-failures-count-as-settled.md`
 - Code: `packages/cli/src/db.ts:2629-2654`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/retire-task.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/release.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-02
 In a factory with a review stage, a standalone order or a slice merges only if its latest review approves and no later task committed.
-- ADR: `docs/adr/0049-a-review-approves-each-change.md`
+- ADR: `docs/adr/0049-a-review-approves-each-change.md`, `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`
 - Code: `packages/cli/src/db.ts:2607-2622`, `packages/cli/src/merge.ts:448-454`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/retire-task.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/release.test.ts`
 - Defect: see [D-07](#defects).
 
 ### landing-03
 An order has at most one merge under way.
-- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
+- ADR: `docs/adr/0039-the-roster-shows-every-merge.md`
 - Code: `packages/cli/src/db.ts:2639`, `packages/cli/src/db.ts:2696-2717`
-- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge-3.test.ts`
+- Tests: `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/merge-2.test.ts`
 
 ### landing-04
 What lands is exactly the commit that was rebased and proved, by a fast-forward, and only if the worktree did not change during the checks.
-- ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
+- ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`; none states the part about the worktree.
 - Code: `packages/cli/src/merge.ts:396-487`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/review.test.ts`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/review.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/wt/test/integration/wt.test.ts`; a worktree that changes during the checks has no test.
 
 ### landing-05
 When the target moves during a merge, the merge rebases and proves again.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
 - Code: `packages/cli/src/merge.ts:397-412`, `packages/cli/src/merge.ts:467`, `packages/cli/src/merge.ts:484`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### landing-06
 A merge gives up after the target moved during four tries.
@@ -575,24 +575,24 @@ A merge gives up after the target moved during four tries.
 
 ### landing-07
 A worktree with uncommitted changes or an unresolved conflict does not land.
-- ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`, `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
+- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md` for a conflict; none states the part about uncommitted changes.
 - Code: `packages/cli/src/merge.ts:387-388`
 - Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-08
-A failed merge of an order that has a foreman becomes an event with its cause, and the foreman may add a task for it; without a foreman the order is blocked.
-- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
-- Code: `packages/cli/src/merge.ts:540-558`
-- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`
+In an order that has a foreman, a merge that a conflict, a failed check or a needed review stops becomes an event with its cause, as long as failed merges are left; every other failure, and every one without a foreman, blocks the order.
+- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0049-a-review-approves-each-change.md`
+- Code: `packages/cli/src/merge.ts:540-558`, `packages/cli/src/merge.ts:570-578`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/tools.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lead-rerun.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 ### landing-09
-Only the owner's merge lands a change to a protected path, as the target's own patterns name it.
-- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
+Only the owner's merge lands a change to a protected path, by the patterns of the main checkout's definition or, with a project home, of its approved commit.
+- ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0070-home-approval-and-landing-proofs.md`
 - Code: `packages/cli/src/merge.ts:336-345`, `packages/cli/src/merge.ts:413-419`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
 
 ### landing-10
-Only the owner's merge lands a change to the declared checks, and every check then runs afresh, as the commit declares it, with the removed ones as the target declares them.
+Without a project home, only the owner's merge lands a change to the declared checks on the default branch, and every check then runs afresh, as the commit declares it, with the removed ones as the target declares them.
 - ADR: `docs/adr/0062-prove-check-changes-from-the-landing-commit.md`
 - Code: `packages/cli/src/merge.ts:285-334`, `packages/cli/src/merge.ts:431-444`, `packages/cli/src/checks.ts:139-155`
 - Tests: `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
@@ -604,7 +604,7 @@ With layered checks, an ordinary merge runs every declared check except those of
 - Tests: `packages/cli/test/integration/layered-merge.test.ts`
 
 ### landing-12
-A change of the switch or of a check's level needs the owner's merge and every check, those of level `full` too.
+Without a project home, a change of the switch or of a check's level reaches the default branch only by the owner's merge, with every check run, those of level `full` too.
 - ADR: `docs/adr/0084-layered-checks.md`
 - Code: `packages/cli/src/checks.ts:139-155`, `packages/cli/src/merge.ts:431-444`
 - Tests: `packages/cli/test/integration/layered-merge.test.ts`
@@ -613,7 +613,7 @@ A change of the switch or of a check's level needs the owner's merge and every c
 Without layered checks, a merge into the default branch in a factory with worker-limited checks runs every declared check on the landing commit, and a worker's pass does not count.
 - ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
 - Code: `packages/cli/src/merge.ts:159-190`, `packages/cli/src/db.ts:2811-2829`
-- Tests: `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
+- Tests: `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 ### landing-14
 The foreman lands no order that no check can prove; only the owner may.
@@ -622,14 +622,14 @@ The foreman lands no order that no check can prove; only the owner may.
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/owner-action.test.ts`
 
 ### landing-15
-At the foreman's merge, an order whose tasks name no check is proved by every declared check, and a check that failed once stays required.
-- ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`
-- Code: `packages/cli/src/merge.ts:164-177`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`
+At the foreman's merge, an order whose tasks name no check is proved by every declared check, and a check that failed once stays required, except one of level `full` with layered checks or one of another lane.
+- ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0084-layered-checks.md`; none states the part about another lane.
+- Code: `packages/cli/src/merge.ts:164-179`
+- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
 
 ### landing-16
 Without a project home, a check that a task names and the factory no longer declares stops the merge; with one, it is dropped.
-- ADR: `docs/adr/0070-home-approval-and-landing-proofs.md` states the part about a home; none states the other.
+- ADR: `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0070-home-approval-and-landing-proofs.md`
 - Code: `packages/cli/src/merge.ts:150-151`, `packages/cli/src/merge.ts:205`, `packages/cli/src/merge.ts:316-317`
 - Tests: gap
 
@@ -637,25 +637,25 @@ Without a project home, a check that a task names and the factory no longer decl
 A slice lands on its feature's branch only with an approved review, and runs no check there.
 - ADR: `docs/adr/0052-slices-land-on-a-feature-branch.md`
 - Code: `packages/cli/src/merge.ts:347-365`, `packages/cli/src/merge.ts:455-463`
-- Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`
+- Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`
 
 ### landing-18
 The whole feature passes the full gate when it lands on the default branch.
 - ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
 - Code: `packages/cli/src/merge.ts:156-162`
-- Tests: `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`
+- Tests: `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 
 ### landing-19
 A merge killed after its fast-forward is recorded as landed, and is not rebased past the landed commit.
-- ADR: `docs/adr/0040-a-dead-merge-is-started-again.md`
-- Code: `packages/cli/src/merge.ts:389-395`, `packages/cli/src/merge.ts:479-480`
+- ADR: `docs/adr/0040-a-dead-merge-is-started-again.md`, `docs/adr/0052-slices-land-on-a-feature-branch.md`
+- Code: `packages/cli/src/merge.ts:163`, `packages/cli/src/merge.ts:389-395`, `packages/cli/src/merge.ts:479-480`
 - Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/merge.test.ts`
 
 ### landing-20
 Merges into the default branch take turns in the project's test line in the order in which they were asked; a slice takes no turn.
 - ADR: `docs/adr/0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md`, `docs/adr/0050-each-project-has-one-test-line.md`
-- Code: `packages/cli/src/db.ts:2565-2588`, `packages/cli/src/db.ts:2713-2714`, `packages/cli/src/merge.ts:517-524`
-- Tests: `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/move.test.ts`
+- Code: `packages/cli/src/db.ts:2565-2588`, `packages/cli/src/db.ts:2713-2714`, `packages/cli/src/merge.ts:517-524`, `packages/cli/src/test-line.ts:164-180`
+- Tests: `packages/cli/test/integration/test-line.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/move.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
 
 ### landing-21
 Each project has its own test line with one turn at a time, and a dead runner gives up its turn only when nothing of its check runs.
@@ -665,16 +665,15 @@ Each project has its own test line with one turn at a time, and a dead runner gi
 
 ### landing-22
 A tester-fixer's `churn check` takes a turn in the test line, except for the typecheck; with layered checks only a check of level `full` does, for any worker.
-- ADR: `docs/adr/0050-each-project-has-one-test-line.md`, `docs/adr/0084-layered-checks.md`
-- Code: `packages/cli/src/check.ts:42-67`
-- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`
-- Defect: see [D-06](#defects).
+- ADR: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md`, which replaces that part of 0050, and `docs/adr/0084-layered-checks.md`
+- Code: `packages/cli/src/check.ts:42-67`, `packages/cli/src/start.ts:460`
+- Tests: `packages/cli/test/integration/check.test.ts`, `packages/cli/test/integration/layered-station.test.ts`, `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`
 
 ### landing-23
 With the merge policy `manual`, a finished order waits for the owner to merge it.
 - ADR: `docs/adr/0028-a-merge-lands-the-proved-commit.md`
-- Code: `packages/cli/src/wake.ts:412-434`
-- Tests: `packages/cli/test/integration/merge.test.ts`
+- Code: `packages/cli/src/wake.ts:84`, `packages/cli/src/wake.ts:412-434`
+- Tests: `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/tools.test.ts`
 
 ### landing-24
 `churn full-check` runs every declared check on a commit as a diagnostic: it takes no turn and records no proof.
@@ -684,7 +683,7 @@ With the merge policy `manual`, a finished order waits for the owner to merge it
 
 ### landing-25
 An order whose rebased head is the target runs no check at a full gate and ends as merged.
-- ADR: none states it.
+- ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
 - Code: `packages/cli/src/merge.ts:163`
 - Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`
 
@@ -697,8 +696,8 @@ When an order waits for the owner's merge, a reply is no approval: it is refused
 ### landing-27
 With a project home, a merge runs under the home's approved commit as it is at the landing; when the approval moves during the checks, the merge proves again under the new one.
 - ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/merge.ts:182-203`, `packages/cli/src/merge.ts:469-470`
-- Tests: `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
+- Code: `packages/cli/src/merge.ts:182-203`, `packages/cli/src/merge.ts:404-407`, `packages/cli/src/merge.ts:469-470`
+- Tests: `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`
 
 ### landing-28
 With a project home whose approved merge policy is manual, a merge that the foreman asked for earlier does not land.
@@ -708,9 +707,9 @@ With a project home whose approved merge policy is manual, a merge that the fore
 
 ### landing-29
 An order that returns a patch of a project home lands nothing: it ends with the patch, and only the owner applies it.
-- ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`
+- ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`, `docs/adr/0073-interactive-approval-of-home-patches.md`
 - Code: `packages/cli/src/db.ts:2637`, `packages/cli/src/db.ts:2898-2911`
-- Tests: `packages/cli/test/integration/project-home-adaptation.test.ts`
+- Tests: `packages/cli/test/integration/project-home-adaptation.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`
 
 ### landing-30
 The foreman lands a delegated order only while its grant is live and every changed path is inside the grant; else only the owner merges it.
@@ -719,16 +718,16 @@ The foreman lands a delegated order only while its grant is live and every chang
 - Tests: `packages/cli/test/integration/delegated-hand-in.test.ts`
 
 ### landing-31
-The owner approves a commit of a project home only by an answer of yes or its full SHA, and with changed checks only after every check passes and nothing moved meanwhile.
-- ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`
-- Code: `packages/cli/src/home.ts:332-334`, `packages/cli/src/home.ts:370`, `packages/cli/src/home.ts:596-606`
+After the first, the owner approves a commit of a project home only by an interactive yes, or for an existing commit by `--yes` with its full SHA, only if nothing moved meanwhile, and with changed checks only after every check passes.
+- ADR: `docs/adr/0070-home-approval-and-landing-proofs.md`, `docs/adr/0073-interactive-approval-of-home-patches.md`
+- Code: `packages/cli/src/home.ts:332-334`, `packages/cli/src/home.ts:370`, `packages/cli/src/home.ts:480`, `packages/cli/src/home.ts:596-606`
 - Tests: `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 
 ### landing-32
 After a landing, the branch is deleted only if all its commits landed.
 - ADR: none states it.
 - Code: `packages/cli/src/merge.ts:493-501`, `packages/cli/src/merge.ts:566-570`
-- Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/onboard-landing.test.ts`, `packages/wt/test/integration/wt.test.ts`
+- Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/project-home-landing.test.ts`, `packages/cli/test/integration/onboard-landing.test.ts`, `packages/cli/test/integration/merge.test.ts`, `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, `packages/cli/test/integration/project-home-approval.test.ts`, `packages/cli/test/integration/project-home-adaptation.test.ts`, `packages/wt/test/integration/wt.test.ts`; only the last covers a branch that is kept.
 
 **Counts:** 32 entries. Covered by unit or rules tests: 0. Covered only by integration tests: 29. Gaps: 3 (landing-06, landing-16, landing-28).
 
@@ -737,8 +736,8 @@ After a landing, the branch is deleted only if all its commits landed.
 ### allowance-01
 The use of a window at `slowPercent` or above is slow and at `holdPercent` or above is hold, and hold wins over slow.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/allowance.ts:116-136`
-- Tests: `packages/cli/test/integration/allowance.test.ts`
+- Code: `packages/cli/src/allowance.ts:115-134`
+- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/dashboard-data.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
 
 ### allowance-02
 `slowPercent` is 80 and `holdPercent` 95 unless the user config says otherwise, and `slowPercent` must be below `holdPercent`.
@@ -747,55 +746,55 @@ The use of a window at `slowPercent` or above is slow and at `holdPercent` or ab
 - Tests: `packages/definition/test/unit/user-config.test.ts`
 
 ### allowance-03
-A reading that is missing, failed, incomplete or older than 5 minutes is slow, never open.
+A reading that is missing, failed, incomplete or older than 5 minutes is slow, never open, and stays hold while a recorded hold applies.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
 - Code: `packages/cli/src/allowance.ts:18`, `packages/cli/src/allowance.ts:104-107`, `packages/cli/src/allowance.ts:131-133`
-- Tests: `packages/cli/test/integration/allowance.test.ts`
+- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/dashboard-data.test.ts`
 
 ### allowance-04
 A window of one model counts only for workers on a model of that family.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/allowance.ts:123`, `packages/cli/src/allowance.ts:254-257`
-- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
+- Code: `packages/cli/src/allowance.ts:122`, `packages/cli/src/allowance.ts:127`, `packages/cli/src/allowance.ts:254-257`
+- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`, `packages/cli/test/integration/dashboard-data.test.ts`
 
 ### allowance-05
 A hold ends only by a reading taken after it began and after its reset, with the use below the threshold; another reading may extend it but never shortens it.
-- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
+- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`, `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`; none states the part about another reading.
 - Code: `packages/cli/src/allowance.ts:31-40`, `packages/cli/src/allowance.ts:109-112`, `packages/cli/src/allowance.ts:142-160`
-- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`
+- Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
 
 ### allowance-06
 The provider is asked at most once a minute for an account, and callers at the same time share one answer.
-- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
+- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`; none states the sharing.
 - Code: `packages/cli/src/allowance.ts:20-23`, `packages/cli/src/allowance.ts:62-75`
 - Tests: `packages/cli/test/integration/allowance.test.ts`
 
 ### allowance-07
 The provider is asked only for an account that may run in the repository; for another, no secret is read and no file is written.
-- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/allowance.ts:59-60`
+- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`; none states the part about secrets and files.
+- Code: `packages/cli/src/allowance.ts:59-60`, `packages/agents/src/claude-usage.ts:30-31`
 - Tests: `packages/cli/test/integration/allowance.test.ts`, `packages/agents/test/integration/claude-usage.test.ts`
 
 ### allowance-08
 The stored allowance is private to the user, holds only known fields and keeps every concurrent write.
-- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
+- ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md` for the fields; none states the rest.
 - Code: `packages/cli/src/allowance.ts:162-252`
 - Tests: `packages/cli/test/integration/allowance.test.ts`
 
 ### allowance-09
-On hold no new worker of the account starts: the foreman's start queues without blocking its order, and a direct start is refused and leaves nothing.
+On hold no new worker that the held window applies to starts: the foreman's start queues without blocking its order, and a direct start is refused and leaves nothing.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
 - Code: `packages/cli/src/db.ts:725-736`, `packages/cli/src/db.ts:764-766`, `packages/cli/src/db.ts:3241-3250`, `packages/cli/src/start.ts:586-591`
-- Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`
+- Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/allowance-rejection-wrapper.test.ts`, `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
 ### allowance-10
-On slow only one task of the factory runs at a time.
+A start whose own verdict is slow waits, or is refused if it is direct, while another task of its factory runs.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/db.ts:725-736`
+- Code: `packages/cli/src/db.ts:725-736`, `packages/cli/src/worker-allowance.ts:107-111`
 - Tests: `packages/cli/test/integration/allowance-admission.test.ts`
 
 ### allowance-11
-The allowance is checked again before a claimed worker is launched; one that it refuses goes back to its place in the queue, for the same event and at no charge.
+The allowance is checked again before a worker that a wake claimed is launched; one that it refuses goes back to its place in the queue, for the same event and at no charge.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
 - Code: `packages/cli/src/db.ts:3156-3191`, `packages/cli/src/wake.ts:250-260`
 - Tests: `packages/cli/test/integration/allowance-admission.test.ts`
@@ -803,19 +802,19 @@ The allowance is checked again before a claimed worker is launched; one that it 
 ### allowance-12
 Of the queued starts, the oldest that the allowance and the free workers allow starts first, so a newer one may pass one that is held.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`
-- Code: `packages/cli/src/worker-allowance.ts:70-114`
-- Tests: `packages/cli/test/integration/allowance-admission.test.ts`
+- Code: `packages/cli/src/worker-allowance.ts:70-114`, `packages/cli/src/db.ts:3313-3324`
+- Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/cli/test/integration/queue.test.ts`, `packages/cli/test/integration/tools.test.ts`
 
 ### allowance-13
 A worker that does not run on Claude Code, and every worker of a work installation, is not gated, and nothing is asked for it.
 - ADR: `docs/adr/0059-admit-workers-by-subscription-allowance.md`, `docs/adr/0071-work-installations-use-the-model-gateway.md`
 - Code: `packages/cli/src/worker-allowance.ts:34-55`, `packages/cli/src/allowance.ts:61`
-- Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/agents/test/integration/claude-usage.test.ts`
+- Tests: `packages/cli/test/integration/allowance-admission.test.ts`, `packages/agents/test/integration/claude-usage.test.ts`, `packages/cli/test/integration/dashboard-data.test.ts`, `packages/cli/test/integration/hold-roster.test.ts`
 
 ### allowance-14
 Only an unreported Claude Code attempt whose transcript ends in the provider's own rejection counts as ended by the allowance; any other ending is charged.
 - ADR: `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`
-- Code: `packages/agents/src/direction.ts:18-26`, `packages/agents/src/direction.ts:134-135`, `packages/cli/src/rejection.ts:14-22`
+- Code: `packages/agents/src/direction.ts:18-29`, `packages/agents/src/direction.ts:76-85`, `packages/agents/src/direction.ts:134-135`, `packages/cli/src/rejection.ts:14-22`
 - Tests: `packages/agents/test/unit/direction.test.ts`, `packages/cli/test/integration/allowance-rejection-wrapper.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
 ### allowance-15
@@ -827,7 +826,7 @@ A confirmed rejection holds its window before the attempt is settled.
 ### allowance-16
 An attempt that the allowance ended is not charged and asks no foreman: its task queues again, except for one that `churn start` launched.
 - ADR: `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`
-- Code: `packages/cli/src/db.ts:1107-1167`
+- Code: `packages/cli/src/db.ts:866`, `packages/cli/src/db.ts:1107-1167`
 - Tests: `packages/cli/test/integration/allowance-rejection.test.ts`, `packages/cli/test/integration/allowance-rejection-wrapper.test.ts`, `packages/cli/test/integration/allowance-rejection-reconcile.test.ts`
 
 ### allowance-17
@@ -839,14 +838,14 @@ The third time since the owner's last input that the allowance ends a task block
 ### allowance-18
 The next attempt finds the unfinished work of the one that the allowance ended, not rebased, and gets the event that started that one.
 - ADR: `docs/adr/0060-allowance-ended-attempts-are-not-charged.md`
-- Code: `packages/cli/src/db.ts:1173-1199`, `packages/cli/src/start.ts:379`, `packages/cli/src/start.ts:392-393`
+- Code: `packages/cli/src/db.ts:1173-1199`, `packages/cli/src/start.ts:379`, `packages/cli/src/start.ts:392-393`, `packages/cli/src/wake.ts:209`
 - Tests: `packages/cli/test/integration/allowance-rejection.test.ts`
 
 ### allowance-19
 Under a grant with a spending ceiling, a launch reserves its worst cost first, and is refused when it has no price or does not fit.
 - ADR: `docs/adr/0080-bound-delegated-spending.md`
-- Code: `packages/cli/src/delegated-spend.ts:67-95`, `packages/cli/src/delegated-spend.ts:107-124`
-- Tests: `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`
+- Code: `packages/cli/src/delegated-spend.ts:60-91`, `packages/cli/src/delegated-spend.ts:107-124`
+- Tests: `packages/cli/test/integration/delegated-spend.test.ts`, `packages/cli/test/integration/autopilot-lifecycle.test.ts`, `packages/cli/test/integration/delegated-blockers.test.ts`, `packages/cli/test/integration/supervision-recovery.test.ts`
 
 ### allowance-20
 A reservation is settled once, with known usage; unknown usage keeps all of it held.
@@ -859,52 +858,53 @@ A reservation is settled once, with known usage; unknown usage keeps all of it h
 ## Lanes
 
 ### lanes-01
-In a factory with lanes, new work names a declared lane; in one without, no lane may be named.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/definition/src/lanes.ts:64-74`
-- Tests: `packages/definition/test/integration/load.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
+In a factory with lanes, new work names a declared lane, except an order for a patch of the project home, which names none; in one without, no lane may be named.
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`; none states the exception.
+- Code: `packages/definition/src/lanes.ts:64-74`, `packages/cli/src/order.ts:41-42`, `packages/cli/src/draft.ts:222-233`
+- Tests: `packages/cli/test/integration/curate.test.ts`, `packages/definition/test/integration/load.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### lanes-02
 An order keeps the lane it was made with, and a start that names another is refused.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
 - Code: `packages/cli/src/db.ts:757-760`, `packages/cli/src/start.ts:541-545`
-- Tests: `packages/cli/test/unit/lane-records.test.ts`
+- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/lane-execution.test.ts`
 
 ### lanes-03
 The owner's lane at the hand-in decides, else the one that the draft proposes, and all orders of the draft get it.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/cli/src/curate.ts:425-426`, `packages/cli/src/db.ts:1653-1702`
-- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/lanes.test.ts`
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`; none states that the owner's lane comes first.
+- Code: `packages/cli/src/curate.ts:426-437`, `packages/cli/src/db.ts:1653-1702`
+- Tests: `packages/cli/test/unit/lane-records.test.ts`, `packages/cli/test/integration/lane-intake.test.ts`, `packages/cli/test/integration/delegated-hand-in.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-04
 A lane has its own blueprint and the factory's checks plus its own; a lane's check may not take the name of a shared one.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
 - Code: `packages/definition/src/lanes.ts:14-56`
-- Tests: `packages/definition/test/integration/load.test.ts`, `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/definition/test/unit/layered-check-definition.test.ts`
+- Tests: `packages/definition/test/integration/load.test.ts`, `packages/cli/test/unit/rules-testing-lane.test.ts`, `packages/definition/test/unit/layered-check-definition.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`
 
 ### lanes-05
-A foreman sees only its lane's stages, roles and checks, and a worker gets the instructions of its own stage.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/definition/src/lanes.ts:89-103`, `packages/cli/src/prompt.ts:60-83`
+A foreman sees only its lane's stages, roles and checks, and the worker of a task that the foreman adds gets the instructions of its own stage.
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`; none states the part about the worker.
+- Code: `packages/definition/src/lanes.ts:89-102`, `packages/cli/src/prompt.ts:60-83`, `packages/cli/src/wake.ts:163-193`
 - Tests: `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/definition/test/integration/load.test.ts`
 
 ### lanes-06
 An order in a lane works by the definition it is pinned to, and lands by its lane as the current definition declares it.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
-- Code: `packages/cli/src/merge.ts:52-68`, `packages/cli/src/merge.ts:403-406`
+- Code: `packages/cli/src/wake.ts:206`, `packages/cli/src/project-home.ts:133-155`, `packages/cli/src/merge.ts:52-68`, `packages/cli/src/merge.ts:403-406`
 - Tests: `packages/cli/test/integration/lane-execution.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
+- Defect: see [D-09](#defects).
 
 ### lanes-07
-An order whose lane was removed lands by no other route: it is blocked until the lane is back.
+An order whose lane was removed lands by no other route: its merge is blocked until the lane is back.
 - ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`
 - Code: `packages/cli/src/merge.ts:52-81`
 - Tests: `packages/cli/test/integration/lane-landing.test.ts`
 
 ### lanes-08
-An order in a named lane passes the full gate: every factory-wide check and the lane's own, and no other lane's, except that layered checks leave out level `full`.
-- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0084-layered-checks.md`
-- Code: `packages/cli/src/merge.ts:148-179`, `packages/cli/src/merge.ts:217-222`
-- Tests: `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`
+An order in a named lane passes the full gate into the default branch: every factory-wide check and the lane's own, and of another lane only a check that the order changes, except that layered checks leave out level `full` when no check changes.
+- ADR: `docs/adr/0081-one-factory-can-declare-lanes.md`, `docs/adr/0084-layered-checks.md`; none states the part about another lane's check.
+- Code: `packages/cli/src/merge.ts:148-179`, `packages/cli/src/merge.ts:217-222`, `packages/cli/src/merge.ts:267-283`
+- Tests: `packages/cli/test/integration/lane-landing.test.ts`, `packages/cli/test/integration/lanes.test.ts`, `packages/cli/test/integration/architecture-lane.test.ts`, `packages/cli/test/integration/layered-merge.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`, `packages/cli/test/integration/lane-owner-gate.test.ts`
 
 ### lanes-09
 A pass of a lane's own check is never reused, because it may read the order's evidence, which is outside the commit.
@@ -914,7 +914,7 @@ A pass of a lane's own check is never reused, because it may read the order's ev
 
 ### lanes-10
 Only a lane's own check sees the evidence directory and the plan of the order.
-- ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
+- ADR: none states it; `docs/adr/0083-owner-gates-for-reviewed-changes.md` says only that a lane's own check may read the evidence.
 - Code: `packages/cli/src/checks.ts:22-39`, `packages/cli/src/checks.ts:268-288`
 - Tests: `packages/cli/test/integration/studio-layout-lane.test.ts`
 
@@ -927,7 +927,7 @@ An owner gate exists only in a named lane whose review stage has a gate that ope
 ### lanes-12
 A review that opens the owner gate blocks the order with each screenshot and mockup and the exact replies; the code decides this, and no model.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/wake.ts:110-146`, `packages/cli/src/owner-gate.ts:129-140`, `packages/cli/src/db.ts:2032-2047`
+- Code: `packages/cli/src/wake.ts:110-145`, `packages/cli/src/owner-gate.ts:129-140`, `packages/cli/src/db.ts:2032-2047`
 - Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-13
@@ -951,8 +951,8 @@ What lands is what the owner approved: a changed diff, evidence file or mockup s
 ### lanes-16
 The owner's approval at a gate replaces no other condition: every check of the gate still runs, and a hold still defers the merge.
 - ADR: `docs/adr/0083-owner-gates-for-reviewed-changes.md`
-- Code: `packages/cli/src/wake.ts:388-434`, `packages/cli/src/db.ts:2629-2654`
-- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`
+- Code: `packages/cli/src/wake.ts:388-434`, `packages/cli/src/db.ts:2629-2654`, `packages/cli/src/merge.ts:455-461`
+- Tests: `packages/cli/test/integration/lane-owner-gate.test.ts`, `packages/cli/test/integration/studio-layout-lane.test.ts`
 
 ### lanes-17
 The owner's directions reach the worker who revises, not the reviewer.
@@ -980,7 +980,7 @@ With the merge policy `manual`, a blueprint is valid only if an edge into a merg
 
 ### lanes-21
 A factory has exactly one foreman, its stages use no curator, lead or driver, and each required check is run by a stage.
-- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0037-a-lead-orders-the-queue.md`
+- ADR: `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md`, `docs/adr/0037-a-lead-orders-the-queue.md`, `docs/adr/0047-the-project-driver-runs-in-hc.md`; none states the parts about one foreman and required checks.
 - Code: `packages/definition/src/load.ts:51-52`, `packages/definition/src/blueprint.ts:48-53`, `packages/definition/src/blueprint.ts:142-143`
 - Tests: `packages/definition/test/integration/load.test.ts`
 
@@ -991,14 +991,14 @@ A factory has exactly one foreman, its stages use no curator, lead or driver, an
 ### releases-01
 With a selected release, every `churn` runs that release before it reads its arguments, from any checkout; without one it runs the checkout.
 - ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
-- Code: `packages/cli/src/release-state.ts:106-125`, `packages/cli/src/release-guard.ts:41-45`, `packages/cli/src/main.ts:172-173`
+- Code: `packages/cli/src/release-state.ts:106-121`, `packages/cli/src/release-guard.ts:41-45`, `packages/cli/src/main.ts:172-173`
 - Tests: `packages/cli/test/integration/release-routing.test.ts`, `packages/cli/test/integration/release-guard.test.ts`
 
 ### releases-02
 When the selected release is missing, the command stops and no other copy runs.
-- ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
+- ADR: none states it; `docs/adr/0082-installations-run-owner-selected-releases.md` says only that every `churn` runs the selected release.
 - Code: `packages/cli/src/release-state.ts:115-121`
-- Tests: `packages/cli/test/integration/release-routing.test.ts`
+- Tests: `packages/cli/test/integration/release-routing.test.ts`, `packages/cli/test/integration/release-switch.test.ts`
 
 ### releases-03
 A selection file that cannot be read stops the command instead of letting another copy run.
@@ -1032,9 +1032,9 @@ An update resolves one commit, the tip of the default branch or the one that is 
 
 ### releases-08
 A release is a clone of its own with no remote and no shared objects, and its checks run without the state, the config or the terminals of the installation.
-- ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
-- Code: `packages/cli/src/release-prepare.ts:61-79`
-- Tests: `packages/cli/test/integration/release-prepare.test.ts`
+- ADR: `docs/adr/0082-installations-run-owner-selected-releases.md` for the clone; none states the part about its checks.
+- Code: `packages/cli/src/release-prepare.ts:59-79`
+- Tests: `packages/cli/test/integration/release-prepare.test.ts`; the part about its checks has no test.
 
 ### releases-09
 A commit can be selected only after every check it declares, of all levels and lanes, passed in full on a copy that they left unchanged.
@@ -1055,10 +1055,10 @@ A release must answer `release-info` with protocol 1 and its schema.
 - Tests: `packages/cli/test/integration/release-prepare.test.ts`
 
 ### releases-12
-A failed or refused update leaves the selection as it was, removes the candidate and keeps its logs.
+An update to a new commit that fails before it selects its release leaves the selection as it was, removes the candidate and keeps its logs.
 - ADR: none states the removal and the logs; `docs/adr/0082-installations-run-owner-selected-releases.md` lets only a passing copy be selected.
 - Code: `packages/cli/src/release-prepare.ts:116-121`, `packages/cli/src/release-update.ts:51-59`, `packages/cli/src/release-update.ts:69-72`
-- Tests: `packages/cli/test/integration/release-prepare.test.ts`, `packages/cli/test/integration/release-update.test.ts`, `packages/cli/test/integration/release-switch.test.ts`
+- Tests: `packages/cli/test/integration/release-prepare.test.ts`, `packages/cli/test/integration/release-update.test.ts`, `packages/cli/test/integration/release-switch.test.ts`, `packages/cli/test/integration/layered-full-check.test.ts`
 
 ### releases-13
 Commands share a guard that a switch holds alone, so no switch happens while another command runs.
@@ -1070,7 +1070,7 @@ Commands share a guard that a switch holds alone, so no switch happens while ano
 ### releases-14
 A switch is refused while anything is at work in any project, also a started process that has not yet taken its lock, and names it.
 - ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
-- Code: `packages/cli/src/release-guard.ts:48-54`, `packages/cli/src/release-guard.ts:86-140`
+- Code: `packages/cli/src/release-guard.ts:48-54`, `packages/cli/src/release-guard.ts:66-160`
 - Tests: `packages/cli/test/integration/release-guard.test.ts`, `packages/cli/test/integration/release-update.test.ts`
 
 ### releases-15
@@ -1082,14 +1082,14 @@ Every switch first backs up every database and checks each copy; when that fails
 ### releases-16
 A release is refused when its migrations do not begin with those that wrote an existing database.
 - ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
-- Code: `packages/cli/src/release-switch.ts:18-19`, `packages/cli/src/release-switch.ts:103-111`
+- Code: `packages/cli/src/release-switch.ts:18-20`, `packages/cli/src/release-switch.ts:107-115`
 - Tests: `packages/cli/test/integration/release-switch.test.ts`
 
 ### releases-17
 Of two switches at the same time, the second changes nothing.
-- ADR: none states it.
-- Code: `packages/cli/src/release-switch.ts:85-89`
-- Tests: `packages/cli/test/integration/release-switch.test.ts`
+- ADR: `docs/adr/0082-installations-run-owner-selected-releases.md` says that a switch holds the guard alone; none states what happens to one that read an older selection.
+- Code: `packages/cli/src/release-switch.ts:85-90`, `packages/cli/src/release-guard.ts:141-160`
+- Tests: `packages/cli/test/integration/release-switch.test.ts`, `packages/cli/test/integration/release-guard.test.ts`
 
 ### releases-18
 A rollback restores only the databases that the previous release cannot open, only with `--restore-backup`, and deletes none.
@@ -1100,7 +1100,7 @@ A rollback restores only the databases that the previous release cannot open, on
 ### releases-19
 While a restore is unfinished, every command but `churn update` is refused, and a second rollback finishes it.
 - ADR: `docs/adr/0082-installations-run-owner-selected-releases.md`
-- Code: `packages/cli/src/release-state.ts:109-112`, `packages/cli/src/release-switch.ts:184-202`
+- Code: `packages/cli/src/release-state.ts:109-112`, `packages/cli/src/release-switch.ts:184-217`
 - Tests: `packages/cli/test/integration/release-switch.test.ts`
 
 **Counts:** 19 entries. Covered by unit or rules tests: 0. Covered only by integration tests: 17. Gaps: 2 (releases-03, releases-10).
@@ -1109,14 +1109,14 @@ While a restore is unfinished, every command but `churn update` is refused, and 
 
 | Area | Entries | Unit or rules | Only integration | Gaps |
 |---|---|---|---|---|
-| Orders and tasks | 50 | 4 | 46 | 0 |
+| Orders and tasks | 50 | 6 | 44 | 0 |
 | Holds and waits | 15 | 0 | 15 | 0 |
 | Retries and review limits | 19 | 0 | 19 | 0 |
 | Landing | 32 | 0 | 29 | 3 |
 | Allowance | 20 | 2 | 18 | 0 |
 | Lanes | 21 | 5 | 16 | 0 |
 | Releases | 19 | 0 | 17 | 2 |
-| **Total** | **176** | **11** | **160** | **5** |
+| **Total** | **176** | **13** | **158** | **5** |
 
 ## Defects
 
@@ -1127,7 +1127,8 @@ These were read in the code and the ADRs, and not reproduced by a run. None is f
 - **D-03 (holds-09).** A direct `churn start` on an existing order checks for a cancelled order, a hold and a pending stop, but not for a merged or blocked order or an unmerged dependency (`packages/cli/src/db.ts:739-789`). `docs/adr/0032-the-curator-turns-a-request-into-work-orders.md:59` says that an order waits until the ones it depends on have merged.
 - **D-04 (orders-02).** A command that takes no key, such as `churn order`, accepts `--key` and ignores it (`packages/cli/src/main.ts:225`, `packages/cli/src/main.ts:265-267`), so a caller that repeats it makes a second order. `docs/adr/0044-a-key-makes-a-command-run-once.md` names the commands that take a key and does not say what the others do.
 - **D-05 (releases-13).** `docs/adr/0082-installations-run-owner-selected-releases.md` says that every command holds the guard except the dashboard and `update`. The code also lets `churn full-check` leave it (`packages/cli/src/main.ts:253-255`), and `docs/adr/0084-layered-checks.md` does not mention the exception.
-- **D-06 (landing-22).** `docs/adr/0050-each-project-has-one-test-line.md:16` says that tester-fixer runs do not join the test line yet. The code makes them wait in it (`packages/cli/src/check.ts:42-58`).
+- **D-06 (landing-22).** Withdrawn, not a defect: `docs/adr/0053-a-tester-fixer-finishes-a-feature.md:11` replaces the sentence of ADR 0050 that keeps tester-fixer runs out of the test line, and the code does what 0053 says (`packages/cli/src/check.ts:42-58`).
 - **D-07 (retries-07, landing-02).** `docs/adr/0049-a-review-approves-each-change.md:18` says that the runtime does not enforce the review gate yet. The code enforces it (`packages/cli/src/db.ts:2607-2622`, `packages/cli/src/merge.ts:448-454`).
 - **D-08 (orders-49).** `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md:37` says that checks also run with the worker's mark. The code removes `CHURN_WORKER` from a check's environment and sets `CHURN_CHECK` (`packages/cli/src/checks.ts:269`, `packages/cli/src/checks.ts:288`), which only `churn full-check` and `churn update` refuse (`packages/cli/src/main.ts:252`, `packages/cli/src/release-update.ts:11`).
+- **D-09 (lanes-06).** `docs/adr/0081-one-factory-can-declare-lanes.md:22` says that an order runs the stages of the definition that it was made with. Only an order of a factory with a project home is pinned: without one, `sourceFor` reads the checkout as it is now (`packages/cli/src/project-home.ts:133-142`), so an edit of a lane's stages reaches its open orders.
 
