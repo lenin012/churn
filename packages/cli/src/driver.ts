@@ -59,6 +59,7 @@ export async function driver(dir = process.cwd(), args: string[] = []) {
   const { repo, config, id, account, home } = await driverProject(dir);
   // Also the routing check, before anything is written.
   const env = launchEnvironment(config, { account, secrets: [] }, process.env, { dir: repo, driver: true });
+  env.CHURN_DRIVER = "1";
   const branch = await knownDefaultBranch(repo);
   const churn = statePaths(process.env).churn;
   writeShim(churn);

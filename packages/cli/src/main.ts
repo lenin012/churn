@@ -26,6 +26,7 @@ import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { enter, leave } from "./release-guard.ts";
 import { schemaOf } from "./release-state.ts";
+import { update } from "./release-update.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { superviseRun } from "./supervision-wake.ts";
@@ -60,6 +61,8 @@ const usage = `usage:
   churn check [name [file...]]
   churn rm <path>
   churn reconcile
+  churn update [--commit <rev>]
+  churn update --rollback [--restore-backup]
   churn move-state [--repo <path>]
   churn roster --json
   churn driver [<repo>] [-- <claude args...>]
@@ -209,6 +212,8 @@ async function main() {
       port: { type: "string" },
       continue: { type: "boolean" },
       details: { type: "boolean" },
+      rollback: { type: "boolean" },
+      "restore-backup": { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -226,8 +231,9 @@ async function main() {
   if (values.lane !== undefined && (!laned || values.lane === "")) throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
-  const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
-  const limited = [...ofOnboard, "commit", "home", "from"];
+  const ofUpdate = ["commit", "rollback", "restore-backup"];
+  const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : command === "update" ? ofUpdate : [];
+  const limited = [...ofOnboard, ...ofUpdate, "home", "from"];
   if (Object.keys(values).some((name) => limited.includes(name) && !allowed.includes(name))) throw new Error(usage);
   const { side } = values;
   if (side !== undefined && side !== "work" && side !== "personal") {
@@ -241,8 +247,13 @@ async function main() {
   process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
   process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
 
-  // It serves until it is stopped, and must not keep a switch waiting.
-  if (command === "dashboard") leave();
+  // The dashboard serves until it is stopped, and must not keep a switch waiting. An update is the switch.
+  if (command === "dashboard" || command === "update") leave();
+  // Else an hc server that this command starts would pass them on to the owner's terminals.
+  if (command !== "update") {
+    delete process.env.CHURN_DRIVER;
+    delete process.env.CHURN_CHECK;
+  }
 
   if (command === "start" && first && values.brief && values.order) {
     const { brief, order, repo, event, lane } = values;
@@ -332,6 +343,13 @@ async function main() {
   } else if (command === "release-info" && !first && !Object.keys(values).length) {
     // What an update asks a candidate release.
     console.log(JSON.stringify({ protocol: 1, schema: schemaOf(migrations) }));
+  } else if (
+    command === "update" && !first && Object.keys(values).every((name) => ofUpdate.includes(name)) &&
+    values.commit !== "" && !(values.rollback && values.commit !== undefined) &&
+    (values.rollback || !values["restore-backup"])
+  ) {
+    const { commit, rollback } = values;
+    await update({ commit, rollback, restoreBackup: values["restore-backup"] });
   } else if (command === "rm" && first && !second) {
     await rm(first);
   } else if (command === "reconcile") {

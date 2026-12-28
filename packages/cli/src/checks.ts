@@ -251,7 +251,8 @@ export async function runCheck(
   // Nobody watches the terminal, so a check that asks something gets no answer.
   const child = spawn("sh", args, {
     cwd: worktree,
-    env: unmarked,
+    // What the check runs is no act of the owner's.
+    env: { ...unmarked, CHURN_CHECK: "1" },
     stdio: ["ignore", "pipe", "pipe", ...(onStart ? ["pipe" as const] : [])],
     detached: true,
   });

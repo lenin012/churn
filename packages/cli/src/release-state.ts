@@ -36,7 +36,7 @@ export const mainOf = (runtime: string) => join(runtime, "packages/cli/src/main.
 export const schemaOf = (migrations: string[]) =>
   migrations.map((migration) => createHash("sha256").update(migration).digest("hex").slice(0, 12));
 
-const selectionFile =(top: string) => join(releasesDir(top), "current.json");
+export const selectionFile = (top: string) => join(releasesDir(top), "current.json");
 
 const isRelease = (value: unknown) => {
   const { id, commit, takenAt, schema } = (value ?? {}) as Partial<RuntimeRelease>;

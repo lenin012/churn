@@ -1,0 +1,65 @@
+// `churn update`: the owner moves this installation to another commit of Churn, or back.
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { statePaths } from "@churn/journal";
+import { assertQuiet } from "./release-guard.ts";
+import { prepareRelease, resolveCommit, sourceOf } from "./release-prepare.ts";
+import { readSelection, releasesDir, selectionFile } from "./release-state.ts";
+import { restoreDatabase, rollBack, take } from "./release-switch.ts";
+
+/** Set for what a worker, a check, a driver session or the owner console runs. */
+const MARKS = ["CHURN_WORKER", "CHURN_CHECK", "CHURN_DRIVER", "CHURN_CONSOLE"];
+
+export interface UpdateOptions {
+  commit?: string;
+  rollback?: boolean;
+  restoreBackup?: boolean;
+}
+
+/** As it is on disk, to tell whether a failed command changed it. */
+const selectionText = (top: string) =>
+  existsSync(selectionFile(top)) ? readFileSync(selectionFile(top), "utf8") : undefined;
+
+async function back(top: string, restore: boolean) {
+  const left = readSelection(top)?.current.commit;
+  const restored: string[] = [];
+  const { current } = await rollBack(top, {
+    restore,
+    restoreOne: async (from, to) => {
+      await restoreDatabase(from, to);
+      restored.push(to);
+    },
+  });
+  console.log(`left ${left}, took ${current.commit}`);
+  for (const path of restored) console.log(`restored ${path}`);
+}
+
+async function forward(top: string, rev?: string) {
+  const selection = readSelection(top);
+  if (selection?.restoring) {
+    throw new Error("a rollback has not finished; run `churn update --rollback --restore-backup` first");
+  }
+  const source = sourceOf(selection);
+  const commit = await resolveCommit(source, rev);
+  if (commit === selection?.current.commit) return console.log(`already on ${commit}`);
+  // Before the checks, which take a while.
+  assertQuiet();
+  // From here on, new commands share the guard.
+  mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
+  const candidate = await prepareRelease(top, source, commit);
+  await take(top, candidate, source, selection);
+  console.log(`left ${selection?.current.commit ?? "the source checkout"}, took ${commit}`);
+}
+
+export async function update({ commit, rollback = false, restoreBackup = false }: UpdateOptions) {
+  const top = resolve(statePaths(process.env).top);
+  const before = selectionText(top);
+  try {
+    const mark = MARKS.find((name) => process.env[name] !== undefined);
+    if (mark) throw new Error(`\`churn update\` is the owner's: run it in a terminal of your own (${mark} is set)`);
+    await (rollback ? back(top, restoreBackup) : forward(top, commit));
+  } catch (error) {
+    if (selectionText(top) !== before) throw error;
+    throw new Error(`${(error as Error).message}\nThe runtime release is unchanged`);
+  }
+}

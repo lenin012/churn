@@ -17,8 +17,7 @@ export const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 // A short root, because hc's socket path has a length limit.
 export const root = realpathSync(mkdtempSync("/tmp/sfs-"));
 // Nothing of the caller's hc terminal, factory directories, or worker mark may come along.
-for (const name of Object.keys(process.env)) if (/^(HC_|SF_|XDG_)/.test(name)) delete process.env[name];
-delete process.env.CHURN_TEST_FOREMAN_PI;
+for (const name of Object.keys(process.env)) if (/^(HC_|SF_|XDG_|CHURN_)/.test(name)) delete process.env[name];
 Object.assign(process.env, {
   HOME: join(root, "h"),
   HC_SESSION: `sfs${randomBytes(3).toString("hex")}`,
