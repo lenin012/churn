@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gatewayProblem, gatewayToken, isGatewayAddress } from "@churn/agents";
-import type { FactoryDefinition, Role, UserConfig } from "@churn/contracts";
+import type { FactoryDefinition, Role, TokenCounts, UserConfig } from "@churn/contracts";
 import { factoryAccount, loadUserConfig } from "@churn/definition";
 import { sourceFor } from "./project-home.ts";
 import type { StatePaths } from "@churn/journal";
@@ -311,19 +311,43 @@ export function piEnvironment(): Record<string, string> {
   };
 }
 
+/** What a paid run reserves before it starts and settles afterwards (ADR 0080). */
+export interface Spend {
+  /** Throws when nothing is to be launched. */
+  begin(): Promise<void>;
+  /** Undefined when what the run used is not known. */
+  settle(usage: TokenCounts | undefined): void;
+}
+
+/** The sum over the model's messages, or nothing when one of them does not say what it used. */
+function usedBy(messages: { usage?: Record<string, unknown> }[]): TokenCounts | undefined {
+  const sum = { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 };
+  for (const { usage } of messages) {
+    const { input, cacheRead, cacheWrite: cacheCreation, output } = usage ?? {};
+    const counts = { input, cacheRead, cacheCreation, output };
+    for (const [key, count] of Object.entries(counts)) {
+      if (typeof count !== "number") return;
+      sum[key as keyof TokenCounts] += count;
+    }
+  }
+  return messages.length ? sum : undefined;
+}
+
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(
   args: string[],
-  { cwd, runs, env, limitMs, command = "pi" }: {
+  { cwd, runs, env, limitMs, command = "pi", spend }: {
     cwd: string;
     runs: string;
     env: Record<string, string>;
     limitMs: number;
     command?: string;
+    spend?: Spend;
   },
 ) {
   for (const dir of [runs, cwd]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const output = join(runs, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
+  await spend?.begin();
   const file = openSync(output, "w", 0o600);
   const child = spawn(command, args, {
     cwd,
@@ -338,15 +362,19 @@ export async function spawnPi(
   const [code, signal] = await once(child, "close");
   if (signal) throw new Error(`pi was ended by ${signal}; a run has ${limitMs / 60_000} minutes`);
 
-  const last = readFileSync(output, "utf8")
+  const answers = readFileSync(output, "utf8")
     .split("\n")
     .filter((line) => line.startsWith("{"))
     .map((line) => JSON.parse(line))
-    .findLast((record) => record.type === "message_end" && record.message.role === "assistant")?.message;
+    .filter((record) => record.type === "message_end" && record.message.role === "assistant")
+    .map((record) => record.message);
+  const last = answers.at(-1);
   // In JSON mode pi exits 0 on a model error, so the exit code alone says little.
   if (last?.errorMessage) throw new Error(oneLine(last.errorMessage));
   const complaints = stderr.split("\n").filter((line) => line.trim() && !line.startsWith("Warning:"));
   if (code !== 0 || !last) throw new Error(oneLine(complaints.join("\n")) || `pi exited ${code} with no answer`);
+  // A run that was cut off or failed may have used more than its messages say, so it has returned above and stays held.
+  spend?.settle(usedBy(answers));
   return last;
 }
 
@@ -356,13 +384,14 @@ export async function runPi(
   context: ForemanContext,
   paths: StatePaths,
   prompt: string,
-  { command, ...access }: PiAccess & { command?: string } = {},
+  { command, spend, ...access }: PiAccess & { command?: string; spend?: Spend } = {},
 ): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
   const sessionDir = join(paths.order(context.slug), "foreman");
   const last = await withAgentDir(paths.top, access, (dir) =>
     spawnPi(piArgs(role, context, sessionDir, dir, prompt), {
       command,
+      spend,
       // Empty, and never the repository.
       cwd: join(paths.top, "pi-cwd"),
       runs: join(sessionDir, "runs"),

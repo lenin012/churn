@@ -1,9 +1,10 @@
 // Outcome grants, the project and session bounds that narrow them, and the gate of every delegated effect (ADR 0078).
 import { randomUUID } from "node:crypto";
-import { type Authority, digest } from "./admission.ts";
+import { type Authority, authorityOf, digest, sidedConfig } from "./admission.ts";
 import {
   boundGrants, confirmationById, type Db, grantById, insertConfirmation, insertGrant, insertOperation, operationById,
-  type StoredOperation, targetOf, transaction, unfinishedWork, updateGrant, useConfirmation,
+  type OwnerStep, releaseWork, type StoredOperation, targetOf, transaction, unfinishedWork, updateGrant,
+  useConfirmation, workOf,
 } from "./db.ts";
 import { canonical } from "./project-home.ts";
 
@@ -59,6 +60,11 @@ export type DelegationCode =
 
 export class DelegationError extends Error {
   readonly code: DelegationCode;
+  /** What the owner can do about a work order that this blocked. */
+  readonly step: OwnerStep = {
+    action: { kind: "reply" },
+    next: "Change the grant under `/churn`, `Autopilot`, or revoke it and then reply",
+  };
   constructor(code: DelegationCode, message: string) {
     super(message);
     this.code = code;
@@ -284,6 +290,31 @@ export function keepExpiry(db: Db, grantId: string, authority: Authority, at: { 
   } catch (refused) {
     if (!(refused instanceof DelegationError)) throw refused;
   }
+}
+
+/** The authority to judge an owner's reply by, read before its transaction; nothing for work that is not delegated. */
+export async function replyAuthority(db: Db, subjectId: string): Promise<Authority | undefined> {
+  const work = workOf(db, subjectId);
+  // Without a side no grant is live.
+  return work && (await sidedConfig()) ? authorityOf(work.repo) : undefined;
+}
+
+/**
+ * On an owner's reply: delegated work whose grant is no longer live goes on as the owner's own. Call inside the
+ * transaction of the reply.
+ */
+export function releaseEnded(db: Db, subjectId: string, authority: Authority | undefined, now = new Date()): void {
+  const work = workOf(db, subjectId);
+  if (!work) return;
+  if (authority) {
+    try {
+      liveGrant(db, work.grantId, authority, { now });
+      return;
+    } catch (error) {
+      if (!(error instanceof DelegationError)) throw error;
+    }
+  }
+  releaseWork(db, subjectId);
 }
 
 /** The owner's one-time yes to one exact action. */

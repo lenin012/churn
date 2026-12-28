@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Role } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { queueDigest, type Db } from "./db.ts";
+import type { leadSpend } from "./delegated-spend.ts";
 import type { LeadContext, LeadWait } from "./lead.ts";
 import { isolation, type PiAccess, spawnPi, withAgentDir } from "./pi.ts";
 
@@ -25,12 +26,20 @@ export async function runLead(
   db: Db,
   role: Role,
   run: { paths: StatePaths; repo: string } & PiAccess,
-  { command, limitMs = LIMIT_MS }: { command?: string; limitMs?: number } = {},
+  { command, limitMs = LIMIT_MS, delegated }:
+    { command?: string; limitMs?: number; delegated?: ReturnType<typeof leadSpend> } = {},
 ): Promise<LeadWait[] | undefined> {
   if (role.harness.type !== "pi") throw new Error(`the lead's harness must be pi, not ${role.harness.type}`);
-  const digest = queueDigest(db, run.repo);
+  let digest = queueDigest(db, run.repo);
   if (!hasWork(digest)) return;
-  const orders = digest.filter(({ started, released }) => !started && !released).map(({ id }) => id);
+  const unstarted = () => digest.filter(({ started, released }) => !started && !released);
+  // A blocked order is not worked for, so nothing is charged for it.
+  const open = () => unstarted().filter(({ state }) => state === "open").map(({ id }) => id);
+  if (await delegated?.screen(open())) {
+    digest = queueDigest(db, run.repo);
+    if (!hasWork(digest)) return;
+  }
+  const orders = unstarted().map(({ id }) => id);
 
   // Plain words first: pi reads a leading @ or - as a file or a flag.
   const prompt = [
@@ -74,6 +83,7 @@ export async function runLead(
       env: { CHURN_LEAD: JSON.stringify(context), ...(run.gateway && { ANTHROPIC_AUTH_TOKEN: run.gateway.token }) },
       limitMs,
       command,
+      spend: delegated?.spend(open()),
     }),
   );
   const set = existsSync(context.result);

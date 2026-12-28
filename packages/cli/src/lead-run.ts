@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { StatePaths } from "@churn/journal";
 import { admission, assertAdmitted } from "./admission.ts";
 import { claimLeadRun, type Db, lock, openDb, queueDigest } from "./db.ts";
+import { currentAuthority, leadSpend } from "./delegated-spend.ts";
 import { leadAgainDetached, wakeAfterLead } from "./detach.ts";
 import { hasWork, runLead } from "./lead-pi.ts";
 import { piAccess } from "./pi.ts";
@@ -44,7 +45,8 @@ export async function leadRun(repo: string, { again = false } = {}): Promise<voi
       const role = definition.roles.lead;
       if (!role) throw new Error("this factory has no lead any more");
       const access = piAccess(config, definition.account, role);
-      const waits = await runLead(db, role, { paths, repo, ...access });
+      const delegated = leadSpend(db, () => currentAuthority(repo, definition));
+      const waits = await runLead(db, role, { paths, repo, ...access }, { delegated });
       log(waits ? `the lead set the waits ${JSON.stringify(waits)}` : "the lead had nothing to decide");
     } catch (error) {
       log((error as Error).message.replace(/\s*\n\s*/g, " "));

@@ -12,9 +12,10 @@ import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock, openDb, orderTitle,
-  recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted,
+  attemptOrder, completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock, openDb,
+  orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted, workOf,
 } from "./db.ts";
+import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { admittedOrders, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
 import { assertOnlyCopy, makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -45,6 +46,8 @@ type AgentEnd = {
   prompt?: string;
   /** Why no agent ran, in words that name no command and no value. */
   failure?: string;
+  /** Another wrapper has taken this attempt's launch, so this one records nothing. */
+  duplicate?: true;
 };
 
 const atPrompt = (prompt: string | undefined) => (prompt ? `, while it waited at a startup prompt (${prompt})` : "");
@@ -93,6 +96,7 @@ async function runAgent(
   hc: HcDriver,
   note: (reason: string | null) => void,
   grouped: (group: number) => void,
+  claim: () => Promise<boolean>,
 ): Promise<AgentEnd> {
   // Before any secret is read.
   await assertAttemptAdmitted(record);
@@ -188,7 +192,11 @@ async function runAgent(
       watchStatus(hc, record.id, watching.signal, observe, ready).catch((error: Error) => console.error(error.message));
       await Promise.race([watched, wait(WATCH_LIMIT_MS)]);
     }
-    if (closed || timedOut) return { exitCode: null, signal: null, timedOut, worked, closed, preTurn: true };
+    const unrun = () => ({ exitCode: null, signal: null, timedOut, worked, closed, preTurn: true });
+    if (closed || timedOut) return unrun();
+    if (!(await claim())) return { ...unrun(), duplicate: true };
+    // The claim reads the config, during which the terminal may be closed.
+    if (closed || timedOut) return unrun();
 
     // Its own process group, so that the agent and what it starts can be ended together.
     const [program, ...args] = record.argv;
@@ -342,11 +350,29 @@ export async function attempt(runDir: string): Promise<void> {
   };
   const note = (reason: string | null) => keep((db) => setPreTurn(db, record.id, reason));
   const grouped = (group: number) => keep((db) => setAttemptGroup(db, record.id, group));
-  const ended = await runAgent(record, runDir, hc, note, grouped).catch((error: Error): AgentEnd => {
+  // Taken right before the agent is spawned. Work that is not delegated has nothing to take.
+  const claim = async () => {
+    const db = openDb(paths.db);
+    try {
+      const orderId = attemptOrder(db, record.id);
+      if (orderId === undefined || !workOf(db, orderId)) return true;
+      const authority = await currentAuthority(record.repo, record);
+      return claimLaunch(db, { attemptId: record.id, orderId }, authority);
+    } finally {
+      db.close();
+    }
+  };
+  const ended = await runAgent(record, runDir, hc, note, grouped, claim).catch((error: Error): AgentEnd => {
     console.error(error.message);
     const failure = startFailure(error);
     return { exitCode: null, signal: null, timedOut: false, worked: false, closed: false, preTurn: true, failure };
   });
+  if (ended.duplicate) {
+    console.error(`the agent of ${record.id} has been launched already`);
+    await hc.close();
+    process.exitCode = 1;
+    return;
+  }
 
   const direction = record.transcriptPath
     ? await readDirection(record.transcriptPath, record.transcriptOffset)
@@ -392,6 +418,9 @@ export async function attempt(runDir: string): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  // Unknown usage, as of an agent that never began, stays held.
+  const launch = { launchId: record.id, subjectId: attemptOrder(db, record.id)!, kind: "worker" as const };
+  settleLaunch(db, record.id, direction?.tokens, { bound: boundOf(launch) });
   // `settleRejection` has written its own.
   if (!rejection) await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(summary, null, 2)}\n`);
   let checked: boolean[] | undefined;

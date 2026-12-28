@@ -17,7 +17,9 @@ import type { Check } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, openDbToResolve, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  workOf,
 } from "./db.ts";
+import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { exportHome, homeSection } from "./home-patch.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -272,7 +274,8 @@ async function landingSource(repo: string, { target, base, slices }: NonNullable
  * `not_started` and is thrown. Returns the terminal, or null if the owner stopped the attempt meanwhile.
  */
 export async function launchAttempt(
-  { db, hc, paths, factory }: { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory },
+  { db, hc, paths, factory, bound = boundOf }:
+    { db: Db; hc: HcDriver; paths: StatePaths; factory: Factory; bound?: typeof boundOf },
   attempt: ClaimedAttempt,
 ): Promise<string | null> {
   const { definition, hash, assertAccount } = factory;
@@ -432,6 +435,13 @@ export async function launchAttempt(
         "churn.result": "running",
       },
     };
+    if (workOf(db, orderId)) {
+      const authority = await currentAuthority(repo, definition);
+      if (isStopped(db, id)) return await giveUp();
+      const paid: Launch = { launchId: id, subjectId: orderId, kind: "worker" };
+      // One that is held already is of a starter that ended before hc.run. The wrapper takes the one launch.
+      beginLaunch(db, paid, authority, { bound: bound(paid) });
+    }
     if (isStopped(db, id)) return await giveUp();
     // Tried before looking, so that no gap is left between a look and the start. name_taken means hc started nothing.
     const terminal = await hc.run(request).catch(async (error) => {

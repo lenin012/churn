@@ -1,4 +1,5 @@
 // `churn curate`: a request from the owner, and the curator's run on it (ADR 0032).
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { factoryId } from "@churn/definition";
@@ -10,6 +11,8 @@ import {
   lock, once, openDb, requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult,
   setOneOrderFeature, setRunner,
 } from "./db.ts";
+import { currentAuthority, spendOn } from "./delegated-spend.ts";
+import { releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
@@ -126,9 +129,11 @@ export async function curateAnswer(
   // repeat, which changes nothing. Nor for a guarded answer, which writes nothing before its guard has passed.
   if (!guarded && !sided) failKilled(db);
   else if (!guarded && admitted && !admitted.saved) failKilled(db, admitted.repo);
+  const authority = await replyAuthority(db, requestId);
   const { result, repeated } = once(db, "curate answer", key, () => {
     assertGuard(db, requestId, guard);
     addAnswer(db, requestId, text);
+    releaseEnded(db, requestId, authority);
     return { request: requestId };
   });
   console.log(JSON.stringify(result));
@@ -181,7 +186,9 @@ export async function curateRun(requestId: string): Promise<void> {
       const answers = entries.filter((entry) => entry.kind === "answer").map((entry) => entry.text as string);
       const run = { paths, id: requestId, repo, prompt: promptFor(text, entries, origin), answers, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
-      result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI });
+      const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
+        () => currentAuthority(repo, definition));
+      result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI, spend });
       finishRequest(db, requestId, result);
       log(`the curator ended with ${result.kind}`);
     } catch (error) {

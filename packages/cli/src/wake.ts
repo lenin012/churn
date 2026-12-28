@@ -1,5 +1,6 @@
 // `churn wake` starts a background `churn wake-run`, unless a wake or a merge is at work on the order. `churn wake-run` handles
 // the events of the order, then exits (ADR 0026).
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -15,6 +16,8 @@ import {
   removeForemanRun,
   repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
+import { currentAuthority, spendOn } from "./delegated-spend.ts";
+import { DelegationError } from "./delegation.ts";
 import { mergeDetached, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -75,7 +78,9 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   });
   addForemanRun(db, order.orderId);
   try {
-    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, access);
+    const spend = spendOn(db, { launchId: randomUUID(), subjectId: order.orderId, kind: "foreman" },
+      () => currentAuthority(order.repo, definition));
+    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, { ...access, spend });
   } finally {
     removeForemanRun(db, order.orderId);
   }
@@ -161,7 +166,10 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const reason = (error as Error).message;
     // launchAttempt has marked it, unless the failure came before it. One that the owner stopped is no failure.
     if (!setNotStarted(db, id, reason)) return log(`${id} was stopped by the owner before it started: ${reason}`);
-    blockOrder(db, order.orderId, reason, repairStep(order.orderId, "the factory, the worktree or the launcher"));
+    const step = error instanceof DelegationError
+      ? error.step
+      : repairStep(order.orderId, "the factory, the worktree or the launcher");
+    blockOrder(db, order.orderId, reason, step);
     log(`could not start ${id}: ${reason}`);
     // The claimed place is free again, and no attempt end will say so.
     await wakeQueued(db, paths, { except: [order.orderId] });
@@ -280,7 +288,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           said = await ask(db, paths, order, event);
         } catch (error) {
           const reason = `foreman failed: ${(error as Error).message.replace(/\s*\n\s*/g, " ")}`;
-          failRun(db, orderId, event.eventId, reason);
+          failRun(db, orderId, event.eventId, reason, error instanceof DelegationError ? error.step : undefined);
           log(reason);
           // A claimed place may be free again, with no attempt end to say so.
           await wakeQueued(db, paths, { except: [orderId] });

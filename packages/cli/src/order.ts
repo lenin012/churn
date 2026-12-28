@@ -8,6 +8,7 @@ import {
   addInput, cancelOrder, createOrder, type Db, holdOrder, locked, nextEvent, once, openDb, orderById, ownerHold,
   pendingStops, queuedCandidates, releaseOrder, retireTask,
 } from "./db.ts";
+import { releaseEnded, replyAuthority } from "./delegation.ts";
 import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
 import { assertPi, assertPiSignIn } from "./pi.ts";
 import { finishStop } from "./reconcile.ts";
@@ -66,8 +67,10 @@ export async function say(orderId: string, textFile: string, key?: string): Prom
   // A saved result starts nothing, so it needs no sign-in.
   if (admitted && !admitted.saved) await assertPiSignIn(admitted.repo, admitted.pin);
   const db = openDb(paths.db);
+  const authority = await replyAuthority(db, orderId);
   const { result, repeated } = once(db, "say", key, () => {
     const event = addInput(db, orderId, text);
+    releaseEnded(db, orderId, authority);
     return { order: orderId, slug: orderById(db, orderId).slug, event };
   });
   db.close();

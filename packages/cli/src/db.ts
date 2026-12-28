@@ -445,6 +445,8 @@ export const migrations = [
      created_at TEXT NOT NULL,
      settled_at TEXT
    );`,
+  // When the wrapper of a delegated attempt took its one launch of the agent.
+  `ALTER TABLE attempts ADD COLUMN launched_at TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -2645,7 +2647,7 @@ export function mergeRecord(db: Db, orderId: string) {
 }
 
 /** A failed run: what it claimed is given back, so that the event can be asked again. */
-export function failRun(db: Db, orderId: string, eventId: string, reason: string) {
+export function failRun(db: Db, orderId: string, eventId: string, reason: string, step?: OwnerStep) {
   transaction(db, () => {
     const claimed = db.prepare("SELECT attempt_id, task_id FROM attempts WHERE event_id = ? AND result = 'running'").get(eventId);
     if (claimed) {
@@ -2655,7 +2657,8 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
       setTaskState(db, claimed.task_id as string, "waiting");
     }
     db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
-    block(db, orderId, reason, repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
+    block(db, orderId, reason,
+      step ?? repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"));
   });
 }
 
@@ -3488,6 +3491,23 @@ export function linkWork(db: Db, { subjectId, repo, kind, grantId, scope }: Dele
        ON CONFLICT (subject_id, grant_id) DO UPDATE SET scope = excluded.scope, released_at = NULL`,
     ).run(subjectId, repo, kind, grantId, JSON.stringify(scope));
   });
+}
+
+/** The work goes on as the owner's own. */
+export function releaseWork(db: Db, subjectId: string): void {
+  db.prepare("UPDATE delegated_work SET released_at = ? WHERE subject_id = ? AND released_at IS NULL").run(now(), subjectId);
+}
+
+export function attemptOrder(db: Db, attemptId: string): string | undefined {
+  return db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)?.order_id as string | undefined;
+}
+
+export function isLaunched(db: Db, attemptId: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND launched_at IS NOT NULL").get(attemptId));
+}
+
+export function setLaunched(db: Db, attemptId: string): void {
+  db.prepare("UPDATE attempts SET launched_at = ? WHERE attempt_id = ?").run(now(), attemptId);
 }
 
 /** How much of a grant's work is neither released nor finished, not counting `except`. */

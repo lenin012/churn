@@ -1,11 +1,14 @@
 // The spending ledger of delegated launches, in millionths of a dollar (ADR 0080).
-import type { TokenCounts } from "@churn/contracts";
-import type { Authority } from "./admission.ts";
+import { randomUUID } from "node:crypto";
+import type { FactoryDefinition, TokenCounts } from "@churn/contracts";
+import { loadUserConfig } from "@churn/definition";
+import { type Authority, authorityFrom, configDir } from "./admission.ts";
 import {
-  boundGrants, type Db, grantById, insertReservation, type OwnerStep, reservationById, reservedBy, settleReservation,
-  transaction, workOf,
+  blockOrder, boundGrants, type Db, grantById, insertReservation, isLaunched, type OwnerStep, reservationById,
+  reservedBy, setLaunched, settleReservation, transaction, workOf,
 } from "./db.ts";
 import { DelegationError, keepExpiry, liveGrant } from "./delegation.ts";
+import type { Spend } from "./pi.ts";
 
 export interface Launch {
   /** Chosen by the caller, one for each paid launch. */
@@ -42,7 +45,7 @@ export interface Reservation {
 
 /** A refusal for money, with what the owner can do about it. */
 export class SpendError extends DelegationError {
-  readonly step: OwnerStep = {
+  override readonly step: OwnerStep = {
     action: { kind: "reply" },
     next: "Raise or remove the spending ceiling under `/churn`, `Autopilot`, or revoke the grant and then reply",
   };
@@ -144,6 +147,98 @@ export function settleLaunch(
   if (!usage || !bound) return;
   const cost = bound.cost(usage);
   if (amount(cost)) settleReservation(db, launchId, cost);
+}
+
+/** The authority of a launch of this definition, by the user config as it is now. */
+export const currentAuthority = async (repo: string, definition: Pick<FactoryDefinition, "account">): Promise<Authority> =>
+  authorityFrom(repo, await loadUserConfig(configDir()), definition);
+
+/** What one run of pi reserves and settles. Nothing of it happens for work that is not delegated. */
+export function spendOn(
+  db: Db,
+  launch: Launch,
+  authority: () => Promise<Authority>,
+  bound: LaunchBound | undefined = boundOf(launch),
+): Spend {
+  return {
+    async begin() {
+      if (!workOf(db, launch.subjectId)) return;
+      if (beginLaunch(db, launch, await authority(), { bound })?.repeated) {
+        throw new DelegationError("replay", `launch ${launch.launchId} is reserved already`);
+      }
+    },
+    settle: (usage) => settleLaunch(db, launch.launchId, usage, { bound }),
+  };
+}
+
+/** The spend of one run of the lead, which covers several orders. */
+export function leadSpend(db: Db, authority: () => Promise<Authority>, boundFor = boundOf) {
+  const launchOf = (subjectId: string, launchId: string): Launch => ({ launchId, subjectId, kind: "lead" });
+  return {
+    /** Blocks each delegated order that the run may not be launched for. Says whether it blocked any. */
+    async screen(orderIds: string[]): Promise<boolean> {
+      let blocked = false;
+      for (const orderId of orderIds) {
+        if (!workOf(db, orderId)) continue;
+        const launch = launchOf(orderId, randomUUID());
+        const refusal = launchRefusal(db, launch, await authority(), { bound: boundFor(launch) });
+        if (!refusal) continue;
+        blockOrder(db, orderId, refusal.message, refusal.step);
+        blocked = true;
+      }
+      return blocked;
+    },
+    /** Each grant among them carries the full worst case, once. */
+    spend(orderIds: string[]): Spend {
+      const run = randomUUID();
+      const grants = new Map(orderIds.flatMap((orderId) => {
+        const work = workOf(db, orderId);
+        return work ? [[work.grantId, orderId] as const] : [];
+      }));
+      const parts = [...grants].map(([grantId, orderId]) => {
+        const launch = launchOf(orderId, `${run}:${grantId}`);
+        return spendOn(db, launch, authority, boundFor(launch));
+      });
+      return {
+        async begin() {
+          for (const part of parts) await part.begin();
+        },
+        settle: (usage) => parts.forEach((part) => part.settle(usage)),
+      };
+    },
+  };
+}
+
+/**
+ * The single launch of a delegated attempt's agent, taken where it is spawned: the grant must still be live, and a
+ * capped launch must hold its reservation. False when the launch was taken already, whether or not there is a ceiling.
+ */
+export function claimLaunch(
+  db: Db,
+  { attemptId, orderId }: { attemptId: string; orderId: string },
+  authority: Authority,
+  now = new Date(),
+): boolean {
+  ownTransaction(db);
+  const launch: Launch = { launchId: attemptId, subjectId: orderId, kind: "worker" };
+  try {
+    return transaction(db, () => {
+      if (isLaunched(db, attemptId)) return false;
+      const work = workOf(db, orderId);
+      if (!work) return true;
+      const { grantId, limits } = liveGrant(db, work.grantId, authority, { now });
+      if (limits.ceilingMicros !== null) {
+        const held = reservationById(db, attemptId);
+        if (held?.state !== "held" || held.grantId !== grantId || held.subjectId !== orderId) {
+          throw new SpendError("unpriced", `grant ${grantId} has a spending ceiling, and ${attemptId} holds no reservation`);
+        }
+      }
+      setLaunched(db, attemptId);
+      return true;
+    });
+  } catch (error) {
+    throw refused(db, launch, authority, now, error);
+  }
 }
 
 /** A grant's money under its own ceiling and its project's. `available` is null without a ceiling. */
