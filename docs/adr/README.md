@@ -207,3 +207,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix | proposed |
 | [0087](0087-author-lane-definitions-through-intake.md) | The owner authors lane definitions through intake | proposed |
 | [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
+| [0088](0088-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |

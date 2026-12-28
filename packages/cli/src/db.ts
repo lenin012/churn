@@ -555,6 +555,14 @@ export const migrations = [
      closed_at TEXT
    );
    CREATE UNIQUE INDEX full_check_open_period ON full_check_periods (repo) WHERE closed_at IS NULL;`,
+  // What a merge was about to fast-forward the default branch to, so that a killed one is finished (ADR 0088).
+  `CREATE TABLE default_landings (
+     order_id TEXT PRIMARY KEY REFERENCES orders,
+     attempt_id TEXT NOT NULL,
+     target TEXT NOT NULL,
+     commit_sha TEXT NOT NULL,
+     home_commit TEXT
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1693,6 +1701,26 @@ export function setFeatureBase(db: Db, featureId: string, commit: string): strin
 export function setLanding(db: Db, orderId: string, commit: string) {
   const { changes } = db.prepare("UPDATE feature_slices SET landing_commit = ? WHERE order_id = ?").run(commit, orderId);
   if (!changes) throw new Error(`work order ${orderId} is not a slice of a feature`);
+}
+
+/** A proved and authorized commit that a merge is about to put on the default branch. */
+export type DefaultLanding = { attemptId: string; target: string; commit: string; homeCommit: string | null };
+
+export function setDefaultLanding(db: Db, orderId: string, { attemptId, target, commit, homeCommit }: DefaultLanding) {
+  db.prepare(
+    `INSERT OR REPLACE INTO default_landings (order_id, attempt_id, target, commit_sha, home_commit)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(orderId, attemptId, target, commit, homeCommit);
+}
+
+export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefined {
+  const row = db.prepare("SELECT * FROM default_landings WHERE order_id = ?").get(orderId);
+  return row && {
+    attemptId: row.attempt_id as string,
+    target: row.target as string,
+    commit: row.commit_sha as string,
+    homeCommit: row.home_commit as string | null,
+  };
 }
 
 /**
@@ -3930,6 +3958,7 @@ export const recordTables: [table: string, where: string][] = [
   ["request_entries", isMoved("request_id")],
   ["features", isMoved("request_id")],
   ["feature_slices", isMoved("order_id")],
+  ["default_landings", isMoved("order_id")],
   ["one_order_features", isMoved("order_id")],
   ["request_orders", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],

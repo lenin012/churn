@@ -11,11 +11,12 @@ import {
   changedChecks, changedDeclarations, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
-  addMerge, addPendingLanding, approvedOwnerGate, blockOrder, type Db, dropPendingLanding, failedChecks, featureOf,
-  fileProof, fixStep, foremanOrder, hasMerge, hasOwnerGateRecord, hasPassingProof, mergedCommit,
-  homePatchOf, isLanding, laneDefinitionOf, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
-  type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
-  transaction, workOf,
+  addMerge, addPendingLanding, approvedOwnerGate, blockOrder, type Db, defaultLanding, dropPendingLanding, failedChecks,
+  featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasOwnerGateRecord, hasPassingProof, mergedCommit,
+  homePatchOf, isLanding, laneDefinitionOf, latestReview, lock, type Merger, type MergeFailure, mergeRefusal,
+  newestAttempt, oneOrderFeature, openDb, type Order, orderById, type OwnerStep, recordGateRun, recordMergeFailure,
+  recordProof, removeMerge, requiredChecks, setDefaultLanding, setLanding, setMerged, setMergeChecking, transaction,
+  workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
@@ -520,6 +521,11 @@ async function land(
     if (changedSince) return { failure: { cause: "review", why: changedSince } };
     // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
     if (feature) setLanding(db, order.orderId, head);
+    // An empty merge lands nothing, so it leaves no record that could pass for a landing.
+    else if (head !== pinned) {
+      const attemptId = newestAttempt(db, order.orderId);
+      setDefaultLanding(db, order.orderId, { attemptId, target, commit: head, homeCommit: factory.homeCommit });
+    }
 
     // Also before the fast-forward, so that a killed merge leaves its landing to be counted.
     const counted = !feature && head !== pinned && Boolean(definition.layeredChecks?.enabled);
@@ -538,6 +544,21 @@ async function land(
     return { commit: head, homeCommit: factory.homeCommit };
   }
   throw new Error(`${targetName()} moved during each of ${RETRIES + 1} tries`);
+}
+
+/**
+ * The landing of a merge that was killed between its fast-forward and its record of the merge (ADR 0088). It only says
+ * what has already landed: the record must be of the order's newest attempt and branch, and its target must still exist
+ * and hold the commit, whatever landed on it since.
+ */
+async function landedBefore(db: Db, { orderId, repo, branch, state }: Order) {
+  const landing = defaultLanding(db, orderId);
+  if (!landing || state === "cancelled" || landing.attemptId !== newestAttempt(db, orderId)) return undefined;
+  if ((await wtDriver.resolve(repo, `refs/heads/${branch}`)) !== landing.commit) return undefined;
+  const target = `refs/heads/${landing.target}`;
+  // The owner may have renamed the target since, and `isAncestor` throws for a ref that is gone.
+  if (!(await wtDriver.resolve(repo, target))) return undefined;
+  return (await wtDriver.isAncestor(repo, landing.commit, target)) ? landing : undefined;
 }
 
 /** Deletes the order's branch if it is still at the commit that landed. */
@@ -577,27 +598,34 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     const order = orderById(db, orderId);
     log(`merge ${orderId} after waiting ${waited} s, asked by the ${by}`);
     if (order.state !== "merged") {
-      // The order may have changed since `churn merge` or the foreman asked. That is no failure of the merge.
-      const current = (await loadFactory(order.repo)).definition;
-      // Before the lane, whose removal blocks the order.
-      const changed = mergeRefusal(db, orderId, by);
-      if (changed) return log(`not merged: ${changed}`);
-      const definition = landingDefinition(order, current);
-      const gate = hasOwnerGate(order, definition);
-      const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)), { gate });
-      if (refusal) return log(`not merged: ${refusal}`);
-      const landed = await land(db, paths, order, by, turn?.onStart);
+      // Before the current policy, which has no say over what has already landed.
+      let landed: Awaited<ReturnType<typeof land>> | undefined = await landedBefore(db, order);
+      let definition: FactoryDefinition | undefined;
+      if (!landed) {
+        // The order may have changed since `churn merge` or the foreman asked. That is no failure of the merge.
+        const current = (await loadFactory(order.repo)).definition;
+        // Before the lane, whose removal blocks the order.
+        const changed = mergeRefusal(db, orderId, by);
+        if (changed) return log(`not merged: ${changed}`);
+        definition = landingDefinition(order, current);
+        const gate = hasOwnerGate(order, definition);
+        const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)), { gate });
+        if (refusal) return log(`not merged: ${refusal}`);
+        landed = await land(db, paths, order, by, turn?.onStart);
+      }
       if ("failure" in landed) {
+        // Only `land` fails, and it ran with a definition.
+        const { merge: { target }, limits } = definition!;
         const { failure } = landed;
         const what =
           failure.cause === "conflict"
-            ? `conflict with ${feature?.target ?? definition.merge.target} in ${failure.files.join(", ")}`
+            ? `conflict with ${feature?.target ?? target} in ${failure.files.join(", ")}`
             : failure.cause === "review"
               ? `the change needs a new review${failure.why ? `: ${failure.why}` : ""}`
               : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
         const foreman = foremanOrder(db, newestAttempt(db, orderId));
         if (!foreman) throw new Error(what);
-        if (!recordMergeFailure(db, orderId, failure, definition.limits.attempts)) {
+        if (!recordMergeFailure(db, orderId, failure, limits.attempts)) {
           // The owner's reply starts the count again, so it is the step even after the owner's own merge.
           throw new OwnerStepError(what, {
             action: { kind: "fix" },
