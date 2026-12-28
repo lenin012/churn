@@ -129,6 +129,14 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     created_at: at,
   });
   insert(db, "milestones", { repo, subject_id: order, name: "planned", at });
+  insert(db, "full_check_projects", { repo, opted_in_commit: "c", opted_in_at: at, every_merges: 10 });
+  insert(db, "full_check_landings", { order_id: order, repo, commit_sha: "c", landed_at: at });
+  insert(db, "full_check_runs", {
+    run_id: `${name}-run`, repo, source: "manual", commit_sha: "c", state: "failed", pid, failures: "[]", asked_at: at,
+  });
+  insert(db, "full_check_periods", {
+    period_id: `${name}-period`, repo, since_commit: "c", since_at: at, from_commit: "b", run_id: `${name}-run`,
+  });
 }
 
 /** Every row of every table, without the outbox numbers. */

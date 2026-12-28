@@ -11,8 +11,8 @@ import {
   changedDeclarations, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
-  addMerge, approvedOwnerGate, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
-  hasOwnerGateRecord, hasPassingProof,
+  addMerge, addPendingLanding, approvedOwnerGate, blockOrder, type Db, dropPendingLanding, failedChecks, featureOf,
+  fileProof, fixStep, foremanOrder, hasMerge, hasOwnerGateRecord, hasPassingProof, mergedCommit,
   homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
   transaction, workOf,
@@ -22,6 +22,7 @@ import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from ".
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
+import { afterLanding } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
 import { changeId, reviewRole } from "./review.ts";
 import { type Factory, loadFactory } from "./start.ts";
@@ -479,7 +480,15 @@ async function land(
     // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
     if (feature) setLanding(db, order.orderId, head);
 
+    // Also before the fast-forward, so that a killed merge leaves its landing to be counted.
+    const counted = !feature && head !== pinned && Boolean(definition.layeredChecks?.enabled);
+    if (counted) {
+      const every = definition.layeredChecks!.fullEveryMerges!;
+      addPendingLanding(db, { repo: order.repo, orderId: order.orderId, commit: head, tip: pinned, every });
+    }
+
     const result = await wtDriver.fastForward(worktree.path, target);
+    if (counted && result.status !== "merged") dropPendingLanding(db, order.orderId, head);
     if (result.status === "failed") throw new Error(result.message);
     if (result.status === "target_moved") continue;
     if (result.targetHead !== head) {
@@ -562,6 +571,15 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       // A locked order is woken too: its wake may have read "still waiting" just before the merge.
       await wakeReleased(db, paths);
       await askLeadAgain(db, paths, repo);
+    }
+    if (!feature) {
+      // The count of landings never blocks an order.
+      try {
+        const commit = mergedCommit(db, orderId);
+        if (commit) await afterLanding(db, paths, repo, commit);
+      } catch (error) {
+        log(`full checks: ${(error as Error).message}`);
+      }
     }
     const { branchKept } = await wtDriver.remove(order.repo, order.branch);
     // wt deletes only what is in main, and a slice landed on its feature branch.

@@ -510,6 +510,51 @@ export const migrations = [
      opened_at TEXT NOT NULL,
      answered_at TEXT
    );`,
+  // Full runs after landings (ADR 0085). A landing is pending while landed_at is NULL, and spent once it has a run_id.
+  `CREATE TABLE full_check_projects (
+     repo TEXT PRIMARY KEY,
+     opted_in_commit TEXT NOT NULL,
+     opted_in_at TEXT NOT NULL,
+     every_merges INTEGER NOT NULL,
+     status_commit TEXT,
+     last_pass_commit TEXT,
+     last_pass_at TEXT
+   );
+   CREATE TABLE full_check_landings (
+     order_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     commit_sha TEXT NOT NULL,
+     landed_at TEXT,
+     run_id TEXT
+   );
+   CREATE TABLE full_check_runs (
+     run_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     source TEXT NOT NULL CHECK (source IN ('periodic', 'manual')),
+     commit_sha TEXT,
+     state TEXT NOT NULL CHECK (state IN ('running', 'passed', 'failed', 'interrupted')),
+     reason TEXT,
+     pid INTEGER NOT NULL,
+     started TEXT,
+     group_pid INTEGER,
+     group_started TEXT,
+     restarted INTEGER NOT NULL DEFAULT 0,
+     failures TEXT,
+     asked_at TEXT NOT NULL,
+     ended_at TEXT
+   );
+   CREATE UNIQUE INDEX full_check_running ON full_check_runs (repo) WHERE state = 'running';
+   CREATE TABLE full_check_periods (
+     period_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     since_commit TEXT NOT NULL,
+     since_at TEXT NOT NULL,
+     from_commit TEXT NOT NULL,
+     run_id TEXT NOT NULL,
+     request_id TEXT,
+     closed_at TEXT
+   );
+   CREATE UNIQUE INDEX full_check_open_period ON full_check_periods (repo) WHERE closed_at IS NULL;`,
 ];
 
 export type Db = DatabaseSync;
@@ -2833,6 +2878,57 @@ export function newestAttempt(db: Db, orderId: string): string {
     .attempt_id as string;
 }
 
+/** The commit that the merged order landed, or null if it landed none. */
+export function mergedCommit(db: Db, orderId: string): string | null {
+  return db.prepare("SELECT merged_commit FROM orders WHERE order_id = ?").get(orderId)!.merged_commit as string | null;
+}
+
+/** Opts the repository in at `tip` if it is not, and keeps its interval. */
+export function optInFullChecks(db: Db, repo: string, tip: string, every: number) {
+  db.prepare(
+    `INSERT INTO full_check_projects (repo, opted_in_commit, opted_in_at, every_merges) VALUES (?, ?, ?, ?)
+     ON CONFLICT (repo) DO UPDATE SET every_merges = excluded.every_merges`,
+  ).run(repo, tip, now(), every);
+}
+
+/** Forgets the opt-in tip, the count and the failing period. */
+export function optOutFullChecks(db: Db, repo: string) {
+  transaction(db, () => {
+    db.prepare("DELETE FROM full_check_projects WHERE repo = ?").run(repo);
+    db.prepare("DELETE FROM full_check_landings WHERE repo = ? AND run_id IS NULL").run(repo);
+    db.prepare("UPDATE full_check_periods SET closed_at = ? WHERE repo = ? AND closed_at IS NULL").run(now(), repo);
+  });
+}
+
+/** Records, before the fast-forward, that the order is about to land `commit` on the default branch. */
+export function addPendingLanding(
+  db: Db,
+  { repo, orderId, commit, tip, every }: { repo: string; orderId: string; commit: string; tip: string; every: number },
+) {
+  transaction(db, () => {
+    optInFullChecks(db, repo, tip, every);
+    db.prepare("INSERT OR REPLACE INTO full_check_landings (order_id, repo, commit_sha) VALUES (?, ?, ?)")
+      .run(orderId, repo, commit);
+  });
+}
+
+export function pendingLandings(db: Db, repo: string): { orderId: string; commit: string }[] {
+  return db
+    .prepare("SELECT order_id, commit_sha FROM full_check_landings WHERE repo = ? AND landed_at IS NULL")
+    .all(repo)
+    .map((row) => ({ orderId: row.order_id as string, commit: row.commit_sha as string }));
+}
+
+export function setLandingLanded(db: Db, orderId: string, commit: string) {
+  db.prepare("UPDATE full_check_landings SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
+    .run(now(), orderId, commit);
+}
+
+export function dropPendingLanding(db: Db, orderId: string, commit: string) {
+  db.prepare("DELETE FROM full_check_landings WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
+    .run(orderId, commit);
+}
+
 /** `homeCommit` is the approved commit of the project home that the merge landed under. */
 export function setMerged(db: Db, orderId: string, commit: string | null, homeCommit: string | null = null) {
   transaction(db, () => {
@@ -2845,6 +2941,8 @@ export function setMerged(db: Db, orderId: string, commit: string | null, homeCo
     ).run(commit, homeCommit, at, orderId);
     // With no commit nothing landed, so nothing is announced as merged.
     if (commit !== null && state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
+    db.prepare("UPDATE full_check_landings SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
+      .run(at, orderId, commit);
     // A merge that dies during the clean-up is started once more too.
     db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
     // The roster counts how long the foreman has been deciding from this, which must not include the wait.
@@ -3588,7 +3686,7 @@ export const recordTables: [table: string, where: string][] = [
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
   ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents",
-    "packets", "milestones"]
+    "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
 
