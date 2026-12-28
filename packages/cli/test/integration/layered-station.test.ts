@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { createClaudeCodeAdapter } from "@churn/agents";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { createOrder, joinLine, lineTickets, openDb, removeTicket } from "../../src/db.ts";
+import { integrationLane, integrationWorker } from "../integration-lane.ts";
 
 const ledger = join(root, "ran");
 const stage = (name: string, role: string, checks: string) => `    ${name}:
@@ -39,7 +40,8 @@ x-churn:
     target: main
   layeredChecks: { enabled: true }
   checks:
-${check("typecheck", "station")}${check("unit", "station", { runFiles: files })}${check("rules", "station")}${check("integration", "full")}blueprint:
+${check("typecheck", "station")}${check("unit", "station", { runFiles: files })}${check("rules", "station")}${check("integration", "full")}  lanes:
+${integrationLane("critic")}blueprint:
   worker: foreman
   start:
     to: code
@@ -49,6 +51,7 @@ ${stage("code", "coder", "typecheck, unit, rules, integration")}${stage("spike",
   ".factory/workers/coder/worker.md": worker("implement"),
   ".factory/workers/spiker/worker.md": worker("custom"),
   ".factory/workers/critic/worker.md": worker("review"),
+  ...integrationWorker,
   "test/unit/old.t": "old\n",
 });
 
@@ -69,8 +72,21 @@ const ran = () => readFileSync(ledger, "utf8").split("\n").filter(Boolean);
 const asked = (runDir: string, ...names: string[]) =>
   churn(["check", ...names], { CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) });
 
-const start = (role: string, order: string, script: string) =>
-  started(role, order, `${script}\nsay Done.\\nOUTCOME: done`);
+/** `churn start` in a factory with lanes needs a lane for a new order, so each order is made first, with none. */
+function start(role: string, order: string, script: string) {
+  mkdirSync(PROJECT_STATE_DIR, { recursive: true });
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  try {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug: order, title: order, goal: "g", direct: true, definitionHash: "",
+    });
+    // Without its input the order is worked by hand, so no attempt's end wakes the foreman.
+    db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
+  } finally {
+    db.close();
+  }
+  return started(role, order, `${script}\nsay Done.\\nOUTCOME: done`);
+}
 
 async function run(role: string, order: string, script: string) {
   clearLedger();

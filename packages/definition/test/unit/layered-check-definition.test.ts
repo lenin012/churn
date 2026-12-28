@@ -20,6 +20,17 @@ const lanes = `  lanes:
             prompt: Write the documents.
             x-churn: { checks: [typecheck, links] }
             to: end
+    integration:
+      goal: Repair the integration tests.
+      blueprint:
+        worker: foreman
+        start: { to: repair }
+        stages:
+          repair:
+            worker: integration
+            prompt: Repair.
+            x-churn: { checks: [typecheck] }
+            to: end
 `;
 
 const switched = (files: Files, value: string) =>
@@ -29,6 +40,7 @@ let layered = switched(example, "{ enabled: true }");
 layered = replace(layered, factory, "      timeoutMinutes: 5\n", "      timeoutMinutes: 5\n      level: station\n");
 layered = replace(layered, factory, "      timeoutMinutes: 15\n", "      timeoutMinutes: 15\n      level: full\n");
 layered = replace(layered, factory, "\nblueprint:\n", `${lanes}\nblueprint:\n`);
+layered[".factory/workers/integration/worker.md"] = example[".factory/workers/implementer/worker.md"]!;
 
 const failsAt = async (files: Files, path: string) => {
   const result = await load(files);
@@ -41,11 +53,11 @@ const failsAt = async (files: Files, path: string) => {
 
 test("root and lane levels survive loading and laneDefinition", async () => {
   const d = await definitionOf(layered);
-  assert.deepEqual(d.layeredChecks, { enabled: true });
+  assert.deepEqual(d.layeredChecks, { enabled: true, fullEveryMerges: 10 });
   assert.equal(d.checks.typecheck!.level, "station");
   assert.equal(d.checks.test!.level, "full");
   const lane = laneDefinition(d, "docs");
-  assert.deepEqual(lane.layeredChecks, { enabled: true });
+  assert.deepEqual(lane.layeredChecks, { enabled: true, fullEveryMerges: 10 });
   assert.deepEqual(
     Object.entries(lane.checks).map(([name, check]) => [name, check.level]),
     [["typecheck", "station"], ["test", "full"], ["links", "merge"]],

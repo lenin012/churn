@@ -1,6 +1,6 @@
 // `churn full-check` runs every check of one commit in a copy of its own, and changes nothing.
 import {
-  churn, cli, finished, git, PROJECT_STATE_DIR, repo, root, started, TEST_LIMIT_MS, until,
+  churn, cli, finished, git, PROJECT_STATE_DIR, repo, root, started, TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -15,6 +15,7 @@ import { createOrder } from "../../src/db.ts";
 import { mainOf, readSelection, selectionFile } from "../../src/release-state.ts";
 import { ledger, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
 import { foremanFactory } from "../foreman-factory.ts";
+import { integrationLane, integrationWorker } from "../integration-lane.ts";
 import { commit, sourceRepo } from "../release-env.ts";
 
 const limit = { timeout: TEST_LIMIT_MS };
@@ -63,8 +64,13 @@ const declare = () => {
   writeFileSync(path, readFileSync(path, "utf8")
     .replace(/  checks:\n(    .*\n)+/, () => `  layeredChecks: { enabled: true }\n  checks:\n${block}`)
     .replace("[install, typecheck, test]", "[install, typecheck, unit, integration]")
-    .replace("\nblueprint:\n", () => `\n${lanes}blueprint:\n`));
-  git(repo, "commit", "-q", "-a", "-m", "checks");
+    .replace("\nblueprint:\n", () => `\n${lanes}${integrationLane()}blueprint:\n`));
+  for (const [name, text] of Object.entries(integrationWorker)) {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), text);
+  }
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "checks");
 };
 declare();
 
@@ -212,10 +218,12 @@ test("a failing full check refuses `churn update` and leaves the selected runtim
     const yaml = files[factoryFile]!.replace(/  checks:\n    fixed: .*\n/, () => `  layeredChecks: { enabled: true }
   checks:
     fixed: { run: "true", level: station }
+    typecheck: { run: "true", level: station }
     integration: { run: "${integration}", level: full }
-`).replace("checks: [fixed]", "checks: [fixed, integration]");
+  lanes:
+${integrationLane()}`).replace("checks: [fixed]", "checks: [fixed, integration]");
     assert.notEqual(yaml, files[factoryFile]);
-    return { ...files, [factoryFile]: yaml };
+    return { ...files, ...integrationWorker, ".factory/workers/reviewer/worker.md": worker("review"), [factoryFile]: yaml };
   };
   const source = sourceRepo(join(root, "source"), factory("true"));
   // For the source's own code, which makes the first update.

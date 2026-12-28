@@ -18,6 +18,7 @@ import { type GrantInput, issueGrant } from "../../src/delegation.ts";
 import type { OrderDraft } from "../../src/draft.ts";
 import { mergeRun } from "../../src/merge.ts";
 import { commitOnMain, ledger, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
+import { integrationLane, integrationWorker } from "../integration-lane.ts";
 
 type Checks = Record<string, Partial<CheckSpec>>;
 
@@ -61,14 +62,30 @@ const lanes = `  lanes:
                 x-churn: { outcomes: [approve] }
 `;
 
-/** Replaces the switch and the factory-wide checks of the factory in `dir`, and commits everything there. */
+/**
+ * Replaces the switch and the factory-wide checks of the factory in `dir`, and commits everything there. The factory
+ * has the lane `integration` only with the switch on.
+ */
 function commitChecks(dir: string, declared: Checks = checks, enabled = true) {
   const path = join(dir, factoryFile);
   const block = Object.entries(declared).map(([name, spec]) => `    ${name}: ${JSON.stringify(spec)}\n`).join("");
-  writeFileSync(path, readFileSync(path, "utf8")
-    .replace(/(  layeredChecks: .*\n)?  checks:\n(    .*\n)+/,
-      () => `  layeredChecks: { enabled: ${enabled} }\n  checks:\n${block}`)
-    .replace("[install, typecheck, test]", "[install, typecheck, unit, integration]"));
+  const lane = integrationLane();
+  // No run of every check starts from the landings of this file.
+  const value = enabled ? "{ enabled: true, fullEveryMerges: 1000 }" : "{ enabled: false }";
+  let yaml = readFileSync(path, "utf8")
+    .replace(`  lanes:\n${lane}`, "")
+    .replace(lane, "")
+    .replace(/(  layeredChecks: .*\n)?  checks:\n(    .*\n)+/, () => `  layeredChecks: ${value}\n  checks:\n${block}`)
+    .replace("[install, typecheck, test]", "[install, typecheck, unit, integration]");
+  if (enabled) {
+    const header = yaml.includes("\n  lanes:\n") ? "" : "  lanes:\n";
+    yaml = yaml.replace("\nblueprint:\n", () => `\n${header}${lane}blueprint:\n`);
+  }
+  writeFileSync(path, yaml);
+  for (const [name, text] of Object.entries(integrationWorker)) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "--allow-empty", "-m", "checks");
 }
@@ -121,12 +138,15 @@ function assertLanded(slug: string, commit: string) {
   assert.equal(mainHead(), commit);
 }
 
-// Before the factory declares a lane, so that the handed-in order needs none.
+// The hand-in is under a factory with no lane, so that the handed-in order needs none.
 test("a landed enabled order is not reported as lacking a full check", limit, async () => {
   const file = "src/a.test.ts";
   mkdirSync(join(repo, "src"), { recursive: true });
-  commitChecks(repo, { ...checks, unit: { ...checks.unit, runFiles: { run: "true", files: "**/*.test.ts" } } });
+  const declared = { ...checks, unit: { ...checks.unit, runFiles: { run: "true", files: "**/*.test.ts" } } };
+  commitChecks(repo, declared);
   const landed = commitOnMain(file);
+  // A grant cannot hand in to a factory with lanes. The landing keeps the factory of its own commit.
+  commitChecks(repo, declared, false);
   // Only an installation with a side delegates. The other tests need none.
   configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
   const authority = await currentAuthority(repo, { account: "personal" });

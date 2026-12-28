@@ -13,7 +13,7 @@ export interface FactoryDefinition {
   protectedPaths: string[]; // gitignore-style patterns; a change to one is marked at the gate
   curator: CuratorRules;
   checks: Record<string, CheckSpec>;
-  layeredChecks?: { enabled: boolean }; // when enabled, every check has a level
+  layeredChecks?: { enabled: boolean; fullEveryMerges?: number }; // when enabled, every check has a level and fullEveryMerges is set
   roles: Record<string, Role>;
   foreman: string; // key in roles
   start: string; // first stage

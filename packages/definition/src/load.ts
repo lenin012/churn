@@ -72,6 +72,18 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     requireLevels(shared, "x-churn", "checks");
     for (const [id, lane] of Object.entries<any>(xchurn.lanes ?? {}))
       requireLevels(lane.checks ?? {}, "x-churn", "lanes", id, "checks");
+
+    // A failed full run drafts a repair in this lane (ADR 0085).
+    const remedy =
+      "add the lane `integration`, whose build stage uses the role `integration`, " +
+      "or set x-churn.layeredChecks.enabled to false";
+    const lane = lanes?.integration;
+    const builders = Object.values(lane?.stages ?? {}).filter((s) => roles[s.role]?.kind === "implement");
+    if (!lane) report("factory.yaml", "/x-churn/lanes", `there is no lane \`integration\`; ${remedy}`);
+    else if (!builders.length || builders.some((s) => s.role !== "integration")) {
+      const at = "/x-churn/lanes/integration/blueprint";
+      report("factory.yaml", at, `the lane \`integration\` is not built by the role \`integration\`; ${remedy}`);
+    }
   }
   const target: string = xchurn.merge?.target ?? "main";
   const defaultBranch = await source.defaultBranch?.();
@@ -100,7 +112,11 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     curator: { mustAsk: xchurn.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
     checks: toChecks(xchurn.checks),
     // Only when declared, so that the hash of a definition without it does not change.
-    ...(xchurn.layeredChecks && { layeredChecks: { enabled: xchurn.layeredChecks.enabled } }),
+    ...(xchurn.layeredChecks && {
+      layeredChecks: xchurn.layeredChecks.enabled
+        ? { enabled: true, fullEveryMerges: xchurn.layeredChecks.fullEveryMerges ?? 10 }
+        : { enabled: false },
+    }),
     roles,
     foreman,
     start,
