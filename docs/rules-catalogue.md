@@ -646,10 +646,11 @@ The whole feature passes the full gate when it lands on the default branch.
 - Tests: `packages/cli/test/integration/feature-landing.test.ts`, `packages/cli/test/integration/feature-landing-2.test.ts`, `packages/cli/test/integration/feature-landing-3.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/merge-candidate-checks.test.ts`, `packages/cli/test/integration/lane-landing.test.ts`
 
 ### landing-19
-A merge killed after its fast-forward is recorded as landed, and is not rebased past the landed commit.
-- ADR: `docs/adr/0040-a-dead-merge-is-started-again.md`, `docs/adr/0052-slices-land-on-a-feature-branch.md`
-- Code: `packages/cli/src/merge.ts:163`, `packages/cli/src/merge.ts:389-395`, `packages/cli/src/merge.ts:479-480`
-- Tests: `packages/cli/test/integration/feature-branch.test.ts`, `packages/cli/test/integration/merge.test.ts`
+When a merge killed after its fast-forward runs again, a slice is recorded as merged at the commit that landed, and so is a standalone order that needs neither a review nor an owner gate, as long as its target has not moved.
+- ADR: `docs/adr/0052-slices-land-on-a-feature-branch.md:31` for a slice only; `docs/adr/0040-a-dead-merge-is-started-again.md:26` promises more, that every interrupted merge finishes without the owner.
+- Code: `packages/cli/src/merge.ts:390-396` and `packages/cli/src/merge.ts:480-481` for a slice; `packages/cli/src/merge.ts:398-403` and `packages/cli/src/merge.ts:446-455` for a standalone order
+- Tests: `packages/cli/test/integration/feature-branch.test.ts` for a slice, `packages/cli/test/integration/merge.test.ts` for an order in a factory without a review stage; a reviewed order that lands on the default branch, one with an owner gate and a target that has moved have no test.
+- Defect: see [D-10](#defects).
 
 ### landing-20
 Merges into the default branch take turns in the project's test line in the order in which they were asked; a slice takes no turn.
@@ -682,10 +683,11 @@ With the merge policy `manual`, a finished order waits for the owner to merge it
 - Tests: `packages/cli/test/integration/layered-full-check.test.ts`
 
 ### landing-25
-An order whose rebased head is the target runs no check at a full gate and ends as merged.
-- ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`
-- Code: `packages/cli/src/merge.ts:163`
-- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`
+An order whose rebased head is the target runs no check at a full gate, and ends as merged only if every approval of the exact change that it needs, by its review or at its owner gate, was of an empty change.
+- ADR: `docs/adr/0041-an-unchecked-order-is-proved-by-every-check.md`, `docs/adr/0048-named-tests-at-the-station-full-checks-at-merge.md`, `docs/adr/0049-a-review-approves-each-change.md:26` for the approval; none states the case of an empty change. The order that lands a feature and a one-order feature need no review of the exact change.
+- Code: `packages/cli/src/merge.ts:164`, `packages/cli/src/merge.ts:370-382`, `packages/cli/src/merge.ts:446-455`, `packages/cli/src/review.ts:57-63`
+- Tests: `packages/cli/test/integration/merge-2.test.ts`, `packages/cli/test/integration/merge-3.test.ts`, both in a factory without a review stage; an order that needs a review or an owner gate has no test.
+- Defect: see [D-10](#defects), for an order whose own commit is already the target.
 
 ### landing-26
 When an order waits for the owner's merge, a reply is no approval: it is refused and changes nothing.
@@ -1131,4 +1133,7 @@ These were read in the code and the ADRs, and not reproduced by a run. None is f
 - **D-07 (retries-07, landing-02).** `docs/adr/0049-a-review-approves-each-change.md:18` says that the runtime does not enforce the review gate yet. The code enforces it (`packages/cli/src/db.ts:2607-2622`, `packages/cli/src/merge.ts:448-454`).
 - **D-08 (orders-49).** `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md:37` says that checks also run with the worker's mark. The code removes `CHURN_WORKER` from a check's environment and sets `CHURN_CHECK` (`packages/cli/src/checks.ts:269`, `packages/cli/src/checks.ts:288`), which only `churn full-check` and `churn update` refuse (`packages/cli/src/main.ts:252`, `packages/cli/src/release-update.ts:11`).
 - **D-09 (lanes-06).** `docs/adr/0081-one-factory-can-declare-lanes.md:22` says that an order runs the stages of the definition that it was made with. Only an order of a factory with a project home is pinned: without one, `sourceFor` reads the checkout as it is now (`packages/cli/src/project-home.ts:133-142`), so an edit of a lane's stages reaches its open orders.
+- **D-10 (landing-19, landing-25).** A merge into the default branch that is killed after its fast-forward does not always finish when it runs again, though `docs/adr/0040-a-dead-merge-is-started-again.md:26` says that an interrupted merge finishes without the owner. Only a slice records its commit before its target moves and returns early on it (`packages/cli/src/merge.ts:390-396`, `packages/cli/src/merge.ts:480-481`), which is all that `docs/adr/0052-slices-land-on-a-feature-branch.md:31` promises.
+  - For any other order whose commit has landed, the change is now empty, so `changeId` returns an empty string (`packages/cli/src/review.ts:57-63`). That is not the change that was approved, so a standalone order with a review stage fails with the cause `review` (`packages/cli/src/merge.ts:450-455`), and so does any order with an owner gate (`packages/cli/src/merge.ts:370-374`, `packages/cli/src/merge.ts:447-448`). The landed order then gets a `merge_failed` event, or is blocked if it has no foreman or no repairs left (`packages/cli/src/merge.ts:549-568`).
+  - If the target has moved on, the rebase takes the branch past the commit that landed (`packages/cli/src/merge.ts:399-402`). An order that needs no such approval can then be recorded as merged at the target's later commit (`packages/cli/src/merge.ts:497`, `packages/cli/src/merge.ts:569`).
 
