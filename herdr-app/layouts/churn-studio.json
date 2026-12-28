@@ -78,7 +78,7 @@
               "size": {
                 "weight": 11
               },
-              "min": 500,
+              "min": 440,
               "background": "canvas",
               "content": {
                 "mod": "churn-studio",

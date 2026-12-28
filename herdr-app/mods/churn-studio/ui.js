@@ -5,6 +5,8 @@ import { theme } from "herdr";
 import * as C from "./controls.js";
 
 export const MONO = "JetBrains Mono";
+// From this panel width the factory's groups stand side by side and an opened order has a column of its own.
+export const COLUMNS = 1500;
 
 // A running mark is Herdr's own spinner; the rest are Lucide at the brand's 1.75 stroke.
 export const icon = (name, size, color) =>

@@ -43,42 +43,54 @@ const panel = (t) => div().flex().flex_col().min_w(0).rounded(9).border(1).borde
 const panelTitle = (title) => div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(title);
 const mono = (value, color) => text(value, 12, color).font_family(MONO).min_w(0).truncate();
 
-function notice(view, t, order, item, check) {
+function notice(view, t, order, item, check, width) {
   const at = STATION_NAMES[currentStation(order)];
   const lead = item && (LEADS[item.action] ?? (at ? `Blocked at ${at}` : "Blocked"));
   const reason = item && order.reason;
   const why = reason ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}` : explain(order);
-  return h_flex().flex_none().gap(12).px(14).py(10).items_center().rounded(9).border(1)
-    .border_color(item ? tint(t.blocked, "66") : t.border)
-    .bg(item ? tint(t.blocked, "17") : t.raised)
-    .child(icon(item ? "alert" : "clock", 16, item ? t.blocked : t.muted))
-    .child(v_flex().flex_1().min_w(0).line_height(1.45)
-      .when(Boolean(lead), (el) => el.child(div().text_size(13).font_semibold().child(`${lead}.`)))
-      .child(div().whitespace_normal().text_size(13).child(why)))
-    .when(Boolean(check), (el) => el.child(raisedButton(t, `read-${order.order}`, "Read failed check", (cx) => {
+  const buttons = [
+    check && raisedButton(t, `read-${order.order}`, "Read failed check", (cx) => {
       view.checks.set(order.order, check.name);
       view.unfolded.add(`log ${order.order}`);
       cx.notify();
-    }, { icon: path("file") })))
-    .when(Boolean(item), (el) => el.child(accentButton(t, `notice-${item.key}`, item.action,
-      (cx) => openItem(view, item, cx)).h(28)));
+    }, { icon: path("file") }),
+    item && accentButton(t, `notice-${item.key}`, item.action, (cx) => openItem(view, item, cx)).h(28),
+  ].filter(Boolean);
+  // With little room the buttons go under the reason.
+  const slim = width < 520;
+  const reasonRow = h_flex().flex_1().min_w(0).gap(12).items_center()
+    .child(icon(item ? "alert" : "clock", 16, item ? t.blocked : t.muted))
+    .child(v_flex().flex_1().min_w(0).line_height(1.45)
+      .when(Boolean(lead), (el) => el.child(div().text_size(13).font_semibold().child(`${lead}.`)))
+      .child(div().whitespace_normal().text_size(13).child(why)));
+  return h_flex().flex_none().gap(12).px(14).py(10).items_center().rounded(9).border(1)
+    .border_color(item ? tint(t.blocked, "66") : t.border)
+    .bg(item ? tint(t.blocked, "17") : t.raised)
+    .when(slim, (el) => el.flex_col().items_start().gap(8))
+    .child(slim ? reasonRow.flex_none().w_full() : reasonRow)
+    .when(buttons.length > 0, (el) => el.child(h_flex().flex_none().gap(8).children(buttons)));
 }
 
-function stageLine(view, t, order) {
-  const tight = (view.panelWidth ?? 1000) < 820;
-  return h_flex().flex_none().px(14).py(9).gap(tight ? 8 : 12).items_center()
+function stageLine(t, order, width) {
+  const tight = width < 820;
+  const stages = stagesOf(order).map(({ station, state, note }) => {
+    const [name, tone] = MARKS[state];
+    return h_flex().flex_none().gap(8).items_center()
+      .child(icon(name, 17, t[tone] ?? t.muted))
+      .child(v_flex()
+        .child(text(STATION_NAMES[station], 12.5).font_semibold())
+        .child(text(note, 12, state === "failed" ? t.ansi1 : t.muted)));
+  });
+  const box = div().flex().flex_none().px(14).py(9).rounded(9).border(1).border_color(t.border);
+  // With little room, two rows of three.
+  if (width < 520) {
+    return box.flex_col().gap(8).children([0, 3].map((from) => h_flex().gap(8)
+      .children(stages.slice(from, from + 3).map((stage) => div().flex_1().min_w(0).child(stage)))));
+  }
+  return box.gap(tight ? 8 : 12).items_center()
     .when(tight, (el) => el.flex_wrap())
-    .rounded(9).border(1).border_color(t.border)
-    .children(stagesOf(order).flatMap(({ station, state, note }, i) => {
-      const [name, tone] = MARKS[state];
-      const stage = h_flex().flex_none().gap(8).items_center()
-        .child(icon(name, 17, t[tone] ?? t.muted))
-        .child(v_flex()
-          .child(text(STATION_NAMES[station], 12.5).font_semibold())
-          .child(text(note, 12, state === "failed" ? t.ansi1 : t.muted)));
-      const line = div().flex_1().min_w(8).h(1).bg(t.input);
-      return i && !tight ? [line, stage] : [stage];
-    }));
+    .children(stages.flatMap((stage, i) =>
+      (i && !tight ? [div().flex_1().min_w(8).h(1).bg(t.input), stage] : [stage])));
 }
 
 function checkRows(view, t, order, checks, picked) {
@@ -168,19 +180,19 @@ function detailsPanel(view, t, project, order, attempts, live) {
 }
 
 // An order opened in place. `item`: what it needs from the owner, or null.
-export function details(view, t, project, order, id, live, item, cx) {
+export function details(view, t, project, order, id, live, item, cx, width = view.panelWidth ?? 1000) {
   const checks = checksOf(order);
   const picked = checks.find((c) => !c.ok && c.name === view.checks.get(order.order)) ?? checks.find((c) => !c.ok);
   const attempts = order.tasks.flatMap((task) => task.attempts).toSorted((a, b) => a.startedAt.localeCompare(b.startedAt));
   const report = !picked && attempts.findLast((attempt) => attempt.summary);
-  const stacked = (view.panelWidth ?? 1000) < 820;
+  const stacked = width < 820;
   const key = `history ${order.order}`;
   const history = view.unfolded.has(key);
   const column = (child, grow) => (stacked ? child : child.flex_1().flex_basis(0).flex_grow(grow));
 
   return v_flex().flex_none().p(14).gap(10).border_t(1).border_color(t.border)
-    .child(notice(view, t, order, item, picked))
-    .child(stageLine(view, t, order))
+    .child(notice(view, t, order, item, picked, width))
+    .child(stageLine(t, order, width))
     .child(div().flex().flex_none().gap(10)
       .when(stacked, (el) => el.flex_col())
       .child(column(checkRows(view, t, order, checks, picked), 27))

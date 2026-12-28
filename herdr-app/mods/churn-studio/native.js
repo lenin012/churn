@@ -20,7 +20,7 @@ import { emptyState, icon, path, press, text } from "./ui.js";
 const NARROW = 480;
 // Whether the factory view shows what needs the owner.
 export const OPEN = "churn.studio.open";
-// `{needs, at}`: the count, and when it was read.
+// `{needs, at}`: the count, and when it was read. `{missing: true, at}`: Churn is not installed.
 export const SUMMARY = "churn.studio.summary";
 export const SUMMARY_AGE = 60_000;
 // When the bar asked the factory view for New Work.
@@ -168,7 +168,10 @@ export function button(t, id, label, action, { primary = false, on = false, tip 
 // The window's top bar.
 export function bar(view, t = theme()) {
   const compact = view.width !== undefined && view.width < 1100;
+  const narrow = view.width !== undefined && view.width < NARROW_WINDOW;
   const first = firstRun();
+  // No factory to work with: the bar of the first run.
+  const reduced = first || Boolean(shared(SUMMARY)?.missing);
   const mode = viewMode();
   const project = shared("churn.studio.view")?.project;
   const name = shared(OPEN) || !project || project === "all" ? "All projects" : project.split("/").at(-1);
@@ -198,17 +201,22 @@ export function bar(view, t = theme()) {
       .when(!compact, (el) => el.child(h_flex().gap(4)
         .child(text("Churn", 13.5).font_bold())
         .child(text("Studio", 13.5, t.muted)))))
-    .when(!first, (el) => el.child(boxed("bar-project", `Project ${name}`, () => openSwitcher(view)).px(11)
+    .when(!reduced, (el) => el.child(boxed("bar-project", `Project ${name}`, () => openSwitcher(view)).px(11)
       .when(Boolean(shared(SWITCHER)), (b) => b.border_color(t.accent))
       .child(icon("folder", 15, t.muted))
       .child(text(name, 13).font_semibold())
       .child(icon("chevron-down", 13, t.muted))))
-    .child(h_flex().flex_1().min_w(0).justify_center()
-      .child(boxed("bar-search", "Search or run a command", () => run("app.palette"))
-        .w_full().max_w(340).px(11).justify_start().overflow_hidden()
-        .child(icon("search", 15, t.muted))
-        .child(text("Search or run a command", 13, t.muted).min_w(0).truncate())))
-    .when(!first, (el) => el
+    .child(narrow
+      ? h_flex().flex_1().min_w(0).justify_end()
+        .child(press("bar-search", "Search or run a command", () => run("app.palette"))
+          .size(31).rounded(8).justify_center().hover((s) => s.bg(t.hover))
+          .child(icon("search", 15, t.muted)))
+      : h_flex().flex_1().min_w(0).justify_center()
+        .child(boxed("bar-search", "Search or run a command", () => run("app.palette"))
+          .w_full().max_w(340).px(11).justify_start().overflow_hidden()
+          .child(icon("search", 15, t.muted))
+          .child(text("Search or run a command", 13, t.muted).min_w(0).truncate())))
+    .when(!reduced, (el) => el
       .child(C.segmented({ ...t, background: t.surface, raised: t.selected }, "studio-mode",
         MODES.map((item) => [item.id, compact ? "" : item.label, { icon: path(item.icon), tip: item.tip, name: item.tip }]),
         mode, (id, cx) => setMode(MODES.find((item) => item.id === id), cx)).h(31).items_center().rounded(9))
@@ -217,13 +225,19 @@ export function bar(view, t = theme()) {
         setShared(NEW_WORK, Date.now());
         cx.notify();
       }, { kind: "primary", icon: path("plus") }).h(31).font_semibold().text_size(13)))
-    .when(first, (el) => el.child(press("studio-set-up", "Set up the factory",
-      () => ask({ type: "repository", purpose: "onboard" }))
+    .when(reduced, (el) => el.child(press("studio-set-up", "Set up the factory", () => {
+      // The factory view asks, and may be hidden.
+      run("layout.show", { id: "factory" });
+      ask({ type: "repository", purpose: "onboard" });
+    })
       .h(31).px(12).gap(8).rounded(8).hover((s) => s.bg(t.hover))
       .child(icon("layout", 15, t.muted))
       .child(text("Set up the factory", 13, t.muted).font_semibold())))
-    .child(C.button({ ...t, raised: t.surface }, "studio-new-terminal", "Terminal", newTerminal,
-      { icon: path("plus"), name: "New terminal", kind: first ? "primary" : undefined }).h(31).px(13).font_semibold().text_size(13))
+    .child(narrow && !reduced
+      ? boxed("studio-new-terminal", "New terminal", newTerminal).w(31).child(icon("terminal", 15, t.foreground))
+      : C.button({ ...t, raised: t.surface }, "studio-new-terminal", "Terminal", newTerminal,
+        { icon: path("plus"), name: "New terminal", kind: reduced ? "primary" : undefined })
+        .h(31).px(13).font_semibold().text_size(13))
     .child(press("studio-more", "More", () => openMenu(view))
       .size(28).rounded(6).justify_center().hover((s) => s.bg(t.hover))
       .when(Boolean(shared(MENU)), (el) => el.bg(t.selected))

@@ -8,7 +8,7 @@ import { ask, closeSelf, openDialog, RESULT } from "./host.js";
 import { OPEN } from "./native.js";
 import { lockTarget } from "./project.js";
 import {
-  accentButton, ago, backdrop, badge, card, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, MONO,
+  accentButton, ago, backdrop, badge, card, COLUMNS, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, MONO,
   path, radio, raisedButton, sheet, text, tint,
 } from "./ui.js";
 import { checksOf, explain, quietLine, shortId, workList } from "./work.js";
@@ -49,11 +49,12 @@ export function showOrder(view, item, cx) {
     project: item.repo,
     filter: null,
     groups: { ...state?.groups, "Needs you": true },
-    open: { ...state?.open, [`${item.repo}\n${item.id}`]: true },
+    // Columns have room for one opened order.
+    open: { ...(view.panelWidth >= COLUMNS ? {} : state?.open), [`${item.repo}\n${item.id}`]: true },
   }, cx);
 }
 
-function needCard(view, t, item) {
+export function needCard(view, t, item) {
   const [kind, mark] = KINDS[item.action] ?? [item.action, "alert"];
   const where = item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id);
   const failed = item.kind === "order" && checksOf(item.record).some((check) => !check.ok);

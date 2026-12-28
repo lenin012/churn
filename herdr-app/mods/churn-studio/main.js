@@ -16,7 +16,7 @@ import { isOnboarding } from "./onboard.js";
 import { approveRepository, chooseRepository, onboardPanel, openOnboarding } from "./onboard-view.js";
 import { callChurn, isOld, joinProjects, readState } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
-import { header as factoryHeader, overviewBody } from "./factory-view.js";
+import { CONTENT, header as factoryHeader, NARROW, overviewBody } from "./factory-view.js";
 import { paneHead } from "./pane-view.js";
 import { initSideMenu, sideMenu } from "./side-menus.js";
 import { sidebarOrders } from "./side-model.js";
@@ -44,6 +44,13 @@ function age(since) {
   const minutes = Math.floor((Date.now() - since) / 60_000);
   if (minutes < 1) return "less than a minute ago";
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
+}
+
+// Without Churn the last summary is of nothing, and the bar offers no factory work.
+function writeMissing() {
+  const last = shared(SUMMARY);
+  if (last?.missing && Date.now() - last.at < SUMMARY_AGE / 2) return;
+  setShared(SUMMARY, { missing: true, at: Date.now() });
 }
 
 // Writes only a new count or a newer time, as each write redraws every mod.
@@ -242,8 +249,9 @@ export default class ChurnStudio extends View {
       cx.spawn(async (cx) => {
         try {
           writeSummary(await readProjects(exec), Date.now());
-        } catch {
+        } catch (e) {
           // The factory view says why a read fails.
+          if (e.kind === "missing") writeMissing();
         }
         this.loading = false;
         cx.notify();
@@ -304,8 +312,7 @@ export default class ChurnStudio extends View {
         }
       }));
       this.loading = false;
-      // Without Churn the last summary is of nothing.
-      if (!this.projects && Object.values(this.errors)[0]?.kind === "missing") setShared(SUMMARY, null);
+      if (!this.projects && Object.values(this.errors)[0]?.kind === "missing") writeMissing();
       const current = !Object.keys(this.errors).length;
       if (current) this.dataAt = Date.now();
       if (changed) {
@@ -360,7 +367,7 @@ export default class ChurnStudio extends View {
       .id("churn-studio-factory")
       .size_full()
       .min_h(0)
-      .px(20)
+      .px(this.panelWidth < NARROW ? 16 : Math.max(20, ((this.panelWidth ?? 0) - CONTENT) / 2))
       .pt(17)
       .pb(12)
       .bg(t.canvas)
@@ -384,7 +391,7 @@ export default class ChurnStudio extends View {
     if (this.onboard) {
       return root.gap(12)
         .when(this.state === "stale", (el) => el.child(this.statusLine(t)))
-        .child(onboardPanel(this, t));
+        .child(v_flex().flex_none().w_full().max_w(760).self_center().gap(12).child(onboardPanel(this, t)));
     }
     if (firstRun()) {
       return page(welcome({

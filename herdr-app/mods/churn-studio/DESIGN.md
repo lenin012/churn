@@ -114,10 +114,41 @@ the factory view's own field.
   listed again in another group. A request the curator is working on is listed under "In progress".
 - The station filter keeps the open work that is at that station now, as its card counts it, so settled
   orders are hidden. It is one filter: the card, the stations dropdown and the chip all set `filter`.
-- From a panel width of 860 (`WIDE` in `factory-view.js`) the groups are full tables with a header, and the
-  station cards list two ids. Below it, rows are compact.
-- Under a station or text filter, empty groups are not drawn.
+- A group with no rows is not drawn.
+- Waiting and Completed start folded below `WIDE`, unless a filter is on.
 - A copy with no `role` (`mod.open`) is the menu.
+
+## Widths
+
+The factory panel picks its form from its own width; the constants are in `factory-view.js` (`COLUMNS` in `ui.js`).
+
+| Panel | What changes |
+|---|---|
+| under 500 (`NARROW`, a 900 px window) | rows without station or time, stacked counts, no filter controls (a typed filter does not apply), no path or "Updated" in the header |
+| under 520 | an opened order puts its buttons under the reason and its stations in two rows of three |
+| under 560 (`TWO_ROWS`) | the stations are two rows of three |
+| from 860 (`WIDE`) | full tables with a header; station cards list two ids |
+| from 1500 (`COLUMNS`) | counts and stations in one row; Needs you as cards, work in progress as cards with a stage bar, the other groups beside them; an opened order has a column of its own, and one is open at a time |
+| over 1950 (`CONTENT`) | the content stays that wide, in the middle |
+
+The window: under 1100 the bar drops its labels; under 1000 it also shows search and the terminal as icons, and the
+sidebar folds to its rail. The layout lets the factory panel go down to 440.
+
+Against the wide frame: the sidebar is 231, not 279 (drag it), and the filter controls stay, which it does not draw.
+
+## Without Churn
+
+`churn.studio.summary` is `{ missing: true, at }`, and the bar is the one of the first run.
+
+## Screenshots
+
+`sh herdr-app/test/shots.sh <output folder>` takes every screen, in about five minutes. It starts a Herdr of its own:
+home, sockets, session and Churn folders are in a temporary folder that it removes, and it takes nothing from the
+caller's Herdr, so it never touches the owner's home or window. The window shows on screen while it runs, up to
+3440 x 1330 for `wide.png`. It stages states through `test/churn.sh` and the helper mod `test/poke`; its installed
+copy of the mod shows old records after one minute, not two.
+
+A window takes its size from `window.json` in its home at start, so another width means a restart.
 
 ## Dialogs and popovers
 

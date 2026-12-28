@@ -1,0 +1,312 @@
+#!/bin/sh
+# Takes every screenshot of Churn Studio in a Herdr of its own, after docs/screenshots/ of Herdr Power Tools
+# (https://github.com/stefanoginella/herdr-powertools). Usage: sh herdr-app/test/shots.sh <output folder>
+set -eu
+
+[ $# -eq 1 ] || { echo "usage: sh $0 <output folder>" >&2; exit 2; }
+mkdir -p "$1"
+out="$(cd "$1" && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
+app="$(command -v herdr-app)"
+hc="$(command -v hc)"
+
+# Everything Herdr reads and writes is in this folder. Nothing of the caller's Herdr is kept.
+made="$(mktemp -d /tmp/churn-shots.XXXXXX)" || { echo "shots: cannot make a temporary folder" >&2; exit 1; }
+tmp="$(cd "$made" && pwd -P)"
+for name in $(env | grep -E '^(HC|HERDR|CHURN|XDG)_' | cut -d= -f1); do unset "$name"; done
+export HOME="$tmp/home" HERDR_APP_HOME="$tmp/app" HC_SOCKET="$tmp/c.sock" HC_SESSION=churn-shots
+export CHURN_STATE_DIR="$tmp/state" CHURN_CONFIG_DIR="$tmp/config" CHURN_COMMAND="$here/churn.sh" TMPDIR="$tmp/tmp"
+export SHELL=/bin/zsh HERDR_APP_NO_UPDATE=1 HERDR_APP_NO_SOUND=1 HERDR_TELEMETRY=0 GIT_CONFIG_NOSYSTEM=1
+
+app_pid=
+failed=0
+
+running() { "$app" status >/dev/null 2>&1; }
+cmd() { "$app" do "$@" >/dev/null; }
+
+# start <width> <height>
+start() {
+  printf '{"state":"windowed","bounds":[0,25,%s,%s]}\n' "$1" "$2" >"$HERDR_APP_HOME/window.json"
+  (cd "$tmp" && exec "$app" >>"$tmp/app.log" 2>&1) &
+  app_pid=$!
+  tries=0
+  until running; do
+    tries=$((tries + 1))
+    [ $tries -lt 60 ] || { echo "shots: Herdr did not start, see its log: $(tail -3 "$tmp/app.log")" >&2; exit 1; }
+    sleep 0.5
+  done
+  sleep 2
+}
+
+stop() {
+  [ -n "$app_pid" ] || return 0
+  "$app" do app.quit >/dev/null 2>&1 || true
+  tries=0
+  while kill -0 "$app_pid" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ $tries -lt 20 ] || { kill "$app_pid" 2>/dev/null || true; break; }
+    sleep 0.5
+  done
+  app_pid=
+}
+
+cleanup() {
+  # Ends the terminals first, so that the core keeps none of them.
+  for id in $spaces_made; do "$app" do space.close "{\"id\":\"$id\",\"confirmed\":true}" >/dev/null 2>&1 || true; done
+  stop
+  "$hc" server stop >/dev/null 2>&1 || true
+  sleep 1
+  rm -rf "$tmp"
+}
+spaces_made=
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---- the home: a plain prompt, made-up projects, Studio and the helper that stages it ----
+
+mkdir -p "$HOME/code/website" "$HOME/code/churn" "$HOME/code/docs-site" "$HERDR_APP_HOME/mods" "$CHURN_STATE_DIR" \
+  "$CHURN_CONFIG_DIR" "$TMPDIR"
+printf 'PROMPT="%%F{4}%%~%%f main\n$ "\nHISTFILE=/dev/null\n' >"$HOME/.zshrc"
+
+cat >"$HOME/shell.txt" <<'EOF'
+$ git status -sb
+## main...origin/main
+ M src/retry.ts
+$ npm test -- retry
+ PASS  test/retry.test.ts
+  ✓ requeues a failed send (12 ms)
+  ✓ buries a job after 5 tries (3 ms)
+
+Tests: 2 passed, 2 total
+EOF
+cat >"$HOME/driver.txt" <<'EOF'
+09:41:07  CH-142  build   attempt 2 started
+09:41:52  CH-141  test    running 48 checks
+09:42:10  CH-144  blocked: needs the owner
+09:43:31  CH-148  plan    started
+EOF
+cat >"$HOME/logs.txt" <<'EOF'
+09:40:02 GET /          200  12 ms
+09:40:02 GET /app.css   200   3 ms
+09:40:11 GET /status    200  18 ms
+EOF
+cat >"$HOME/dev.txt" <<'EOF'
+$ npm run dev
+
+> website@1.4.0 dev
+> vite
+
+  Local:   http://localhost:5173/
+  press h + enter to show help
+EOF
+
+docs="$HOME/code/docs-site"
+printf '# Docs site\n' >"$docs/README.md"
+git -C "$docs" init -q -b main
+git -C "$docs" remote add origin https://example.com/you/docs-site.git
+git -C "$docs" add README.md
+git -C "$docs" -c user.name=you -c user.email=you@example.com commit -qm 'docs: start'
+
+# Git repositories, so that a workspace's menu offers worktrees.
+git -C "$HOME/code/website" init -q -b main
+git -C "$HOME/code/churn" init -q -b main
+
+sh "$here/../install.sh"
+cp -R "$here/poke" "$HERDR_APP_HOME/mods/poke"
+# The page of old records shows after two minutes. This copy waits one.
+sed 's/STALE_AFTER = 120_000/STALE_AFTER = 60_000/' "$here/../mods/churn-studio/project.js" \
+  >"$HERDR_APP_HOME/mods/churn-studio/project.js"
+echo '{"zoom":1.0,"sounds":{"enabled":false},"telemetry":false,"updates":"off"}' >"$HERDR_APP_HOME/settings.json"
+# Herdr's own welcome and update notice would cover the window.
+version="$("$app" --version | awk '{ print $NF }')"
+printf '{"last_run":"%s","presented":[]}\n' "$version" >"$HERDR_APP_HOME/update-notes.json"
+echo '{"frame.welcomed":"done"}' >"$HERDR_APP_HOME/shared.json"
+
+# ---- the steps a shot is made of ----
+
+now() { echo "$(date +%s)000"; }
+
+# showing <file>: the argv of a terminal that shows a file and stays open. A split runs its argv without a shell,
+# and writes before its pane has a size, so it waits.
+showing() { printf '["sh","-c","sleep 1; cat \\"$HOME/%s\\"; exec /bin/zsh"]' "$1"; }
+
+# space <name>: a workspace in that project folder, its first terminal showing a file. Sets `made_space`.
+space() {
+  made_space="$("$app" do space.new "{\"name\":\"$1\",\"folder\":\"$HOME/code/$1\",\"machine\":\"\",\"argv\":[\"cat\",\"$HOME/$2\"]}" |
+    sed -n 's/.*"space": *"\([^"]*\)".*/\1/p')"
+  spaces_made="$spaces_made $made_space"
+}
+
+# poke <json members>: puts them into shared state.
+poke() {
+  printf '{%s}\n' "$1" >"$HERDR_APP_HOME/poke.json"
+  cmd mod.open '{"name":"poke"}'
+  sleep 1
+}
+
+# view [filter] [open orders] [project]: what the factory shows. The keys are those of DESIGN.md.
+view() {
+  printf '"churn.studio.view":{"project":%s,"closed":{},"filter":%s,"groups":{},"open":{%s},"more":{},"sort":"oldest","listSort":"newest"},"churn.studio.open":false' \
+    "${3:-\"/tmp/demo/churn\"}" "${1:-null}" "${2:-}"
+}
+
+# fresh <stand-in mode> <both|factory|terminals> [json members]: mods that start anew and read the stand-in.
+fresh() {
+  echo "$1" >"$CHURN_STATE_DIR/stand-in"
+  cmd layout.switch '{"name":"main"}'
+  sleep 1
+  poke "${3:-$(view)}"
+  cmd layout.switch '{"name":"churn-studio"}'
+  case $2 in
+    both) show sheet factory; hide rail ;;
+    factory) show factory rail; hide sheet ;;
+    terminals) show sheet; hide factory rail ;;
+  esac
+  sleep 4
+}
+show() { for id in "$@"; do cmd layout.show "{\"id\":\"$id\"}"; done; }
+hide() { for id in "$@"; do cmd layout.hide "{\"id\":\"$id\"}"; done; }
+
+# ask <what> [json members]: opens what a button would.
+ask() {
+  poke "\"churn.studio.show\":{\"at\":$(now),\"what\":\"$1\"${2:+,$2}}"
+  sleep 2
+}
+
+close_overlay() { cmd overlay.close || true; sleep 1; }
+
+# shoot <name>
+shoot() {
+  sleep 1
+  if "$app" shot "$out/$1.png" >/dev/null && "$app" status | grep -q '"errors": \[\]'; then
+    echo "ok      $1.png"
+  else
+    echo "FAILED  $1.png"
+    "$app" status >&2 || true
+    failed=1
+  fi
+}
+
+# ---- the shots ----
+
+start 1280 820
+cmd layout.switch '{"name":"churn-studio"}'
+space website dev.txt
+website=$made_space
+space docs-site logs.txt
+docs_space=$made_space
+space churn shell.txt
+churn=$made_space
+
+fresh normal both
+shoot both
+
+fresh normal factory
+shoot factory-overview
+shoot work-list
+
+fresh normal factory "\"churn.studio.view\":{\"project\":\"all\",\"closed\":{},\"filter\":null,\"groups\":{},\"open\":{},\"more\":{},\"sort\":\"oldest\",\"listSort\":\"newest\"},\"churn.studio.open\":true"
+shoot needs-you
+
+fresh normal factory "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
+shoot order-expanded
+
+fresh normal factory "$(view '"test"')"
+shoot pipeline-test-selected
+
+text='Jobs disappear when a send fails. Requeue them with a backoff, and bury a job after five tries.'
+fresh normal both "$(view),\"churn.studio.drafts\":{\"/tmp/demo/churn\":{\"repo\":\"/tmp/demo/churn\",\"kind\":\"request\",\"title\":\"\",\"text\":\"$text\",\"origin\":\"owner\",\"attested\":{\"text\":\"$text\",\"title\":\"\"},\"pasted\":false,\"foreign\":false,\"submit\":{\"state\":\"editing\"}}}"
+poke "\"churn.studio.new\":$(now)"
+sleep 2
+shoot new-work
+close_overlay
+
+ask projects
+shoot project-switcher
+close_overlay
+
+ask guide
+shoot menu-and-commands
+close_overlay
+
+ask action '"id":"churn/rate-limit","action":"Reply"'
+shoot action-form
+close_overlay
+
+ask action '"id":"churn/owner-paths","action":"Merge"'
+shoot action-merge
+close_overlay
+
+ask side-menu "\"space\":\"$churn\""
+shoot sidebar-menu
+close_overlay
+
+# The terminals: a split beside the shell, and a second tab. A terminal keeps the lines as it first wrapped them,
+# so the panes are made at the width they are shot at.
+cmd space.select "{\"id\":\"$website\"}"
+fresh normal terminals
+cmd pane.split "{\"direction\":\"right\",\"argv\":$(showing driver.txt)}"
+cmd pane.rename '{"name":"build-box"}'
+cmd pane.split "{\"direction\":\"down\",\"argv\":$(showing logs.txt)}"
+cmd pane.rename '{"name":"Logs"}'
+cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
+sleep 2
+shoot tabs-terminals-only
+ask tab-menu
+shoot tabs-menu
+close_overlay
+
+cmd space.select "{\"id\":\"$churn\"}"
+cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
+fresh normal both
+shoot work-list-both
+
+cmd space.select "{\"id\":\"$docs_space\"}"
+cmd tab.rename "{\"name\":\"Onboard · docs-site\"}"
+fresh onboarding both "$(view null '' "\"$docs\""),\"churn.studio.onboard\":{\"repo\":\"$docs\",\"at\":$(now)}"
+poke "\"churn.studio.ask\":{\"type\":\"project\",\"repo\":\"$docs\",\"at\":$(now)}"
+sleep 3
+shoot onboarding
+cmd space.select "{\"id\":\"$churn\"}"
+
+all=$(view null '' '"all"')
+fresh missing both "$all"
+shoot empty-not-installed
+fresh empty both "$all"
+shoot empty-no-projects
+fresh quiet both "$(view null '' '"all"' | sed 's/"churn.studio.open":false/"churn.studio.open":true/')"
+shoot empty-nothing-needs-you
+fresh broken both "$all"
+shoot empty-unreadable
+fresh quiet both
+echo broken >"$CHURN_STATE_DIR/stand-in"
+sleep 66
+shoot empty-stale
+
+# Other window sizes need a new window.
+stop
+start 900 820
+fresh normal both
+shoot narrow-900
+
+stop
+start 3440 1330
+fresh normal both "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
+cmd space.select "{\"id\":\"$website\"}"
+sleep 2
+shoot wide
+size="$(sips -g pixelWidth -g pixelHeight "$out/wide.png" | awk '/pixel/ { printf "%s ", $2 }')"
+echo "        wide.png is ${size}pixels"
+
+stop
+start 1280 820
+for id in $spaces_made; do cmd space.close "{\"id\":\"$id\",\"confirmed\":true}"; done
+spaces_made=
+fresh normal both
+shoot empty-no-terminals
+fresh empty both "$all"
+shoot first-run
+fresh missing both "$all"
+shoot first-run-no-churn
+
+exit $failed
