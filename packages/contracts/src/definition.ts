@@ -18,6 +18,14 @@ export interface FactoryDefinition {
   start: string; // first stage
   stages: Record<string, Stage>;
   suites: Record<string, BenchSuite>;
+  lanes?: Record<string, Lane>; // named blueprints beside the implicit one; absent when none is declared
+}
+
+export interface Lane {
+  goal: string;
+  start: string;
+  stages: Record<string, Stage>;
+  checks: Record<string, CheckSpec>; // effective: the factory-wide checks first, then the lane's additions
 }
 
 /** A kind of decision that a draft may rest on. */

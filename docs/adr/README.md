@@ -85,6 +85,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | user config | The owner's settings outside every repository: the registered projects, their homes and the accounts. |
 | blueprint | The stages that a work order passes through and the role of each, as `.factory/` declares them. |
 | stage | One step of the blueprint: a role, what it produces and its checks. |
+| lane | A named blueprint of `x-churn.lanes`, with its goal and the checks it adds (ADR 0081). |
 | runner | A declared place where commands run: `.factory/runners/<name>.yaml`. |
 | machine | A computer. A runner names one; `local` is the owner's own. |
 | feature | A handed-in draft of more than one slice, which land together. |
@@ -191,3 +192,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0078](0078-delegated-factory-authority.md) | Only an outcome grant authorizes delegated work | proposed |
 | [0079](0079-supervise-delegated-work.md) | A one-shot run supervises delegated work | proposed |
 | [0080](0080-bound-delegated-spending.md) | A monetary ceiling reserves the worst case before each paid launch | proposed |
+| [0081](0081-one-factory-can-declare-lanes.md) | One factory can declare lanes | proposed |

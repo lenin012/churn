@@ -11,29 +11,37 @@ export interface Blueprint {
   stages: Record<string, Stage>;
 }
 
+/** One blueprint of factory.yaml and the checks around it. */
+export interface Declaration {
+  blueprint: any;
+  at: string; // JSON pointer of the blueprint
+  checks: Record<string, any>; // those its stages may name
+  own: Record<string, any>; // those it declares itself
+  checksAt: string; // JSON pointer of `own`
+}
+
 export function buildBlueprint(
   files: Record<string, string>,
   factory: Record<string, any>,
   roles: Record<string, Role>,
   foreman: string,
   report: Report,
+  { blueprint, at: base, checks, own, checksAt }: Declaration,
 ): Blueprint {
   const error = (path: string, message: string) => report("factory.yaml", path, message);
-  const blueprint = factory.blueprint;
   if (blueprint === undefined) {
-    error("/blueprint", "a blueprint is required");
+    error(base, "a blueprint is required");
     return { start: "", stages: {} };
   }
-  if (blueprint.worker !== foreman) error("/blueprint/worker", "the blueprint's worker must be the foreman");
+  if (blueprint.worker !== foreman) error(base + "/worker", "the blueprint's worker must be the foreman");
 
-  const checks = factory["x-churn"].checks ?? {};
   const attempts: number = factory["x-churn"].limits?.attempts ?? 3;
   const manual = (factory["x-churn"].merge?.policy ?? "manual") === "manual";
   const raw: Record<string, any> = blueprint.stages;
   const isMerge = (name: string) => Object.hasOwn(raw, name) && raw[name]["x-churn"]?.action === "merge";
 
   const stages = Object.entries(raw).map(([name, stage]): [string, Stage] => {
-    const at = pointer("blueprint", "stages", name);
+    const at = base + pointer("stages", name);
     const xchurn = stage["x-churn"] ?? {};
     const action = xchurn.action ?? "work";
 
@@ -128,25 +136,26 @@ export function buildBlueprint(
   });
 
   const run = new Set(stages.flatMap(([, stage]) => stage.checks));
-  for (const [name, check] of Object.entries<any>(checks)) {
+  for (const [name, check] of Object.entries<any>(own)) {
     // The engine records the roles' setup commands as checks of these names.
-    if (/^setup-\d+$/.test(name)) error(pointer("x-churn", "checks", name), `the name "${name}" is kept for setup commands`);
+    if (/^setup-\d+$/.test(name)) error(checksAt + pointer(name), `the name "${name}" is kept for setup commands`);
     if ((check.required ?? true) && !run.has(name))
-      error(pointer("x-churn", "checks", name), `required check "${name}" is run by no stage`);
+      error(checksAt + pointer(name), `required check "${name}" is run by no stage`);
   }
 
   const entry = blueprint.start.to;
-  if (Array.isArray(entry) && entry.length > 1) error("/blueprint/start/to", "only one entry stage is supported");
+  const entryAt = base + "/start/to";
+  if (Array.isArray(entry) && entry.length > 1) error(entryAt, "only one entry stage is supported");
   const start: string = Array.isArray(entry) ? entry[0].stage : entry;
   const built = Object.fromEntries(stages);
-  if (!Object.hasOwn(built, start)) error("/blueprint/start/to", `stage "${start}" does not exist`);
+  if (!Object.hasOwn(built, start)) error(entryAt, `stage "${start}" does not exist`);
   else {
-    if (manual && isMerge(start)) error("/blueprint/start/to", "with merge.policy manual, work cannot start at a merge stage");
+    if (manual && isMerge(start)) error(entryAt, "with merge.policy manual, work cannot start at a merge stage");
     const reached = new Set([start]);
     for (const name of reached) {
       for (const edge of built[name]?.to ?? []) reached.add(edge.to);
     }
-    if (!reached.has("end")) error("/blueprint/start/to", '"end" cannot be reached from the start stage');
+    if (!reached.has("end")) error(entryAt, '"end" cannot be reached from the start stage');
   }
   return { start, stages: built };
 }

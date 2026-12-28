@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2026-12-27
 - Supersedes: nothing. It changes [0046](0046-external-requests-wait-for-hand-in.md) only as said below.
-- Related: [0044](0044-a-key-makes-a-command-run-once.md), [0070](0070-home-approval-and-landing-proofs.md), [0075](0075-a-pi-owner-console-is-a-client.md), [0077](0077-the-owner-console-reviews-exact-patches.md), [0079](0079-supervise-delegated-work.md), [0080](0080-bound-delegated-spending.md)
+- Related: [0044](0044-a-key-makes-a-command-run-once.md), [0070](0070-home-approval-and-landing-proofs.md), [0075](0075-a-pi-owner-console-is-a-client.md), [0077](0077-the-owner-console-reviews-exact-patches.md), [0079](0079-supervise-delegated-work.md), [0080](0080-bound-delegated-spending.md), [0081](0081-one-factory-can-declare-lanes.md)
 
 ## Context
 

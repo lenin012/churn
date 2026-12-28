@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { directorySource, loadDefinition } from "../src/index.ts";
+import { diffDefinitions, directorySource, laneDefinition, LaneError, loadDefinition, resolveLane } from "../src/index.ts";
 import { definitionOf, exampleFiles, exampleRepo, load, replace, type Files } from "./helpers.ts";
 
 const example = await exampleFiles();
@@ -470,6 +470,160 @@ test("a role's limits default to 60 minutes and no diff limit", async () => {
   const own = await definitionOf(replace(example, implementer, "x-churn:\n", "x-churn:\n  limits: { minutes: 0.5, diffLines: 400 }\n"));
   assert.deepEqual(own.roles.implementer!.limits, { minutes: 0.5, diffLines: 400 });
   assert.deepEqual(own.roles.planner!.limits, { minutes: 60 });
+});
+
+const lanes = `  lanes:
+    docs:
+      goal: Change the documents.
+      checks:
+        links: { run: "true" }
+      blueprint:
+        worker: foreman
+        start: { to: write }
+        stages:
+          write:
+            worker: implementer
+            prompt: Write the documents.
+            x-churn: { checks: [typecheck, links] }
+            to: end
+    hotfix:
+      goal: Fix an urgent bug.
+      checks:
+        smoke: { run: "true" }
+      blueprint:
+        worker: foreman
+        start: { to: fix }
+        stages:
+          fix:
+            worker: implementer
+            prompt: Fix the bug.
+            x-churn: { checks: [smoke] }
+            to: end
+`;
+const withLanes = replace(example, factory, "\nblueprint:\n", `${lanes}\nblueprint:\n`);
+const inLanes = (from: string, to: string) => replace(withLanes, factory, from, to);
+const docs = "/x-churn/lanes/docs";
+const write = `${docs}/blueprint/stages/write`;
+
+test("two lanes that share one role load, with checks in effective order", async () => {
+  const d = await definitionOf(withLanes);
+  assert.deepEqual(Object.keys(d.lanes!), ["docs", "hotfix"]);
+  assert.equal(d.lanes!.docs!.goal, "Change the documents.");
+  assert.equal(d.lanes!.docs!.start, "write");
+  assert.equal(d.lanes!.docs!.stages.write!.role, "implementer");
+  assert.equal(d.lanes!.hotfix!.stages.fix!.role, "implementer");
+  assert.deepEqual(Object.keys(d.lanes!.docs!.checks), ["typecheck", "test", "links"]);
+  assert.deepEqual(Object.keys(d.lanes!.hotfix!.checks), ["typecheck", "test", "smoke"]);
+  assert.deepEqual(Object.keys(d.checks), ["typecheck", "test"]);
+  assert.equal(d.start, "plan");
+});
+
+const laneCases: [name: string, from: string, to: string, path: string][] = [
+  ["an unknown stage", "[typecheck, links] }\n            to: end", "[typecheck, links] }\n            to: nowhere", `${write}/to`],
+  ["an unknown role", "worker: implementer\n            prompt: Write", "worker: nobody\n            prompt: Write", `${write}/worker`],
+  ["an unknown check", "[typecheck, links]", "[typecheck, links, lint]", `${write}/x-churn/checks/2`],
+  ["another lane's check", "[typecheck, links]", "[typecheck, links, smoke]", `${write}/x-churn/checks/2`],
+  ["a check that shadows", 'links: { run: "true" }', 'links: { run: "true" }\n        test: { run: "true", required: false }', `${docs}/checks/test`],
+  ["a check named like a setup command", 'links: { run: "true" }', 'links: { run: "true" }\n        setup-1: { run: "true", required: false }', `${docs}/checks/setup-1`],
+  ["a check named like a lane's check", 'links: { run: "true" }', 'links: { run: "true" }\n        "hotfix:smoke": { run: "true", required: false }', `${docs}/checks/hotfix:smoke`],
+  ["a required addition no stage runs", "[typecheck, links]", "[typecheck]", `${docs}/checks/links`],
+  ["a blank goal", "goal: Change the documents.", "goal: ' '", `${docs}/goal`],
+  ["a bad id", "    docs:\n", "    Docs:\n", "/x-churn/lanes/Docs"],
+  ["an unknown key", "      goal: Change the documents.\n", "      goal: Change the documents.\n      colour: red\n", `${docs}/colour`],
+  ["x-churn where nothing reads it", "start: { to: write }", "start: { to: write, x-churn: {} }", `${docs}/blueprint/start/x-churn`],
+  ["an unknown stage x-churn key", "[typecheck, links] }", "[typecheck, links], colour: red }", `${write}/x-churn/colour`],
+  ["a stage that extends", "            prompt: Write the documents.\n", "            prompt: Write the documents.\n            extends: team/flow\n", `${write}/extends`],
+  ["a nested scope", "            prompt: Write the documents.\n", "            prompt: Write the documents.\n            start: { to: a }\n", `${write}/start`],
+];
+
+for (const [name, from, to, path] of laneCases) {
+  test(`fails in a lane: ${name}`, async () => {
+    const result = await load(inLanes(from, to));
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.problems.some((p) => p.level === "error" && p.file === "factory.yaml" && p.path === path),
+      `no error at ${path}: ${JSON.stringify(result.problems, null, 2)}`,
+    );
+  });
+}
+
+test("fails: empty lanes", async () => {
+  const result = await load(replace(example, factory, "\nblueprint:\n", "  lanes: {}\n\nblueprint:\n"));
+  assert.equal(result.ok, false);
+  assert.ok(result.problems.some((p) => p.path === "/x-churn/lanes"), JSON.stringify(result.problems));
+});
+
+test("a lane's goal, stage and check are in the hash and the diff", async () => {
+  const loaded = async (files: Files) => {
+    const result = await load(files);
+    assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+    return result;
+  };
+  const before = await loaded(withLanes);
+  for (const [from, to, path] of [
+    ["goal: Change the documents.", "goal: Change the docs.", "lanes.docs.goal"],
+    ["prompt: Write the documents.", "prompt: Write them.", "lanes.docs.stages.write.prompt"],
+    ['links: { run: "true" }', 'links: { run: "false" }', "lanes.docs.checks.links.run"],
+  ] as const) {
+    const after = await loaded(inLanes(from, to));
+    assert.notEqual(after.hash, before.hash);
+    assert.deepEqual(diffDefinitions(before.definition, after.definition).map((c) => c.path), [path]);
+  }
+});
+
+test("a factory without lanes has no lanes key", async () => {
+  const assets = directorySource(fileURLToPath(new URL("../../cli/assets", import.meta.url)));
+  const starter = Object.fromEntries(
+    await Promise.all(
+      (await assets.list("starter-factory")).map(async (path) => [
+        path.replace("starter-factory/", ".factory/"),
+        (await assets.read(path))!.replace(/\{\{(id|account|owner|name|target)\}\}/g, (_, key) => (key === "target" ? "main" : "x")),
+      ]),
+    ),
+  );
+  const repository = directorySource(fileURLToPath(new URL("../../..", import.meta.url)));
+  for (const result of [await load(example), await loadDefinition(repository), await load(starter)]) {
+    assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+    assert.equal(Object.hasOwn(result.definition, "lanes"), false);
+  }
+});
+
+test("resolveLane names a declared lane, and lists them when it cannot", async () => {
+  const plain = await definitionOf(example);
+  assert.equal(resolveLane(plain), null);
+  assert.throws(() => resolveLane(plain, "docs"), LaneError);
+
+  const d = await definitionOf(withLanes);
+  assert.equal(resolveLane(d, "docs"), "docs");
+  for (const requested of [undefined, "gone", "constructor"]) {
+    assert.throws(
+      () => resolveLane(d, requested),
+      (error: Error) =>
+        error instanceof LaneError &&
+        error.message.includes("docs: Change the documents.") &&
+        error.message.includes("hotfix: Fix an urgent bug."),
+    );
+  }
+});
+
+test("laneDefinition gives a lane's blueprint and the roles that it uses", async () => {
+  const d = await definitionOf(addDriver(addLead(addCurator(withLanes))));
+  assert.equal(laneDefinition(d, null), d);
+
+  const lane = laneDefinition(d, "docs");
+  assert.equal(lane.start, "write");
+  assert.equal(lane.stages, d.lanes!.docs!.stages);
+  assert.equal(lane.checks, d.lanes!.docs!.checks);
+  assert.deepEqual(Object.keys(lane.roles).sort(), ["curator", "driver", "foreman", "implementer", "lead"]);
+
+  for (const gone of ["gone", "constructor"]) {
+    assert.throws(
+      () => laneDefinition(d, gone),
+      (error: Error) => error instanceof LaneError && error.message.includes(`"${gone}"`) && error.message.includes("hotfix"),
+    );
+  }
+  const plain = await definitionOf(example);
+  assert.throws(() => laneDefinition(plain, "docs"), LaneError);
 });
 
 test("a limit must be a positive number, and no other limit exists", async () => {

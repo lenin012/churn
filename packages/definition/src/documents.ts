@@ -65,12 +65,13 @@ export function readDocuments(files: Record<string, string>): { documents: Docum
 
   for (const { kind, file, data } of documents) {
     const places = xchurnPlaces[kind] ?? [];
-    const walk = (value: unknown, at: string): void => {
+    // `at` is where `places` sees the value; `prefix` is what stands before that in the file.
+    const walk = (value: unknown, at: string, prefix = ""): void => {
       if (typeof value !== "object" || value === null) return;
       for (const [key, child] of Object.entries(value)) {
-        if (key !== "x-churn") walk(child, at + pointer(key));
+        if (key !== "x-churn") walk(child, at + pointer(key), prefix);
         else if (!places.some(([pattern]) => pattern.test(at)))
-          error(file, at + "/x-churn", "x-churn is not read on this object");
+          error(file, prefix + at + "/x-churn", "x-churn is not read on this object");
       }
     };
     walk(data, "");
@@ -78,14 +79,25 @@ export function readDocuments(files: Record<string, string>): { documents: Docum
     // Checked from the object's side so that a required x-churn that is absent is reported too.
     const check = (object: any, definition: string, at: string) =>
       problems.push(...schemaProblems(`x-churn.schema.json#/$defs/${definition}`, object?.["x-churn"] ?? {}, file, at + "/x-churn"));
-    if (kind === "factory") {
-      check(data, "factory", "");
-      check(data.workerDefaults, "worker", "/workerDefaults");
-      for (const [name, stage] of Object.entries<any>(data.blueprint?.stages ?? {})) {
-        const at = pointer("blueprint", "stages", name);
+    const checkStages = (blueprint: any, prefix: string) => {
+      for (const [name, stage] of Object.entries<any>(blueprint?.stages ?? {})) {
+        const at = prefix + pointer("stages", name);
         check(stage, "stage", at);
         for (const [gate, value] of Object.entries(stage?.gates ?? {})) check(value, "gate", at + pointer("gates", gate));
         if (Array.isArray(stage?.to)) stage.to.forEach((edge: unknown, i: number) => check(edge, "edge", at + pointer("to", i)));
+      }
+    };
+    if (kind === "factory") {
+      check(data, "factory", "");
+      check(data.workerDefaults, "worker", "/workerDefaults");
+      checkStages(data.blueprint, "/blueprint");
+      for (const [id, lane] of Object.entries<any>(data["x-churn"]?.lanes ?? {})) {
+        if (lane?.blueprint === undefined) continue;
+        const prefix = pointer("x-churn", "lanes", id);
+        const at = prefix + "/blueprint";
+        problems.push(...schemaProblems("factory.schema.json#/$defs/blueprint", lane.blueprint, file, at));
+        walk({ blueprint: lane.blueprint }, "", prefix);
+        checkStages(lane.blueprint, at);
       }
     } else if (places.length > 0) {
       check(data, places[0]![1], "");

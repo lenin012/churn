@@ -38,6 +38,22 @@
             "publicNames": { "$ref": "#/$defs/texts" }
           }
         },
+        "checks": { "$ref": "#/$defs/checks" },
+        "lanes": {
+          "type": "object",
+          "minProperties": 1,
+          "patternProperties": { "^[a-z][a-z0-9-]*$": { "$ref": "#/$defs/lane" } },
+          "additionalProperties": false
+        }
+      }
+    },
+    "lane": {
+      "type": "object",
+      "required": ["goal", "blueprint"],
+      "additionalProperties": false,
+      "properties": {
+        "goal": { "$ref": "#/$defs/text" },
+        "blueprint": { "type": "object" },
         "checks": { "$ref": "#/$defs/checks" }
       }
     },

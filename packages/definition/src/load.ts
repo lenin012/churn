@@ -5,6 +5,7 @@ import { buildBlueprint } from "./blueprint.ts";
 import { readDocuments } from "./documents.ts";
 import { guidanceWarnings, readGuidance } from "./guidance.ts";
 import { readHooks } from "./hooks.ts";
+import { buildLanes } from "./lanes.ts";
 import { buildRoles, type Report } from "./roles.ts";
 import type { Source } from "./sources.ts";
 import { unsupportedProblems } from "./unsupported.ts";
@@ -49,7 +50,15 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
   const foremen = Object.values(roles).filter((r) => r.kind === "foreman");
   if (foremen.length !== 1) report("factory.yaml", "", `there must be exactly one foreman, found ${foremen.length}`);
   const foreman = foremen[0]?.name ?? "";
-  const { start, stages } = buildBlueprint(files, factory, roles, foreman, report);
+  const shared = xchurn.checks ?? {};
+  const { start, stages } = buildBlueprint(files, factory, roles, foreman, report, {
+    blueprint: factory.blueprint,
+    at: "/blueprint",
+    checks: shared,
+    own: shared,
+    checksAt: "/x-churn/checks",
+  });
+  const lanes = buildLanes(files, factory, roles, foreman, report);
   const suites = buildSuites(documents, repository, roles, stages, report, warn);
   checkInactive(documents, roles, stages, report);
   const target: string = xchurn.merge?.target ?? "main";
@@ -83,6 +92,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     start,
     stages,
     suites,
+    ...(lanes && { lanes }),
   };
   return { ok: true, definition, hash: hashDefinition(definition), problems };
 }

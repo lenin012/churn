@@ -27,19 +27,25 @@ export function unsupportedProblems(documents: Document[]): Problem[] {
       }
     };
 
+    const blueprint = (value: any, at: string) => {
+      reject(value, at, "extends");
+      for (const [name, stage] of Object.entries<any>(value?.stages ?? {})) {
+        const here = at + pointer("stages", name);
+        reject(stage, here, "extends");
+        for (const key of ["start", "stages"]) {
+          if (stage?.[key] !== undefined) error(here + pointer(key), "nested blueprint scopes are not supported");
+        }
+      }
+    };
+
     reject(data, "", "extends");
     if (kind === "factory") {
       reject(data, "", "networkPolicy", "cloudProviders", "agentDefaults");
       hookSources(data.hooks, "");
       hookSources(data.workerDefaults?.hooks, "/workerDefaults");
-      reject(data.blueprint, "/blueprint", "extends");
-      for (const [name, stage] of Object.entries<any>(data.blueprint?.stages ?? {})) {
-        const at = pointer("blueprint", "stages", name);
-        reject(stage, at, "extends");
-        for (const key of ["start", "stages"]) {
-          if (stage?.[key] !== undefined) error(at + pointer(key), "nested blueprint scopes are not supported");
-        }
-      }
+      blueprint(data.blueprint, "/blueprint");
+      for (const [id, lane] of Object.entries<any>(data["x-churn"]?.lanes ?? {}))
+        blueprint(lane?.blueprint, pointer("x-churn", "lanes", id, "blueprint"));
       if (Array.isArray(data.repositories) && data.repositories.length !== 1)
         error("/repositories", "exactly one repository is supported");
       if (data.integrations !== undefined) warn("/integrations", "integrations are not active in this version");
