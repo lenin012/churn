@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { loadUserConfig } from "@churn/definition";
+import { loadUserConfig, resolveLane } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted } from "./admission.ts";
@@ -28,6 +28,7 @@ export async function order(options: {
   repo?: string;
   slug?: string;
   direct: boolean;
+  lane?: string;
   /** Makes it an adaptation of the project home, which returns a patch. No flag of `churn order` gives it. */
   homePatch?: boolean;
 }): Promise<void> {
@@ -37,6 +38,8 @@ export async function order(options: {
   if (options.homePatch && !homeCommit) throw new Error(`${repo} has no project home, so there is none to adapt`);
   const goal = readFileSync(options.goalFile, "utf8");
   assertPi(config, definition);
+  // An adaptation of the home changes the factory itself, so no lane takes it.
+  const lane = options.homePatch ? null : resolveLane(definition, options.lane);
 
   const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
@@ -50,6 +53,7 @@ export async function order(options: {
     definitionHash: hash,
     homeCommit,
     homePatch: options.homePatch,
+    lane,
     leadPid: definition.roles.lead ? process.pid : undefined,
   });
   console.log(JSON.stringify({ order: made.orderId, slug: made.slug, event: made.eventId }));

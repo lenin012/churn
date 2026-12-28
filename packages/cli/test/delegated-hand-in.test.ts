@@ -4,15 +4,17 @@ import {
 } from "./feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { handInDraft } from "../src/curate.ts";
 import {
-  createRequest, type Db, finishRequest, linkWork, openDb, releaseWork, requestById, requestEntries, requestRevision,
-  requestRows, workOf,
+  createRequest, type Db, finishRequest, linkWork, openDb, packetRows, releaseWork, requestById, requestEntries,
+  requestRevision, requestRows, workOf,
 } from "../src/db.ts";
+import { resolveIntent } from "../src/delegated-blockers.ts";
+import { project } from "../src/supervision-state.ts";
 import { compareDraft, handInDelegated, inScope } from "../src/delegated-hand-in.ts";
 import { type By, reviseDelegated } from "../src/delegated-intake.ts";
 import { currentAuthority } from "../src/delegated-spend.ts";
@@ -157,6 +159,55 @@ test("an ordinary hand-in of an external draft works as before", async () => {
   const orders = await handInDraft(made.paths, made.db, made.requestId, { wake: made.wake });
   assert.deepEqual(made.woken, [[orders[0]!.orderId, undefined]]);
 });
+
+/** Runs `run` while the factory declares a lane. */
+async function withLane(run: () => Promise<void>) {
+  const file = join(repo, ".factory/factory.yaml");
+  const without = readFileSync(file, "utf8");
+  const lane = `  lanes:
+    docs:
+      goal: Change the documents.
+      blueprint:
+        worker: foreman
+        start: { to: write }
+        stages:
+          write: { worker: implementer, prompt: Do it., to: end }
+`;
+  writeFileSync(file, without.replace("\nblueprint:\n", () => `\n${lane}blueprint:\n`));
+  try {
+    await run();
+  } finally {
+    writeFileSync(file, without);
+  }
+}
+
+const laned: OrderDraft = { ...draft, lane: "docs", lane_reason: "It is a document." };
+
+test("with lanes a grant makes no order, and supervision asks the owner", () => withLane(async () => {
+  const made = setUp(laned);
+  const at = { requestId: made.requestId, revision: made.revision() };
+  await assert.rejects(handInDelegated(made.intake, made.by(), at), refused("ineligible"));
+
+  project(made.db, authority.repo);
+  for (const { id } of made.db.prepare("SELECT id FROM intents WHERE state = 'pending'").all()) {
+    await resolveIntent({ db: made.db, paths: made.paths, wake: made.wake }, id as string);
+  }
+  const [packet, ...others] = packetRows(made.db, authority.repo);
+  assert.equal(others.length, 0);
+  assert.match((packet!.body as { why: { stopped: string } }).why.stopped, /The owner hands in the draft/);
+  assert.equal(made.orders(), 0);
+  assert.deepEqual(made.woken, []);
+}));
+
+test("a confirmation hands in the lane that the owner saw", () => withLane(async () => {
+  const made = setUp(laned);
+  const revision = made.revision();
+  const { confirmationId } = confirmAction(made.db, authority,
+    { action: "hand_in", target: made.requestId, revision, input: null });
+  const { orders } = await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
+    { requestId: made.requestId, revision });
+  assert.equal(made.db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(orders[0]!.order)!.lane, "docs");
+}));
 
 /** A foreman that has the script implemented and reviewed, and then merges. */
 function landing(script: string, approved: () => void) {

@@ -248,7 +248,7 @@ git -C "$REPO" tag before-factory
    ```sh
    churn curate new --repo "$REPO" --text-file <file>
    ```
-   Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`.
+   Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`. A factory with lanes never hands in a draft by itself: Hand in takes the lane that the draft proposes, or the one that you give with `--lane <id>`.
 
    Or run `churn driver "$REPO"`, a Claude Code session in the main checkout that does these steps with you: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 

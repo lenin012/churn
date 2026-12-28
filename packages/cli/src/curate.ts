@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { FactoryDefinition } from "@churn/contracts";
-import { factoryId } from "@churn/definition";
+import { factoryId, laneDefinition, resolveLane } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
 import { runCurator } from "./curator-pi.ts";
@@ -208,6 +208,7 @@ export async function curateRun(requestId: string): Promise<void> {
     if (state !== "running") return log(`request ${requestId} is ${state}`);
     log(`curate ${requestId}`);
     let result;
+    let lanes: Record<string, string> | undefined;
     try {
       const { definition, config, role } = await curatorOf(repo);
       const access = piAccess(config, definition.account, role);
@@ -216,7 +217,7 @@ export async function curateRun(requestId: string): Promise<void> {
         .map((entry) => entry.text as string);
       const work = workOf(db, requestId);
       const prompt = promptFor(text, entries, origin, work && grantById(db, work.grantId));
-      const lanes = definition.lanes &&
+      lanes = definition.lanes &&
         Object.fromEntries(Object.entries(definition.lanes).map(([id, { goal }]) => [id, goal]));
       const run = { paths, id: requestId, repo, prompt, answers, lanes, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
@@ -236,9 +237,9 @@ export async function curateRun(requestId: string): Promise<void> {
     // is outside the `try`, whose `failRequest` would fail the run of an answer that came in meanwhile.
     // Nor does one that rests on an answer the owner did not write: they have not seen what it says.
     const delegated = requestEntries(db, requestId).some(delegatedOf);
-    if (origin === "owner" && !delegated && result.kind === "order" && !result.order.assumptions.length) {
-      const orders = await handInDraft(paths, db, requestId);
-      log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
+    if (!lanes && origin === "owner" && !delegated && result.kind === "order" && !result.order.assumptions.length) {
+      const orders = await handInDraft(paths, db, requestId, { automatic: true });
+      if (orders.length) log(`handed in as ${orders.map((order) => order.orderId).join(", ")}`);
     }
   } finally {
     superviseDelegated(db, paths);
@@ -393,13 +394,18 @@ export interface HandedIn {
  * then it lands its slices on its own branch. `committed` gets the result, the first one for a repeated key, before
  * anything is started. `commit` replaces the once-per-key transaction: it runs `hand`, which makes the orders, in one of
  * its own, or returns an earlier result without it.
+ *
+ * In a factory with lanes the orders go to `lane`, or else to the one that the draft proposes, and nothing is made of an
+ * `automatic` hand-in: the owner accepts the lane.
  */
 export async function handInDraft(
   paths: StatePaths,
   db: Db,
   requestId: string,
-  { key, committed, commit, wake = wakeDetached, ...guard }: Guard & {
+  { key, lane, automatic, committed, commit, wake = wakeDetached, ...guard }: Guard & {
     key?: string;
+    lane?: string;
+    automatic?: boolean;
     committed?: (result: HandedIn) => void;
     commit?: (hand: () => HandedIn, definition: FactoryDefinition) => HandedIn;
     wake?: typeof wakeDetached;
@@ -408,22 +414,30 @@ export async function handInDraft(
   const { repo } = requestById(db, requestId);
   const { definition, hash, config, homeCommit } = await loadFactory(repo);
   assertPi(config, definition);
+  // The factory may have gained lanes since the caller read it.
+  if (automatic && definition.lanes) return [];
   const leadPid = definition.roles.lead ? process.pid : undefined;
-  const verifier = reviewRole(definition) ? verifyRole(definition) : undefined;
-  const stage = Object.values(definition.stages).find((stage) => stage.role === verifier);
-  const feature = stage
-    ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
-    : undefined;
-  const factory = { id: definition.id, hash, leadPid, homeCommit };
-  const reviewer = reviewRole(definition);
-  // Its route is fixed here, in the transaction that makes its orders.
+  // Its lane and route are fixed here, in the transaction that makes its orders.
   const make = () => {
+    const made = { id: definition.id, hash, leadPid, homeCommit };
+    // No lane is chosen for one already handed in, so that a repeat neither fails nor changes it.
+    if (requestById(db, requestId).state !== "drafted") return handIn(db, requestId, made, ordersOf);
+    const draft = requestEntries(db, requestId).findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
+    const chosen = resolveLane(definition, lane ?? ((draft.order ?? draft.feature) as OrderDraft | FeatureDraft).lane);
+    const routed = laneDefinition(definition, chosen);
+    const reviewer = reviewRole(routed);
+    const verifier = reviewer ? verifyRole(routed) : undefined;
+    const stage = Object.values(routed.stages).find((stage) => stage.role === verifier);
+    const feature = stage
+      ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
+      : undefined;
+    const factory = { ...made, lane: chosen };
     if (!stage || !reviewer || !isOneOrder(requestEntries(db, requestId))) {
       return handIn(db, requestId, factory, ordersOf, feature);
     }
-    const made = handIn(db, requestId, factory, wholeFeatureOf);
-    for (const { orderId } of made) setOneOrderFeature(db, orderId, requestId, { reviewer, verifier: stage.role });
-    return made;
+    const whole = handIn(db, requestId, factory, wholeFeatureOf);
+    for (const { orderId } of whole) setOneOrderFeature(db, orderId, requestId, { reviewer, verifier: stage.role });
+    return whole;
   };
   // Stays empty for a repeated key, so that it starts nothing.
   let orders: ReturnType<typeof handIn> = [];
@@ -444,7 +458,10 @@ export async function handInDraft(
   return orders;
 }
 
-export async function curateHandIn(requestId: string, { key, ...guard }: Guard & { key?: string } = {}): Promise<void> {
+export async function curateHandIn(
+  requestId: string,
+  { key, lane, ...guard }: Guard & { key?: string; lane?: string } = {},
+): Promise<void> {
   if (guard.repo !== undefined) guard.repo = mainCheckout(guard.repo);
   // As for an answer: a repeated key still prints its first result for a request that no database holds.
   const paths = pathsOfRequest(requestId, key === undefined ? undefined : statePaths(process.env));
@@ -454,7 +471,7 @@ export async function curateHandIn(requestId: string, { key, ...guard }: Guard &
   // Before the factory loads and the sign-in is checked, which a saved result does not need.
   const saved = key === undefined ? undefined : savedResult(db, "curate hand-in", key);
   if (saved !== undefined) print(saved);
-  else await handInDraft(paths, db, requestId, { ...guard, key, committed: print });
+  else await handInDraft(paths, db, requestId, { ...guard, key, lane, committed: print });
   db.close();
 }
 

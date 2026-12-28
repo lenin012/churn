@@ -9,7 +9,7 @@ import {
   type Intent, intentById, operationById, orderById, orderFacts, ownerHold, reopenDelegated, requestRows,
   setDue, setIntent, type StoredOperation, transaction, workOf,
 } from "./db.ts";
-import { compareDraft, currentDraft, handInDelegated } from "./delegated-hand-in.ts";
+import { compareDraft, currentDraft, handInDelegated, laneIsTheOwners } from "./delegated-hand-in.ts";
 import { answerDelegated, reviseDelegated, submitDelegated } from "./delegated-intake.ts";
 import { followUpId, repairableCriterion } from "./delegated-report.ts";
 import { boundOf, currentAuthority, launchRefusal } from "./delegated-spend.ts";
@@ -245,6 +245,7 @@ export async function resolveIntent(supervisor: Supervisor, intentId: string): P
       const found = compareDraft(grant, draft, definition.protectedPaths);
       if (found.verdict === "owner") return ask(db, intent, subject, found.reasons.join(" "));
       if (found.verdict === "correct") await reviseDelegated({ db, paths, authority, start }, by, at);
+      else if (definition.lanes) return ask(db, intent, subject, laneIsTheOwners);
       else await handInDelegated({ db, paths, authority, wake }, by, at);
     } else if (state === "failed" || state === "blocked") {
       return await retry(supervisor, intent, subject, authority);

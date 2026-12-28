@@ -362,12 +362,13 @@ test("the curator proposes a lane and why, which the list and the floor show and
   const shown = JSON.parse(floor.stdout).requests.find((request: { request: string }) => request.request === order.id);
   assert.deepEqual(shown.draft, { kind: "order", title: draft.title, assumptions: 1, ...choice });
 
-  // Handed in once the factory has no lanes again, so that no lane has to be chosen.
-  const [made] = handIn(order.id);
-  const { goal } = newestOrder();
-  assert.ok(goal.includes(draft.need), goal);
-  assert.doesNotMatch(goal, /"lane|It is urgent\./);
-  await blocked(made!.slug);
+  await withLanes(async () => {
+    const [made] = handIn(order.id);
+    const { goal } = newestOrder();
+    assert.ok(goal.includes(draft.need), goal);
+    assert.doesNotMatch(goal, /"lane|It is urgent\./);
+    await blocked(made!.slug);
+  });
 });
 
 test("a draft with no lane, an unknown one or a blank reason is not stored", async () => {

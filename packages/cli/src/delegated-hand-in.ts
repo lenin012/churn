@@ -156,6 +156,9 @@ interface HandIn {
   wake?: typeof wakeDetached;
 }
 
+export const laneIsTheOwners =
+  "This factory declares lanes, and a grant chooses none. The owner hands in the draft in its lane.";
+
 const refuse = (verdict: Verdict) => {
   if (verdict.verdict === "fits") return;
   const why = verdict.verdict === "owner" ? verdict.reasons : verdict.sentences;
@@ -177,7 +180,7 @@ export async function handInDelegated(
   let result!: HandedIn;
   await handInDraft(paths, db, requestId, {
     wake,
-    commit: (hand, { protectedPaths }) => {
+    commit: (hand, { protectedPaths, lanes }) => {
       ({ result, repeated } = act(db, operation, authority, () => {
         if (!grantId) return hand();
         const grant = liveGrant(db, grantId, authority, { session });
@@ -185,6 +188,7 @@ export async function handInDelegated(
         if (requestById(db, requestId).origin !== "external") {
           throw new DelegationError("ineligible", "a grant hands in external requests only");
         }
+        if (lanes) throw new DelegationError("ineligible", laneIsTheOwners);
         const draft = currentDraft(requestEntries(db, requestId));
         const room = grant.limits.concurrent - unfinishedWork(db, grantId, requestId);
         const bound = { ...grant, limits: { ...grant.limits, concurrent: room } };

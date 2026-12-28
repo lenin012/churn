@@ -101,6 +101,8 @@ The factory hands in a draft by itself only if it is one work order with no assu
 churn curate hand-in <request id>
 ```
 
+A factory with lanes never hands in a draft by itself. Its draft names a `lane` and a `lane_reason`: show the owner both. Hand in takes the draft's lane. If the owner chooses another lane, or the draft names none, add `--lane <id>`. `churn order` and a `churn start` of a new work order also need `--lane <id>` there.
+
 | Field of `churn curate hand-in` | Meaning |
 |---|---|
 | orders[].order | The id of a new work order |

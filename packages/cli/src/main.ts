@@ -35,8 +35,8 @@ import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 
 const usage = `usage:
-  churn start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>]
-  churn order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct]
+  churn start <role> --brief <file> --order <slug> [--repo <path>] [--event <id>] [--lane <id>]
+  churn order --title <text> --goal-file <file> [--repo <path>] [--slug <slug>] [--direct] [--lane <id>]
   churn say <order id> --text-file <file> [--key <key>]
   churn hold <order id> [--until <order id>]
   churn release <order id>
@@ -51,7 +51,7 @@ const usage = `usage:
   churn home relink <repo> [--from <old checkout>] [--home <new home>] [--yes]
   churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
   churn curate answer <request id> --text-file <file> [--repo <path>] [--if-current <revision>] [--key <key>]
-  churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>]
+  churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>] [--lane <id>]
   churn curate list --json
   churn attempt <run directory>
   churn check [name [file...]]
@@ -193,6 +193,7 @@ async function main() {
       "if-current": { type: "string" },
       until: { type: "string" },
       reason: { type: "string" },
+      lane: { type: "string" },
       id: { type: "string" },
       account: { type: "string" },
       side: { type: "string" },
@@ -216,6 +217,8 @@ async function main() {
   if (values["if-current"] !== undefined && (!guardable || values["if-current"] === "")) throw new Error(usage);
   // An empty path would be read as the current folder, and pass for the repository that the caller is in.
   if (guardable && values.repo === "") throw new Error(usage);
+  const laned = command === "start" || command === "order" || (command === "curate" && first === "hand-in");
+  if (values.lane !== undefined && (!laned || values.lane === "")) throw new Error(usage);
   const ofOnboard = ["id", "account", "side", "home", "yes"];
   const ofHome = first === "migrate" ? ["home", "yes"] : first === "relink" ? ["from", "home", "yes"] : ["commit", "yes"];
   const allowed = command === "onboard" ? ofOnboard : command === "home" ? ofHome : [];
@@ -234,10 +237,11 @@ async function main() {
   process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
 
   if (command === "start" && first && values.brief && values.order) {
-    await start({ role: first, brief: values.brief, order: values.order, repo: values.repo, event: values.event });
+    const { brief, order, repo, event, lane } = values;
+    await start({ role: first, brief, order, repo, event, lane });
   } else if (command === "order" && values.title && values["goal-file"]) {
-    const { title, repo, slug, direct = false } = values;
-    await order({ title, goalFile: values["goal-file"], repo, slug, direct });
+    const { title, repo, slug, direct = false, lane } = values;
+    await order({ title, goalFile: values["goal-file"], repo, slug, direct, lane });
   } else if (command === "say" && first && values["text-file"]) {
     await say(first, values["text-file"], values.key);
   } else if (command === "hold" && first && !second && values.until !== "") {
@@ -287,8 +291,8 @@ async function main() {
     const { repo, key } = values;
     await curateAnswer(second, values["text-file"], { repo, ifCurrent: values["if-current"], key });
   } else if (command === "curate" && first === "hand-in" && second) {
-    const { repo, key } = values;
-    await curateHandIn(second, { repo, ifCurrent: values["if-current"], key });
+    const { repo, key, lane } = values;
+    await curateHandIn(second, { repo, ifCurrent: values["if-current"], key, lane });
   } else if (command === "curate" && first === "list" && values.json) {
     curateList();
   } else if (command === "curate-run" && first) {
