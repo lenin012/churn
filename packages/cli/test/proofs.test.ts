@@ -153,7 +153,7 @@ test("the roster shows each work order, newest first, with the newest commit's p
 
   const { updatedAt, tasks, ...order } = orders[1];
   assert.deepEqual(order, {
-    order: "t/good", slug: "good", title: "Work on good", state: "open", reason: null, ownerAction: null, hold: null,
+    order: "t/good", slug: "good", title: "Work on good", state: "open", lane: null, reason: null, ownerAction: null, hold: null,
     allowanceHold: null, branch: "churn/good",
     mergeable: true, queued: false, waitsFor: [], merge: null, linePlace: null, mergeFailure: null, unreadReply: false,
     foreman: null,
@@ -641,7 +641,7 @@ test("a file at schema version 4 keeps its rows", () => {
   old.close();
   Object.assign(before[0]![0]!, {
     owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
-    home_commit: null, landed_home_commit: null, block_cause: null,
+    home_commit: null, landed_home_commit: null, block_cause: null, lane: null,
   });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null });
   Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null });

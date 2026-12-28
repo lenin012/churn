@@ -459,8 +459,8 @@ export function requestList(found: RequestRow[]) {
   const rows = firstOfEach(found, (request) => request.requestId);
   // Stable, so that requests of one database made in the same millisecond keep its order.
   rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return rows.map(({ requestId, repo, text, state, origin, reason, createdAt, updatedAt, entries }) => (
-    { request: requestId, repo, name: basename(repo), text, state, origin, reason, createdAt, updatedAt, entries }
+  return rows.map(({ requestId, repo, text, state, origin, reason, lane, createdAt, updatedAt, entries }) => (
+    { request: requestId, repo, name: basename(repo), text, state, origin, reason, lane, createdAt, updatedAt, entries }
   ));
 }
 

@@ -491,6 +491,9 @@ export const migrations = [
      at TEXT NOT NULL,
      UNIQUE (subject_id, name)
    );`,
+  // The lane of an order and of a handed-in request (ADR 0081). NULL is the implicit route; an order's never changes.
+  `ALTER TABLE orders ADD COLUMN lane TEXT;
+   ALTER TABLE requests ADD COLUMN lane TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -590,16 +593,27 @@ type OutboxName =
   | "request.asked" | "request.drafted" | "request.failed";
 
 /** Ids and states only: never a title, reason, brief, report or reply. Call inside the transaction of the change. */
-function addOutbox(db: Db, name: OutboxName, data: { repo: string; id: string; state: string; orderId?: string }) {
-  db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(name, JSON.stringify(data), now());
+function addOutbox(
+  db: Db,
+  name: OutboxName,
+  data: { repo: string; id: string; state: string; orderId?: string; lane?: string },
+) {
+  const lane = name.startsWith("order.")
+    ? (db.prepare("SELECT lane FROM orders WHERE order_id = ?").get(data.id)?.lane as string | null | undefined)
+    : undefined;
+  db.prepare("INSERT INTO outbox (name, data, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+    .run(name, JSON.stringify(lane ? { ...data, lane } : data), now());
 }
 
 /** The attempt's result is the event's state. Call inside the transaction of the change. */
 function addAttemptOutbox(db: Db, attemptId: string, name: "attempt.started" | "attempt.ended") {
-  const { repo, order_id, result } = db
-    .prepare("SELECT repo, order_id, result FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ?")
+  const { repo, order_id, result, lane } = db
+    .prepare("SELECT repo, order_id, result, lane FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ?")
     .get(attemptId)!;
-  addOutbox(db, name, { repo: repo as string, id: attemptId, state: result as string, orderId: order_id as string });
+  addOutbox(db, name, {
+    repo: repo as string, id: attemptId, state: result as string, orderId: order_id as string,
+    ...(lane !== null && { lane: lane as string }),
+  });
 }
 
 /**
@@ -656,6 +670,8 @@ export interface Claim {
   minutes: number;
   /** The commit of the project home that a new order is pinned to. */
   homeCommit?: string | null;
+  /** The lane of a new order. An existing order with another one is refused. */
+  lane?: string;
   /** The highest attempt number of this slug and role that has a run directory. */
   lastRunDir: number;
   runDir: (attemptId: string) => string;
@@ -715,13 +731,17 @@ export function claimAttempt(
 
     db.prepare(
       `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
-         home_commit)
-       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?) ON CONFLICT (repo, slug) DO NOTHING`,
+         home_commit, lane)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?) ON CONFLICT (repo, slug) DO NOTHING`,
     ).run(`${claim.factory}/${claim.slug}`, claim.factory, claim.repo, claim.slug, claim.title, claim.goal,
-      `churn/${claim.slug}`, claim.definitionHash, at, at, claim.homeCommit ?? null);
-    const orderId = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!
-      .order_id as string;
+      `churn/${claim.slug}`, claim.definitionHash, at, at, claim.homeCommit ?? null, claim.lane ?? null);
+    const order = db.prepare("SELECT order_id, lane FROM orders WHERE repo = ? AND slug = ?").get(claim.repo, claim.slug)!;
+    const orderId = order.order_id as string;
     refuseCancelled(db, orderId);
+    if (claim.lane !== undefined && order.lane !== claim.lane) {
+      const stored = order.lane === null ? "no lane" : `lane "${order.lane}"`;
+      throw new Error(`work order ${orderId} is in ${stored}, not in lane "${claim.lane}"`);
+    }
     if (ownerHold(db, orderId)) throw new Error(heldRefusal(orderId));
     const stopping = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId);
     if (stopping) throw new Error(`attempt ${stopping.attempt_id} of ${orderId} is still being stopped`);
@@ -1242,7 +1262,7 @@ export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
 export function rosterRows(db: Db) {
   const orders = db.prepare(
     `SELECT order_id, repo, slug, title, state, reason, owner_action, branch, merged_commit, created_at, updated_at,
-       home_commit
+       home_commit, lane
      FROM orders
      ORDER BY created_at DESC, rowid DESC`,
   );
@@ -1396,12 +1416,14 @@ export interface Order {
   reason: string | null;
   /** The commit of the project home that its work reads the factory at; null without a home. */
   homeCommit: string | null;
+  /** Null for the implicit route. */
+  lane: string | null;
 }
 
 export function orderById(db: Db, orderId: string): Order {
   const row = db
     .prepare(
-      `SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason, home_commit AS homeCommit
+      `SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason, home_commit AS homeCommit, lane
        FROM orders WHERE order_id = ?`,
     )
     .get(orderId);
@@ -1409,11 +1431,11 @@ export function orderById(db: Db, orderId: string): Order {
   return { ...row } as unknown as Order;
 }
 
-/** The pin of the repository's work order of this slug; undefined if there is none. */
-export function orderPin(db: Db, repo: string, slug: string): string | null | undefined {
-  // `*`, because a database that is read as it is may not have the column yet, and then holds no pinned order.
+/** The pin and lane of the repository's work order of this slug; undefined if there is none. */
+export function orderPin(db: Db, repo: string, slug: string): { homeCommit: string | null; lane: string | null } | undefined {
+  // `*`, because a database that is read as it is may not have the columns yet, and then holds no pin and no lane.
   const row = db.prepare("SELECT * FROM orders WHERE repo = ? AND slug = ?").get(repo, slug);
-  return row && ((row.home_commit ?? null) as string | null);
+  return row && { homeCommit: (row.home_commit ?? null) as string | null, lane: (row.lane ?? null) as string | null };
 }
 
 export function hasOrder(db: Db, orderId: string): boolean {
@@ -1442,6 +1464,7 @@ interface NewOrder {
   direct: boolean;
   definitionHash: string;
   homeCommit?: string | null;
+  lane?: string | null;
   /** The order's result is a patch of its project home, pinned at `homeCommit`. Nothing of it lands. */
   homePatch?: boolean;
   /** Ids of the work orders that must merge before this one starts. */
@@ -1466,11 +1489,11 @@ function insertOrder(db: Db, order: NewOrder) {
   const at = now();
   db.prepare(
     `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
-       kind, need, files, lead_pid, home_commit)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       kind, need, files, lead_pid, home_commit, lane)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
     order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
-    order.homeCommit ?? null);
+    order.homeCommit ?? null, order.lane ?? null);
   if (order.homePatch) db.prepare("INSERT INTO home_patches (order_id, base_commit) VALUES (?, ?)").run(orderId, order.homeCommit!);
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
@@ -1590,7 +1613,7 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 export function handIn(
   db: Db,
   requestId: string,
-  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null },
+  factory: { id: string; hash: string; leadPid?: number; homeCommit?: string | null; lane?: string | null },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
   featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
 ): { orderId: string; slug: string; waits: boolean }[] {
@@ -1609,7 +1632,7 @@ export function handIn(
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
-        homeCommit: factory.homeCommit,
+        homeCommit: factory.homeCommit, lane: factory.lane,
       });
       made.set(id, orderId);
       if (feature) {
@@ -1621,7 +1644,7 @@ export function handIn(
       const { role, brief, checks, ...order } = feature.landing;
       const { orderId, slug, eventId } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn: [...made.values()],
-        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid, homeCommit: factory.homeCommit,
+        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid, homeCommit: factory.homeCommit, lane: factory.lane,
       });
       const n = addTask(db, orderId, { role, brief, checks });
       // Its first task starts once the slices have merged, without asking the foreman.
@@ -1632,7 +1655,8 @@ export function handIn(
     }
     const link = db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)");
     for (const { orderId } of orders) link.run(orderId, requestId);
-    db.prepare("UPDATE requests SET state = 'handed_in', updated_at = ? WHERE request_id = ?").run(now(), requestId);
+    db.prepare("UPDATE requests SET state = 'handed_in', lane = ?, updated_at = ? WHERE request_id = ?")
+      .run(factory.lane ?? null, now(), requestId);
     return orders;
   });
 }
@@ -3244,6 +3268,8 @@ export interface Request {
 
 export interface RequestRow extends Request {
   reason: string | null;
+  /** Set at hand-in; null before it, and for the implicit route. */
+  lane: string | null;
   runnerPid: number;
   createdAt: string;
   updatedAt: string;
@@ -4110,8 +4136,8 @@ export function dropRecords(db: Db, ids: string[]) {
 /** Every request with its entries, newest first. */
 export function requestRows(db: Db): RequestRow[] {
   const requests = db.prepare(
-    `SELECT request_id AS requestId, repo, text, state, origin, reason, runner_pid AS runnerPid, created_at AS createdAt,
-     updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
+    `SELECT request_id AS requestId, repo, text, state, origin, reason, lane, runner_pid AS runnerPid,
+     created_at AS createdAt, updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
   // One transaction, so that a state and its entries agree.
   return transaction(db, () =>

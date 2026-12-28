@@ -286,9 +286,9 @@ test("a file at schema version 6 keeps its rows", () => {
   old.close();
   Object.assign(before[0]![0]!, {
     owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
-    home_commit: null, landed_home_commit: null, block_cause: null,
+    home_commit: null, landed_home_commit: null, block_cause: null, lane: null,
   });
-  Object.assign(before[2]![0]!, { origin: "owner" });
+  Object.assign(before[2]![0]!, { origin: "owner", lane: null });
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), before);

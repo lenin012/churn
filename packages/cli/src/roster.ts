@@ -133,6 +133,7 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
       slug: order.slug,
       title: order.title,
       state: order.state,
+      lane: order.lane,
       reason: order.reason,
       ownerAction: order.ownerAction,
       hold: order.hold,

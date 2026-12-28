@@ -504,7 +504,7 @@ async function pinBeforeLoad(repo: string, slug: string): Promise<string | null 
   if (!existsSync(path)) return undefined;
   const db = openDbToResolve(path);
   try {
-    return orderPin(db, repo, slug);
+    return orderPin(db, repo, slug)?.homeCommit;
   } finally {
     db.close();
   }
