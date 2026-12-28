@@ -15,7 +15,7 @@ An ADR records one decision that is costly to reverse, the constraint that force
 
 ## Vocabulary
 
-Code, docs, UI, and commit messages use these words, and only these, for these things.
+Code, docs, UI, and commit messages use these words, and only these, for these things. [The ontology](../ontology.md) maps how they relate, their states, and what each surface calls them.
 
 The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-named-churn.md)). Earlier ADRs, the plan and the spike reports say software-factories and `sf`, the former names.
 
@@ -67,7 +67,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | draft | What the curator proposes for a request: one work order, or a feature whose slices each become a work order. It is not a work order until it is handed in. |
 | spike | Work whose result is evidence for a decision, not a change to the product: a directory under `spikes/` with its code and a `REPORT.md`. A work order of kind `spike` goes to the role `spiker`. |
 | dashboard | The read-only local pages of `churn dashboard`. |
-| station | One of request, plan, build, review, test, gate on the dashboard's line. |
+| station | One of request, plan, build, review, test, gate: where a work order stands, read from its tasks and its merge. A work order's row of them is its stations. |
 | grant | The owner's outcome grant: the outcome, criteria, paths, actions, limits and expiry that alone authorize delegated work (ADR 0078). |
 | confirmation | The owner's one-time yes to one exact action, target, revision and input (ADR 0078). |
 | delegated operation | One action on the factory that Churn takes for the owner under a grant or a confirmation. |
@@ -78,6 +78,34 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | reservation | The worst-case cost of one paid launch, held against a monetary ceiling until its usage is known (ADR 0080). |
 | milestone | A point in delegated work that is reported to the owner. |
 | Autopilot | The owner console's delegated work. Its modes are Read-only, where the assistant changes nothing in the factory; Assisted, where the owner confirms each delegated operation; and Autopilot, where the operations that a live grant allows need no confirmation. |
+| project | One registered code repository with its factory: what the owner picks and sees. It is not a workspace or a machine. |
+| repository | A Git repository alone. The code repository holds the product; a project home holds a factory. |
+| main checkout | The owner's own working copy of a project's code repository, on the merge target. |
+| installation | One user config and its state directory, with at most one side. |
+| user config | The owner's settings outside every repository: the registered projects, their homes and the accounts. |
+| blueprint | The stages that a work order passes through and the role of each, as `.factory/` declares them. |
+| stage | One step of the blueprint: a role, what it produces and its checks. |
+| runner | A declared place where commands run: `.factory/runners/<name>.yaml`. |
+| machine | A computer. A runner names one; `local` is the owner's own. |
+| feature | A handed-in draft of more than one slice, which land together. |
+| slice | One work order of a feature. |
+| standalone order | A work order that is not part of a feature. |
+| hand in | The step that turns a draft into work orders. Nothing starts before it. |
+| hold | The owner's stop on one work order: no attempt starts until it is released. The stop on all new starts is the allowance hold. |
+| release | The owner's end of a hold, or of the lead's waits. |
+| wait | One work order waiting for another: required when the draft says so, else the lead's. |
+| merge | The run that lands a work order: its turn in the test line, every declared check on the commit, then the merge target moves to exactly that commit. |
+| landing | A change reaching its target branch. A final landing reaches the merge target. |
+| gate | The checks of a merge. A change lands only if all pass on the commit that lands. |
+| merge target | The branch that final landings reach: the default branch. |
+| floor | One project's work in motion: its open requests and work orders and the workers on them. |
+| session | One conversation of an agent program. An attempt starts one or resumes one. |
+| terminal | An hc terminal: where a worker or the owner's program runs. |
+| worktree | A separate checkout for one work order's branch, made by `wt`. |
+| brief | The instructions that a task gives its worker. |
+| workspace | A group of terminals in Herdr. It is not a project. |
+| Studio | The herdr-app layout and mods for the owner: Churn Studio. |
+| onboarding | Giving a repository a factory and registering it as a project: `churn onboard`. |
 
 ## Index
 
