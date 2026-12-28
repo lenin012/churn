@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WtError } from "@churn/contracts";
-import { wtDriver as wt } from "../src/index.ts";
+import { wtDriver as wt } from "../../src/index.ts";
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), "churn-wt-")));
 // Keeps the owner's wt, git, and gpg settings out of the tests.

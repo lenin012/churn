@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HcError, type HcDriver, type HcEvent, type HcTerminal } from "@churn/contracts";
-import { createHcDriver } from "../src/index.ts";
+import { createHcDriver } from "../../src/index.ts";
 
 const id = randomBytes(4).toString("hex");
 const labels = { "churn.test": id };
@@ -91,7 +91,7 @@ test("env reaches the program", async () => {
 test("a terminal outlives the Node process that started it", async () => {
   const address = execFileSync(
     process.execPath,
-    ["--import", "tsx", join(import.meta.dirname, "starter.ts"), id],
+    ["--import", "tsx", join(import.meta.dirname, "../starter.ts"), id],
     { encoding: "utf8" },
   ).trim();
   await sleep(500);

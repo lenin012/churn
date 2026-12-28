@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { statePaths, writeFileAtomic } from "../src/index.ts";
-import { temporaryState } from "./state.ts";
+import { statePaths, writeFileAtomic } from "../../src/index.ts";
+import { temporaryState } from "../state.ts";
 
 const mode = async (path: string) => (await stat(path)).mode & 0o777;
 

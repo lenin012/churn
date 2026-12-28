@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { readReport, writeBrief } from "../src/index.ts";
-import { temporaryState } from "./state.ts";
+import { readReport, writeBrief } from "../../src/index.ts";
+import { temporaryState } from "../state.ts";
 
 test("the brief holds the owner's text and asks for an outcome line", async (t) => {
   const runDir = (await temporaryState(t)).attempt("health/implementer/2");

@@ -12,7 +12,7 @@ import {
   type MergeResult,
   type RebaseResult,
   type ReservedOutcome,
-} from "../src/index.ts";
+} from "../../src/index.ts";
 
 // `npm run typecheck` is the real check: each value must satisfy its union.
 export const unions = {

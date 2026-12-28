@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { stubAdapter } from "../src/index.ts";
-import { sandbox } from "./helpers.ts";
+import { stubAdapter } from "../../src/index.ts";
+import { sandbox } from "../helpers.ts";
 
 async function setup(body: string, attemptId = "o/implement/1") {
   const dir = mkdtempSync(join(tmpdir(), "churn-agents-"));

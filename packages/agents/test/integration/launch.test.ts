@@ -6,9 +6,9 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "@churn/contracts";
-import { checkEnvironment, gatewayProblem, gatewayToken, isGatewayAddress, launchEnvironment } from "../src/index.ts";
+import { checkEnvironment, gatewayProblem, gatewayToken, isGatewayAddress, launchEnvironment } from "../../src/index.ts";
 
-const main = fileURLToPath(new URL("./fixtures/launch.ts", import.meta.url));
+const main = fileURLToPath(new URL("../fixtures/launch.ts", import.meta.url));
 
 function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-agents-")));

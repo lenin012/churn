@@ -9,10 +9,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Account, Role } from "@churn/contracts";
 import { directorySource, loadDefinition } from "@churn/definition";
-import { sandbox, sessionId } from "./helpers.ts";
+import { sandbox, sessionId } from "../helpers.ts";
 
 const loaded = await loadDefinition(
-  directorySource(fileURLToPath(new URL("../../definition/test/fixtures/example", import.meta.url))),
+  directorySource(fileURLToPath(new URL("../../../definition/test/fixtures/example", import.meta.url))),
 );
 assert.ok(loaded.ok);
 const roles = loaded.definition.roles;
@@ -32,7 +32,7 @@ const matches = (rules: string[], command: string) =>
   });
 
 // This repository's own factory.
-const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const repo = fileURLToPath(new URL("../../../../", import.meta.url));
 const live = await loadDefinition(directorySource(repo));
 assert.ok(live.ok);
 const { roles: liveRoles, checks: liveChecks } = live.definition;
@@ -45,7 +45,7 @@ function runFiles(cwd: string, files: string[]) {
   return spawnSync("sh", ["-c", command, "sh", ...files], { cwd, env, encoding: "utf8", timeout: 60_000 });
 }
 
-const testFile = "packages/journal/test/brief.test.ts";
+const testFile = "packages/journal/test/unit/brief.test.ts";
 const checkForms = [
   "churn check typecheck", "churn check install", "churn check unit", "churn check test", `churn check test ${testFile}`,
 ];
@@ -114,7 +114,7 @@ test("lets the live spiker run every check form, on named files too", async () =
 });
 
 test("runs the declared test command on files of two packages", () => {
-  const run = runFiles(repo, ["packages/contracts/test/unions.test.ts", "packages/journal/test/brief.test.ts"]);
+  const run = runFiles(repo, ["packages/contracts/test/unit/unions.test.ts", "packages/journal/test/unit/brief.test.ts"]);
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
 
