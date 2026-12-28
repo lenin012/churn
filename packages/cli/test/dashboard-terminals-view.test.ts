@@ -1,12 +1,12 @@
 // The shipped dashboard.js draws the terminals, in a DOM that has only what the script uses.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { runInNewContext } from "node:vm";
 import { lineOf, type LineOrder } from "../src/dashboard-line.ts";
 import { linked, readTerminals } from "../src/dashboard-terminals.ts";
+import { type Node, show } from "./dashboard-dom.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "churn-terminals-view-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -71,79 +71,6 @@ const line = lineOf(
   [[{ orderId: "churn/slice", repo: "/repo", featureId: "feature", featureTitle: "A feature", landing: 0 }]],
 );
 
-class Node {
-  tag: string;
-  className = "";
-  hidden = false;
-  children: (Node | string)[] = [];
-  attributes = new Map<string, string>();
-  constructor(tag: string) {
-    this.tag = tag;
-  }
-  get textContent(): string {
-    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
-  }
-  set textContent(value: string) {
-    this.children = [String(value)];
-  }
-  set innerHTML(_: string) {
-    throw new Error("innerHTML was set");
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes.set(name, String(value));
-  }
-  getAttribute(name: string) {
-    return this.attributes.get(name) ?? null;
-  }
-  addEventListener() {}
-  append(...children: (Node | string)[]) {
-    this.children.push(...children);
-  }
-  replaceChildren(...children: Node[]) {
-    this.children = children;
-  }
-  all(match: (node: Node) => boolean): Node[] {
-    return this.children.flatMap((child) =>
-      typeof child === "string" ? [] : [...(match(child) ? [child] : []), ...child.all(match)]);
-  }
-  tags(tag: string) {
-    return this.all((node) => node.tag === tag);
-  }
-  querySelectorAll() {
-    return this.all((node) => node.attributes.has("data-age"));
-  }
-}
-
-/** Runs the script until its first refresh has ended. */
-async function show(snapshot: object) {
-  const floor = new Node("main");
-  const stale = new Node("p");
-  const clock = { now: NOW };
-  const next = Promise.withResolvers<() => Promise<void>>();
-  runInNewContext(readFileSync(new URL("../assets/dashboard/dashboard.js", import.meta.url), "utf8"), {
-    document: {
-      body: { dataset: { page: "floor" } },
-      hidden: false,
-      createElement: (tag: string) => new Node(tag),
-      getElementById: (id: string) => (id === "floor" ? floor : stale),
-      querySelector: () => ({ querySelectorAll: () => [], querySelector: () => ({ before() {} }) }),
-      addEventListener() {},
-    },
-    Date: class extends Date {
-      static now() {
-        return clock.now;
-      }
-    },
-    AbortController,
-    fetch: async () => ({ ok: true, status: 200, json: async () => structuredClone(snapshot) }),
-    setTimeout: next.resolve,
-    clearTimeout() {},
-  });
-  const again = await next.promise;
-  assert.equal(stale.textContent, "");
-  return { floor, clock, again };
-}
-
 const floorOf = { at: new Date(NOW).toISOString(), roadmaps: [], warnings: [], needs: [], line, landed: [], allowance: [], next: [] };
 
 test("the floor shows the live terminals of each machine", async () => {
@@ -151,7 +78,7 @@ test("the floor shows the live terminals of each machine", async () => {
   let inventory = await readTerminals();
   // A loaded machine may miss the deadline.
   for (let tries = 0; tries < 5 && inventory.problems.join() !== problem; tries++) inventory = await readTerminals();
-  const { floor, clock, again } = await show({ ...floorOf, terminals: linked(inventory, line) });
+  const { floor, clock, again } = await show({ ...floorOf, terminals: linked(inventory, line) }, NOW);
 
   assert.deepEqual(floor.tags("h2").map((node) => node.textContent), ["The line", "Terminals"]);
   assert.deepEqual(floor.all((node) => node.className === "notice").map((node) => node.textContent), [problem]);
@@ -202,7 +129,7 @@ test("the floor shows the live terminals of each machine", async () => {
 });
 
 test("a snapshot without terminals still draws the line", async () => {
-  const { floor } = await show(floorOf);
+  const { floor } = await show(floorOf, NOW);
   assert.deepEqual(floor.tags("h2").map((node) => node.textContent), ["The line"]);
   assert.equal(floor.tags("article").length, 1);
 });

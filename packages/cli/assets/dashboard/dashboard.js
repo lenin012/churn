@@ -210,7 +210,11 @@ function el(tag, attrs = {}, ...children) {
     problems.length ? el("div", { class: "notice" }, ...problems.map((problem) => text("p", problem))) : null,
     ...machines.map(machine));
 
-  function draw({ warnings, needs, line, terminals, landed, allowance, next }) {
+  const runtime = ({ commit, takenAt, ahead }) => section("Runtime release",
+    el("p", {}, el("code", { text: commit.slice(0, 7) }), " taken ", age(takenAt), " ago"),
+    text("p", ahead == null ? "commits ahead unknown" : `${count(ahead, "commit")} ahead of the default branch`, "quiet"));
+
+  function draw({ warnings, needs, line, terminals, landed, allowance, next, release }) {
     const sections = [
       warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
       needs.length ? section("Needs you", ...needs.map(need)) : null,
@@ -220,6 +224,7 @@ function el(tag, attrs = {}, ...children) {
       landed.length ? section("Landed", ...landed.map(landing)) : null,
       allowance.length ? section("Allowance", ...allowance.map(account)) : null,
       next.length ? section("Next", ...next.map(project)) : null,
+      release ? runtime(release) : null,
     ];
     floor.replaceChildren(...sections.filter(Boolean));
   }

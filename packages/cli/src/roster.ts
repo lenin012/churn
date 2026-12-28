@@ -5,6 +5,7 @@ import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import type { rosterRows } from "./db.ts";
 import { isApplied, patchCommand } from "./home-patch.ts";
 import { homeOf } from "./project-home.ts";
+import { releaseStatus } from "./release-state.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
 import { workerRoles } from "./worker-allowance.ts";
@@ -93,12 +94,16 @@ export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promi
   }
 }
 
-/** The roster of the rows of every database, with the allowance holds that the cache under `top` shows. */
+/**
+ * The roster of the rows of every database, with the allowance holds that the cache under `top` shows, and the runtime
+ * release that is selected there.
+ */
 export async function rosterOf(rows: ReturnType<typeof rosterRows>, top: string) {
   const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
   await addAllowanceHolds(shown, top);
   await addHomePatches(shown);
-  return roster(shown);
+  const release = await releaseStatus(top);
+  return { ...roster(shown), ...(release && { release }) };
 }
 
 /** The shape that herdr-app's roster mod reads. `rows` are those of every database. */

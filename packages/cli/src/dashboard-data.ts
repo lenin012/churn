@@ -237,7 +237,8 @@ export async function readFloor(now = new Date()) {
   const homes = await homeLines(config, admissions);
   const records = found.map((database) => database.records);
 
-  const repos = (await rosterOf(found.flatMap((database) => database.rows), top)).repos as unknown as LineRepo[];
+  const { repos: listed, release } = await rosterOf(found.flatMap((database) => database.rows), top);
+  const repos = listed as unknown as LineRepo[];
   // A killed run is failed by the next command that writes; here it is only left out.
   const requests = requestList(found.flatMap((database) => database.requests).filter((request) => !isKilled(request)));
   const gateways = config ? gatewayWarnings(config) : [];
@@ -253,5 +254,6 @@ export async function readFloor(now = new Date()) {
     allowance: allowance.allowance,
     next: next.next,
     roadmaps: next.roadmaps,
+    ...(release && { release }),
   };
 }

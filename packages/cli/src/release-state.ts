@@ -1,10 +1,13 @@
 // Which copy of Churn an installation runs: `<state>/releases/current.json` and the folders beside it.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { replaceProcess } from "@churn/agents";
 import { writeFileAtomic } from "@churn/journal";
+import { knownDefaultBranch } from "./onboard-preflight.ts";
 
 export interface RuntimeRelease {
   id: string;
@@ -75,6 +78,28 @@ export function readSelection(top: string): Selection | undefined {
 
 export function writeSelection(top: string, selection: Selection) {
   return writeFileAtomic(selectionFile(top), `${JSON.stringify(selection, null, 2)}\n`);
+}
+
+/**
+ * The selected release, and how many commits the source's default branch has that it lacks, as far as the source says
+ * without a fetch.
+ */
+export async function releaseStatus(top: string) {
+  const selection = readSelection(top);
+  if (!selection) return undefined;
+  const { source, current: { commit, takenAt } } = selection;
+  let ahead: number | null = null;
+  try {
+    const branch = await knownDefaultBranch(source);
+    if (branch !== undefined) {
+      const range = `${commit}..refs/heads/${branch}`;
+      const args = ["--no-optional-locks", "-C", source, "rev-list", "--count", range];
+      ahead = Number((await promisify(execFile)("git", args, { timeout: 20_000 })).stdout);
+    }
+  } catch {
+    // Such as a source that was moved.
+  }
+  return { commit, takenAt, ahead };
 }
 
 /** Replaces this process with the selected release's `churn`, unless there is none or this is it. */
