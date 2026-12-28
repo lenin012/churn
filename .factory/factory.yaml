@@ -284,6 +284,57 @@ x-churn:
               action: merge
             to: end
 
+    rules-testing:
+      goal: >-
+        Write the catalogue of the factory's rules, or test catalogued rules with pure tests. One order does one of the
+        two: the catalogue lands first, then one order for each area. The owner approves each order before it lands. Not
+        for a fix, a feature or an integration test.
+      blueprint:
+        worker: foreman
+        start:
+          to: work
+        stages:
+          work:
+            worker: rules-tester
+            inputs: The request, and any failed check, review findings or directions of the owner.
+            outputs: The catalogue's areas and gaps, or each catalogue entry with its passing test, and any defects found.
+            prompt:
+              file: stages/rules-testing-work.md
+            x-churn:
+              checks: [typecheck, unit, rules]
+            to: review
+
+          review:
+            worker: reviewer
+            inputs: The request, the report of the work and the diff.
+            outputs: Findings, each with a file and line, and what the owner must run before landing.
+            prompt:
+              file: stages/rules-testing-review.md
+            gates:
+              owner-approval:
+                when: The review approved the change.
+                prompt: >-
+                  Read the diff and the review. If the change touches any `src/`, `churn full-check <commit>` must have
+                  passed on the exact commit that will land. The driver may only recommend. Land this change?
+                outputs: "'merge' to land it, or 'revise' with what to change."
+                x-churn: { openOn: [approve], answers: [merge, revise] }
+            to:
+              - stage: work
+                when: >-
+                  The review asked for changes, the owner answered 'revise', or a merge failed on a check or a conflict.
+                  Then review.
+                x-churn: { outcomes: [changes_requested, revise] }
+              - stage: merge
+                when: The owner answered 'merge'.
+                x-churn: { outcomes: [merge] }
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into main and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
+
 blueprint:
   worker: foreman
   start:
