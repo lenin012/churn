@@ -169,7 +169,7 @@ test("a failure shows its output, the later checks still run, and the exit is 1"
     const result = churn(["full-check", "main"]);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /typecheck failed, log .*typecheck\.log/);
-    assert.match(result.stdout, /BOOM-typecheck/);
+    assert.match(result.stdout, /BOOM-typecheck\nchurn: a check gets only a short environment\./);
     assert.match(result.stdout, new RegExp(`failed on ${main}: typecheck\n`));
     assert.deepEqual(ran(main), everything);
     assert.match(readFileSync(join(logsOf(result.stdout), "typecheck.log"), "utf8"), /BOOM-typecheck/);
@@ -231,6 +231,24 @@ test("with the switch off, a full check changes nothing", limit, () => {
   } finally {
     commitFactory(on);
   }
+});
+
+test("a full check sees only declared variables, and a state folder of its own", limit, () => {
+  const path = join(repo, factoryFile);
+  const seen = join(root, "seen-by-full-check");
+  const spec = {
+    run: `echo "\${NAMED-unset} \${OTHER-unset} $CHURN_STATE_DIR" > ${seen}`,
+    inheritEnv: ["NAMED"], required: false, level: "full",
+  };
+  writeFileSync(path, readFileSync(path, "utf8").replace("  checks:\n", () => `  checks:\n    seen: ${JSON.stringify(spec)}\n`));
+  git(repo, "commit", "-q", "-am", "seen");
+
+  const result = churn(["full-check", "main"], { NAMED: "yes", OTHER: "yes" });
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const [named, other, state] = readFileSync(seen, "utf8").trim().split(" ");
+  assert.deepEqual([named, other], ["yes", "unset"]);
+  assert.match(state!, /churn-full-check-.*\/scratch\/state$/);
+  discard(result.stdout);
 });
 
 test("a failing full check refuses `churn update` and leaves the selected runtime", limit, () => {

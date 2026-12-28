@@ -424,21 +424,21 @@
     },
     {
       "id": "checks-environment",
-      "title": "Checks run inside the worker's limits",
-      "stage": "later",
+      "title": "A check gets only the variables it needs",
+      "stage": "done",
       "theme": "proof",
       "kind": "fix",
-      "summary": "A check runs the worker's code with your environment, outside the worker's permission rules.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "summary": "A check inherits a short environment and the names it declares. It still runs as you, with your files and the network in reach.",
+      "sources": [{ "label": "ADR 0095", "path": "../adr/0095-limit-check-environments-and-order-worktree-hooks.md" }]
     },
     {
       "id": "git-hooks",
-      "title": "A worker cannot edit what runs at the commit",
-      "stage": "later",
+      "title": "Churn's Git runs no hooks in order worktrees",
+      "stage": "done",
       "theme": "proof",
       "kind": "fix",
-      "summary": "Git's own hooks run at the wrapper's commit. If `core.hooksPath` points into the worktree, the worker can change them.",
-      "sources": [{ "label": "Backlog", "path": "../plan/BACKLOG.md" }]
+      "summary": "A hook that a worker edits does not run at Churn's own Git calls. Git that a check starts itself is not covered.",
+      "sources": [{ "label": "ADR 0095", "path": "../adr/0095-limit-check-environments-and-order-worktree-hooks.md" }]
     },
     {
       "id": "check-edits-files",

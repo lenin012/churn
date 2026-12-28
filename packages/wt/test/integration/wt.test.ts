@@ -15,6 +15,7 @@ process.env.WORKTRUNK_APPROVALS_PATH = join(TMP, "approvals.toml");
 process.env.WORKTRUNK_SYSTEM_CONFIG_PATH = join(TMP, "system.toml");
 process.env.GIT_CONFIG_GLOBAL = join(TMP, "gitconfig");
 process.env.GNUPGHOME = mkdtempSync(join(TMP, "gpg-"));
+delete process.env.GIT_CONFIG_COUNT;
 after(() => rmSync(TMP, { recursive: true, force: true, maxRetries: 5 }));
 
 const git = (dir: string, ...args: string[]) =>
@@ -383,6 +384,90 @@ test("without project hooks, having no hooks at all is no error", async () => {
 test("a failed pre-start makes ensure throw", async () => {
   const repo = makeRepo(`pre-start = "exit 9"\n`);
   await assert.rejects(wt.ensure(repo, "work", "main"), (e) => e instanceof WtError && /exit code 9/.test(e.message));
+});
+
+const EVENTS = [
+  "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+  "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-push", "pre-receive",
+  "update", "proc-receive", "post-receive", "post-update", "push-to-checkout", "reference-transaction",
+  "post-index-change", "pre-auto-gc",
+];
+
+/** A program in `dir` under `name` that records that it ran. */
+function hookScript(dir: string, name: string, marker: string) {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, name);
+  writeFileSync(path, `#!/bin/sh\necho ${name} >> '${marker}'\n`, { mode: 0o755 });
+  return path;
+}
+
+const hookScripts = (dir: string, marker: string) => EVENTS.forEach((event) => hookScript(dir, event, marker));
+
+/** Each way in which a repository's or the owner's configuration can make Git run a program. */
+const hookSetups: [string, (repo: string, marker: string, outside: string) => void][] = [
+  ["the repository's hooks folder", (repo, marker) => hookScripts(join(repo, ".git/hooks"), marker)],
+  ["core.hooksPath inside the worktree", (repo, marker) => {
+    hookScripts(join(repo, ".hooks"), marker);
+    git(repo, "add", ".hooks");
+    git(repo, "commit", "-qm", "hooks");
+    git(repo, "config", "core.hooksPath", ".hooks");
+  }],
+  ["core.hooksPath of the owner's configuration", (_, marker, outside) => {
+    hookScripts(outside, marker);
+    git(outside, "config", "--global", "core.hooksPath", outside);
+  }],
+  ["core.fsmonitor", (repo, marker, outside) => {
+    git(repo, "config", "core.fsmonitor", hookScript(outside, "fsmonitor", marker));
+  }],
+  ["a hook declared in the configuration", (repo, marker, outside) => {
+    git(repo, "config", "hook.marker.command", `'${hookScript(outside, "configured", marker)}'`);
+    for (const event of EVENTS) git(repo, "config", "--add", "hook.marker.event", event);
+  }],
+];
+
+for (const [name, install] of hookSetups) {
+  test(`no Git call of the driver runs a program of ${name}`, async (t) => {
+    const repo = makeRepo();
+    const outside = mkdtempSync(join(TMP, "hooks-"));
+    const marker = join(outside, "ran");
+    t.after(() => rmSync(process.env.GIT_CONFIG_GLOBAL!, { force: true }));
+    install(repo, marker, outside);
+
+    // The control: Git itself does run it.
+    rmSync(marker, { force: true });
+    git(repo, "commit", "-qm", "control", "--allow-empty");
+    if (!existsSync(marker) && name === "a hook declared in the configuration") {
+      return t.skip("this Git runs no hooks that the configuration declares");
+    }
+    assert.ok(existsSync(marker));
+
+    // The test's own Git calls run the programs, so the marker is cleared just before each call of the driver.
+    const quietly = async <T>(call: () => Promise<T>): Promise<T> => {
+      rmSync(marker, { force: true });
+      const result = await call();
+      assert.equal(existsSync(marker) ? readFileSync(marker, "utf8") : "", "");
+      return result;
+    };
+    const { path } = await quietly(() => wt.ensure(repo, "work", "main"));
+    put(path, "c", "c\n");
+    await quietly(() => wt.commit(path, "c"));
+    commitFile(path, "a.txt", "branch\n");
+    commitFile(repo, "a.txt", "main\n");
+    assert.equal((await quietly(() => wt.rebase(path, "main"))).status, "conflict");
+    await quietly(() => wt.leaveConflict(path, "main"));
+    put(path, "a.txt", "both\n");
+    await quietly(() => wt.commit(path, "both"));
+    commitFile(repo, "b", "b\n");
+    assert.equal((await quietly(() => wt.rebase(path, "main"))).status, "rebased");
+    assert.equal((await quietly(() => wt.fastForward(path, "main"))).status, "merged");
+  });
+}
+
+test("a creation hook keeps the owner's Git configuration", async () => {
+  const marker = join(TMP, "config-count");
+  const repo = makeRepo(`pre-start = "echo \${GIT_CONFIG_COUNT-unset} > '${marker}'"\n`);
+  await wt.ensure(repo, "work", "main");
+  assert.equal(readFileSync(marker, "utf8"), "unset\n");
 });
 
 test("a .config/wt.toml written on the branch never runs", async () => {

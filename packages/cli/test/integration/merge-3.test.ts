@@ -519,7 +519,7 @@ test("a full suite that fails the merge reaches the foreman's repair brief", opt
     assert.ok(told.includes(`Whole log: ${logPath}\n`), told);
     assert.match(told, /may show only the last package/);
     // The early failure comes before the end of the log, and the lines between are only in the whole log.
-    assert.match(told, /✖ failing tests:\n\nearly-broken-test\n[\s\S]*\n…\n[\s\S]*later package passed 100\nBROKEN-SUITE\n~~~~/);
+    assert.match(told, /✖ failing tests:\n\nearly-broken-test\n[\s\S]*\n…\n[\s\S]*later package passed 100\nBROKEN-SUITE\nchurn: a check gets only a short environment\..*\n~~~~/);
     assert.doesNotMatch(told, /later package passed 50\n/);
     assert.match(readFileSync(logPath, "utf8"), /later package passed 50\n/);
     // A wrapper that is killed before it has set itself up records no end.

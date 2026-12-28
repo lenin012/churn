@@ -144,7 +144,8 @@
           "required": ["run", "files"],
           "additionalProperties": false,
           "properties": { "run": { "$ref": "#/$defs/text" }, "files": { "$ref": "#/$defs/text" } }
-        }
+        },
+        "inheritEnv": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" } }
       }
     },
     "text": { "type": "string", "pattern": "\\S" },

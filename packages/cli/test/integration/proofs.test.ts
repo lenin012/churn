@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -46,12 +46,15 @@ x-churn:
     counted: { run: "echo counted $(git branch --show-current) >> ${root}/ran && echo counted ok" }
     failing: { run: "echo failing $(git branch --show-current) >> ${root}/ran; exit 1" }
     rewrite: { run: "echo rewrite $(git branch --show-current) >> ${root}/ran; echo changed > a.txt" }
+    inherits:
+      run: "echo named=\${NAMED_VAR-unset} dropped=\${DROPPED_VAR-unset} other=\${OTHER_VAR-unset}"
+      inheritEnv: [NAMED_VAR, DROPPED_VAR]
 blueprint:
   worker: foreman
   start:
     to: work
   stages:
-${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}${stage("count", "counter", "counted")}${stage("retry", "retrier", "counted, failing")}${stage("edit", "editor", "rewrite, counted")}`,
+${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}${stage("hurry", "quick", "unit")}${stage("trim", "small", "unit")}${stage("count", "counter", "counted")}${stage("retry", "retrier", "counted, failing")}${stage("edit", "editor", "rewrite, counted")}${stage("inherit", "heir", "inherits")}`,
   ".factory/workers/foreman/worker.md": worker("foreman"),
   ".factory/workers/implementer/worker.md": worker("custom"),
   ".factory/workers/sleeper/worker.md": worker("custom"),
@@ -60,11 +63,12 @@ ${stage("work", "implementer", "unit, lint")}${stage("wait", "sleeper", "hang")}
   ".factory/workers/counter/worker.md": worker("custom"),
   ".factory/workers/retrier/worker.md": worker("custom"),
   ".factory/workers/editor/worker.md": worker("custom"),
+  ".factory/workers/heir/worker.md": worker("custom"),
 });
 // The agent gets a key that the checks must not get.
 writeFileSync(
   join(process.env.CHURN_CONFIG_DIR!, "config.yaml"),
-  "accounts:\n  personal: { secretEnv: { AGENT_KEY: key } }\nsecrets:\n  key: { command: [echo, shh] }\n",
+  "accounts:\n  personal: { secretEnv: { AGENT_KEY: key }, dropEnv: [DROPPED_VAR] }\nsecrets:\n  key: { command: [echo, shh] }\n",
 );
 
 function rows(sql: string, ...values: string[]): any[] {
@@ -231,7 +235,11 @@ test("a check past its limit is stopped with everything it started", async () =>
   assert.equal(done.labels["churn.proofs"], "failed");
   const [proof] = proofs("hung");
   assert.deepEqual([proof.passed, proof.timed_out], [0, 1]);
-  assert.equal(readFileSync(proof.log_path, "utf8"), "hanging\n");
+  assert.equal(
+    readFileSync(proof.log_path, "utf8"),
+    "hanging\nchurn: a check gets only a short environment. If this command needs another variable, " +
+      "name it in the check's `inheritEnv` in factory.yaml. The failure may have another cause.\n",
+  );
   assert.equal(spawnSync("pgrep", ["-f", "sleep 317[12]"]).status, 1);
   assert.deepEqual(taskStates("hung"), ["failed"]);
 });
@@ -277,6 +285,63 @@ test("a commit that git refuses fails the task and says why", async () => {
     git(repo, "config", "commit.gpgsign", "false");
     git(repo, "config", "--unset", "gpg.program");
   }
+});
+
+test("an attempt runs no Git hook of its order's worktree", async () => {
+  const first = await run("implementer", "hooked", "write a.txt a\nsay Done.\\nOUTCOME: done");
+  const { worktree } = json(first.runDir, "attempt.json");
+  const marker = join(root, "git-hooks-ran");
+  // Relative, so that only the order's worktree has these hooks and not the main checkout.
+  const hooks = join(worktree, ".hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, ".gitignore"), "*\n");
+  for (const event of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change", "reference-transaction"]) {
+    writeFileSync(join(hooks, event), `#!/bin/sh\necho ${event} >> '${marker}'\n`, { mode: 0o755 });
+  }
+  git(repo, "config", "core.hooksPath", ".hooks");
+  try {
+    const { done } = await run("implementer", "hooked", "write b.txt b\nsay Done.\\nOUTCOME: done");
+    assert.equal(done.labels["churn.proofs"], "passed");
+    assert.equal(existsSync(marker) ? readFileSync(marker, "utf8") : "", "");
+    assert.equal(git(repo, "show", "--format=", "--name-only", "churn/hooked"), "b.txt");
+    // The control: Git itself does run them there.
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "control");
+    assert.match(readFileSync(marker, "utf8"), /^pre-commit$/m);
+  } finally {
+    git(repo, "config", "--unset", "core.hooksPath");
+  }
+});
+
+test("a worker's check is handed only declared variables, without what the account drops", async () => {
+  const [begin, release] = [join(root, "heir.begin"), join(root, "heir.release")];
+  const script = `wait ${begin}\nwrite a.txt a\nchurn check\nwait ${release}\nsay Done.\\nOUTCOME: done`;
+  const { runDir, terminal } = started("heir", "heir", script);
+  await until(agentRunning(runDir), "the agent");
+  // A terminal need not inherit the test's environment, so another wrapper takes the attempt over with these variables.
+  for (const pid of processes(runDir)) process.kill(Number(pid), "SIGKILL");
+  await finished(terminal);
+  writeFileSync(begin, "");
+  const wrapper = spawn(process.execPath, [cli, "attempt", runDir], {
+    cwd: json(runDir, "attempt.json").worktree,
+    env: { ...process.env, NAMED_VAR: "yes", DROPPED_VAR: "yes", OTHER_VAR: "yes" },
+    stdio: "ignore",
+  });
+  const exited = once(wrapper, "exit");
+  try {
+    // The agent's environment holds what the wrapper hands to `churn check`.
+    const handed = await until(() => processes(runDir)
+      .map((pid) => spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout)
+      .find((shown) => shown.includes("CHURN_CHECK_ENV=")), "the agent's environment");
+    assert.match(handed, /"NAMED_VAR":"yes"/);
+    assert.doesNotMatch(handed, /"(OTHER_VAR|DROPPED_VAR)":/);
+  } finally {
+    writeFileSync(release, "");
+    await exited;
+  }
+  assert.equal(wrapper.exitCode, 0);
+  const [proof] = proofs("heir");
+  assert.equal(proof.log_path.startsWith(join(runDir, "checks")), true);
+  assert.equal(readFileSync(proof.log_path, "utf8"), "named=yes dropped=unset other=unset\n");
 });
 
 /** Holds the signing's process id from when it hangs. */

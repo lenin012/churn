@@ -381,6 +381,22 @@ for (const [name, slug, lanes, diagnostic] of brokenLanes) {
   });
 }
 
+test("a check at a merge sees only the variables that it names", limit, async () => {
+  const seen = `${candidate("install")}; echo "env \${NAMED-unset} \${OTHER-unset}" >> ${ledger}`;
+  await standalone("inherits", { ...candidates, install: { ...candidates.install, run: seen, inheritEnv: ["NAMED"] } });
+  const head = headOf("inherits");
+  Object.assign(process.env, { NAMED: "yes", OTHER: "yes" });
+  try {
+    await ownerMerge("inherits");
+  } finally {
+    delete process.env.NAMED;
+    delete process.env.OTHER;
+  }
+
+  assertLanded("inherits", head);
+  assert.deepEqual(ran(), [`candidate install ${head}`, "env yes unset", ...lines("candidate", head, "typecheck", "test")]);
+});
+
 test("a title alone makes no order a lane edit", limit, async () => {
   await standalone("add-a-lane");
   withDb((db) => db.prepare("UPDATE orders SET title = 'add a lane' WHERE order_id = 't/add-a-lane'").run());

@@ -34,6 +34,8 @@ x-churn:
   # of one with `runFiles`.
   layeredChecks: { enabled: false }
   # Replace each PLACEHOLDER with a command of this project. Until then, a pass proves nothing.
+  # A check inherits only a short environment, such as `PATH` and `HOME`. The placeholders need nothing else; a real
+  # command may, and names each other variable in its `inheritEnv`.
   checks:
     install:
       run: 'echo "PLACEHOLDER install: nothing done"'

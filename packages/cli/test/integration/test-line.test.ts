@@ -70,7 +70,9 @@ test("a gated command keeps its arguments, output, and exit status", { timeout: 
   assert.equal(result.passed, false);
   assert.equal(result.command, run);
   // The two streams are two pipes, so their order in the log is not fixed.
-  assert.deepEqual(readFileSync(log, "utf8").split("\n").sort(), ["", "<a b>", "<c  $d>", "head", "oops"]);
+  const hint = "churn: a check gets only a short environment. If this command needs another variable, " +
+    "name it in the check's `inheritEnv` in factory.yaml. The failure may have another cause.";
+  assert.deepEqual(readFileSync(log, "utf8").split("\n").sort(), ["", "<a b>", "<c  $d>", hint, "head", "oops"]);
 });
 
 test("a command whose onStart throws never runs", { timeout: TEST_LIMIT_MS }, async () => {

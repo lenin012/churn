@@ -457,6 +457,7 @@ try {
 - Every check that a stage names is factory-wide or added by this lane.
 - An added check that is required, which is the default, is run by a stage of the lane. Otherwise it needs `required: false`.
 - An added check may not take a factory-wide name. No check is named `<lane>:<added check>` or `setup-<number>`.
+- A check gets only a short environment, such as `PATH` and `HOME`. An added check names each other variable that its command needs, never its value, in `inheritEnv`.
 - With `x-churn.layeredChecks.enabled`, each check has a `level` (`station`, `merge` or `full`), and the lane `integration` must stay, built by the role `integration`.
 
 ## Roles

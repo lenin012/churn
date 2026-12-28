@@ -215,3 +215,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0092](0092-the-owner-can-discard-an-unhanded-request.md) | The owner can discard a request that is not handed in | proposed |
 | [0093](0093-the-owner-confirms-feature-cancellation.md) | The owner cancels a whole feature after confirming it | proposed |
 | [0094](0094-run-changed-full-check-files-before-landing.md) | A merge runs the changed files of each `full` check | proposed |
+| [0095](0095-limit-check-environments-and-order-worktree-hooks.md) | A check gets a short environment, and Churn's Git runs no hooks in order worktrees | proposed |

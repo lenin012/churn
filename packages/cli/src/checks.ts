@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -12,6 +12,7 @@ import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
 import { commitSource, declaredChecks, directorySource, loadDefinition } from "@churn/definition";
 import { type StatePaths, writeFileAtomic } from "@churn/journal";
 import { alive, type Db, fileProof, findPass, newestPassedRun, type Order, recordPass } from "./db.ts";
+import { orderGit } from "./order-git.ts";
 import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
 
 const STOP_POLL_MS = 50;
@@ -43,7 +44,7 @@ export function filesTree(worktree: string, runDir: string): string {
   // An empty index, not a copy: a copy is newer than the files, so git could miss a same-size edit of the same second.
   const index = join(runDir, `index.${process.pid}`);
   const git = (...args: string[]) =>
-    execFileSync("git", ["-C", worktree, ...args], { env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8" });
+    orderGit(["-C", worktree, ...args], { env: { ...process.env, GIT_INDEX_FILE: index }, encoding: "utf8" });
   try {
     git("read-tree", "HEAD");
     git("add", "-A");
@@ -54,7 +55,7 @@ export function filesTree(worktree: string, runDir: string): string {
 }
 
 const git = (worktree: string, ...args: string[]) =>
-  execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
+  orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
 
 /** The regular files that `to` has, that match the glob, and that are new or changed since `from`. */
 function changedFiles(worktree: string, from: string, to: string, glob: string): string[] {
@@ -261,21 +262,48 @@ export async function passOrRun(
   });
 }
 
+/** What every check inherits, when it is there (ADR 0095). */
+const BASELINE = [
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "TERM", "COLORTERM", "LANG", "LANGUAGE", "LC_ALL",
+  "LC_ADDRESS", "LC_COLLATE", "LC_CTYPE", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_MESSAGES", "LC_MONETARY",
+  "LC_NAME", "LC_NUMERIC", "LC_PAPER", "LC_TELEPHONE", "LC_TIME",
+];
+
+/** The factory's own marks, which no declaration can inherit. */
+const MARKS = ["CHURN_WORKER", "CHURN_ATTEMPT", "CHURN_CHECK", "CHURN_CHECK_ENV", "CHURN_EVIDENCE", "CHURN_PLAN"];
+
+/** Ends the log of a failed check. Under 200 characters, so that an excerpt does not cut it. */
+const SHORT_ENVIRONMENT_HINT = "churn: a check gets only a short environment. If this command needs another variable, " +
+  "name it in the check's `inheritEnv` in factory.yaml. The failure may have another cause.";
+
+/** Of `source`, the baseline and the variables in `names`. */
+export function shortEnvironment(source: NodeJS.ProcessEnv, names: string[] = []): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    [...BASELINE, ...names]
+      // A name such as `__proto__` passes the schema, so only the source's own properties count.
+      .filter((name) => !MARKS.includes(name) && Object.hasOwn(source, name))
+      .map((name) => [name, source[name]]),
+  );
+}
+
 /**
  * Runs one check in its own process group, keeping its output in `logPath` and, unless `quiet`, showing it here. With
  * `files`, it runs the command of `runFiles` on them. The command begins only after `onStart` has returned with the
- * ID of its process group.
+ * ID of its process group. It inherits from `env` what `shortEnvironment` takes for its `inheritEnv` and for `set`, the
+ * names that the runtime itself set; with `whole`, for a command that no factory declares, all of it.
  */
 export async function runCheck(
   check: Check,
   worktree: string,
   logPath: string,
   env = process.env,
-  { files, header, quiet, onStart }: {
+  { files, header, quiet, onStart, set = [], whole }: {
     files?: string[];
     header?: string;
     quiet?: boolean;
     onStart?: (pid: number) => void | Promise<void>;
+    set?: string[];
+    whole?: boolean;
   } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
@@ -290,6 +318,7 @@ export async function runCheck(
   // `env` is the wrapper's environment, never the agent's.
   // No check sees the evidence that this process was told of, only its own.
   const { CHURN_WORKER: _, CHURN_EVIDENCE: __, CHURN_PLAN: ___, ...unmarked } = env;
+  const inherited = whole ? unmarked : shortEnvironment(env, [...(check.inheritEnv ?? []), ...set]);
   const { dir, plan } = check.evidence ?? {};
   // A signal ends `churn check` and `churn merge` here, with the check. A process that already listens for one, as the wrapper
   // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
@@ -308,7 +337,7 @@ export async function runCheck(
   const child = spawn("sh", args, {
     cwd: worktree,
     // What the check runs is no act of the owner's.
-    env: { ...unmarked, CHURN_CHECK: "1", ...(dir && { CHURN_EVIDENCE: dir }), ...(plan && { CHURN_PLAN: plan }) },
+    env: { ...inherited, CHURN_CHECK: "1", ...(dir && { CHURN_EVIDENCE: dir }), ...(plan && { CHURN_PLAN: plan }) },
     stdio: ["ignore", "pipe", "pipe", ...(onStart ? ["pipe" as const] : [])],
     detached: true,
   });
@@ -393,10 +422,17 @@ export async function runCheck(
     const [exitCode] = (await closed) as [number | null];
     await stop();
     if (abandoned) await never();
+    const passed = exitCode === 0 && !timedOut;
+    if (!passed && !whole) {
+      const output = readFileSync(logPath);
+      const line = `${output.length && output.at(-1) !== 10 ? "\n" : ""}${SHORT_ENVIRONMENT_HINT}\n`;
+      writeSync(log, line);
+      if (!quiet) process.stdout.write(line);
+    }
     return {
       command,
       exitCode,
-      passed: exitCode === 0 && !timedOut,
+      passed,
       timedOut,
       outputSha256: createHash("sha256").update(readFileSync(logPath)).digest("hex"),
     };

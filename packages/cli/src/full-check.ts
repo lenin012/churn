@@ -19,7 +19,7 @@ import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { finishRun, isAncestor, scheduleAfterRun, settleLandings, withRecords } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
 import { leave } from "./release-guard.ts";
-import { candidateEnvironment, copyAt, resolveCommit } from "./release-prepare.ts";
+import { candidateEnvironment, copyAt, resolveCommit, SCRATCH_VARIABLES } from "./release-prepare.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew } from "./state.ts";
 
@@ -150,7 +150,8 @@ export async function runEveryCheck(
     for (const check of checks) {
       console.log(`running ${check.name}`);
       const logPath = join(logs, logName(check.name));
-      const { passed, timedOut, exitCode } = await runCheck(check, copy, logPath, env, { quiet: true, onStart });
+      const options = { quiet: true, onStart, set: SCRATCH_VARIABLES };
+      const { passed, timedOut, exitCode } = await runCheck(check, copy, logPath, env, options);
       console.log(`${check.name} ${passed ? "passed" : timedOut ? "timed out" : "failed"}, log ${logPath}`);
       if (passed) continue;
       failed.push(check.name);

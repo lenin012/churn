@@ -8,17 +8,48 @@ const UNRESOLVED = "churn: unresolved";
 
 type Run = { code: number; stdout: string; stderr: string; failure: () => WtError };
 
+// The events are repeated in packages/cli/src/order-git.ts, as neither package exports them to the other.
+const EVENTS = [
+  "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+  "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "post-rewrite", "pre-push", "pre-receive",
+  "update", "proc-receive", "post-receive", "post-update", "push-to-checkout", "reference-transaction",
+  "post-index-change", "pre-auto-gc",
+];
+
+// `core.fsmonitor` can name a program, and newer Git runs hooks that the configuration declares.
+const NO_HOOKS = [
+  ["core.hooksPath", "/dev/null"],
+  ["core.fsmonitor", "false"],
+  ...EVENTS.map((event) => [`hook.${event}.enabled`, "false"]),
+];
+
+/** The settings in the environment, after any that are there, so that the Git which `wt` starts gets them too. */
+function withoutHooks(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const first = Number(env.GIT_CONFIG_COUNT) || 0;
+  const pairs = NO_HOOKS.flatMap(([key, value], i) => [
+    [`GIT_CONFIG_KEY_${first + i}`, key],
+    [`GIT_CONFIG_VALUE_${first + i}`, value],
+  ]);
+  return { ...env, ...Object.fromEntries(pairs), GIT_CONFIG_COUNT: String(first + NO_HOOKS.length) };
+}
+
 function run(
   file: "wt" | "git",
   args: string[],
   env: Record<string, string> = {},
   limitMs?: number,
   what = "the commit", // names a limited command in the error of its limit
+  ownerSetup = false, // the owner's setup keeps the Git hooks
 ): Promise<Run> {
+  const inherited = { ...process.env, ...env };
   return new Promise((resolve, reject) => {
     // A limited command gets its own process group, so that all it started can be stopped with it.
     const detached = limitMs !== undefined;
-    const child = spawn(file, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached });
+    const child = spawn(file, args, {
+      env: ownerSetup ? inherited : withoutHooks(inherited),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached,
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
@@ -121,7 +152,9 @@ async function create(repo: string, branch: string, base: string, projectHooks: 
   // wt's filter for the hooks of the owner's config, without the repository's.
   const filter = projectHooks ? [] : ["user:"];
   for (const hook of ["pre-start", "post-start"]) {
-    await output("wt", ["-C", path, "hook", hook, ...filter, `--base=${base}`, "-y"]);
+    const args = ["-C", path, "hook", hook, ...filter, `--base=${base}`, "-y"];
+    const result = await run("wt", args, {}, undefined, undefined, true);
+    if (result.code !== 0) throw result.failure();
   }
 }
 

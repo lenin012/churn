@@ -13,6 +13,7 @@ export function toChecks(raw: Record<string, any> = {}): Record<string, CheckSpe
       ...(c.workerDefault !== undefined && { workerDefault: c.workerDefault }),
       ...(c.level !== undefined && { level: c.level }),
       ...(c.runFiles !== undefined && { runFiles: c.runFiles }),
+      ...(c.inheritEnv !== undefined && { inheritEnv: c.inheritEnv }),
     }]),
   );
 }

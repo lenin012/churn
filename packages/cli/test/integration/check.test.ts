@@ -89,6 +89,10 @@ function proofs(order: string): any[] {
 const runs = (check: string, order: string) =>
   readFileSync(join(root, "ran"), "utf8").split("\n").filter((line) => line === `${check} churn/${order}`).length;
 
+/** What ends the log of a failed check. */
+const HINT = "churn: a check gets only a short environment. If this command needs another variable, " +
+  "name it in the check's `inheritEnv` in factory.yaml. The failure may have another cause.";
+
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** Runs an attempt of a stub worker that reports done, and waits for its wrapper to end. */
@@ -143,7 +147,8 @@ test("`churn check` runs the named check, fails with it, and leaves the index al
 
   const all = check(runDir);
   assert.equal(all.status, 1);
-  assert.match(all.stdout, /^failing failed, log .*failing\.log\nnot run: counted\n$/);
+  assert.match(all.stdout, /^failing failed, log .*failing\.log\n.*\nnot run: counted\n$/);
+  assert.equal(all.stdout.split("\n")[1], HINT);
 
   const unknown = check(runDir, "x");
   assert.equal(unknown.status, 1);
@@ -166,14 +171,20 @@ test("`churn check` runs in order, stops at a failure or timeout, and shows the 
   const lines = failed.stdout.split("\n");
   assert.match(lines[0]!, /^first passed, log .*first\.log$/);
   assert.match(lines[1]!, /^long failed, log .*long\.log$/);
-  const tail = [...Array.from({ length: 19 }, (_, i) => String(i + 6)), "0".repeat(200)];
+  const tail = [...Array.from({ length: 18 }, (_, i) => String(i + 7)), "0".repeat(200), HINT];
   assert.deepEqual(lines.slice(2), [...tail, "not run: third, fourth", ""]);
   const log = readFileSync(lines[1]!.split(", log ")[1]!, "utf8");
-  assert.equal(log, `${Array.from({ length: 24 }, (_, i) => i + 1).join("\n")}\n${"0".repeat(300)}\n`);
+  assert.equal(log, `${Array.from({ length: 24 }, (_, i) => i + 1).join("\n")}\n${"0".repeat(300)}\n${HINT}\n`);
 
   const slow = withChecks(["slow", "sleep 30", 0.01], ["after", "true"]);
   assert.equal(slow.status, 1, slow.stderr);
-  assert.match(slow.stdout, /^slow timed out, log .*slow\.log\nnot run: after\n$/);
+  assert.match(slow.stdout, /^slow timed out, log .*slow\.log\n.*\nnot run: after\n$/);
+  assert.equal(slow.stdout.split("\n")[1], HINT);
+  assert.equal(readFileSync(/, log (.*)$/m.exec(slow.stdout)![1]!, "utf8"), `${HINT}\n`);
+
+  // Output without a newline at its end does not take the line onto its own.
+  const unended = withChecks(["unended", "printf half; exit 1"]);
+  assert.equal(readFileSync(/, log (.*)$/m.exec(unended.stdout)![1]!, "utf8"), `half\n${HINT}\n`);
 });
 
 test("a named `churn check test` shows an early failure before the end of its log", async () => {
@@ -188,10 +199,46 @@ test("a named `churn check test` shows an early failure before the end of its lo
   const logPath = /^test failed, log (.*)$/m.exec(failed.stdout)![1]!;
   const numbers = Array.from({ length: 30 }, (_, i) => String(i + 1));
   const output = ["✖ failing tests:", "", "✖ adds numbers", "  expected 2", ...numbers];
-  assert.equal(readFileSync(logPath, "utf8"), `${output.join("\n")}\n`);
+  assert.equal(readFileSync(logPath, "utf8"), `${output.join("\n")}\n${HINT}\n`);
   const shown = failed.stdout.split("\n").slice(1, -1);
   assert.deepEqual(shown.slice(0, 4), output.slice(0, 4));
-  assert.deepEqual(shown.slice(-20), numbers.slice(-20));
+  assert.deepEqual(shown.slice(-20), [...numbers.slice(-19), HINT]);
+});
+
+test("a check sees a variable only when it names it itself", async () => {
+  const { runDir } = await run("implementer", "inherit", "write a.txt a");
+  const record = json(runDir, "attempt.json");
+  const shell = "echo got=${NAMED-unset}";
+  const runFiles = { run: "echo files=${NAMED-unset}", files: "test/**/*.t" };
+  const checks = [
+    { name: "bare", run: shell },
+    { name: "named", run: shell, inheritEnv: ["NAMED"] },
+    { name: "bare-files", run: shell, runFiles },
+    { name: "named-files", run: shell, runFiles, inheritEnv: ["NAMED"] },
+  ].map((check) => ({ ...check, timeoutMinutes: 1 }));
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks }));
+
+  const logOf = (name: string, ...files: string[]) => {
+    const result = churn(["check", name, ...files], {
+      CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify({ ...process.env, NAMED: "yes" }),
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    return readFileSync(/, log (.*)$/m.exec(result.stdout)![1]!, "utf8");
+  };
+  assert.equal(logOf("bare"), "got=unset\n");
+  assert.equal(logOf("named"), "got=yes\n");
+  assert.match(logOf("bare-files", "test/old.t"), /^files=unset test\/old\.t$/m);
+  assert.match(logOf("named-files", "test/old.t"), /^files=yes test\/old\.t$/m);
+  assert.doesNotMatch(logOf("named"), /inheritEnv/);
+
+  // The line of a failure names no value.
+  const failing = [{ name: "fails", run: "exit 1", inheritEnv: ["NAMED"], timeoutMinutes: 1 }];
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks: failing }));
+  const failed = churn(["check"], {
+    CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify({ ...process.env, NAMED: "s3cret-value" }),
+  });
+  assert.match(failed.stdout, /inheritEnv/);
+  assert.doesNotMatch(failed.stdout, /s3cret-value/);
 });
 
 test("an excerpt bounds its early lines, line lengths and characters, and keeps the end", () => {

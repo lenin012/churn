@@ -22,8 +22,6 @@ The design is in ADRs [0025](../adr/0025-no-daemon-tables-events-herdr-app.md) t
 - **Six of 86 attempts in the 26-order queue ended `lost`**, one ended `no_report` and one `over_minutes`. Each was retried and passed. Why they were lost was not examined.
 - **The spiker's role file predates `sf rm`.** It names `sf check` as the one `sf` command to run outside throwaway state.
 - **A waiting draft can be revised only from the command line**, with `sf curate answer`.
-- **Checks run the worker's code with the owner's environment.** A check is `sh -c` in the worktree, outside the worker's permission rules.
-- **Git's own hooks run at the wrapper's commit.** `wt step commit --no-hooks` skips only wt's hooks. If `core.hooksPath` points into the worktree, the worker can edit what runs.
 - **Two repositories with the same factory id and order slug collide** on `order_id`.
 - **`sf outbox` reads one stream at a time.** With `--repo` it reads the project's, which has no shared records until `sf move-state`; without it, the shared one. A cursor does not carry across streams: start without `--after` when switching.
 - **A check that edits tracked files** changes the tree for the checks after it, while their proofs name the commit.

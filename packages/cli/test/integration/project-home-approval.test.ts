@@ -195,13 +195,15 @@ test("a runFiles that the order was not made under is also proved on one file", 
 
 const echo = (word: string) => `echo ${word} >> ${ledger}`;
 
-/** A commit of a factory with these checks, each a command and maybe a `runFiles` command on the .md files. */
-function declaring(checks: Record<string, string | { run: string; files: string }>, note = "") {
+/**
+ * A commit of a factory with these checks, each a command and maybe a `runFiles` command on the .md files or the names
+ * that it inherits.
+ */
+function declaring(checks: Record<string, string | { run: string; files?: string; inheritEnv?: string[] }>, note = "") {
   const lines = Object.entries(checks).map(([name, spec]) => {
-    const yaml = typeof spec === "string"
-      ? `{ run: ${JSON.stringify(spec)} }`
-      : `{ run: ${JSON.stringify(spec.run)}, runFiles: { run: ${JSON.stringify(spec.files)}, files: "*.md" } }`;
-    return `    ${name}: ${yaml}`;
+    const { run, files, inheritEnv } = typeof spec === "string" ? { run: spec } : spec;
+    const runFiles = files === undefined ? undefined : { run: files, files: "*.md" };
+    return `    ${name}: ${JSON.stringify({ run, runFiles, inheritEnv })}`;
   });
   const files = foremanFactory();
   files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!
@@ -295,6 +297,15 @@ test("added, removed and changed checks all run, and then the commit is approved
   assert.equal(config(), commented(head));
   assert.equal(git(home, "rev-parse", `refs/churn/approved/${head}`), head);
   assert.equal(worktrees(), trees);
+});
+
+test("a check at an approval sees only the variables that it names", { timeout: TEST_LIMIT_MS }, () => {
+  approved(declaring({ keep: echo("keep") }));
+  const head = declaring({ keep: { run: `echo "\${NAMED-unset} \${OTHER-unset}" >> ${ledger}`, inheritEnv: ["NAMED"] } });
+
+  const result = approve(["--yes", "--commit", head], { NAMED: "yes", OTHER: "yes" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(ran(), "yes unset\n");
 });
 
 test("a change of guidance only runs no command", () => {

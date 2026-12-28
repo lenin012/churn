@@ -47,6 +47,8 @@ x-churn:
   # Checks run in the hc core's shell, whose default node may be too old.
   # A check's level is the first gate that runs all of it: an ordinary merge runs all but `full` (ADR 0084), and of a
   # `full` check with `runFiles` the files that the landing changes (ADR 0094).
+  # A check inherits only a short environment (ADR 0095). These need no other variable: their commands use `PATH` and
+  # `HOME`, and the tests set the rest themselves. Name any other in the check's `inheritEnv`.
   checks:
     install:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'

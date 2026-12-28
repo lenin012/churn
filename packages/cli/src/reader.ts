@@ -1,8 +1,8 @@
 // Which files of a repository the curator may read. It works in the owner's checkout, where .env lives.
-import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { orderGit } from "./order-git.ts";
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -54,7 +54,7 @@ export function reader(repo: string, deny: string[]) {
   };
 
   function files(): string[] {
-    const listed = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    const listed = orderGit(["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
       encoding: "utf8",
       maxBuffer: 256 * 1024 * 1024,
     });
@@ -104,7 +104,7 @@ export function reader(repo: string, deny: string[]) {
       if (rule) return `${path} is denied by the rule ${rule}`;
       try {
         // It also fails for a path beyond a link, whose target is then not looked at.
-        execFileSync("git", ["-C", root, "check-ignore", "-q", "--", relative(root, written)], { stdio: "ignore" });
+        orderGit(["-C", root, "check-ignore", "-q", "--", relative(root, written)], { stdio: "ignore" });
         return `${path} is ignored by git`;
       } catch (error) {
         if ((error as { status?: number }).status !== 1) return `${path} cannot be checked`;

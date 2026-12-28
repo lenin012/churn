@@ -1,12 +1,12 @@
 // A work order that adapts a project home: its workers edit a copy of the home in their worktree, and its result is a
 // patch of the home for the owner to apply. Nothing of it is committed.
-import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProjectHome } from "@churn/contracts";
 import { homeSource, loadDefinition, loadUserConfig } from "@churn/definition";
 import { wtDriver } from "@churn/wt";
+import { orderGit } from "./order-git.ts";
 import { homeOf, quoted } from "./project-home.ts";
 
 /** Where the copy of the home is, in the order's worktree. */
@@ -14,7 +14,7 @@ export const HOME_COPY = ".churn-home";
 
 // Piped, so that a failed read prints nothing.
 const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-C", dir, ...args], { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
+  orderGit(["-C", dir, ...args], { maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] });
 
 /** A repository of its own that borrows the home's objects, so that nothing is written to the home. */
 export function scratchOf(home: string, parent: string): string {
@@ -31,8 +31,7 @@ export function scratchOf(home: string, parent: string): string {
 }
 
 const inScratch = (scratch: string, workTree: string, index: string, ...args: string[]) =>
-  execFileSync(
-    "git",
+  orderGit(
     ["--git-dir", scratch, "--work-tree", workTree, "-c", "core.autocrlf=false", ...args],
     { env: { ...process.env, GIT_INDEX_FILE: join(scratch, index) }, maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] },
   );

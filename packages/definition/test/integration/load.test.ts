@@ -411,6 +411,24 @@ test("a bad workerDefault or runFiles is rejected", async () => {
   }
 });
 
+test("a factory-wide check and a lane check keep their inherited names in order", async () => {
+  // The factory-wide check goes first, because each lane adds a `checks:` of its own.
+  const wide = addCheck("unit", ", inheritEnv: [NPM_TOKEN, CI]");
+  const lane = replace(wide, factory, "\nblueprint:\n", `${lanes}\nblueprint:\n`);
+  const d = await definitionOf(replace(lane, factory, 'links: { run: "true" }', 'links: { run: "true", inheritEnv: [b, _A1] }'));
+  assert.deepEqual(d.checks.unit!.inheritEnv, ["NPM_TOKEN", "CI"]);
+  assert.deepEqual(d.lanes!.docs!.checks.links!.inheritEnv, ["b", "_A1"]);
+  assert.equal(Object.hasOwn(d.checks.test!, "inheritEnv"), false);
+});
+
+test("a bad inheritEnv is rejected", async () => {
+  for (const value of ["PATH", "{ A: b }", "['A=b']", "['1A']", "['A-B']", "['']", "[1]"]) {
+    const result = await load(addCheck("unit", `, inheritEnv: ${value}`));
+    assert.equal(result.ok, false, value);
+    assert.ok(result.problems.every((p) => p.path.startsWith("/x-churn/checks/unit")), JSON.stringify(result.problems));
+  }
+});
+
 test("a check named like a setup command is rejected", async () => {
   const result = await load(replace(example, factory, "  checks:\n", "  checks:\n    setup-1: { run: \"true\", required: false }\n"));
   assert.equal(result.ok, false);

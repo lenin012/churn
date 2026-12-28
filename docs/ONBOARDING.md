@@ -230,7 +230,7 @@ git -C "$REPO" tag before-factory
    churn home approve "$REPO"
    ```
    It shows the patch's diff and the checks that it changes, then asks one question. Before you answer, check these:
-   - The check commands. They run in your environment, with your rights.
+   - The check commands and their `inheritEnv`. They run as you, with [a short environment](#what-a-check-can-see).
    - The evidence for each choice, in the implementer's summary.
    - The protected paths.
    - The id, account, target, merge policy, roles and blueprint are unchanged.
@@ -261,6 +261,35 @@ To confirm a landing, look for `merged` in the roster, and for the commits on yo
 ```sh
 git -C "$REPO" log --oneline -3
 ```
+
+### What a check can see
+
+A check gets a short environment, not yours ([ADR 0095](adr/0095-limit-check-environments-and-order-worktree-hooks.md), proposed). A check that needs another variable names it in `inheritEnv` in `factory.yaml`, factory-wide or in a lane:
+
+```yaml
+x-churn:
+  checks:
+    install:
+      run: npm ci
+      inheritEnv: [NPM_TOKEN]
+```
+
+The list holds names, never values. Every check inherits these, and its own names:
+
+- `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TMP`, `TEMP`, `TERM`, `COLORTERM`, `LANG`, `LANGUAGE`, `LC_ALL`
+- `LC_ADDRESS`, `LC_COLLATE`, `LC_CTYPE`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NAME`, `LC_NUMERIC`, `LC_PAPER`, `LC_TELEPHONE`, `LC_TIME`
+
+A variable that is absent where the check is started stays absent. For a check that a worker asks for, the account's [`dropEnv` and secrets](#the-driver-sessions-settings) are still left out, also when `inheritEnv` names one. The factory also sets variables of its own, such as `CHURN_CHECK`.
+
+A check that fails or times out ends its log with:
+
+```
+churn: a check gets only a short environment. If this command needs another variable, name it in the check's `inheritEnv` in factory.yaml. The failure may have another cause.
+```
+
+Read the rest of the log first. If the command needs a variable, add its name to that check's `inheritEnv`.
+
+**After an upgrade of Churn,** run `churn update` first if you have a runtime release, because an older runtime refuses the new key. Then declare the names, and land that change with your own `churn merge`, or with `churn home approve` for a project home.
 
 ### Layered checks
 
@@ -714,14 +743,14 @@ These limits come with a project home:
 
 These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/churn/roadmap/), which `churn dashboard` serves from [its data](roadmap/roadmap.json).
 
-- **A check runs with your environment**, outside the worker's permission rules (`checks-environment`). Protect the files that decide what a check runs, such as `package.json` and CI scripts.
+- **A check still runs as you**, outside the worker's permission rules, and can reach the files under `HOME` and the network. [Filtering its environment](#what-a-check-can-see) is not a sandbox. Protect the files that decide what a check runs, such as `package.json` and CI scripts.
 - **A worker is not held to the files its order names** (`hold-to-files`). The review is what catches a stray edit.
 - **`setupCommands` and gates in `.factory/` are not acted on** (`loader-warnings`). `churn onboard` shows the loader's warnings.
 - **`merge.policy: manual` has not run on real work.** It also needs a gate on the review stage; the example in `packages/definition/test/fixtures/example/.factory/factory.yaml` shows one.
 - **Nothing tells you of a blocked order while the roster is closed** (`blocked-notice`), unless a driver session is waiting.
 - **Two factories with the same id collide** (`slug-collision`). Onboarding compares the id with each registered factory that it can read. It cannot compare one that it cannot read, and nothing checks an entry that you add to `config.yaml` yourself.
 - **A signing key that asks for a passphrase or a touch can stall a merge or the start of an attempt** (`signing-key`). Onboarding only advises.
-- **A git hook runs at the factory's commits**, and if `core.hooksPath` points into the worktree, a worker can change it (`git-hooks`). Onboarding only advises.
+- **Churn's own Git runs no Git hook in order worktrees.** The `wt` creation hooks, and Git that a check starts itself, are separate. A git hook can still run at onboarding's commit of the home, where onboarding only advises.
 
 ## 12. Take the factory out again
 

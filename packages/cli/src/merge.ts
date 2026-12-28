@@ -1,5 +1,4 @@
 // `churn merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
@@ -24,6 +23,7 @@ import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from ".
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
+import { orderGit } from "./order-git.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
 import { afterLanding } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
@@ -399,7 +399,7 @@ export async function protectedChanges(worktree: string, target: string, pattern
   if (!patterns.length) return [];
   // `--with-tree` adds the files that the branch deletes, which its index no longer lists.
   const args = ["ls-files", "-c", "-i", "-z", `--with-tree=${target}`, ...patterns.flatMap((pattern) => ["-x", pattern])];
-  const matched = new Set(execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity }).split("\0"));
+  const matched = new Set(orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity }).split("\0"));
   return (await wtDriver.changedPaths(worktree, target)).filter((path) => matched.has(path));
 }
 
@@ -593,7 +593,7 @@ async function landedBefore(db: Db, { orderId, repo, branch, state }: Order) {
 /** Deletes the order's branch if it is still at the commit that landed. */
 function deleteLanded({ repo, branch }: Order, commit: string): boolean {
   try {
-    execFileSync("git", ["-C", repo, "update-ref", "-d", `refs/heads/${branch}`, commit], { stdio: "pipe" });
+    orderGit(["-C", repo, "update-ref", "-d", `refs/heads/${branch}`, commit], { stdio: "pipe" });
     return true;
   } catch {
     return false;

@@ -1,8 +1,8 @@
 // A review attempt reads a work order's whole change and changes nothing (ADR 0049).
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { FactoryDefinition } from "@churn/contracts";
 import type { FeatureBrief } from "./db.ts";
+import { orderGit } from "./order-git.ts";
 
 /** The outcomes that complete a review. */
 export const verdicts = ["approve", "changes_requested"];
@@ -46,7 +46,7 @@ export function verifyRole({ roles, stages }: FactoryDefinition): string | undef
 }
 
 const git = (worktree: string, args: string[]) =>
-  execFileSync("git", ["-C", worktree, ...args], { maxBuffer: Infinity });
+  orderGit(["-C", worktree, ...args], { maxBuffer: Infinity });
 
 /**
  * Identifies the whole change since `target`, or is empty for no change. It covers each file's paths, modes, added and

@@ -42,6 +42,6 @@ A refused order cannot be held or cancelled, so finish or cancel the work of a r
 
 ## Not covered
 
-- **Checks at a merge** run with your whole environment, whatever the side.
+- **Checks at a merge** get a short environment and the names that they declare, whatever the side ([ADR 0095](../adr/0095-limit-check-environments-and-order-worktree-hooks.md), proposed). The side and `dropEnv` take nothing more out of it, and a check still runs as you, with your files and the network in reach.
 - **A different clone placed at a registered path** is admitted, as is any registered copy inside a tree.
 - **Releases, memory separation and proof of identity** are not part of this.

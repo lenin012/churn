@@ -1,11 +1,11 @@
 // Which Claude session an attempt runs in: the one of the step before it, or a new one (ADR 0063).
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readDirection } from "@churn/agents";
 import type { FactoryDefinition, Role } from "@churn/contracts";
 import { type Db, featureOf, isLanding, oneOrderFeature, previousAttempt } from "./db.ts";
+import { orderGit } from "./order-git.ts";
 import type { AttemptRecord } from "./start.ts";
 
 /** A step starts cold when the one before used this share of its minutes, or its session holds this share of the window. */
@@ -85,7 +85,7 @@ export async function chooseSession(db: Db, attempt: Attempt): Promise<Session> 
 
 /** What the brief of a new implementer adds once the branch holds work that its session has not seen. */
 export function workSoFar({ worktree, target, plan }: { worktree: string; target: string; plan?: string }): string {
-  const commits = execFileSync("git", ["-C", worktree, "log", "--reverse", "--format=- %h %s", `${target}..HEAD`], {
+  const commits = orderGit(["-C", worktree, "log", "--reverse", "--format=- %h %s", `${target}..HEAD`], {
     encoding: "utf8",
   }).trim();
   if (!commits) return "";

@@ -110,6 +110,31 @@ test("a branch that moves during the checks does not change the commit", { timeo
   assert.notEqual(git(source, "rev-parse", "main"), moving);
 });
 
+test("`npm ci` keeps the environment, and a declared check sees only what it names", { timeout: TEST_LIMIT_MS }, async () => {
+  const installed = join(root, "install-saw");
+  const modules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));
+  const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  const postinstall = `echo \${OTHER-unset} > '${installed}' && rm -rf node_modules && ln -s '${modules}' node_modules`;
+  const run = "echo named=\${NAMED-unset} other=\${OTHER-unset} state=$CHURN_STATE_DIR";
+  const candidate = commit(source, {
+    ...factory(`fixed: ${JSON.stringify({ run, inheritEnv: ["NAMED"] })}`),
+    "package.json": JSON.stringify({ ...manifest, scripts: { postinstall } }),
+  });
+  Object.assign(process.env, { NAMED: "yes", OTHER: "yes" });
+  try {
+    const release = await prepareRelease(top, source, candidate);
+    assert.equal(readFileSync(installed, "utf8"), "yes\n");
+    const [, state] = /^named=yes other=unset state=(.*)$/m.exec(log(release.id, "fixed.log")) ?? [];
+    assert.match(state ?? "", /churn-release-.*\/state$/);
+    assert.notEqual(state, process.env.CHURN_STATE_DIR);
+  } finally {
+    delete process.env.NAMED;
+    delete process.env.OTHER;
+    // The later candidates take the manifest of the fixture.
+    commit(source, { "package.json": JSON.stringify(manifest) });
+  }
+});
+
 test("a candidate that fails is removed, its logs stay, and the selection is as it was", { timeout: TEST_LIMIT_MS }, async () => {
   await select(top, "r0");
   const selection = () => readFileSync(join(releasesDir(top), "current.json"), "utf8");
@@ -122,8 +147,11 @@ test("a candidate that fails is removed, its logs stay, and the selection is as 
     assert.ok(!existsSync(runtimeDir(top, id)));
     assert.ok(existsSync(join(releasesDir(top), id, "logs")));
     assert.equal(selection(), before);
+    return id;
   };
-  await refused(factory(`fixed: { run: "false" }`), /check fixed failed, log .*fixed\.log/);
+  const failed = await refused(factory(`fixed: { run: "false" }`), /check fixed failed, log .*fixed\.log/);
+  assert.match(log(failed, "fixed.log"), /^churn: a check gets only a short environment\./);
+  assert.doesNotMatch(log(failed, "npm-ci.install.log"), /inheritEnv/);
   await refused(factory(`fixed: { run: "sleep 30", timeoutMinutes: 0.005 }`), /check fixed timed out/);
   await refused(factory(`fixed: { run: "echo x > left-over" }`), /the checks changed the copy/);
   await refused({ ...factory(FULL), "packages/cli/src/main.ts": "process.exit(1);\n" }, /release-info/);

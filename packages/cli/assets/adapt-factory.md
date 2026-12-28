@@ -30,7 +30,7 @@ If the evidence for a choice is missing or contradictory, report `needs_input` a
 
 ## How checks run
 
-A check runs with `sh -c` from the repository root, without the owner's shell profile. A command must not rely on anything that only that profile sets up, such as a `PATH` entry or a shell function. Changed checks must pass on the exact commit that would land before they become the gate.
+A check runs with `sh -c` from the repository root, without the owner's shell profile. A command must not rely on anything that only that profile sets up, such as a `PATH` entry or a shell function. It gets only a short environment, such as `PATH` and `HOME`: name each other variable that a command needs, never its value, in that check's `inheritEnv`. Changed checks must pass on the exact commit that would land before they become the gate.
 
 ## Tell the owner
 

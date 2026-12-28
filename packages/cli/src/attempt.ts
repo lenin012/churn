@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -10,7 +10,7 @@ import { createHcDriver } from "@churn/hc";
 import { readReport, statePaths, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
-import { definitionAt, passOrRun, pickFiles, readSelections } from "./checks.ts";
+import { definitionAt, passOrRun, pickFiles, readSelections, shortEnvironment } from "./checks.ts";
 import {
   attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, laneDefinitionOf, lock,
   openDb, orderOfAttempt, orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn,
@@ -21,6 +21,7 @@ import { DelegationError } from "./delegation.ts";
 import { admittedOrders, superviseDelegated, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
 import { assertOnlyCopy, makePatch } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { orderGit } from "./order-git.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
@@ -120,7 +121,8 @@ async function runAgent(
   // For the worker's `churn check`, which gets the wrapper's environment for its checks, not the agent's.
   env.PATH = [dirname(statePaths(process.env).churn), env.PATH].filter(Boolean).join(delimiter);
   env.CHURN_ATTEMPT = runDir;
-  env.CHURN_CHECK_ENV = JSON.stringify(checkEnvironment(config, record));
+  const declared = record.checks.flatMap((check) => check.inheritEnv ?? []);
+  env.CHURN_CHECK_ENV = JSON.stringify(shortEnvironment(checkEnvironment(config, record), declared));
 
   let timedOut = false;
   let stopped: NodeJS.Timeout | undefined;
@@ -321,7 +323,7 @@ function lineCount(path: string): number {
 }
 
 const git = (worktree: string, ...args: string[]) =>
-  execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
+  orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
 
 function changedLines(worktree: string, base: string): number {
   let lines = 0;

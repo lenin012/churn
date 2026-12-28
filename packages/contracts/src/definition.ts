@@ -49,6 +49,7 @@ export interface CheckSpec {
     // and a directory takes everything under it.
     files: string;
   };
+  inheritEnv?: string[]; // names of variables the check also inherits; never their values
 }
 
 export interface Role {

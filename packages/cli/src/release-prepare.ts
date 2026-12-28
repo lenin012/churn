@@ -56,6 +56,12 @@ export async function resolveCommit(source: string, rev?: string): Promise<strin
   }
 }
 
+/**
+ * The names that `candidateEnvironment` sets, which a check on a copy inherits. Without them, a check that runs `churn`
+ * would use the owner's live state.
+ */
+export const SCRATCH_VARIABLES = ["CHURN_STATE_DIR", "CHURN_CONFIG_DIR", "HC_SESSION"];
+
 /** The caller's, with no state, configuration or terminal of this installation. */
 export function candidateEnvironment(scratch: string): NodeJS.ProcessEnv {
   return {
@@ -77,9 +83,11 @@ export function copyAt(source: string, commit: string, dir: string) {
 }
 
 /** Runs one check of the candidate, or throws with its name and log. */
-async function prove(check: Check, runtime: string, logPath: string, env: NodeJS.ProcessEnv) {
+async function prove(
+  check: Check, runtime: string, logPath: string, env: NodeJS.ProcessEnv, options: Parameters<typeof runCheck>[4],
+) {
   console.log(`running ${check.name}`);
-  const { passed, timedOut } = await runCheck(check, runtime, logPath, env);
+  const { passed, timedOut } = await runCheck(check, runtime, logPath, env, options);
   if (!passed) throw new Error(`check ${check.name} ${timedOut ? "timed out" : "failed"}, log ${logPath}`);
 }
 
@@ -126,7 +134,7 @@ export async function prepareRelease(top: string, source: string, commit: string
     copyAt(source, commit, runtime);
 
     const install = { name: "npm ci", run: "npm ci", timeoutMinutes: INSTALL_MINUTES, required: true };
-    await prove(install, runtime, join(logs, "npm-ci.install.log"), env);
+    await prove(install, runtime, join(logs, "npm-ci.install.log"), env, { whole: true });
     const schema = releaseInfo(runtime, commit, join(logs, "release-info.install.log"), env);
 
     // Not `definitionAt`, which runs `wt`, and that may write to Git's configuration.
@@ -137,7 +145,9 @@ export async function prepareRelease(top: string, source: string, commit: string
     }
     const checks = Object.entries(declaredChecks(loaded.definition));
     if (!checks.length) throw new Error(`commit ${commit} declares no check, so nothing would prove it`);
-    for (const [name, spec] of checks) await prove({ name, ...spec }, runtime, join(logs, logName(name)), env);
+    for (const [name, spec] of checks) {
+      await prove({ name, ...spec }, runtime, join(logs, logName(name)), env, { set: SCRATCH_VARIABLES });
+    }
 
     if (git(runtime, "rev-parse", "HEAD") !== commit || git(runtime, "status", "--porcelain")) {
       throw new Error(`the checks changed the copy of ${commit}, so they did not prove that commit; logs in ${logs}`);

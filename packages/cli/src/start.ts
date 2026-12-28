@@ -22,6 +22,7 @@ import {
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { exportHome, homeSection } from "./home-patch.ts";
+import { orderGit } from "./order-git.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
@@ -294,7 +295,7 @@ async function featureTarget(db: Db, repo: string, feature: NonNullable<ReturnTy
     if (merged) throw new Error(`the feature branch ${target} is missing after a slice landed on it; restore it`);
     try {
       // The empty old value makes git refuse a ref that exists.
-      execFileSync("git", ["-C", repo, "update-ref", ref, base, ""], { stdio: "pipe" });
+      orderGit(["-C", repo, "update-ref", ref, base, ""], { stdio: "pipe" });
     } catch (error) {
       // Another start may have made it first.
       if (!(await wtDriver.resolve(repo, ref))) throw error;
