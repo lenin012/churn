@@ -1,9 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, launchEnvironment, readDirection } from "@churn/agents";
+import { checkEnvironment, launchEnvironment, readDirection, readTranscript } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -34,6 +34,10 @@ const KILL_GRACE_MS = 5_000;
 // For hc to answer a subscription, and to pass on the last status of an agent that has exited.
 const WATCH_LIMIT_MS = 5_000;
 const LAST_STATUS_MS = Number(process.env.CHURN_LAST_STATUS_MS) || 500;
+// How long a reported agent without an hc status must write nothing before it is ended (ADR 0090). Only tests set the
+// override.
+const REPORT_QUIET_MS = Number(process.env.CHURN_REPORT_QUIET_MS) || 60_000;
+const REPORT_POLL_MS = Math.min(1_000, REPORT_QUIET_MS / 10);
 
 type AgentEnd = {
   exitCode: number | null;
@@ -51,6 +55,8 @@ type AgentEnd = {
   failure?: string;
   /** Another wrapper has taken this attempt's launch, so this one records nothing. */
   duplicate?: true;
+  /** Set if the agent was ended because it had reported, then stayed quiet while hc showed no status. */
+  endReason?: "transcript_quiet";
 };
 
 const atPrompt = (prompt: string | undefined) => (prompt ? `, while it waited at a startup prompt (${prompt})` : "");
@@ -127,7 +133,7 @@ async function runAgent(
   const deadline = setTimeout(
     () => {
       // An agent that has already stopped was not cut off.
-      timedOut = !stopped;
+      timedOut = !stopped && !endReason;
       end();
     },
     Math.min(record.limits.minutes * 60_000, 2 ** 31 - 1),
@@ -155,8 +161,25 @@ async function runAgent(
   let prompts = 0;
   let promptTurns = 0;
   let blocked = false;
+  let alive = false;
+  // Unknown until hc has shown the terminal. The count tells a reading of the transcript that a status came during it.
+  let hasStatus: boolean | undefined;
+  let statuses = 0;
+  // The transcript's size at the last look, and since when a report has been the last thing in it at that size.
+  let seen: number | undefined;
+  let quietFrom: number | undefined;
+  let endReason: AgentEnd["endReason"];
+  const transcriptSize = () =>
+    record.transcriptPath ? statSync(record.transcriptPath, { throwIfNoEntry: false })?.size : undefined;
   const observe = ({ status, turn }: HcTerminal) => {
     shown = true;
+    hasStatus = Boolean(status);
+    if (status) {
+      statuses++;
+      quietFrom = undefined;
+      // Only what is written after a status can start another wait.
+      seen = transcriptSize();
+    }
     if (status?.state === "blocked") {
       if (!blocked) prompts++;
       promptTurns = Math.max(promptTurns, prompts, turn);
@@ -184,6 +207,35 @@ async function runAgent(
   };
   const watching = new AbortController();
   const wait = (ms: number) => sleep(ms, undefined, { signal: watching.signal }).catch(() => {});
+  /** Ends an agent that has reported and gone quiet, of whose end hc will say nothing (ADR 0090). */
+  const watchReport = async (path: string) => {
+    while (true) {
+      await wait(REPORT_POLL_MS);
+      // `kill` is set once anything has begun to end the agent.
+      if (!alive || kill) return;
+      if (hasStatus !== false) continue;
+      const size = transcriptSize();
+      const unchanged = size === seen;
+      const due = unchanged && quietFrom !== undefined && performance.now() - quietFrom >= REPORT_QUIET_MS;
+      if (unchanged && !due) continue;
+      quietFrom = undefined;
+      seen = size;
+      if (size === undefined) continue;
+      const before = statuses;
+      const read = await readTranscript(path, record.transcriptOffset);
+      if (!alive || kill) return;
+      if (statuses !== before || !read?.endsWithMessage) continue;
+      const said = read.direction.lastMessage;
+      if (said === undefined || !readReport(said, record.review?.outcomes).outcome) continue;
+      if (due && read.size === size) {
+        endReason = "transcript_quiet";
+        end();
+        return;
+      }
+      seen = read.size;
+      quietFrom = performance.now();
+    }
+  };
   process.on("SIGHUP", close);
   process.on("SIGTERM", close);
 
@@ -218,10 +270,15 @@ async function runAgent(
     // The terminal signals only this process's group, so pass its signals on.
     process.on("SIGWINCH", () => signalGroup("SIGWINCH"));
     process.on("SIGINT", () => signalGroup("SIGINT"));
+    alive = true;
+    if (record.transcriptPath) {
+      watchReport(record.transcriptPath).catch((error: Error) => console.error(error.message));
+    }
 
     const [exitCode, signal] = await once(agent, "exit");
+    alive = false;
     signalGroup("SIGKILL");
-    const ended = { exitCode, signal, timedOut, closed };
+    const ended = { exitCode, signal, timedOut, closed, endReason };
     // A turn that the agent reported just before it ended may still be on its way, or the watch may have missed it.
     let looked = false;
     const address = process.env.HC_TERMINAL_ID;
@@ -236,6 +293,7 @@ async function runAgent(
     }
     return { ...ended, worked, prompt, preTurn: looked || noted };
   } finally {
+    alive = false;
     clearTimeout(deadline);
     clearTimeout(stopped);
     clearTimeout(kill);
@@ -405,8 +463,8 @@ export async function attempt(runDir: string): Promise<void> {
     : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);
-  const worked =
-    ended.worked || Boolean(direction?.apiError) || direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
+  const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
+    direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);
   const notStarted = !worked && ended.preTurn ? unbegun(ended, record.limits.minutes) : undefined;
   let result = notStarted ? "not_started" : ended.timedOut ? "over_minutes" : report?.outcome ? "reported" : "no_report";
   if (result === "reported" && record.limits.diffLines !== undefined && changed > record.limits.diffLines) result = "over_diff";
@@ -421,6 +479,7 @@ export async function attempt(runDir: string): Promise<void> {
     changedLines: changed,
     exitCode: ended.exitCode,
     signal: ended.signal,
+    ...(ended.endReason && { endReason: ended.endReason }),
     startedAt,
     endedAt: new Date().toISOString(),
   };
@@ -429,7 +488,7 @@ export async function attempt(runDir: string): Promise<void> {
   let settled: { newlyBlocked?: string } | undefined;
   if (rejection) {
     // `confirmedRejection` has admitted only these results. A failure leaves the attempt running, to be settled again.
-    const ending = { ...summary, result: result as "no_report" | "over_minutes" };
+    const ending = { ...summary, endReason: undefined, result: result as "no_report" | "over_minutes" };
     settled = await settleRejection(db, paths.top, record, runDir, rejection, ending, direction).catch((error: Error) => {
       console.error(error.message);
       return undefined;

@@ -160,6 +160,8 @@ for (const outcome of ["done", "failed", "needs_input"]) {
       ["reported", outcome, "All good.", [], "SIGTERM", 0],
     );
     assert.deepEqual(processes(runDir), []);
+    assert.equal("endReason" in result, false);
+    assert.equal(stored(`stop-${outcome.replace("_", "-")}`).end_reason, null);
   });
 }
 
@@ -205,7 +207,7 @@ function stored(order: string) {
   try {
     return db
       .prepare(
-        `SELECT result, summary, tasks.state AS task, orders.state AS "order", reason FROM attempts
+        `SELECT result, summary, end_reason, tasks.state AS task, orders.state AS "order", reason FROM attempts
          JOIN tasks USING (task_id, order_id) JOIN orders USING (order_id) WHERE order_id = ?`,
       )
       .get(`t/${order}`)!;
@@ -263,6 +265,118 @@ test("without hc's telemetry, a silent agent is not taken to have done no work",
   assert.equal(json(runDir, "attempt-result.json").result, "no_report");
 });
 
+/**
+ * A `PATH` whose `hc` shows one terminal, at `address`, with this status and turn count. Once the file `later` exists, it
+ * reports that the terminal is at work.
+ */
+function fakeHc(address: string, status: { state: string } | null, turn: number, later?: string): string {
+  const bin = join(root, `${address}-bin`);
+  mkdirSync(bin);
+  const fake = `#!/usr/bin/env node
+const terminal = ${JSON.stringify({ address, state: "live", status, turn, labels: {} })};
+const later = ${JSON.stringify(later ?? null)};
+const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  send({ id, result: method === "events.subscribe" ? { seq: 1, terminals: [terminal] } : terminal });
+  if (method !== "events.subscribe" || !later) return;
+  const poll = setInterval(() => {
+    if (!require("node:fs").existsSync(later)) return;
+    clearInterval(poll);
+    terminal.status = { state: "working" };
+    const params = { seq: 2, type: "status", terminal: terminal.address, data: { status: terminal.status } };
+    send({ method: "event", params });
+  }, 50);
+  poll.unref();
+});
+`;
+  writeFileSync(join(bin, "hc"), fake, { mode: 0o755 });
+  return `${bin}${delimiter}${process.env.PATH}`;
+}
+
+/**
+ * Runs a wrapper, on a terminal that hc shows no status of, as a resumed launch: the transcript holds an earlier
+ * attempt's report. The agent is `body`, which may use `transcript`, `runDir`, `put` and `say`.
+ */
+async function quietWrapper(order: string, body: string, limits = {}) {
+  const runDir = await lostWrapper(order, []);
+  const record = json(runDir, "attempt.json");
+  const said = { type: "assistant", message: { id: "old", content: [{ type: "text", text: "Old.\nOUTCOME: failed" }] } };
+  const earlier = `${JSON.stringify(said)}\n`;
+  writeFileSync(record.transcriptPath, earlier);
+  const source = `const fs = require("node:fs");
+const [, transcript, runDir] = process.argv;
+const put = (entry) => fs.appendFileSync(transcript, JSON.stringify(entry) + "\\n");
+const say = (id, text) => put({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+${body}`;
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({
+    ...record,
+    transcriptOffset: Buffer.byteLength(earlier),
+    limits: { ...record.limits, ...limits },
+    argv: [process.execPath, "-e", source, record.transcriptPath, runDir],
+  }));
+  const wrapped = churn(["attempt", runDir], {
+    PATH: fakeHc(order, null, 0, join(runDir, "status")),
+    HC_TERMINAL_ID: order,
+    CHURN_REPORT_QUIET_MS: "2000",
+  });
+  return { runDir, wrapped, result: json(runDir, "attempt-result.json") };
+}
+
+test("a reported, quiet agent without an hc status is ended after the quiet interval", async () => {
+  const { runDir, wrapped, result } = await quietWrapper(
+    "quiet",
+    `process.on("SIGTERM", () => {
+  if (!fs.existsSync(runDir + "/termed")) fs.writeFileSync(runDir + "/termed", String(Date.now()));
+});
+require("node:child_process").spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)", runDir], { stdio: "ignore" });
+fs.writeFileSync(runDir + "/said", String(Date.now()));
+say("new", "All good.\\nOUTCOME: done");
+setInterval(() => {}, 1000);`,
+    // The deadline passes between SIGTERM and SIGKILL.
+    { minutes: 0.1 },
+  );
+  assert.equal(wrapped.status, 0, wrapped.stderr);
+  assert.deepEqual(
+    [result.result, result.outcome, result.signal, result.endReason],
+    ["reported", "done", "SIGKILL", "transcript_quiet"],
+  );
+  const at = (name: string) => Number(readFileSync(join(runDir, name), "utf8"));
+  assert.ok(at("termed") - at("said") >= 2_000);
+  assert.equal(stored("quiet").end_reason, "transcript_quiet");
+  await drained(runDir);
+});
+
+const unended = [
+  {
+    name: "work after a report",
+    order: "goes-on",
+    body: `say("new", "OUTCOME: done");
+const call = { type: "tool_use", id: "a", name: "Bash", input: { command: "ls" } };
+setTimeout(() => put({ type: "assistant", message: { id: "call", content: [call] } }), 500);
+setTimeout(() => { say("last", "Really done.\\nOUTCOME: failed"); process.exit(0); }, 5_000);`,
+    expected: ["reported", "failed"],
+  },
+  {
+    name: "a status that hc shows later",
+    order: "shown",
+    body: `say("new", "OUTCOME: done");
+setTimeout(() => fs.writeFileSync(runDir + "/status", ""), 500);
+setTimeout(() => process.exit(0), 5_000);`,
+    expected: ["reported", "done"],
+  },
+  { name: "only an earlier attempt's report", order: "old-only", body: "setTimeout(() => {}, 5_000);", expected: ["not_started", undefined] },
+];
+
+for (const { name, order, body, expected } of unended) {
+  test(`with ${name}, a quiet agent is left to exit`, async () => {
+    const { result } = await quietWrapper(order, body);
+    assert.deepEqual([result.result, result.outcome, result.exitCode, result.signal], [...expected, 0, null]);
+    assert.equal("endReason" in result, false);
+    assert.equal(stored(order).end_reason, null);
+  });
+}
+
 test("a turn count that no prompt explains shows work whose working status was missed", async () => {
   const runDir = await lostWrapper("missed", []);
   const record = json(runDir, "attempt.json");
@@ -271,19 +385,9 @@ test("a turn count that no prompt explains shows work whose working status was m
   const agent = `require("node:fs").appendFileSync(${JSON.stringify(record.transcriptPath)}, ${line}); setTimeout(() => {}, 60_000)`;
   writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, argv: [process.execPath, "-e", agent] }));
   // An hc that shows only the state after the turn.
-  const bin = join(root, "missed-bin");
-  mkdirSync(bin);
-  const fake = `#!/usr/bin/env node
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method } = JSON.parse(line);
-  const terminal = { address: "missed", state: "live", status: { state: "idle" }, turn: 1, labels: {} };
-  const result = method === "events.subscribe" ? { seq: 1, terminals: [terminal] } : terminal;
-  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
-});
-`;
-  writeFileSync(join(bin, "hc"), fake, { mode: 0o755 });
+  const path = fakeHc("missed", { state: "idle" }, 1);
   const result = withRealLastStatus(() => churn(["attempt", runDir], {
-    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    PATH: path,
     HC_TERMINAL_ID: "missed",
     CHURN_STOPPED_GRACE_MS: "1000",
   }));
