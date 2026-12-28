@@ -11,7 +11,7 @@ import { attempt } from "./attempt.ts";
 import { check } from "./check.ts";
 import { curateAnswer, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { serveDashboard } from "./dashboard-server.ts";
-import { openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
@@ -25,6 +25,7 @@ import { ownerConsole } from "./owner-console-launch.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { enter, leave } from "./release-guard.ts";
+import { schemaOf } from "./release-state.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { superviseRun } from "./supervision-wake.ts";
@@ -32,6 +33,7 @@ import { rm } from "./rm.ts";
 import { rosterOf } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
 import { dbDirs, readDbs } from "./state.ts";
+
 import { timing } from "./timing.ts";
 import { wake, wakeRun } from "./wake.ts";
 
@@ -327,6 +329,9 @@ async function main() {
     await attempt(resolve(first));
   } else if (command === "check" && !Object.keys(values).length) {
     await check(first, positionals.slice(2));
+  } else if (command === "release-info" && !first && !Object.keys(values).length) {
+    // What an update asks a candidate release.
+    console.log(JSON.stringify({ protocol: 1, schema: schemaOf(migrations) }));
   } else if (command === "rm" && first && !second) {
     await rm(first);
   } else if (command === "reconcile") {
@@ -360,7 +365,8 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const own = !["attempt", "check", "rm", "dashboard", "driver-floor"].includes(command!) && !command!.endsWith("-run");
+  const own = !["attempt", "check", "rm", "dashboard", "driver-floor", "release-info"].includes(command!) &&
+    !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }
 

@@ -1,4 +1,5 @@
 // Which copy of Churn an installation runs: `<state>/releases/current.json` and the folders beside it.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,10 +23,15 @@ export interface Selection {
 }
 
 export const releasesDir = (top: string) => join(top, "releases");
-export const runtimeDir = (top: string, id: string) => join(releasesDir(top), id);
+/** The release's clone of the source. Beside it are its logs. */
+export const runtimeDir = (top: string, id: string) => join(releasesDir(top), id, "runtime");
 export const mainOf = (runtime: string) => join(runtime, "packages/cli/src/main.ts");
 
-const selectionFile = (top: string) => join(releasesDir(top), "current.json");
+/** A short digest of each migration, by which the schemas of two releases are compared. */
+export const schemaOf = (migrations: string[]) =>
+  migrations.map((migration) => createHash("sha256").update(migration).digest("hex").slice(0, 12));
+
+const selectionFile =(top: string) => join(releasesDir(top), "current.json");
 
 const isRelease = (value: unknown) => {
   const { id, commit, takenAt, schema } = (value ?? {}) as Partial<RuntimeRelease>;

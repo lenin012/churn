@@ -1,9 +1,10 @@
 // Churn trees in folders, to be run as releases or as other checkouts.
 import assert from "node:assert/strict";
-import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mainOf, runtimeDir, writeSelection } from "../src/release-state.ts";
+import { git } from "./env.ts";
 
 const source = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -27,10 +28,48 @@ export function mark(tree: string, marker: string) {
   writeFileSync(main, marked);
 }
 
-export function churnTree(tree: string, marker: string): string {
+function copyChurn(tree: string) {
   for (const part of ["packages/cli/src", "packages/cli/assets", "packages/cli/package.json", "skills", ".nvmrc"]) {
     cpSync(join(source, part), join(tree, part), { recursive: true });
   }
+}
+
+/** Writes the files into the Git checkout `tree` and commits all that changed. Returns the commit. */
+export function commit(tree: string, files: Record<string, string> = {}): string {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(tree, name)), { recursive: true });
+    writeFileSync(join(tree, name), text);
+  }
+  git(tree, "add", "-A");
+  git(tree, "commit", "-q", "--allow-empty", "-m", "change");
+  return git(tree, "rev-parse", "HEAD");
+}
+
+/**
+ * A Git main checkout of Churn with the factory in `files`, as a source of releases. It has no dependencies: `npm ci`
+ * links this repository's.
+ */
+export function sourceRepo(tree: string, files: Record<string, string>): string {
+  copyChurn(tree);
+  git(tree, "init", "-q", "-b", "main");
+  git(tree, "config", "user.name", "test");
+  git(tree, "config", "user.email", "test@example.invalid");
+  git(tree, "config", "commit.gpgsign", "false");
+  const modules = join(source, "node_modules");
+  const scripts = { postinstall: `rm -rf node_modules && ln -s '${modules}' node_modules` };
+  const manifest = { name: "fixture", version: "1.0.0" };
+  commit(tree, {
+    ...files,
+    "package.json": JSON.stringify({ ...manifest, private: true, scripts }),
+    "package-lock.json": JSON.stringify({ ...manifest, lockfileVersion: 3, requires: true, packages: { "": manifest } }),
+    // With no slash, because a slash does not match a symlink.
+    ".gitignore": "node_modules\n",
+  });
+  return tree;
+}
+
+export function churnTree(tree: string, marker: string): string {
+  copyChurn(tree);
   symlinkSync(join(source, "node_modules"), join(tree, "node_modules"));
   mark(tree, marker);
 

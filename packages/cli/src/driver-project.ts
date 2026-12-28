@@ -8,7 +8,7 @@ import { AdmissionError, assertAdmitted, configDir } from "./admission.ts";
 import { canonical, homeOf, sourceFor } from "./project-home.ts";
 
 /** Not `mainCheckout`, whose Git error would print a second line. */
-function mainCheckoutOf(dir: string): string {
+export function mainCheckoutOf(dir: string): string {
   let listed: string;
   try {
     listed = execFileSync("git", ["-C", dir, "worktree", "list", "--porcelain"], {
