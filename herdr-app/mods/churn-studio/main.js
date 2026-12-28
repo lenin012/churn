@@ -24,7 +24,7 @@ const READS = {
 const LIST = { factories: "factories", roster: "repos", requests: "requests" };
 
 // `project`: a repo path, "all", or null while the owner has chosen nothing.
-const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, ...shared(VIEW) });
+const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, sort: "oldest", ...shared(VIEW) });
 const changeView = (change) => setShared(VIEW, { ...viewState(), ...change });
 
 function age(since) {
@@ -83,6 +83,11 @@ export default class ChurnStudio extends View {
     this.panelWidth = undefined;
     this.logs = new Map();
     this.summaries = new Set();
+    // Of an opened order: the log tails read, the check picked, and which parts are unfolded.
+    this.tails = new Map();
+    this.checks = new Map();
+    this.unfolded = new Set();
+    this.sortOpen = false;
     this.action = null;
     this.flash = "";
     this.switcher = false;
@@ -218,10 +223,10 @@ export default class ChurnStudio extends View {
     return settings().zoom || 1;
   }
 
-  render() {
+  render(cx) {
     const role = props()?.role;
     if (role === "bar") return bar(this);
-    if (role === "factory") return this.factory();
+    if (role === "factory") return this.factory(cx);
     if (role === "side") return sidebar();
     if (role === "rail") return rail();
     return menu(this);
@@ -232,7 +237,7 @@ export default class ChurnStudio extends View {
     cx.notify();
   }
 
-  factory() {
+  factory(cx) {
     const sent = shared("churn.sent");
     if (sent !== this.sent) {
       this.sent = sent;
@@ -291,15 +296,17 @@ export default class ChurnStudio extends View {
     const needsYou = Boolean(shared(OPEN));
     const gone = view.project !== null && view.project !== ALL && !scope.length;
     const project = this.projects.find((p) => p.repo === view.project);
+    // "Needs you" is a page of its own, over every project, with its own header.
+    const page = needsYou && !this.work && !this.onboard && !this.action;
     const body = root
       .gap(12)
-      .child(factoryHeader(this, t, project, project?.label ?? "All projects"))
+      .when(!page, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
       .when(Boolean(this.flash) || this.state === "stale" || this.state === "unavailable", (el) => el.child(this.statusLine(t)))
       .when(Boolean(card), (el) => el.child(card));
     if (this.work) return body.child(workPanel(this, t));
     if (this.onboard) return body.child(onboardPanel(this, t));
     if (this.action) return body.child(actionPanel(this, t));
-    if (needsYou) return body.child(overview(this, t, items));
+    if (needsYou) return body.child(overview(this, t, items, view));
     const picked = shared("churn.studio.picker");
     if (picked && Date.now() - picked < 30_000) this.switcher = true;
     const live = new Set(terminals().map((terminal) => terminal.address));
@@ -307,7 +314,7 @@ export default class ChurnStudio extends View {
       .when(this.switcher, (el) => el.child(this.projectList(t, view, items)))
       .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
         .child(`The selected project is no longer listed: ${view.project}`)))
-      .children(overviewBody(this, scope, view, items, live));
+      .children(overviewBody(this, scope, view, items, live, cx));
   }
 
   // Collapsed until asked for. It is for the selected project, so another selection closes it.

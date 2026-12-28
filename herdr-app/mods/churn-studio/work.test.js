@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentStation, explain, featureOf, groupOf, recordedStations, stationCounts, workGroups } from "./work.js";
+import { checksOf, currentStation, explain, featureOf, groupOf, recordedStations, stagesOf, stationCounts, workGroups } from "./work.js";
 
 const task = (role, state = "passed", attempts = []) => ({ role, state, attempts });
 const order = (id, fields = {}) => ({
@@ -141,4 +141,31 @@ test("a refresh keeps the same keys", () => {
   const keys = (projects) => workGroups(projects).flatMap((g) => g.entries.map((e) => e.key));
   assert.deepEqual(keys(read()), keys(read()));
   assert.deepEqual(keys(read()), ["/work/app\napp/a", "/work/app\napp/b"]);
+});
+
+test("the stage line marks what passed, what failed and what was not reached", () => {
+  const blocked = order("app/blocked", {
+    state: "blocked",
+    tasks: [task("implementer", "passed", [{}, {}]), task("tester-fixer", "failed", [{}])],
+  });
+  assert.deepEqual(stagesOf(blocked).map((s) => `${s.station} ${s.state}: ${s.note}`), [
+    "request done: Handed in",
+    "plan none: No task",
+    "build done: 2 attempts",
+    "review none: No task",
+    "test failed: Failed",
+    "gate ahead: Not reached",
+  ]);
+});
+
+test("each check is listed once, with its latest proof and how often it failed", () => {
+  const proof = (name, passed, ranAt) => ({ name, passed, timedOut: false, ranAt });
+  const checked = order("app/checked", {
+    tasks: [
+      { ...task("implementer"), proofs: [proof("test", true, "2026-01-02"), proof("lint", true, "2026-01-02")] },
+      { ...task("tester-fixer"), proofs: [proof("test", false, "2026-01-03")] },
+    ],
+  });
+  assert.deepEqual(checksOf(checked).map((c) => [c.name, c.ok, c.failures, c.runs]),
+    [["test", false, 1, 2], ["lint", true, 0, 1]]);
 });

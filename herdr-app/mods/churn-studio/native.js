@@ -128,7 +128,7 @@ export function bar(view, t = theme()) {
   const compact = view.width !== undefined && view.width < 1100;
   const mode = viewMode();
   const project = shared("churn.studio.view")?.project;
-  const name = !project || project === "all" ? "All projects" : project.split("/").at(-1);
+  const name = shared(OPEN) || !project || project === "all" ? "All projects" : project.split("/").at(-1);
   const boxed = (id, label, action) =>
     press(id, label, action).h(31).rounded(8).border(1).border_color(t.input).bg(t.surface)
       .hover((s) => s.bg(t.hover)).justify_center().gap(8);
@@ -156,6 +156,7 @@ export function bar(view, t = theme()) {
         .child(text("Studio", 13.5, t.muted)))))
     .child(boxed("bar-project", `Project ${name}`, () => {
       run("layout.show", { id: "factory" });
+      setShared(OPEN, false);
       setShared("churn.studio.picker", Date.now());
     }).px(11)
       .child(icon("folder", 15, t.muted))

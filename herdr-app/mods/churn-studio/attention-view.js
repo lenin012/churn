@@ -1,13 +1,15 @@
 // What waits for the owner, and the panel that acts on one record. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
-import { h_flex, Input, InputState, Textarea, TextareaState, v_flex } from "gpui-base";
-import { exec, setShared } from "herdr";
+import { h_flex, Input, InputState, Popover, Textarea, TextareaState, v_flex } from "gpui-base";
+import { exec, setShared, shared } from "herdr";
 import { answerText, isKeyed, newKey, readRequest, sendAction } from "./actions.js";
 import { attentionOf } from "./attention.js";
-import { button as studioButton } from "./native.js";
+import * as C from "./controls.js";
+import { button as studioButton, OPEN } from "./native.js";
 import { approveRepository } from "./onboard-view.js";
 import { lockTarget } from "./project.js";
-import { explain } from "./work.js";
+import { accentButton, ago, badge, card, iconTile, path, raisedButton, text, tint } from "./ui.js";
+import { checksOf, explain } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
 
@@ -15,21 +17,113 @@ const line = (t, text, tone = "foreground") => div().flex_none().whitespace_norm
 const field = (t, element) =>
   element.px(12).rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground);
 
-export function overview(view, t, items) {
-  return v_flex().flex_none().gap(4)
-    .child(line(t, items.length ? "All projects" : "Nothing needs you.", "muted").px(8))
-    .children(items.map((item) => {
-      const path = item.repo;
-      return view
-        .row(t, `studio-item-${item.key}`, `${item.action}: ${item.what}, ${item.project}`, false, (_e, cx) =>
-          openItem(view, item, cx))
-        .child(v_flex().flex_1().min_w(0)
-          .child(h_flex().gap(8)
-            .child(div().flex_1().min_w(0).truncate().font_semibold().child(item.what))
-            .child(div().flex_none().text_color(t.blocked).child(item.action)))
-          .child(div().truncate().text_color(t.muted).child(item.why))
-          .child(div().truncate().text_color(t.muted).child(`${item.project} · ${path}`)));
+const KINDS = {
+  Answer: ["Curator's question", "message"],
+  "Hand in": ["Draft to hand in", "pencil"],
+  Retry: ["Failed request", "x-circle"],
+  Reply: ["Blocked order", "alert"],
+  Fix: ["Blocked order", "alert"],
+  "Start new work": ["Unread reply", "inbox"],
+  Merge: ["Merge only you may make", "git-merge"],
+  Approve: ["Project-home patch to approve", "file"],
+  Release: ["Hold that cannot end", "clock"],
+};
+const SORTS = [["oldest", "Oldest first"], ["newest", "Newest first"]];
+
+export const shortId = (request) => `REQ-${request.slice(-3)}`;
+
+// A card holds the first sentence of a reason: the rest says how, and the panel shows it whole.
+const sentence = (value) => {
+  const first = value.split(/(?<=[.!?])\s/)[0];
+  return `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? "" : "."}`;
+};
+
+// The curator's own question says more than that it has one.
+function happened(item) {
+  const asked = item.action === "Answer" && item.record.entries?.findLast((entry) => entry.kind === "questions");
+  return sentence(asked?.questions?.[0]?.question ?? item.why);
+}
+
+// Opens the factory view with the order unfolded, where its failed check is.
+function showOrder(view, item, cx) {
+  const state = shared("churn.studio.view");
+  setShared(OPEN, false);
+  view.change({
+    project: item.repo,
+    filter: null,
+    groups: { ...state?.groups, "Needs you": true },
+    open: { ...state?.open, [`${item.repo}\n${item.id}`]: true },
+  }, cx);
+}
+
+function needCard(view, t, item) {
+  const [kind, mark] = KINDS[item.action] ?? [item.action, "alert"];
+  const where = item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id);
+  const failed = item.kind === "order" && checksOf(item.record).some((check) => !check.ok);
+  const fact = (label, value) =>
+    h_flex().flex_none().items_start().line_height(1.45)
+      .child(div().flex_none().w(112).text_size(12).text_color(t.muted).child(label))
+      .child(div().flex_1().min_w(0).max_h(38).overflow_hidden().whitespace_normal().text_size(13).child(value));
+
+  return card(t).flex().flex_col().flex_1().min_w(0).p(16).gap(14)
+    .child(h_flex().flex_none().gap(10).items_center()
+      .child(iconTile(mark, t.blocked, tint(t.blocked)))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().truncate().text_size(13.5).font_semibold().child(kind))
+        .child(div().truncate().text_size(12).text_color(t.muted)
+          .child(`${item.project} · ${where} · ${ago(item.record.updatedAt)}`)))
+      .when(failed, (el) => el.child(raisedButton(t, `check-${item.key}`, "Read failed check",
+        (cx) => showOrder(view, item, cx))))
+      .child(accentButton(t, `need-${item.key}`, item.action, (cx) => openItem(view, item, cx)).h(28)))
+    .child(v_flex().flex_none().gap(5)
+      .child(fact("Work", item.what))
+      .child(fact("What happened", happened(item)))
+      .child(fact("What to do next", item.next)));
+}
+
+function sortMenu(view, t, sort) {
+  const label = SORTS.find(([value]) => value === sort)[1];
+  const lifted = { ...t, raised: t.surface };
+  return Popover.new("needs-sort").anchor("top_right").open(view.sortOpen)
+    .on_open_change((open, cx) => {
+      view.sortOpen = open;
+      cx.notify();
+    })
+    .trigger(C.dropdown(lifted, "needs-sort-button", label, null, { open: view.sortOpen })
+      .h(31).px(12).rounded(8).border(1).border_color(t.input).text_size(13).font_semibold())
+    .content(C.choices(t, "needs-sort-list", SORTS, sort, (value, cx) => {
+      view.sortOpen = false;
+      view.change({ sort: value }, cx);
     }));
+}
+
+export function overview(view, t, items, state) {
+  const sorted = items.toSorted((a, b) => (a.record.updatedAt ?? "").localeCompare(b.record.updatedAt ?? ""));
+  if (state.sort === "newest") sorted.reverse();
+  const width = view.panelWidth ?? 1000;
+  const size = width < 760 ? 1 : width < 1800 ? 2 : 3;
+  const rows = [];
+  for (let i = 0; i < sorted.length; i += size) rows.push(sorted.slice(i, i + size));
+  const projects = view.projects.length;
+
+  return v_flex().flex_none().gap(20)
+    .child(h_flex().flex_none().h(34).gap(12).items_center()
+      .child(C.icon(t, "needs-back", path("arrow-left"), "Back to the factory", (cx) => {
+        setShared(OPEN, false);
+        cx.notify();
+      }))
+      .child(text("Needs you", 18).font_bold())
+      .child(badge(items.length, t.canvas, t.blocked))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted)
+        .child(items.length
+          ? `Every decision that is yours, across ${projects} ${projects === 1 ? "project" : "projects"}.`
+          : "Nothing needs you."))
+      .child(sortMenu(view, t, state.sort)))
+    .child(v_flex().flex_none().gap(12).children(rows.map((row) =>
+      h_flex().flex_none().gap(12).items_stretch()
+        .children(row.map((item) => needCard(view, t, item)))
+        // Keeps the last card as wide as the others.
+        .children(Array.from({ length: size - row.length }, () => div().flex_1().min_w(0))))));
 }
 
 // Text states cannot be made in render, so this runs in a click or a task.

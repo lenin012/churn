@@ -1,29 +1,13 @@
-// The station row and the work accordion of the factory view. `view` is the ChurnStudio copy that draws them.
+// An order opened in place, and the section heading. `view` is the ChurnStudio copy that draws them.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { readTextFile, run, terminals } from "herdr";
-import { currentStation, explain, featureOf, recordedStations, STATIONS, stationCounts, workGroups } from "./work.js";
+import { readTextFile, run } from "herdr";
+import { openItem } from "./attention-view.js";
+import * as C from "./controls.js";
+import { accentButton, ago, icon, MONO, path, press, raisedButton, text, tint } from "./ui.js";
+import { checksOf, currentStation, explain, featureOf, stagesOf } from "./work.js";
 
-const ONE_ROW = 560;
-const MORE = 20;
-const OPEN_AT_START = ["Needs you", "In progress"];
-const SETTLED = ["Completed", "Cancelled"];
-
-const STATION_TEXT = {
-  request: ["Request", "A request with the curator, not yet handed in."],
-  plan: ["Plan", "A planner or spiker works out how to do it."],
-  build: ["Build", "An implementer or another building role changes the code."],
-  review: ["Review", "A reviewer reads the change."],
-  test: ["Test", "A tester-fixer runs the checks and fixes what fails."],
-  gate: ["Gate", "The merge: its turn in line, its checks, or your merge."],
-};
-const REQUEST_STATES = {
-  running: ["The curator is working", "working"],
-  asked: ["Has questions for you", "blocked"],
-  drafted: ["Draft ready for you", "blocked"],
-  failed: ["Failed", "blocked"],
-  handed_in: ["Handed in", "muted"],
-};
+const STATION_NAMES = { request: "Request", plan: "Plan", build: "Build", review: "Review", test: "Test", gate: "Gate" };
 const TASK_TONE = { waiting: "muted", running: "working", passed: "done", failed: "blocked" };
 const RESULT_TONE = {
   running: "working",
@@ -45,55 +29,6 @@ function when(iso) {
   return `${day}${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const note = (t, text, tone = "muted") => div().px(8).whitespace_normal().text_color(t[tone]).child(text);
-
-// Connected dots, each with its name and how many are there now, and one sentence of totals.
-export function stationRow(view, t, projects, state, items) {
-  const counts = stationCounts(projects);
-  const repos = new Set(projects.map((project) => project.repo));
-  const mine = items.filter((item) => repos.has(item.repo));
-  const waitingOnYou = new Set(mine.map((item) => (item.kind === "request" ? "request" : currentStation(item.record))));
-  const rail = (visible) => div().flex_1().h(1).when(visible, (el) => el.bg(t.border));
-  const dot = (station, first, last) => {
-    const [name, about] = STATION_TEXT[station];
-    const { now, recorded } = counts[station];
-    const on = state.filter === station;
-    const needs = waitingOnYou.has(station);
-    const unit = station === "request" ? "request" : "order";
-    const you = needs ? ", needs you" : "";
-    const tip = `${about} Now: ${counted(now, unit)}${you}. Recorded: ${counted(recorded, unit)}.`;
-    const tone = needs ? t.blocked : now ? t.working : t.muted;
-    return view
-      .row(t, `studio-station-${station}`, `${name}, ${now} now, ${recorded} recorded${you}`, on, (_e, cx) =>
-        view.change({ filter: on ? null : station }, cx))
-      .flex_1()
-      .min_w(0)
-      .px(0)
-      .justify_center()
-      .tooltip(tip)
-      .child(v_flex().w_full().items_center().gap(4)
-        .child(h_flex().w_full().items_center()
-          .child(rail(!first))
-          .child(div().w(12).h(12).flex_none().rounded(6).border(1).border_color(tone)
-            .when(now > 0 || needs, (el) => el.bg(tone)))
-          .child(rail(!last)))
-        .child(div().when(on, (el) => el.font_semibold()).text_color(now || needs ? t.foreground : t.muted).child(name))
-        .child(div().text_color(tone).child(needs ? `${now} !` : `${now}`)));
-  };
-  const size = view.panelWidth !== undefined && view.panelWidth < ONE_ROW ? 3 : STATIONS.length;
-  const rows = [];
-  for (let i = 0; i < STATIONS.length; i += size) rows.push(STATIONS.slice(i, i + size));
-  const groups = workGroups(projects);
-  const total = (name) => {
-    const group = groups.find((g) => g.group === name);
-    return group.entries.length + group.left;
-  };
-  return v_flex().flex_none().gap(4)
-    .children(rows.map((row) => h_flex().children(row.map((station, i) => dot(station, i === 0, i === row.length - 1)))))
-    .child(note(t, `${total("In progress")} active, ${total("Waiting")} waiting, ${mine.length} need you.`));
-}
-
 // Left-aligned, with the chevron before the title and the count at the right.
 export function heading(view, t, id, title, count, open, action) {
   return view
@@ -102,112 +37,173 @@ export function heading(view, t, id, title, count, open, action) {
     .child(div().flex_none().text_color(t.muted).child(`${count}`));
 }
 
-function requestList(view, t, projects, state, items, onItem) {
-  const all = projects
-    .flatMap((project) => project.requests.map((request) => ({ project, request })))
-    .sort((a, b) => (b.request.updatedAt ?? "").localeCompare(a.request.updatedAt ?? ""));
-  const limit = state.more.Requests ?? MORE;
-  const rows = all.slice(0, limit).map(({ project, request }) => {
-    const [words, tone] = REQUEST_STATES[request.state] ?? [request.state, "muted"];
-    const item = items.find((i) => i.kind === "request" && i.repo === project.repo && i.id === request.request);
-    const title = request.text.trim().split("\n")[0] || "Untitled request";
-    const body = v_flex().flex_1().min_w(0)
-      .child(div().truncate().child(title))
-      .child(h_flex().gap(8)
-        .child(div().text_color(t[tone]).child(words))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(projects.length > 1 ? project.label : ""))
-        .child(nextAndTime(t, item, request.updatedAt)));
-    if (!item) return v_flex().flex_none().px(8).py(4).child(body);
-    return view
-      .row(t, `studio-request-${item.key}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
-      .child(body);
-  });
-  return v_flex().flex_none().gap(4)
-    .child(note(t, all.length ? "Recorded requests. Orders have no request record to filter by." : "No requests are recorded."))
-    .children(rows)
-    .when(all.length > limit, (el) => el.child(showMore(view, t, state, "Requests", all.length - limit)));
+const MARKS = {
+  done: ["check-circle", "done"],
+  running: ["loader", "working"],
+  failed: ["x-circle", "ansi1"],
+  waiting: ["alert", "blocked"],
+  ahead: ["clock", "muted"],
+  none: ["clock", "muted"],
+};
+const LEADS = { Merge: "Waits for your merge", Approve: "Patch to approve", Release: "Hold cannot end", "Start new work": "Reply unread" };
+
+const panel = (t) => div().flex().flex_col().min_w(0).rounded(9).border(1).border_color(t.border).bg(t.canvas).p(14).gap(8);
+const panelTitle = (title) => div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(title);
+const mono = (value, color) => text(value, 12, color).font_family(MONO).min_w(0).truncate();
+
+function notice(view, t, order, item, check) {
+  const at = STATION_NAMES[currentStation(order)];
+  const lead = item && (LEADS[item.action] ?? (at ? `Blocked at ${at}` : "Blocked"));
+  const reason = item && order.reason;
+  const why = reason ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}` : explain(order);
+  return h_flex().flex_none().gap(12).px(14).py(10).items_center().rounded(9).border(1)
+    .border_color(item ? tint(t.blocked, "66") : t.border)
+    .bg(item ? tint(t.blocked, "17") : t.raised)
+    .child(icon(item ? "alert" : "clock", 16, item ? t.blocked : t.muted))
+    .child(v_flex().flex_1().min_w(0).line_height(1.45)
+      .when(Boolean(lead), (el) => el.child(div().text_size(13).font_semibold().child(`${lead}.`)))
+      .child(div().whitespace_normal().text_size(13).child(why)))
+    .when(Boolean(check), (el) => el.child(raisedButton(t, `read-${order.order}`, "Read failed check", (cx) => {
+      view.checks.set(order.order, check.name);
+      view.unfolded.add(`log ${order.order}`);
+      cx.notify();
+    }, { icon: path("file") })))
+    .when(Boolean(item), (el) => el.child(accentButton(t, `notice-${item.key}`, item.action,
+      (cx) => openItem(view, item, cx)).h(28)));
 }
 
-function showMore(view, t, state, name, left) {
-  return view
-    .row(t, `studio-more-${name}`, `Show ${MORE} more ${name.toLowerCase()}`, false, (_e, cx) =>
-      view.change({ more: { ...state.more, [name]: (state.more[name] ?? MORE) + MORE } }, cx))
-    .child(div().text_color(t.muted).child(`Show ${MORE} more (${left} left)`));
-}
-
-const nextAndTime = (t, item, at) =>
-  h_flex().flex_none().gap(8)
-    .when(Boolean(item), (el) => el.child(div().text_color(t.blocked).child(item.action)))
-    .child(div().text_color(t.muted).child(when(at)));
-
-export function accordion(view, t, projects, state, items, onItem) {
-  if (state.filter === "request") return requestList(view, t, projects, state, items, onItem);
-  const single = projects.length === 1;
-  const itemOf = ({ project, order }) =>
-    items.find((i) => i.kind === "order" && i.repo === project.repo && i.id === order.order);
-  const station = state.filter;
-  const limit = Object.fromEntries(SETTLED.map((name) => [name, state.more[name] ?? MORE]));
-  const groups = workGroups(projects, { station, limit });
-  const total = groups.reduce((sum, g) => sum + g.entries.length + g.left, 0);
-  const live = new Set(terminals().map((terminal) => terminal.address));
-  const summary = station
-    ? `Showing orders with recorded work at ${STATION_TEXT[station][0]}: ${total}. There now: ${
-      groups.flatMap((g) => g.entries).filter((e) => currentStation(e.order) === station).length}. Select the station again to show all.`
-    : total ? "" : "No work orders yet.";
-
-  return v_flex().flex_none().gap(8)
-    .when(Boolean(summary), (el) => el.child(note(t, summary)))
-    .children(groups.map(({ group, entries, left }) => {
-      const open = state.groups[group] ?? OPEN_AT_START.includes(group);
-      return v_flex().flex_none().gap(4)
-        .child(heading(view, t, `studio-group-${group}`, group, entries.length + left, open, (_e, cx) =>
-          view.change({ groups: { ...state.groups, [group]: !open } }, cx)))
-        .when(open, (el) => el
-          .when(!entries.length, (body) => body.child(note(t, "Nothing here.")))
-          .children(entries.map((entry) => orderRow(view, t, entry, state, live, single, itemOf(entry), onItem)))
-          // A count of hidden orders belongs only to the two settled groups.
-          .when(left > 0, (body) => body.child(showMore(view, t, state, group, left))));
+function stageLine(view, t, order) {
+  const tight = (view.panelWidth ?? 1000) < 820;
+  return h_flex().flex_none().px(14).py(9).gap(tight ? 8 : 12).items_center()
+    .when(tight, (el) => el.flex_wrap())
+    .rounded(9).border(1).border_color(t.border)
+    .children(stagesOf(order).flatMap(({ station, state, note }, i) => {
+      const [name, tone] = MARKS[state];
+      const stage = h_flex().flex_none().gap(8).items_center()
+        .child(icon(name, 17, t[tone] ?? t.muted))
+        .child(v_flex()
+          .child(text(STATION_NAMES[station], 12.5).font_semibold())
+          .child(text(note, 12, state === "failed" ? t.ansi1 : t.muted)));
+      const line = div().flex_1().min_w(8).h(1).bg(t.input);
+      return i && !tight ? [line, stage] : [stage];
     }));
 }
 
-function orderRow(view, t, { key, project, order }, state, live, single, item, onItem) {
-  const open = Boolean(state.open[key]);
-  const id = `${project.repo} ${order.order}`;
-  const title = order.title || order.slug;
-  const station = currentStation(order);
-  const at = station ? STATION_TEXT[station][0] : "";
-  // With one project in view its name says nothing.
-  const about = single ? explain(order) : [project.label, at].filter(Boolean).join(" · ");
-  const header = view
-    .row(t, `studio-order-${id}`, `${title}, ${open ? "hide" : "show"} details`, false, (_e, cx) =>
-      view.change({ open: { ...state.open, [key]: !open } }, cx))
-    .child(div().flex_none().text_color(t.muted).child(open ? "▾" : "▸"))
-    .child(v_flex().flex_1().min_w(0)
-      .child(div().truncate().child(title))
-      .child(h_flex().gap(8)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(about))
-        .child(nextAndTime(t, item, order.updatedAt))));
-  return v_flex().flex_none()
-    .child(header)
-    .when(open, (el) => el
-      .when(Boolean(item), (body) => body.child(h_flex().pl(12).child(view
-        .row(t, `studio-act-${id}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
-        .child(div().text_color(t.blocked).child(`${item.action}…`)))))
-      .child(details(view, t, project, order, id, live)));
+function checkRows(view, t, order, checks, picked) {
+  return panel(t)
+    .child(h_flex().flex_none().h(28).child(panelTitle("Checks")))
+    .when(!checks.length, (el) => el.child(text("No check has run.", 12, t.muted)))
+    .children(checks.map((check) => {
+      const result = check.ok ? "Passed" : check.timedOut ? "Timed out" : "Failed";
+      const note = check.runs > 1 && !check.ok ? `${result} · ${check.failures} of ${check.runs}` : `${result} · ${when(check.ranAt)}`;
+      const row = press(`check-${order.order}-${check.name}`, `${check.name}, ${result}`, (_e, cx) => {
+        if (check.ok) return;
+        view.checks.set(order.order, check.name);
+        cx.notify();
+      }).w_full().h(26).px(4).gap(9).rounded(6)
+        .when(picked?.name === check.name, (el) => el.bg(t.surface));
+      if (!check.ok) row.hover((s) => s.bg(t.hover));
+      return row
+        .child(icon(check.ok ? "check-circle" : "x-circle", 14, check.ok ? t.done : t.ansi1))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_family(MONO).font_medium().child(check.name))
+        .child(text(note, 12, check.ok ? t.muted : t.ansi1));
+    }));
 }
 
-export function details(view, t, project, order, id, live) {
+// Read after the first draw: a task started in render must wait before it may notify.
+function tailOf(view, path, key, cx) {
+  if (!view.tails.has(key)) {
+    view.tails.set(key, null);
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      view.tails.set(key, await logTail(path));
+      cx.notify();
+    });
+  }
+  return view.tails.get(key);
+}
+
+function logPanel(view, t, order, check, cx) {
+  const all = tailOf(view, check.logPath, `${check.logPath} ${check.ranAt}`, cx);
+  const key = `log ${order.order}`;
+  const full = view.unfolded.has(key);
+  const lines = all ? all.slice(full ? 0 : -8) : ["Reading the log…"];
+  return panel(t)
+    .child(h_flex().flex_none().h(28).gap(8).items_center()
+      .child(panelTitle(`${check.name} · ${check.commit}`))
+      .when((all?.length ?? 0) > 8, (el) => el.child(C.tool(t, `log-${order.order}`, full ? "Show less" : "Show more", (cx) => {
+        if (!view.unfolded.delete(key)) view.unfolded.add(key);
+        cx.notify();
+      }))))
+    .child(v_flex().flex_none().p(10).rounded(8).bg(t.background).line_height(1.55)
+      .children(lines.map((line) => div().truncate().text_size(12).font_family(MONO)
+        .when(/\b(fail|error)\b|✗/i.test(line), (el) => el.text_color(t.ansi1))
+        .when(/^\s+at /.test(line), (el) => el.text_color(t.muted))
+        .child(line || " "))));
+}
+
+function reportPanel(t, attempt) {
+  return panel(t)
+    .child(h_flex().flex_none().h(28).child(panelTitle("Last report")))
+    .child(div().flex_none().max_h(130).overflow_hidden().whitespace_normal().line_height(1.45).text_size(13)
+      .child(attempt.summary));
+}
+
+function detailsPanel(view, t, project, order, attempts, live) {
+  const last = attempts.at(-1);
+  const role = last && order.tasks.find((task) => task.attempts.includes(last))?.role;
+  const terminal = attempts.findLast((a) => a.terminal && live.has(a.terminal))?.terminal;
+  const fact = (label, value, more) =>
+    h_flex().flex_none().h(24).gap(8).items_center()
+      .child(div().flex_none().w(86).text_size(12).text_color(t.muted).child(label))
+      .child(value)
+      .when(Boolean(more), (el) => el.child(more));
+  const plain = (value) => div().flex_1().min_w(0).truncate().text_size(12.5).child(value);
   const feature = featureOf(order, project);
-  const facts = [
-    feature && `Feature: ${feature}`,
-    order.branch && `Branch: ${order.branch}`,
-    order.updatedAt && `Last activity: ${when(order.updatedAt)}`,
-    recordedStations(order).length && `Recorded: ${recordedStations(order).map((s) => STATION_TEXT[s][0]).join(", ")}`,
-  ].filter(Boolean);
-  return v_flex().flex_none().pl(16).pr(8).pb(8).gap(4)
-    .child(div().whitespace_normal().child(explain(order)))
-    .children(facts.map((fact) => div().whitespace_normal().text_color(t.muted).child(fact)))
-    .children(order.tasks.map((task, i) => taskBlock(view, t, task, `${id} ${task.n ?? i + 1}`, live)));
+  return panel(t)
+    .child(h_flex().flex_none().h(28).gap(8).items_center()
+      .child(panelTitle("Details"))
+      .when(Boolean(terminal), (el) => el.child(raisedButton(t, `terminal-${order.order}`, "View worker's terminal",
+        () => run("terminal.peek", { terminal }), { icon: path("terminal") }))))
+    .when(Boolean(order.branch), (el) => el.child(fact("Branch", mono(order.branch, t.foreground).flex_shrink(1),
+      C.icon(t, `copy-${order.order}`, path("copy"), "Copy the branch name",
+        (cx) => cx.write_to_clipboard(order.branch), { place: "row" }))))
+    .when(Boolean(feature), (el) => el.child(fact("Feature", plain(feature))))
+    .when(attempts.length > 0, (el) => el.child(fact("Attempts",
+      plain(`${attempts.length}, the last started ${when(last.startedAt)}`))))
+    .when(Boolean(order.updatedAt), (el) => el.child(fact("Last activity", plain(ago(order.updatedAt)))))
+    .when(Boolean(last), (el) => el.child(fact("Worker", mono([role, last.terminal].filter(Boolean).join(" · "), t.foreground))));
+}
+
+// An order opened in place. `item`: what it needs from the owner, or null.
+export function details(view, t, project, order, id, live, item, cx) {
+  const checks = checksOf(order);
+  const picked = checks.find((c) => !c.ok && c.name === view.checks.get(order.order)) ?? checks.find((c) => !c.ok);
+  const attempts = order.tasks.flatMap((task) => task.attempts).toSorted((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const report = !picked && attempts.findLast((attempt) => attempt.summary);
+  const stacked = (view.panelWidth ?? 1000) < 820;
+  const key = `history ${order.order}`;
+  const history = view.unfolded.has(key);
+  const column = (child, grow) => (stacked ? child : child.flex_1().flex_basis(0).flex_grow(grow));
+
+  return v_flex().flex_none().p(14).gap(10).border_t(1).border_color(t.border)
+    .child(notice(view, t, order, item, picked))
+    .child(stageLine(view, t, order))
+    .child(div().flex().flex_none().gap(10)
+      .when(stacked, (el) => el.flex_col())
+      .child(column(checkRows(view, t, order, checks, picked), 27))
+      .when(Boolean(picked), (el) => el.child(column(logPanel(view, t, order, picked, cx), 34)))
+      .when(Boolean(report), (el) => el.child(column(reportPanel(t, report), 34)))
+      .child(column(detailsPanel(view, t, project, order, attempts, live), 37)))
+    .when(order.tasks.length > 0, (el) => el
+      .child(press(`history-${order.order}`, `${history ? "Hide" : "Show"} tasks and attempts`, (_e, cx) => {
+        if (!view.unfolded.delete(key)) view.unfolded.add(key);
+        cx.notify();
+      }).self_start().h(24).px(6).gap(8).rounded(6).hover((s) => s.bg(t.hover))
+        .child(icon(history ? "chevron-down" : "chevron-right", 14, t.muted))
+        .child(text(`Tasks and attempts (${order.tasks.length})`, 12.5, t.muted).font_semibold()))
+      .when(history, (body) => body.child(panel(t)
+        .children(order.tasks.map((task, i) => taskBlock(view, t, task, `${id} ${task.n ?? i + 1}`, live))))));
 }
 
 function taskBlock(view, t, task, id, live) {
@@ -215,7 +211,7 @@ function taskBlock(view, t, task, id, live) {
   return v_flex().flex_none().gap(4).pt(4)
     .child(h_flex().gap(8)
       .child(div().flex_1().min_w(0).truncate().font_semibold().child(task.title || task.role))
-      .child(div().flex_none().text_color(t.muted).child(task.role))
+      .when(Boolean(task.title), (el) => el.child(div().flex_none().text_color(t.muted).child(task.role)))
       .child(div().flex_none().text_color(t[TASK_TONE[task.state]] ?? t.muted).child(task.state)))
     .children(attempts.map((attempt) => attemptBlock(view, t, attempt, `${id} ${attempt.attempt}`, live)))
     .children((task.proofs ?? []).map((proof) => proofBlock(view, t, proof, `${id} ${proof.name} ${proof.ranAt}`)));

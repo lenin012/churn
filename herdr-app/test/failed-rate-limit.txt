@@ -1,0 +1,7 @@
+> node --test test/rate-limit.test.ts
+ok 1 - accepts a request under the limit
+FAIL  test/rate-limit.test.ts
+  × returns 429 after 100 requests
+    expected 429, received 200
+    at test/rate-limit.test.ts:42:18
+Tests: 1 failed, 17 passed

@@ -1,10 +1,11 @@
 // The factory overview: header, counts, stations and the work tables.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, spaces, theme } from "herdr";
+import { run, setShared, spaces, theme } from "herdr";
 import * as C from "./controls.js";
-import { openItem } from "./attention-view.js";
-import { accentButton, badge, chip, icon, MONO, path, pill, press, text, tint } from "./ui.js";
+import { openItem, shortId } from "./attention-view.js";
+import { OPEN } from "./native.js";
+import { accentButton, ago, badge, chip, icon, MONO, path, pill, press, text, tint } from "./ui.js";
 import { details } from "./work-view.js";
 import { currentStation, STATIONS, stationCounts, workGroups } from "./work.js";
 
@@ -21,18 +22,8 @@ const WHY = {
   "Start new work": "Reply unread",
 };
 
-export function ago(at) {
-  const seconds = Math.max(0, Math.floor((Date.now() - (typeof at === "number" ? at : Date.parse(at))) / 1000));
-  if (Number.isNaN(seconds)) return "";
-  if (seconds < 60) return "Just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
-  return `${Math.floor(seconds / 86400)} d ago`;
-}
-
 const attemptsOf = (record) => Math.max(0, ...(record.tasks ?? []).map((task) => task.attempts.length));
 const stationOf = (item) => (item.kind === "request" ? "request" : currentStation(item.record));
-const shortId = (request) => `REQ-${request.slice(-3)}`;
 
 // Which columns still fit.
 function columns(width) {
@@ -73,36 +64,53 @@ const headerRow = (t, fit) => {
   }));
 };
 
-function needsTable(view, t, fit, items) {
+const orderKey = (repo, order) => `${repo}\n${order}`;
+
+const orderLine = (view, t, state, key, label) => {
+  const open = Boolean(state.open[key]);
+  return press(`order-${key}`, label, (_e, cx) => view.change({ open: { ...state.open, [key]: !open } }, cx))
+    .w_full().h(open ? 41 : 39).when(open, (el) => el.bg(t.selected)).hover((s) => s.bg(open ? t.selected : t.hover));
+};
+
+function needsTable(view, t, fit, items, state, live, cx) {
+  const expanded = items.some((item) => item.kind === "order" && state.open[orderKey(item.repo, item.id)]);
   const rows = items.map((item) => {
-    const open = (_e, cx) => openItem(view, item, cx);
+    const order = item.kind === "order" ? item.record : null;
+    const key = order && orderKey(item.repo, item.id);
+    const open = Boolean(key && state.open[key]);
     const act = (cx) => openItem(view, item, cx);
     const at = stationOf(item);
-    const tries = item.kind === "order" ? attemptsOf(item.record) : 0;
-    return press(`need-${item.key}`, `${item.action}: ${item.what}`, open)
-      .w_full().h(39).hover((s) => s.bg(t.hover))
-      .children(cells(t, fit, {
-        mark: icon("alert", 15, t.blocked),
-        id: mono(t, item.kind === "order" ? item.record.slug ?? item.id : shortId(item.id)),
-        title: title(item.what),
-        station: at && chip(NAMES[at], t),
-        why: pill(WHY[item.action] ?? item.action, t.blocked),
-        attempts: text(tries ? `Attempt ${tries}` : "—", 12, t.muted),
-        last: text(ago(item.record.updatedAt), 12, t.muted),
-        end: accentButton(t, `act-${item.key}`, item.action === "Start new work" ? "Start" : item.action, act),
-      }));
+    const tries = order ? attemptsOf(order) : 0;
+    const line = order
+      ? orderLine(view, t, state, key, `${item.what}, ${open ? "hide" : "show"} details`)
+      : press(`need-${item.key}`, `${item.action}: ${item.what}`, (_e, cx) => act(cx))
+        .w_full().h(39).hover((s) => s.bg(t.hover));
+    line.children(cells(t, fit, {
+      mark: icon("alert", 15, t.blocked),
+      id: mono(t, order ? order.slug ?? item.id : shortId(item.id)),
+      title: title(item.what),
+      station: at && chip(NAMES[at], t),
+      why: pill(WHY[item.action] ?? item.action, t.blocked),
+      attempts: text(tries ? `Attempt ${tries}` : "—", 12, t.muted),
+      last: text(ago(item.record.updatedAt), 12, t.muted),
+      end: open
+        ? icon("chevron-down", 15, t.muted)
+        : accentButton(t, `act-${item.key}`, item.action === "Start new work" ? "Start" : item.action, act),
+    }));
+    if (!open) return line;
+    const project = view.projects.find((p) => p.repo === item.repo);
+    return v_flex().flex_none().child(line)
+      .child(details(view, t, project, order, `${item.repo} ${item.id}`, live, item, cx));
   });
-  return table(t, fit.compact ? rows : [headerRow(t, fit), ...rows]);
+  return table(t, fit.compact || expanded ? rows : [headerRow(t, fit), ...rows]);
 }
 
-function workTable(view, t, fit, entries, state, live, mark) {
+function workTable(view, t, fit, entries, state, live, mark, cx) {
   const rows = entries.map(({ key, project, order }) => {
     const open = Boolean(state.open[key]);
     const at = currentStation(order);
     const tries = attemptsOf(order);
-    const line = press(`order-${key}`, order.title || order.slug, (_e, cx) =>
-      view.change({ open: { ...state.open, [key]: !open } }, cx))
-      .w_full().h(38).hover((s) => s.bg(t.hover))
+    const line = orderLine(view, t, state, key, order.title || order.slug)
       .children(cells(t, fit, {
         mark: mark(),
         id: mono(t, order.slug ?? order.order),
@@ -113,7 +121,7 @@ function workTable(view, t, fit, entries, state, live, mark) {
         end: icon(open ? "chevron-down" : "chevron-right", 15, t.muted),
       }));
     return v_flex().flex_none().child(line)
-      .when(open, (el) => el.child(details(view, t, project, order, `${project.repo} ${order.order}`, live)));
+      .when(open, (el) => el.child(details(view, t, project, order, `${project.repo} ${order.order}`, live, null, cx)));
   });
   return table(t, rows);
 }
@@ -192,7 +200,7 @@ export function header(view, t, project, label) {
     }));
 }
 
-export function overviewBody(view, scope, state, items, live) {
+export function overviewBody(view, scope, state, items, live, cx) {
   const t = theme();
   const repos = new Set(scope.map((p) => p.repo));
   const mine = items.filter((item) => repos.has(item.repo) && (!state.filter || stationOf(item) === state.filter));
@@ -207,18 +215,29 @@ export function overviewBody(view, scope, state, items, live) {
   const spinner = () => icon("loader", 15, t.working);
   const still = (name, color) => () => icon(name, 15, color);
   const folded = (name, mark) =>
-    section(view, t, state, name, size(groups, name), null, false, () => workTable(view, t, fit, group(name), state, live, mark));
+    section(view, t, state, name, size(groups, name), null, false, () => workTable(view, t, fit, group(name), state, live, mark, cx));
 
-  return [
+  // An opened order takes the room of the counts and stations.
+  const reading = !state.filter && scope.some((p) => p.orders.some((o) => state.open[orderKey(p.repo, o.order)]));
+  const needs = items.filter((i) => repos.has(i.repo)).length;
+
+  const summary = [
     h_flex().flex_none().gap(10)
-      .child(countCard(t, "Needs you", items.filter((i) => repos.has(i.repo)).length, "alert", t.blocked, tint(t.blocked)))
+      .child(press("needs-page", `Needs you, ${needs}, all projects`, (_e, cx) => {
+        setShared(OPEN, true);
+        cx.notify();
+      }).flex_1().min_w(0).rounded(10).line_height(1.618)
+        .child(countCard(t, "Needs you", needs, "alert", t.blocked, tint(t.blocked))))
       .child(countCard(t, "In progress", size(all, "In progress"), "loader", t.working, tint(t.working)))
       .child(countCard(t, "Waiting", size(all, "Waiting"), "clock", t.muted, t.raised)),
     stationCards(view, t, scope, state, items.filter((i) => repos.has(i.repo)), all.flatMap((g) => g.entries)),
+  ];
+  return [
+    ...(reading ? [] : summary),
     v_flex().flex_none().gap(10).pt(2)
-      .child(section(view, t, state, "Needs you", mine.length, t.blocked, true, () => needsTable(view, t, fit, mine)))
+      .child(section(view, t, state, "Needs you", mine.length, t.blocked, true, () => needsTable(view, t, fit, mine, state, live, cx)))
       .child(section(view, t, state, "In progress", size(groups, "In progress"), t.working, true, () =>
-        workTable(view, t, fit, group("In progress"), state, live, spinner)))
+        workTable(view, t, fit, group("In progress"), state, live, spinner, cx)))
       .child(folded("Waiting", still("clock", t.muted)))
       .child(folded("Completed", still("chevron-right", t.done)))
       .child(folded("Cancelled", still("ellipsis", t.muted))),

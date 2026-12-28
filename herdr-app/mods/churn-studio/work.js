@@ -148,6 +148,49 @@ export function explain(order) {
   return next.state === "failed" ? `The ${next.role} task failed.` : `The ${next.role} has not started.`;
 }
 
+const attemptsIn = (tasks) => tasks.flatMap((task) => task.attempts);
+
+function gateStage(order) {
+  if (order.state === "merged") return { state: "done", note: "Merged" };
+  if (order.merge) return { state: "running", note: order.merge.doing === "checking" ? "Checking" : "Waits its turn" };
+  if (awaitsFix(order)) return { state: "failed", note: "Merge failed" };
+  if (order.ownerAction?.kind === "merge") return { state: "waiting", note: "Your merge" };
+  return { state: "ahead", note: "Not reached" };
+}
+
+// One entry for each station of an order's stage line. `state`: done, running, failed, waiting, ahead or none.
+export function stagesOf(order) {
+  const recorded = recordedStations(order);
+  return STATIONS.map((station, at) => {
+    if (station === "request") return { station, state: "done", note: "Handed in" };
+    if (station === "gate") return { station, ...gateStage(order) };
+    const tasks = order.tasks.filter((task) => stationOfRole(task.role) === station);
+    if (!tasks.length) {
+      const passed = recorded.some((other) => STATIONS.indexOf(other) > at);
+      return passed ? { station, state: "none", note: "No task" } : { station, state: "ahead", note: "Not reached" };
+    }
+    const tries = attemptsIn(tasks).length;
+    const many = tries > 1 ? `${tries} attempts` : "";
+    if (tasks.some((task) => task.state === "running")) return { station, state: "running", note: many || "Running" };
+    const failed = tasks.some((task, i) =>
+      task.state === "failed" && !tasks.slice(i + 1).some((t) => t.role === task.role && t.state === "passed"));
+    if (failed) return { station, state: "failed", note: many ? `Failed, ${many}` : "Failed" };
+    if (tasks.every((task) => task.state === "passed")) return { station, state: "done", note: many || "Passed" };
+    return { station, state: "waiting", note: "Waiting" };
+  });
+}
+
+// The latest proof of each check, with how often it ran and failed.
+export function checksOf(order) {
+  const proofs = order.tasks.flatMap((task) => task.proofs ?? []).toSorted((a, b) => a.ranAt.localeCompare(b.ranAt));
+  const passed = (proof) => proof.passed && !proof.timedOut;
+  return [...new Set(proofs.map((proof) => proof.name))].map((name) => {
+    const runs = proofs.filter((proof) => proof.name === name);
+    const last = runs.at(-1);
+    return { ...last, ok: passed(last), runs: runs.length, failures: runs.filter((proof) => !passed(proof)).length };
+  });
+}
+
 // The title of the sliced feature that an order belongs to, or null.
 export function featureOf(order, project) {
   const feature = project.features?.find(
