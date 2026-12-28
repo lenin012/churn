@@ -3,7 +3,9 @@ import { basename, normalize } from "node:path";
 import type { StatePaths } from "@churn/journal";
 import type { Authority } from "./admission.ts";
 import { handInDraft, type HandedIn } from "./curate.ts";
-import { type Db, linkWork, orderFiles, type RequestRow, requestById, requestEntries, unfinishedWork } from "./db.ts";
+import {
+  type Db, linkWork, orderFiles, type RequestRow, requestById, requestEntries, unfinishedWork, workOf,
+} from "./db.ts";
 import type { By } from "./delegated-intake.ts";
 import { act, covers, type Criterion, DelegationError, type Grant, liveGrant, type Scope } from "./delegation.ts";
 import type { wakeDetached } from "./detach.ts";
@@ -30,6 +32,31 @@ const pathProblem = (path: string, scope: Scope, protectedPaths: string[]) =>
   isProtected(path, protectedPaths)
     ? `${path} is a protected path`
     : inScope(path, scope) ? undefined : `${path} is outside the grant's paths`;
+
+/**
+ * Why the foreman may not land a delegated order: its grant is not live, or the real change leaves the scope of the
+ * hand-in or of the grant as it is now. Nothing for an order that is not delegated. Without `changed`, only the grant is
+ * checked. `changed` holds both sides of a rename and every deletion.
+ */
+export function landingRefusal(
+  db: Db,
+  orderId: string,
+  authority: () => Authority,
+  changed?: string[],
+): string | undefined {
+  const work = workOf(db, orderId);
+  if (!work) return;
+  let grant: Grant;
+  try {
+    grant = liveGrant(db, work.grantId, authority());
+  } catch (error) {
+    return (error as Error).message;
+  }
+  if (!changed) return;
+  if (!changed.length) return "the change lists no path to compare with the grant";
+  const outside = changed.filter((path) => !inScope(path, work.scope) || !inScope(path, grant.scope));
+  if (outside.length) return `changes ${outside.join(", ")} outside the grant's paths`;
+}
 
 /** The newest entry, when it is a draft. */
 export const currentDraft = (entries: RequestRow["entries"]) => {

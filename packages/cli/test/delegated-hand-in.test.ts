@@ -1,4 +1,7 @@
-import { configure, makeRepo, repo, root } from "./env.ts";
+import { churn, configure, repo, root, until } from "./env.ts";
+import {
+  blocked, commitOnMain, mainHead, merged, model, options, orderOf, rows, withDb,
+} from "./feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -12,11 +15,13 @@ import {
 import { compareDraft, handInDelegated, inScope } from "../src/delegated-hand-in.ts";
 import { type By, reviseDelegated } from "../src/delegated-intake.ts";
 import { currentAuthority } from "../src/delegated-spend.ts";
-import { confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant } from "../src/delegation.ts";
+import {
+  confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, revokeGrant,
+} from "../src/delegation.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { pathsOfRequest } from "../src/state.ts";
+import type { Call } from "./fake.ts";
 
-makeRepo(foremanFactory());
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
 
 const authority = await currentAuthority(repo, { account: "personal" });
@@ -132,6 +137,90 @@ test("an ordinary hand-in of an external draft works as before", async () => {
   const made = setUp({ ...draft, kind: "spike" });
   const orders = await handInDraft(made.paths, made.db, made.requestId, { wake: made.wake });
   assert.deepEqual(made.woken, [[orders[0]!.orderId, undefined]]);
+});
+
+/** A foreman that has the script implemented and reviewed, and then merges. */
+function landing(script: string, approved: () => void) {
+  let tasks = 0;
+  const run = (role: string, lines: string): Call[] => [
+    ["add_task", { role, brief: `Do it.\n\nstub:\n${lines}` }],
+    ["start_attempt", { task: ++tasks }],
+  ];
+  return (prompt: string): Call[] => {
+    if (prompt.includes("a new work order")) return run("implementer", `${script}\nchurn check\nsay Did it.\\nOUTCOME: done`);
+    if (prompt.includes("(implementer) ended.")) return run("reviewer", "say OUTCOME: approve");
+    if (!prompt.includes("The review approved the change.")) return [];
+    approved();
+    return [["merge", {}]];
+  };
+}
+
+/**
+ * Hands in an order whose draft adds the file `slug`, under a grant over `paths`, or without a grant. The implementer
+ * then does what `script` says, whatever the draft named.
+ */
+async function deliverOrder(
+  slug: string,
+  script: string,
+  { paths, revoke = false }: { paths?: string[]; revoke?: boolean },
+) {
+  const order: OrderDraft = {
+    ...draft, title: slug, acceptance: [{ ...draft.acceptance[0]!, where: slug }], scope: { change: [], add: [slug], leave: [] },
+  };
+  const { requestId, grantId } = withDb((db) => {
+    const grant = paths && issueGrant(db, authority, slug, { ...grantInput, scope: { paths, leave: [] }, limits: {
+      ...grantInput.limits, concurrent: 20,
+    } });
+    const id = createRequest(db, { repo, text: slug, origin: "external" });
+    finishRequest(db, id, { kind: "order", order });
+    return { requestId: id, grantId: grant?.grantId };
+  });
+  model.scripts[slug] = landing(script, () => {
+    if (revoke) withDb((db) => revokeGrant(db, authority, `revoke ${slug}`, grantId!));
+  });
+
+  const at = pathsOfRequest(requestId);
+  const db = openDb(at.db);
+  try {
+    if (!grantId) return void (await handInDraft(at, db, requestId));
+    const revision = requestRevision(requestRows(db).find((row) => row.requestId === requestId)!)!;
+    await handInDelegated({ db, paths: at, authority }, { id: randomUUID(), grantId, actor: "assistant" },
+      { requestId, revision });
+  } finally {
+    db.close();
+  }
+}
+
+test("the foreman lands a delegated change within its grant, and an order with no grant", options, async () => {
+  await deliverOrder("kept-in", "write kept-in yes", { paths: ["kept-in"] });
+  await merged("kept-in");
+  assert.equal(mainHead(), orderOf("kept-in").merged_commit);
+
+  await deliverOrder("ungranted", "write ungranted yes\nwrite elsewhere-too yes", {});
+  await merged("ungranted");
+});
+
+test("a change that leaves the grant waits for the owner, who may land it", options, async () => {
+  commitOnMain("old-name");
+  commitOnMain("doomed");
+  const cases: [slug: string, script: string, paths: string[], reason: RegExp, revoke?: boolean][] = [
+    ["wrote-outside", "write wrote-outside yes\nwrite stray yes", ["wrote-outside"], /changes stray outside the grant's paths/],
+    ["renamed-out", "churn rm old-name\nwrite renamed-out yes", ["renamed-out"], /changes old-name outside/],
+    ["deleted-out", "churn rm doomed\nwrite deleted-out x", ["deleted-out"], /changes doomed outside/],
+    ["guarded", "write guarded yes\nwrite guard-one yes", ["guarded", "guard-one"], /changes protected paths guard-one/],
+    ["revoked", "write revoked yes", ["revoked"], /is revoked; only the owner merges it/, true],
+  ];
+  for (const [slug, script, paths, reason, revoke] of cases) {
+    const main = mainHead();
+    await deliverOrder(slug, script, { paths, revoke });
+    await blocked(slug);
+    assert.match(orderOf(slug).reason!, reason, slug);
+    assert.equal(mainHead(), main, slug);
+  }
+
+  const asked = churn(["merge", "t/wrote-outside"]);
+  assert.equal(asked.status, 0, asked.stderr);
+  await until(() => orderOf("wrote-outside").state === "merged" && !rows("SELECT * FROM merges").length, "the owner's merge");
 });
 
 test("a draft is compared with the grant's criteria, paths and proofs", () => {

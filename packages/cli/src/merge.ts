@@ -6,13 +6,15 @@ import type { CheckSpec } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
-import { assertRecordAdmitted } from "./admission.ts";
+import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
   homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
+  workOf,
 } from "./db.ts";
+import { landingRefusal } from "./delegated-hand-in.ts";
 import { mergeDetached, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
@@ -303,6 +305,11 @@ async function land(
         const why = `changes protected paths ${changed.join(", ")}; only the owner merges it`;
         throw ownerMerge(why, order, target, [...new Set(changed)]);
       }
+      if (workOf(db, order.orderId)) {
+        const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, factory.config, definition),
+          await wtDriver.changedPaths(worktree.path, pinned));
+        if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, []);
+      }
       // The policy may have changed since the foreman, or the wake, read it.
       if (factory.homeCommit !== null && definition.merge.policy !== "auto") {
         throw ownerMerge("the approved merge policy is manual; only the owner merges it", order, target, []);
@@ -345,6 +352,11 @@ async function land(
     // Nor may the approval have moved: then the next try proves it under the new one.
     const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
     if (sourceFor(config, order.repo).homeCommit !== factory.homeCommit) continue;
+    // A grant may have been paused, revoked or left to expire while the checks ran.
+    if (by === "foreman") {
+      const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, config, definition));
+      if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, []);
+    }
     // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
     if (feature) setLanding(db, order.orderId, head);
 
