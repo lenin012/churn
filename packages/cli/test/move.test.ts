@@ -124,6 +124,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     id: `${name}-packet`, repo, grant_id: `${name}-grant`, subject_id: order, state_key: "k", body: "{}", state: "open",
     created_at: at,
   });
+  insert(db, "milestones", { repo, subject_id: order, name: "planned", at });
 }
 
 /** Every row of every table, without the outbox numbers. */

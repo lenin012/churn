@@ -1,8 +1,9 @@
 // Where each piece of delegated work stands, from the factory's records, and what is to be done about it (ADR 0079).
 import {
-  addIntent, alive, type Db, delegatedSubjects, type DelegatedWork, dropSupervised, orderFacts, orderRevision,
-  outboxPage, requestRevision, requestRows, type RequestRow, setSupervisionCursor, staleIntents, stalePackets,
-  storeSupervised, supervisedRows, supervisionCursor, transaction, workOf,
+  addIntent, addMilestone, alive, type Db, delegatedSubjects, type DelegatedWork, dropSupervised, latestReview,
+  orderFacts, orderRevision, outboxPage, packetRows, requestRevision, requestRows, type RequestRow,
+  setSupervisionCursor, staleIntents, stalePackets, type StoredPacket, storeSupervised, supervisedRows,
+  supervisionCursor, taskRows, transaction, workOf,
 } from "./db.ts";
 
 export type State =
@@ -102,6 +103,29 @@ export function currentState(db: Db, subjectId: string, now = new Date()) {
   return { work, state, stateKey: `${state}:${found.revision}`, revision: found.revision };
 }
 
+/** What the records say a subject has reached. */
+function reached(db: Db, { subjectId, kind }: DelegatedWork, requests: Map<string, RequestRow>, packets: StoredPacket[]) {
+  const names = packets.filter((packet) => packet.subjectId === subjectId).map(({ id }) => `packet ${id}`);
+  if (kind === "request") {
+    const row = requests.get(subjectId);
+    if (!row) return names;
+    names.push("submitted");
+    if (row.entries.some((entry) => entry.kind === "order" || entry.kind === "feature")) names.push("drafted");
+    if (row.state === "handed_in") names.push("handed in");
+    return names;
+  }
+  const facts = orderFacts(db, subjectId);
+  if (!facts) return names;
+  const tasks = taskRows(db, subjectId);
+  const passed = (stage: State) => tasks.some(({ role, state }) => state === "passed" && stageOf(role) === stage);
+  if (tasks.length) names.push("planned");
+  if (passed("building")) names.push("built");
+  if (latestReview(db, subjectId)) names.push("reviewed");
+  if (facts.state === "merged" && facts.commit) names.push("landed");
+  if (facts.state === "cancelled") names.push("cancelled");
+  return names;
+}
+
 /**
  * Brings the stored states of a repository's delegated work up to date, with a pending intent for each that needs one.
  * The outbox is read only as a sign of change: the records decide, so a missed or repeated event changes nothing.
@@ -117,7 +141,11 @@ export function project(db: Db, repo: string, now = new Date()): void {
 
     const stored = new Map(supervisedRows(db, repo).map((row) => [row.subjectId, row]));
     const requests = new Map(requestRows(db).map((row) => [row.requestId, row]));
+    const packets = packetRows(db, repo);
     for (const work of delegatedSubjects(db, repo)) {
+      for (const name of reached(db, work, requests, packets)) {
+        addMilestone(db, repo, work.subjectId, name, now.toISOString());
+      }
       const found = read(db, work, requests, now);
       if (!found) continue;
       const { subjectId, grantId } = work;

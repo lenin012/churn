@@ -6,11 +6,12 @@ import type { Authority } from "./admission.ts";
 import { approved, type HandedIn, startRun } from "./curate.ts";
 import {
   addAnswer, addPacket, alive, blockFacts, countRetries, type Db, type DelegatedWork, grantById, heldForLead,
-  type Intent, intentById, operationById, orderById, orderFacts, ownerHold, reopenDelegated, requestRows, setDue,
-  setIntent, type StoredOperation, transaction, workOf,
+  type Intent, intentById, landedFacts, operationById, orderById, orderFacts, ownerHold, reopenDelegated, requestRows,
+  setDue, setIntent, type StoredOperation, transaction, workOf,
 } from "./db.ts";
 import { compareDraft, currentDraft, handInDelegated } from "./delegated-hand-in.ts";
-import { answerDelegated, reviseDelegated } from "./delegated-intake.ts";
+import { answerDelegated, reviseDelegated, submitDelegated } from "./delegated-intake.ts";
+import { checksOfLandings, followUpId, judgeOrder } from "./delegated-report.ts";
 import { boundOf, currentAuthority, launchRefusal } from "./delegated-spend.ts";
 import { act, DelegationError, type Grant, liveGrant } from "./delegation.ts";
 import { wakeDetached } from "./detach.ts";
@@ -192,6 +193,32 @@ async function recover(supervisor: Supervisor, intent: Intent, subject: Subject,
   });
 }
 
+/**
+ * One follow-up request under a grant, for a landed criterion that lacks its automated proof. It needs the `submit`
+ * action and a retry left; otherwise the report leaves it to the owner.
+ */
+async function followUp({ db, paths, start, now = new Date() }: Supervisor, { subjectId, grantId, repo }: DelegatedWork) {
+  const grant = grantById(db, grantId);
+  if (!grant || operationById(db, grant.repo, followUpId(grantId))) return;
+  const landed = landedFacts(db, subjectId);
+  if (!landed?.commit) return;
+  const checksOf = await checksOfLandings(repo, [{ commit: landed.commit, home: landed.home }]);
+  // Checks that cannot be read say nothing of the proof.
+  if (!checksOf(landed.commit, landed.home)) return;
+  const [criterion] = judgeOrder(db, grant, subjectId, checksOf).lacking;
+  if (!criterion) return;
+  const { definition } = await loadFactory(repo);
+  const authority = await currentAuthority(repo, definition);
+  try {
+    const { limits } = liveGrant(db, grantId, authority, { now });
+    if (countRetries(db, subjectId, grantId) >= limits.retries) return;
+    submitDelegated({ db, paths, authority, start }, { id: followUpId(grantId), grantId, actor: "supervision" },
+      { requestId: randomUUID(), text: criterion.text });
+  } catch (error) {
+    if (!(error instanceof DelegationError)) throw error;
+  }
+}
+
 /** Handles the pending intent of this id. One whose state has passed is stale, and nothing is done for it. */
 export async function resolveIntent(supervisor: Supervisor, intentId: string): Promise<void> {
   const { db, paths, wake, start, now = new Date() } = supervisor;
@@ -203,7 +230,8 @@ export async function resolveIntent(supervisor: Supervisor, intentId: string): P
   const subject = currentState(db, intent.subjectId, now);
   if (subject?.stateKey !== intent.stateKey) return setIntent(db, intent.id, "stale");
   const { work, state, revision } = subject;
-  // A report of an end has nothing to resolve.
+  // A report of an end has nothing to resolve, but for a proof that a landing lacks.
+  if (state === "landed") await followUp(supervisor, work);
   if (state === "landed" || state === "cancelled") return setIntent(db, intent.id, "done");
 
   const { definition } = await loadFactory(work.repo);

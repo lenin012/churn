@@ -72,7 +72,7 @@ export type Verdict =
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** What a draft claims to reach, how it proves each part, and what it touches. */
-function claims(draft: RequestRow["entries"][number]) {
+export function claims(draft: RequestRow["entries"][number]) {
   if (draft.kind === "order") {
     const { kind, outcome, acceptance, scope, decisions, assumptions } = draft.order as OrderDraft;
     const results = outcome.map(({ id, text }) => ({

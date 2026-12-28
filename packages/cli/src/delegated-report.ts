@@ -1,0 +1,224 @@
+// What the owner is told of delegated work, and what of a landed commit is proved (ADRs 0078 to 0080). Only reads.
+import { execFileSync } from "node:child_process";
+import type { CheckSpec } from "@churn/contracts";
+import { checksAt, eligibleFiles } from "./checks.ts";
+import {
+  countRetries, type Db, fileProof, grantOperations, grantRows, grantWork, hasPassingProof, isLanding, landedFacts,
+  latestReview, milestoneRows, oneOrderFeature, operationById, packetRows, readSnapshot, requestEntries, requiredChecks,
+  unverified,
+} from "./db.ts";
+import { claims, currentDraft } from "./delegated-hand-in.ts";
+import { spendOf } from "./delegated-spend.ts";
+import type { Criterion, Grant } from "./delegation.ts";
+import { loadFactory } from "./start.ts";
+import { currentState } from "./supervision-state.ts";
+
+/** The checks that were declared for a landed commit, or nothing when they cannot be read. */
+export type ChecksOf = (commit: string, home: string | null) => Record<string, CheckSpec> | undefined;
+
+/** Reads them before the report, which cannot wait for them. */
+export async function checksOfLandings(
+  repo: string,
+  landings: { commit: string; home: string | null }[],
+): Promise<ChecksOf> {
+  const found = new Map<string, Record<string, CheckSpec>>();
+  for (const { commit, home } of landings) {
+    try {
+      found.set(`${commit}:${home}`, home === null
+        ? await checksAt(repo, commit)
+        : (await loadFactory(repo, home, { wt: false })).definition.checks);
+    } catch {
+      // What is not read proves nothing.
+    }
+  }
+  return (commit, home) => found.get(`${commit}:${home}`);
+}
+
+export interface Judged {
+  criterion: string;
+  status: "verified" | "reviewed, not proved" | "unverified";
+  reason?: string;
+}
+
+const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+
+const isFile = (repo: string, commit: string, path: string) => {
+  try {
+    const type = execFileSync("git", ["-C", repo, "cat-file", "-t", `${commit}:${path}`], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    return type.trim() === "blob";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Why the test files are not proved to have run on the landed commit. Every required check must have passed on exactly
+ * that commit, and one of them must have taken each file: by its `runFiles` glob, or in a run of that file alone.
+ */
+function unproved(db: Db, repo: string, orderId: string, files: string[], checksOf: ChecksOf): string | undefined {
+  const { commit, home } = landedFacts(db, orderId)!;
+  const declared = checksOf(commit!, home);
+  if (!declared) return "the checks of the landed commit cannot be read";
+  const full = home !== null || isLanding(db, orderId) || Boolean(oneOrderFeature(db, orderId)) ||
+    Object.values(declared).some((check) => check.workerDefault === false || check.runFiles);
+  const named = requiredChecks(db, orderId);
+  const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
+    // A project home drops a check that it no longer declares.
+    .filter((name) => home === null || Object.hasOwn(declared, name));
+  if (!required.length) return "no check is required of it";
+  const passed = (name: string, proof: string, command: string | undefined) =>
+    hasPassingProof(db, orderId, proof, commit!, full ? "merge" : undefined,
+      home === null ? undefined : { commit: home, command: command! });
+  const failed = required.find((name) => !passed(name, name, declared[name]?.run));
+  if (failed !== undefined) return `check ${failed} has no passed proof on the landed commit`;
+  for (const file of files) {
+    if (!isFile(repo, commit!, file)) return `${file} is not a file at the landed commit`;
+    const ran = required.some((name) => {
+      const runFiles = declared[name]?.runFiles;
+      return runFiles &&
+        (eligibleFiles(repo, commit!, runFiles.files).has(file) || passed(name, fileProof(name, file), runFiles.run));
+    });
+    if (!ran) return `no passed check is known to run ${file}`;
+  }
+}
+
+/** Each approved criterion on the commit that a work order landed, and those that lack their automated proof. */
+export function judgeOrder(db: Db, grant: Grant, orderId: string, checksOf: ChecksOf) {
+  const { requestId } = landedFacts(db, orderId)!;
+  const draft = requestId === null
+    ? undefined
+    : currentDraft(requestEntries(db, requestId));
+  const results = draft ? claims(draft).results : [];
+  const lacking: Criterion[] = [];
+  const criteria = grant.criteria.map((criterion): Judged => {
+    const unmet = (reason: string): Judged => ({ criterion: criterion.id, status: "unverified", reason });
+    if (criterion.evidence === "visual") return unmet("no visual or interaction evidence");
+    const proofs = results
+      .filter(({ text }) => collapse(text) === collapse(criterion.text))
+      .flatMap((result) => result.proofs);
+    if (!proofs.length) return unmet("its outcome is not in the handed-in draft");
+    if (criterion.check === "inspect" && proofs.every(({ check }) => check === "inspect")) {
+      const feature = oneOrderFeature(db, orderId);
+      const reviewed = feature
+        ? !unverified(db, orderId, feature.verifier)
+        : latestReview(db, orderId)?.outcome === "approve";
+      return reviewed ? { criterion: criterion.id, status: "reviewed, not proved" } : unmet("no review approves it");
+    }
+    const reason = proofs.every(({ check }) => check === "test")
+      ? unproved(db, grant.repo, orderId, proofs.map(({ where }) => where), checksOf)
+      : "its proof is not a test";
+    if (!reason) return { criterion: criterion.id, status: "verified" };
+    lacking.push(criterion);
+    return unmet(reason);
+  });
+  return { criteria, lacking };
+}
+
+/** The id of the one follow-up that supervision may submit under a grant. */
+export const followUpId = (grantId: string) => `followup:${grantId}`;
+
+export type Result = "landed and verified" | "landed, with unverified criteria" | "not landed" | "cancelled" | "stalled";
+
+interface Work {
+  subject: string;
+  result: Result;
+  commit?: string;
+  criteria?: Judged[];
+  followUp?: string;
+  recommendation?: string;
+}
+
+/** The best that any landed order shows of each criterion. */
+function overall(grant: Grant, works: Work[]): Result {
+  if (works.some(({ result }) => result === "stalled")) return "stalled";
+  if (works.some(({ result }) => result === "not landed") || !works.length) return "not landed";
+  const landed = works.filter(({ criteria }) => criteria);
+  if (!landed.length) return "cancelled";
+  const verified = grant.criteria.every(({ id }) =>
+    landed.some(({ criteria }) => criteria!.some((judged) => judged.criterion === id && judged.status === "verified")));
+  return verified ? "landed and verified" : "landed, with unverified criteria";
+}
+
+/** A grant's work: each work order, and each request that has made none yet. */
+function resultsOf(db: Db, grant: Grant, checksOf: ChecksOf, now: Date): Work[] {
+  return grantWork(db, grant.grantId).flatMap(({ subject, kind, status }): Work[] => {
+    if (kind === "request" && status === "handed_in") return [];
+    const facts = kind === "order" ? landedFacts(db, subject) : undefined;
+    if (facts?.state === "cancelled") return [{ subject, result: "cancelled" }];
+    if (facts?.state === "merged" && facts.commit !== null) {
+      const { criteria, lacking } = judgeOrder(db, grant, subject, checksOf);
+      const result: Result = criteria.every(({ status }) => status === "verified")
+        ? "landed and verified"
+        : "landed, with unverified criteria";
+      const first = operationById(db, grant.repo, followUpId(grant.grantId));
+      return [{
+        subject, result, commit: facts.commit, criteria,
+        ...(!lacking.length ? {} : first
+          ? { followUp: first.target }
+          : { recommendation: "The owner decides whether the missing proof is wanted." }),
+      }];
+    }
+    const stalled = currentState(db, subject, now)?.state === "stalled";
+    return [{ subject, result: stalled ? "stalled" : "not landed" }];
+  });
+}
+
+/** The operations of a grant, each answer with its options, its choice and its justification, and no other text. */
+function operationsOf(db: Db, grantId: string) {
+  return grantOperations(db, grantId).map(({ result, ...operation }) => {
+    // An owner's result is the whole grant, which the report gives already.
+    const shown = operation.actor === "owner" && operation.outcome === "committed"
+      ? { state: result.state, version: result.version }
+      : result;
+    const entry = operation.outcome === "committed" && operation.actor !== "owner"
+      ? requestEntries(db, operation.target)
+        .map(({ delegated }) => delegated as any)
+        .find((delegated) => delegated?.operationId === operation.id)
+      : undefined;
+    return {
+      ...operation,
+      result: shown,
+      ...(entry?.justification === undefined ? {} : { justification: entry.justification }),
+      ...(entry?.questions
+        ? { answers: entry.questions.map(({ options, chosen }: any) => ({ options, chosen })) }
+        : {}),
+    };
+  });
+}
+
+function report(db: Db, grant: Grant, checksOf: ChecksOf, now: Date) {
+  const { grantId, level, outcome, criteria, scope, actions, choices, limits, expiresAt, version } = grant;
+  const ended = (grant.state === "active" || grant.state === "paused") && expiresAt <= now.toISOString();
+  const work = grantWork(db, grantId);
+  const money = spendOf(db, grantId);
+  const results = level === "outcome" ? resultsOf(db, grant, checksOf, now) : [];
+  return {
+    grantId, repo: grant.repo, level, version, outcome, criteria, scope, actions, choices, limits, expiresAt,
+    state: ended ? "expired" : grant.state,
+    ceiling: money.ceiling === null ? null : money,
+    inFlight: work
+      .filter(({ releasedAt, status }) => releasedAt === null && !["merged", "cancelled", "handed_in"].includes(status!))
+      .map(({ subject, kind, state, since, due }) => ({ subject, kind, state, since, due })),
+    retries: work.map(({ subject }) => {
+      const used = countRetries(db, subject, grantId);
+      return { subject, used, left: Math.max(0, limits.retries - used) };
+    }),
+    operations: operationsOf(db, grantId),
+    packets: packetRows(db, grant.repo)
+      .filter((packet) => packet.grantId === grantId && packet.state === "open")
+      .map(({ id, subjectId, stateKey, body }) => ({ id, subject: subjectId, stateKey, body })),
+    milestones: milestoneRows(db, grantId),
+    work: results,
+    result: level === "outcome" ? overall(grant, results) : null,
+  };
+}
+
+/** Every grant of the repository, from one state of the database. */
+export function delegatedReport(db: Db, repo: string, now = new Date(), checksOf: ChecksOf = () => undefined) {
+  const read = () => ({
+    grants: grantRows(db).filter((grant) => grant.repo === repo).map((grant) => report(db, grant, checksOf, now)),
+  });
+  return db.isTransaction ? read() : readSnapshot(db, read);
+}

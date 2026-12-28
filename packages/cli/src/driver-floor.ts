@@ -4,8 +4,9 @@ import { statSync } from "node:fs";
 import { statePaths } from "@churn/journal";
 import { isKilled } from "./curate.ts";
 import {
-  delegationRows, outboxPage, recordRepos, requestRevision, type RequestRow, requestRows, rosterRows, traceRows,
+  delegatedLandings, outboxPage, recordRepos, requestRevision, type RequestRow, requestRows, rosterRows, traceRows,
 } from "./db.ts";
+import { checksOfLandings, delegatedReport } from "./delegated-report.ts";
 import { driverProject } from "./driver-project.ts";
 import { evidence } from "./owner-console-evidence.ts";
 import { approveCommand, canonical } from "./project-home.ts";
@@ -25,7 +26,7 @@ export async function driverFloor(dir: string, { details = false, after }: { det
       recorded: recorded.length > 0,
       outbox: details ? outboxPage(db, after, [repo, ...recorded]) : undefined,
       trace: details ? traceRows(db) : [],
-      delegation: details ? delegationRows(db) : { grants: [], work: [] },
+      landings: details ? delegatedLandings(db).filter((landing) => canonical(landing.repo) === repo) : [],
     };
   });
   const top = statePaths(process.env);
@@ -55,6 +56,8 @@ export async function driverFloor(dir: string, { details = false, after }: { det
     // Where the project's records are, as `pathsForNew` picks it: each database numbers its own events.
     const shared = found.find(({ path, recorded }) => recorded && path === canonical(top.db));
     const store = shared ?? found.find(({ path }) => path === canonical(own[1]!));
+    const checksOf = await checksOfLandings(repo, found.flatMap(({ landings }) => landings));
+    const reports = readDbs((db) => delegatedReport(db, repo, new Date(), checksOf)).found;
     console.log(JSON.stringify({
       about,
       repo,
@@ -62,16 +65,7 @@ export async function driverFloor(dir: string, { details = false, after }: { det
       requests: detailedRequests(requests),
       orders: orders.filter(({ state }) => state === "open" || state === "blocked").map(detailedOrder),
       homePatches: homePatches.map((patch) => ({ ...patch, needs: "home approval" })),
-      delegation: {
-        grants: firstOfEach(
-          found.flatMap(({ delegation }) => delegation.grants).filter((grant) => canonical(grant.repo) === repo),
-          (grant) => grant.grantId,
-        ),
-        work: firstOfEach(
-          found.flatMap(({ delegation }) => delegation.work).filter((work) => canonical(work.repo!) === repo),
-          (work) => `${work.subject}`,
-        ).map(({ repo: _, ...work }) => work),
-      },
+      delegation: { grants: firstOfEach(reports.flatMap(({ grants }) => grants), (grant) => grant.grantId) },
       outbox: store
         ? { store: storeOf(store.path), ...store.outbox! }
         : { store: null, cursor: 0, events: [], more: false, reset: (after ?? 0) > 0 },

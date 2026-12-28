@@ -1,0 +1,124 @@
+import { configure, repo, root } from "./env.ts";
+import { commitOnMain } from "./feature-landing-env.ts";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { CheckSpec } from "@churn/contracts";
+import { statePaths } from "@churn/journal";
+import { createRequest, finishRequest, openDb, requestRevision, requestRows, setMerged } from "../src/db.ts";
+import { handInDelegated } from "../src/delegated-hand-in.ts";
+import { delegatedReport } from "../src/delegated-report.ts";
+import { currentAuthority } from "../src/delegated-spend.ts";
+import { type GrantInput, issueGrant } from "../src/delegation.ts";
+import type { OrderDraft } from "../src/draft.ts";
+import { project } from "../src/supervision-state.ts";
+
+configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
+
+const authority = await currentAuthority(repo, { account: "personal" });
+mkdirSync(join(repo, "src"), { recursive: true });
+const commit = commitOnMain("src/a.test.ts");
+
+const checks: Record<string, CheckSpec> = {
+  test: { run: "t", timeoutMinutes: 1, required: true, runFiles: { run: "t", files: "**/*.test.ts" } },
+};
+const checksOf = () => checks;
+
+const grantInput: GrantInput = {
+  level: "outcome",
+  outcome: "errors have names",
+  criteria: [
+    { id: "o1", text: "An error has a name.", check: "test", evidence: "automated" },
+    { id: "o2", text: "The name is readable.", check: "test", evidence: "visual" },
+  ],
+  scope: { paths: ["src/**"], leave: [] },
+  actions: ["hand_in"],
+  choices: [],
+  limits: { retries: 1, concurrent: 2, ceilingMicros: null },
+  expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+};
+const draft: OrderDraft = {
+  title: "Name the error",
+  kind: "feat",
+  need: "PRIVATE-NEED",
+  evidence: [],
+  outcome: grantInput.criteria.map(({ id, text }) => ({ id, text })),
+  acceptance: grantInput.criteria.map(({ id }) => ({ outcome: id, check: "test", where: "src/a.test.ts", shows: "it" })),
+  scope: { change: [], add: ["src/a.ts"], leave: [] },
+  decisions: { follows: [], needs_adr: null },
+  assumptions: [],
+  decided: [],
+};
+
+async function setUp() {
+  const paths = statePaths({ CHURN_STATE_DIR: mkdtempSync(join(root, "report-")) });
+  const db = openDb(paths.db);
+  const { grantId } = issueGrant(db, authority, "issue", grantInput);
+  const requestId = createRequest(db, { repo, text: "PRIVATE-TEXT", origin: "external" });
+  finishRequest(db, requestId, { kind: "order", order: draft });
+  const revision = requestRevision(requestRows(db)[0]!)!;
+  const { orders } = await handInDelegated({ db, paths, authority, wake: () => {} },
+    { id: randomUUID(), grantId, actor: "assistant" }, { requestId, revision });
+  const orderId = orders[0]!.order;
+  const report = (now = new Date()) => delegatedReport(db, authority.repo, now, checksOf).grants[0]!;
+  return { db, grantId, orderId, report };
+}
+
+/** A finished task, and the merge's passed proof on `at`. */
+function prove(db: ReturnType<typeof openDb>, orderId: string, at: string) {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+     VALUES ('task', ?, 1, 'implementer', 'b', 'passed', '["test"]', ?, ?)`,
+  ).run(orderId, now, now);
+  db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, minutes, started_at, ended_at)
+     VALUES ('attempt', ?, 'task', 1, '/run', 'reported', 1, ?, ?)`,
+  ).run(orderId, now, now);
+  db.prepare(
+    `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
+       output_sha256, ran_at) VALUES (?, 'test', ?, 'task', 'attempt', 't', 0, 1, 0, '/merge/test.log', 'h', ?)`,
+  ).run(orderId, at, now);
+}
+
+test("a proof on the landed commit verifies a criterion, and a visual one stays unverified", async () => {
+  const made = await setUp();
+  prove(made.db, made.orderId, commit);
+  setMerged(made.db, made.orderId, commit);
+  project(made.db, authority.repo);
+  project(made.db, authority.repo);
+
+  const found = made.report();
+  assert.equal(found.ceiling, null);
+  assert.equal(found.result, "landed, with unverified criteria");
+  assert.deepEqual(found.work[0]!.criteria, [
+    { criterion: "o1", status: "verified" },
+    { criterion: "o2", status: "unverified", reason: "no visual or interaction evidence" },
+  ]);
+  const landed = found.milestones.filter(({ name }) => name === "landed");
+  assert.equal(landed.length, 1);
+  assert.equal(found.milestones.filter(({ name, subject }) => name === "built" && subject === made.orderId).length, 1);
+  assert.doesNotMatch(JSON.stringify(found), /PRIVATE/);
+});
+
+test("a passed proof on another commit does not verify", async () => {
+  const made = await setUp();
+  prove(made.db, made.orderId, "0".repeat(40));
+  setMerged(made.db, made.orderId, commit);
+  assert.equal(made.report().work[0]!.criteria![0]!.status, "unverified");
+});
+
+test("a finished worker with no merge is not landed, and cancelled and stalled differ from it", async () => {
+  const made = await setUp();
+  prove(made.db, made.orderId, commit);
+  made.db.prepare("UPDATE events SET settled_at = created_at").run();
+  assert.equal(made.report().result, "not landed");
+
+  const later = new Date(Date.now() + 3_600_000);
+  assert.equal(made.report(later).result, "stalled");
+
+  made.db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(made.orderId);
+  assert.equal(made.report(later).result, "cancelled");
+});

@@ -47,7 +47,7 @@ function changedFiles(worktree: string, from: string, to: string, glob: string):
   return files;
 }
 
-const eligibleFiles = (worktree: string, tree: string, glob: string) =>
+export const eligibleFiles = (worktree: string, tree: string, glob: string) =>
   new Set(changedFiles(worktree, git(worktree, "hash-object", "-t", "tree", "/dev/null").trim(), tree, glob));
 
 /** Whether the command would take this path for one file of the worktree, not for an option or a pattern. */

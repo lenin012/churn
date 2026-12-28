@@ -483,6 +483,14 @@ export const migrations = [
      resolved_at TEXT,
      UNIQUE (subject_id, state_key)
    );`,
+  // What delegated work has reached, each once (ADR 0079).
+  `CREATE TABLE milestones (
+     repo TEXT NOT NULL,
+     subject_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     at TEXT NOT NULL,
+     UNIQUE (subject_id, name)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -2576,6 +2584,11 @@ export function foremanRun(db: Db, orderId: string): { askedAt: string } | undef
   return { askedAt: row.asked_at as string };
 }
 
+export function taskRows(db: Db, orderId: string): { role: string; state: string }[] {
+  return db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId)
+    .map((row) => ({ ...row }) as { role: string; state: string });
+}
+
 /** Every check named by a task of the order. */
 export function requiredChecks(db: Db, orderId: string): string[] {
   const tasks = db.prepare("SELECT checks FROM tasks WHERE order_id = ? ORDER BY n").all(orderId);
@@ -3369,7 +3382,7 @@ export const recordTables: [table: string, where: string][] = [
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
   ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents",
-    "packets"]
+    "packets", "milestones"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
 
@@ -3835,21 +3848,80 @@ export function setDue(db: Db, subjectId: string, due: string): void {
   db.prepare("UPDATE supervised SET due = ? WHERE subject_id = ?").run(due, subjectId);
 }
 
-/** Every grant, and every piece of work delegated under one and not taken back, with what supervision last stored. */
-export function delegationRows(db: Db) {
-  return transaction(db, () => ({
-    grants: db.prepare("SELECT grant_id FROM grants ORDER BY rowid").all()
-      .map(({ grant_id }) => grantById(db, grant_id as string)!),
-    work: db
-      .prepare(
-        `SELECT work.repo, work.subject_id AS subject, work.kind, work.grant_id AS "grant", supervised.state,
-           supervised.since, supervised.due
-         FROM delegated_work work LEFT JOIN supervised ON supervised.subject_id = work.subject_id
-         WHERE work.released_at IS NULL ORDER BY work.rowid`,
-      )
-      .all()
-      .map((row) => ({ ...row }) as Record<string, string | null>),
-  }));
+export function addMilestone(db: Db, repo: string, subjectId: string, name: string, at: string): void {
+  db.prepare("INSERT INTO milestones (repo, subject_id, name, at) VALUES (?, ?, ?, ?) ON CONFLICT (subject_id, name) DO NOTHING")
+    .run(repo, subjectId, name, at);
+}
+
+/** The milestones of all work ever delegated under a grant. */
+export function milestoneRows(db: Db, grantId: string): { subject: string; name: string; at: string }[] {
+  return db
+    .prepare(
+      `SELECT subject_id AS subject, name, at FROM milestones
+       WHERE subject_id IN (SELECT subject_id FROM delegated_work WHERE grant_id = ?) ORDER BY rowid`,
+    )
+    .all(grantId)
+    .map((row) => ({ ...row }) as { subject: string; name: string; at: string });
+}
+
+export function grantRows(db: Db): Grant[] {
+  return db.prepare("SELECT * FROM grants ORDER BY rowid").all().map(grantOf);
+}
+
+/** All work ever delegated under a grant, also what the owner has taken back, with what supervision last stored. */
+export function grantWork(db: Db, grantId: string) {
+  return db
+    .prepare(
+      `SELECT work.subject_id AS subject, work.kind, work.released_at AS releasedAt, supervised.state, supervised.since,
+         supervised.due, coalesce(orders.state, requests.state) AS status
+       FROM delegated_work work
+       LEFT JOIN supervised ON supervised.subject_id = work.subject_id AND supervised.grant_id = work.grant_id
+       LEFT JOIN orders ON work.kind = 'order' AND orders.order_id = work.subject_id
+       LEFT JOIN requests ON work.kind = 'request' AND requests.request_id = work.subject_id
+       WHERE work.grant_id = ? ORDER BY work.rowid`,
+    )
+    .all(grantId)
+    .map((row) => ({ ...row }) as unknown as {
+      subject: string; kind: DelegatedWork["kind"]; releasedAt: string | null; state: string | null;
+      since: string | null; due: string | null; status: string | null;
+    });
+}
+
+export function grantOperations(db: Db, grantId: string) {
+  return db
+    .prepare(
+      `SELECT operation_id AS id, actor, model, action, target, revision, outcome, result, at FROM operations
+       WHERE grant_id = ? ORDER BY rowid`,
+    )
+    .all(grantId)
+    .map((row) => ({ ...row, result: JSON.parse(row.result as string) }) as unknown as {
+      id: string; actor: string; model: string | null; action: string; target: string; revision: string | null;
+      outcome: "committed" | "refused"; result: any; at: string;
+    });
+}
+
+/** What a landed work order landed, under which commit of a project home, and from which request. */
+export function landedFacts(db: Db, orderId: string) {
+  const row = db
+    .prepare(
+      `SELECT orders.state, merged_commit AS "commit", landed_home_commit AS home, request_orders.request_id AS requestId
+       FROM orders LEFT JOIN request_orders USING (order_id) WHERE orders.order_id = ?`,
+    )
+    .get(orderId);
+  return row && ({ ...row } as unknown as {
+    state: Order["state"]; commit: string | null; home: string | null; requestId: string | null;
+  });
+}
+
+/** The landed commits of delegated work orders. */
+export function delegatedLandings(db: Db): { repo: string; commit: string; home: string | null }[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT work.repo, merged_commit AS "commit", landed_home_commit AS home FROM delegated_work work
+       JOIN orders ON orders.order_id = work.subject_id WHERE orders.state = 'merged' AND merged_commit IS NOT NULL`,
+    )
+    .all()
+    .map((row) => ({ ...row }) as { repo: string; commit: string; home: string | null });
 }
 
 /** The work goes on as the owner's own. */
@@ -4195,7 +4267,7 @@ export function oneOrderFeature(db: Db, orderId: string): { reviewer: string; ve
 }
 
 /** Why a one-order feature may not merge: its one review, and then the tester-fixer's pass, must have happened. */
-function unverified(db: Db, orderId: string, verifier: string): string | undefined {
+export function unverified(db: Db, orderId: string, verifier: string): string | undefined {
   const review = latestReview(db, orderId);
   if (!review) return "the change has no review";
   const last = db
