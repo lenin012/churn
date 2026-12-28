@@ -1,0 +1,146 @@
+// The orders of the roster as work: stations, groups and one sentence for each. No Herdr imports: `node --test` runs this.
+// The rules are those of packages/cli/src/dashboard-line.ts, which a mod cannot import.
+
+export const STATIONS = ["request", "plan", "build", "review", "test", "gate"];
+export const GROUPS = ["Needs you", "In progress", "Waiting", "Completed", "Cancelled"];
+
+// Every role that is not here builds.
+const ROLE_STATIONS = { planner: "plan", spiker: "plan", reviewer: "review", "tester-fixer": "test" };
+export const stationOfRole = (role) => ROLE_STATIONS[role] ?? "build";
+
+const MERGE_FAILURES = { conflict: "a conflict with the target", check: "a failed check", review: "a change that needs a new review" };
+
+const isSettled = (order) => order.state === "merged" || order.state === "cancelled";
+const running = (order) => order.tasks.find((task) => task.state === "running");
+
+// Whether a merge failed and no worker has started since.
+export const awaitsFix = (order) =>
+  Boolean(order.mergeFailure) &&
+  !order.tasks.some((task) =>
+    task.attempts.some((a) => a.result !== "not_started" && a.startedAt >= order.mergeFailure.at));
+export const isBlocked = (order) => order.state === "blocked" && !order.hold && !order.merge;
+export const isReady = (order) =>
+  order.state === "open" && Boolean(order.mergeable) && !order.hold && !order.merge && !order.foreman && !awaitsFix(order);
+
+// A tester-fixer's own checks also take a place in the line, so a running task is not at the gate by that alone.
+const inLine = (order) => order.linePlace != null && !running(order);
+const atGate = (order) =>
+  Boolean(order.merge) || inLine(order) || awaitsFix(order) || order.ownerAction?.kind === "merge";
+
+export function recordedStations(order) {
+  const found = new Set(order.tasks.map((task) => stationOfRole(task.role)));
+  if (atGate(order) || order.mergeFailure || order.state === "merged") found.add("gate");
+  return STATIONS.filter((station) => found.has(station));
+}
+
+// Also takes a request of the curator. Null: nowhere now.
+export function currentStation(order) {
+  if (order.request !== undefined) return order.state === "handed_in" ? null : "request";
+  if (isSettled(order)) return null;
+  if (atGate(order)) return "gate";
+  const task =
+    running(order) ??
+    order.tasks.findLast((failed, i) =>
+      failed.state === "failed" && !order.tasks.slice(i + 1).some((t) => t.role === failed.role && t.state === "passed")) ??
+    order.tasks.find((t) => t.state === "waiting");
+  return task ? stationOfRole(task.role) : null;
+}
+
+function entriesOf(projects) {
+  const entries = new Map();
+  for (const project of projects) {
+    for (const order of project.orders) {
+      const key = `${project.repo}\n${order.order}`;
+      if (!entries.has(key)) entries.set(key, { key, repo: project.repo, project, order });
+    }
+  }
+  return [...entries.values()];
+}
+
+// `now` is where work is, `recorded` what has a record there, also of settled orders.
+export function stationCounts(projects) {
+  const counts = Object.fromEntries(STATIONS.map((station) => [station, { now: 0, recorded: 0 }]));
+  const count = (station, field) => {
+    if (station) counts[station][field]++;
+  };
+  for (const { order } of entriesOf(projects)) {
+    count(currentStation(order), "now");
+    for (const station of recordedStations(order)) count(station, "recorded");
+  }
+  for (const request of projects.flatMap((project) => project.requests)) {
+    count(currentStation(request), "now");
+    count("request", "recorded");
+  }
+  return counts;
+}
+
+export function groupOf(order) {
+  // A patch of the project home waits for the owner, also once its order has merged.
+  if (order.homePatch) return "Needs you";
+  if (order.state === "merged") return "Completed";
+  if (order.state === "cancelled") return "Cancelled";
+  if (order.hold) return "Waiting";
+  if (isBlocked(order) || isReady(order)) return "Needs you";
+  if (running(order) || order.foreman || order.merge) return "In progress";
+  return "Waiting";
+}
+
+// Every group, also an empty one. `station` keeps the orders that are there now; `left` counts those past `limit`.
+export function workGroups(projects, { station, limit = Infinity } = {}) {
+  const entries = entriesOf(projects)
+    .filter((entry) => !station || currentStation(entry.order) === station)
+    .sort((a, b) => (b.order.updatedAt ?? "").localeCompare(a.order.updatedAt ?? ""));
+  return GROUPS.map((group) => {
+    const all = entries.filter((entry) => groupOf(entry.order) === group);
+    const shown = group === "Completed" || group === "Cancelled" ? all.slice(0, limit) : all;
+    return { group, entries: shown, left: all.length - shown.length };
+  });
+}
+
+const sentence = (text) => {
+  const line = text.trim().split("\n")[0];
+  return /[.!?]$/.test(line) ? line : `${line}.`;
+};
+
+export function explain(order) {
+  if (order.homePatch) return "A patch of the project home waits for your approval.";
+  if (order.state === "merged") return order.mergedCommit ? `Merged as ${order.mergedCommit}.` : "Merged.";
+  if (order.state === "cancelled") return "Cancelled.";
+  if (order.hold) {
+    return sentence(`Held by ${order.hold.by ?? "the owner"}${order.hold.until ? ` until ${order.hold.until}` : ""}`);
+  }
+  if (isBlocked(order)) {
+    const lead = order.ownerAction?.kind === "merge" ? "Waits for your merge" : "Blocked";
+    return order.reason ? sentence(`${lead}: ${order.reason}`) : `${lead}.`;
+  }
+  if (order.allowanceHold) {
+    const { provider, role, until } = order.allowanceHold;
+    return sentence(`The ${role} waits for the ${provider} allowance${until ? ` until ${until}` : ""}`);
+  }
+  if (order.waitsFor?.length) return sentence(`Waits for ${order.waitsFor.map((w) => w.title || w.slug).join(", ")}`);
+  if (order.queued && !order.merge && !running(order)) return "Queued, and not started yet.";
+  if (order.foreman) return "The foreman is deciding the next step.";
+  if (order.merge) {
+    return order.merge.doing === "checking" ? "The checks for the merge are running." : "Waits its turn to merge.";
+  }
+  if (awaitsFix(order)) {
+    return `The merge stopped on ${MERGE_FAILURES[order.mergeFailure.cause] ?? "an error"}, and no fix has started.`;
+  }
+  if (isReady(order)) return "Ready to merge.";
+  const task = running(order);
+  if (task) return `The ${task.role} is working.`;
+  if (inLine(order)) return `Waits in the test line, place ${order.linePlace}.`;
+  if (order.reason) return sentence(order.reason);
+  if (!order.tasks.length) return "Handed in, no task yet.";
+  const at = currentStation(order);
+  const next = order.tasks.find((t) => stationOfRole(t.role) === at && (t.state === "failed" || t.state === "waiting"));
+  if (!next) return "Nothing is running.";
+  return next.state === "failed" ? `The ${next.role} task failed.` : `The ${next.role} has not started.`;
+}
+
+// The title of the sliced feature that an order belongs to, or null.
+export function featureOf(order, project) {
+  const feature = project.features?.find(
+    (f) => f.order === order.order || f.slices?.some((slice) => slice.order === order.order));
+  return feature?.title ?? null;
+}
