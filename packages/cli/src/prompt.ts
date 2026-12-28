@@ -82,6 +82,10 @@ function laneSection({ id, goal, definition }: NamedLane): string {
   ].join("\n");
 }
 
+// It says what the numbers count, because a bare "0 of 3" reads as none left.
+const counted = (rejections: number) =>
+  `rejections since the owner's last input: ${rejections}; the order blocks at ${REJECTIONS}`;
+
 const oneReview = (verifier: string) =>
   `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
 
@@ -98,7 +102,7 @@ function reviewLine(
   }
   if (!latest) return "none yet";
   const verdict =
-    latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
+    latest.outcome === "approve" ? "approved" : `asked for changes (${counted(rejections)})`;
   const later = tasks.filter((task) => task.n > latest.task);
   if (latest.outcome === "approve" && ungated) {
     return `the latest one ${verdict}, but it does not count, because ${ungated}: ` +
@@ -141,7 +145,7 @@ function describe(
     ...(verdict && history.verifier ? [`The one review of the whole change is done; the ${history.verifier} is next.`] : []),
     ...(verdict === "approve" && !history.verifier ? ["The review approved the change."] : []),
     ...(verdict === "changes_requested" && !history.verifier
-      ? [`The review asked for changes, ${history.rejections} of ${REJECTIONS}.`]
+      ? [`The review asked for changes (${counted(history.rejections)}).`]
       : []),
     `Result: ${payload.result}. Outcome: ${payload.outcome ?? "none"}. Checks: ${checks(payload.proofs)}.`,
     ...(payload.error ? [`Error: ${payload.error}`] : []),

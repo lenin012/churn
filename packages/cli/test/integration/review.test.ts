@@ -288,9 +288,9 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
 
   const prompts = model.prompts.fixes!;
   assert.match(prompts[0]!, /^Review: none yet$/m);
-  assert.match(prompts[2]!, /^Review: the latest one asked for changes, 1 of 3$/m);
-  assert.match(prompts[2]!, /ended\. The review asked for changes, 1 of 3\./);
-  assert.match(prompts[3]!, /^Review: the latest one asked for changes, 1 of 3; tasks were added after it$/m);
+  assert.match(prompts[2]!, /^Review: the latest one asked for changes \(rejections since the owner's last input: 1; the order blocks at 3\)$/m);
+  assert.match(prompts[2]!, /ended\. The review asked for changes \(rejections since the owner's last input: 1; the order blocks at 3\)\./);
+  assert.match(prompts[3]!, /^Review: the latest one asked for changes \(rejections since the owner's last input: 1; the order blocks at 3\); tasks were added after it$/m);
   assert.match(prompts[5]!, /^Review: the latest one approved$/m);
   assert.match(prompts[5]!, /ended\. The review approved the change\./);
 });
@@ -377,7 +377,7 @@ test("the third rejection blocks without asking the model, and churn say counts 
 
   assert.equal(stateOf("rejected").state, "open", String(stateOf("rejected").reason));
   assert.equal(rolesOf("rejected").length, 10);
-  assert.ok(model.prompts.rejected!.some((p) => /ended\. The review asked for changes, 1 of 3\./.test(p) && p.includes("Finding 4.")));
+  assert.ok(model.prompts.rejected!.some((p) => /ended\. The review asked for changes \(rejections since the owner's last input: 1; the order blocks at 3\)\./.test(p) && p.includes("Finding 4.")));
 });
 
 test("an interrupted run that is asked again adds neither a second review nor a second fix", loopOptions, async () => {
