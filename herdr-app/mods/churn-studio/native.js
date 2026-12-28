@@ -59,7 +59,7 @@ const activeSpace = () => spaces().find((space) => space.active);
 const machineName = (space) => space?.machine ?? "this computer";
 
 // A new terminal must be seen, also from the Factory view.
-function showTerminals() {
+export function showTerminals() {
   if (!isShown("sheet")) run("layout.show", { id: "sheet" });
 }
 

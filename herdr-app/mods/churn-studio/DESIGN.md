@@ -91,6 +91,17 @@ terminal and Open folder show `sheet` first, so the new terminal is seen.
 `churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, `.welcomed`, each
 under the `churn.studio` prefix.
 
+`churn.studio.view` is `{ project, closed }`: `project` is a repository path,
+`"all"`, or null while nothing is chosen (only then is one suggested).
+
+## Projects and targets
+
+`project.js` holds the rules, without Herdr imports. A project is a `repo` path,
+never a workspace or a machine. An action locks its target (`lockTarget`), and
+before it runs passes the read state to `checkTarget` or `checkOrder`, so older
+data is only looked at. `callChurn` errors carry `kind`: `missing`, `refused` or
+`unknown`.
+
 ## Rules
 
 - A mod copy starts the first time it shows and stays alive while its block is in
