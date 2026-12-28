@@ -660,7 +660,7 @@ The draft always waits for your **Hand in** (`churn curate hand-in <request id>`
 - In the repository, only your `churn merge <order id>` lands it.
 - In a project home, the order makes a patch, which you apply with `churn home approve "$REPO"`.
 
-You can also write the lane yourself: follow [How to write a lane](../packages/cli/assets/write-lane.md).
+You can also write the lane yourself: follow [How to write a lane](../packages/cli/assets/write-lane.md). For a lane that shows you a screenshot of each changed screen before it lands, start from its [web UI example](../packages/cli/assets/write-lane.md#a-web-ui-change).
 
 To ask for work in a lane, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
 

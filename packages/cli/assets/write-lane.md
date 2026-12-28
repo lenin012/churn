@@ -249,6 +249,204 @@ The Save button must stay visible at 390 px.
 
 Any other reply approves nothing. After `revise`, and after a review that asks for changes, the work returns to `implement`, and then needs a new render and a new review. The next look has a new code.
 
+**The capture script** belongs to the project. This one uses Playwright, on macOS or Linux; change the part marked as the project's own.
+
+`scripts/capture-ui.mjs`:
+
+````js
+// Captures the planned screens. Usage: node scripts/capture-ui.mjs <plan> <evidence directory>
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+// ---- The project's own ----
+const PORT = 4173;
+// It must listen on 127.0.0.1 only, and use local stand-ins, a test sign-in and seed data.
+const START = ["npm", ["run", "start:capture"]];
+const READY_MS = 60_000;
+/** Waits for what a screen loads late. */
+const settled = (page) => page.waitForLoadState("networkidle");
+// ---------------------------
+
+const origin = `http://127.0.0.1:${PORT}`;
+const root = realpathSync(process.cwd());
+let app;
+let browser;
+
+const outside = (path) => {
+  const found = relative(root, path);
+  return found === ".." || found.startsWith(`..${sep}`) || isAbsolute(found);
+};
+
+/** Whether a request stays in the app. */
+const local = (url) => url.startsWith("data:") || new URL(url).origin === origin;
+
+function readPlan(file) {
+  const summary = String(JSON.parse(readFileSync(file, "utf8")).summary);
+  const blocks = [...summary.matchAll(/^[ \t]*```screens[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gm)];
+  if (blocks.length !== 1) throw new Error(`the plan needs one screens block, and has ${blocks.length}`);
+  const screens = JSON.parse(blocks[0][1]);
+  if (!Array.isArray(screens) || !screens.length) throw new Error("the plan lists no screen");
+  const names = new Set();
+  for (const screen of screens) {
+    const { name, route, viewport, reference } = screen ?? {};
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`bad screen name: ${name}`);
+    if (names.has(name)) throw new Error(`screen ${name} is planned twice`);
+    names.add(name);
+    if (typeof route !== "string" || !route.startsWith("/") || !local(new URL(route, origin).href)) {
+      throw new Error(`screen ${name}: ${route} is not a route of the app`);
+    }
+    if (![viewport?.width, viewport?.height].every((size) => Number.isInteger(size) && size > 0)) {
+      throw new Error(`screen ${name}: the viewport needs a width and a height`);
+    }
+    if (typeof reference !== "string" || !reference || isAbsolute(reference)) {
+      throw new Error(`screen ${name}: the reference must be a path from the repository root`);
+    }
+    const path = realpathSync(resolve(root, reference));
+    if (outside(path) || !statSync(path).isFile() || !statSync(path).size) {
+      throw new Error(`screen ${name}: ${reference} is not a file of the repository, or is empty`);
+    }
+  }
+  return screens;
+}
+
+/** Whether anything listens on the app's port. */
+const taken = () =>
+  new Promise((done) => {
+    const socket = connect(PORT, "127.0.0.1");
+    socket.once("connect", () => {
+      socket.destroy();
+      done(true);
+    });
+    socket.once("error", () => done(false));
+  });
+
+/** Whether the app answers without a server error. */
+const answers = async () => {
+  const response = await fetch(origin, { redirect: "manual", signal: AbortSignal.timeout(2_000) }).catch(() => undefined);
+  return response !== undefined && response.status < 500;
+};
+
+async function startApp() {
+  if (await taken()) throw new Error(`something else already listens on ${origin}`);
+  // No shell, and a group of its own, so that the end reaches every process that the command starts.
+  app = spawn(START[0], START[1], {
+    detached: true, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, HOST: "127.0.0.1", PORT: `${PORT}` },
+  });
+  await once(app, "spawn");
+  for (const deadline = Date.now() + READY_MS; Date.now() < deadline; await sleep(250)) {
+    if (app.exitCode !== null || app.signalCode !== null) throw new Error("the app ended before it was ready");
+    if (await answers()) return;
+  }
+  throw new Error(`the app was not ready after ${READY_MS / 1000} seconds`);
+}
+
+async function capture({ name, route, viewport }, dir) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+  try {
+    const refused = new Set();
+    // This also sees where a redirect leads, which `route` does not.
+    context.on("request", (request) => {
+      if (!local(request.url())) refused.add(new URL(request.url()).origin);
+    });
+    await context.route("**/*", (handled) => (local(handled.request().url()) ? handled.continue() : handled.abort()));
+    await context.routeWebSocket((url) => url.host !== new URL(origin).host, (socket) => {
+      refused.add(socket.url());
+      return socket.close();
+    });
+    const external = () => {
+      if (refused.size) throw new Error(`screen ${name} asked for ${[...refused].join(", ")}; serve it from the app`);
+    };
+    const page = await context.newPage();
+    const planned = new URL(route, origin);
+    const response = await page.goto(planned.href).catch((error) => {
+      external();
+      throw error;
+    });
+    if (!response?.ok()) throw new Error(`screen ${name}: ${planned.href} answered ${response?.status()}`);
+    await settled(page);
+    const shown = new URL(page.url());
+    // For example a sign-in page in place of the screen.
+    if (shown.origin !== planned.origin || shown.pathname !== planned.pathname) {
+      throw new Error(`screen ${name}: ${planned.pathname} ended at ${shown.href}`);
+    }
+    await page.screenshot({ path: join(dir, `${name}.png`), animations: "disabled" });
+    external();
+  } finally {
+    await context.close();
+  }
+}
+
+/** Closes the browser and ends the app, however far they came. */
+async function stop() {
+  await browser?.close().catch(() => {});
+  if (!app?.pid) return;
+  const signal = (name) => {
+    try {
+      process.kill(-app.pid, name);
+    } catch {
+      // Nothing of the group is left.
+    }
+  };
+  const ended = app.exitCode !== null || app.signalCode !== null ? undefined : once(app, "exit");
+  signal("SIGTERM");
+  await Promise.race([ended, sleep(5_000, undefined, { ref: false })]);
+  signal("SIGKILL");
+}
+
+// `on`, not `once`: a second signal must not end this process before the app.
+for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => stop().finally(() => process.exit(1)));
+
+try {
+  const [plan, evidence, ...rest] = process.argv.slice(2);
+  if (!plan || !evidence || rest.length) throw new Error("usage: capture-ui.mjs <plan> <evidence directory>");
+  const inside = "the evidence directory must be outside the worktree";
+  if (!outside(resolve(evidence))) throw new Error(inside);
+  mkdirSync(evidence, { recursive: true });
+  const dir = realpathSync(evidence);
+  // Again, for a link that leads back into the worktree.
+  if (!outside(dir)) throw new Error(inside);
+  // A run that fails leaves no manifest, so old evidence never passes for new.
+  rmSync(join(dir, "manifest.json"), { force: true });
+  const screens = readPlan(plan);
+  await startApp();
+  browser = await chromium.launch({
+    // The handlers above close the browser and also stop the app.
+    handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+    // No other host name resolves, also after a redirect, and no proxy resolves one instead.
+    args: ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server"],
+  });
+  for (const screen of screens) await capture(screen, dir);
+  const items = screens.map(({ name, reference }) => ({ name, file: `${name}.png`, reference }));
+  writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ items }, null, 2)}\n`);
+  console.log(`captured ${items.length} screens in ${dir}`);
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  await stop();
+}
+````
+
+**Project setup** is not the renderer's work. Give the renderer no shell and no setup command.
+
+- Land the script, its `start:capture` command and `playwright` as a development dependency in an ordinary order before the lane. An order that defines a lane changes only `.factory/`.
+- In setup, install the browser on the machine with `npx playwright install chromium`, and again when the Playwright version changes.
+- A new worktree has no `node_modules`. Let the `implementer` run your exact install command, such as `Bash(npm ci)`, or install in a hook of your own `wt` config. The renderer works in the same worktree later.
+- Choose the start command, a free port, the test sign-in and the seed data. Use no real account or production data: the screenshots show them.
+
+**Keep it local.** The app must listen on 127.0.0.1 only; the script passes `HOST` and `PORT` but cannot make the app obey them. Serve fonts, scripts and images from the app and turn analytics off. The script blocks the browser's requests and WebSockets to any other origin, and a screen that tries one fails the capture. This is a guard, not a sandbox:
+
+- A redirect is not routed. The script sees it and fails the screen, and no other host name resolves, but the request to an IP address or to another port of 127.0.0.1 may still be sent.
+- The app's own process is not limited. Give it local or offline stand-ins for its database, its APIs and its sign-in.
+- The script cannot stop the app if it is itself killed with `SIGKILL`.
+
+**Evidence is not committed.** Churn keeps the evidence directory with the order, outside the worktree, and the script refuses one inside it. The references are in the worktree and committed with the change, because the gate reads them there.
+
 ## Rules that the loader enforces
 
 - The blueprint's `worker` is the foreman, and `end` can be reached from the start stage.
