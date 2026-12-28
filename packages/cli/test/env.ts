@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after } from "node:test";
@@ -31,42 +31,95 @@ export const PROJECT_STATE_DIR = join(CHURN_STATE_DIR!, "projects", "t");
 export const repo = join(root, "repo");
 export const hc = createHcDriver();
 
+/** The session made above, which the teardown keeps to whatever a test sets later. */
+const session = process.env.HC_SESSION!;
+
+/**
+ * What the home holds under the session's name, such as the socket of its server, which a `churn` subprocess may have
+ * started. Links are not followed.
+ */
+function sessionPaths(dir = HOME!): string[] {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return entries.flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.name.includes(session)) return [path];
+    return entry.isDirectory() ? sessionPaths(path) : [];
+  });
+}
+
+const usedTerminals = () => sessionPaths().length > 0;
+
+async function stopTerminals(driver: typeof hc) {
+  try {
+    for (const { address, state } of await driver.list({}, { all: true })) {
+      if (state === "live") await driver.kill(address);
+      await driver.rm(address);
+    }
+    await driver.close();
+  } finally {
+    // Only the server of this file's session.
+    execFileSync("hc", ["server", "stop"], { stdio: "ignore", env: { ...process.env, HOME, HC_SESSION: session } });
+    // So that what is there later is of a server started since.
+    for (const path of sessionPaths()) rmSync(path, { recursive: true, force: true });
+  }
+}
+
 after(async () => {
   try {
-    for (const { address, state } of await hc.list({}, { all: true })) {
-      if (state === "live") await hc.kill(address);
-      await hc.rm(address);
+    try {
+      // `hc` starts a server for whoever asks, so a file that used no terminal asks nothing. Closing starts nothing.
+      if (usedTerminals()) await stopTerminals(hc);
+      else await hc.close();
+    } finally {
+      await stopStragglers();
     }
-    await hc.close();
+    // A straggler may have started a server meanwhile.
+    if (usedTerminals()) await stopTerminals(createHcDriver());
   } finally {
-    // HC_SESSION is the one made above, so this stops only the server this file started.
-    execFileSync("hc", ["server", "stop"], { stdio: "ignore" });
-    await stopStragglers();
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
 
 /**
  * A detached `churn wake-run`, `merge-run`, `curate-run`, or `lead-run` outlives whatever started it, and would make the
  * database again while the root is removed. Each process of a test works inside the root, so one that does is stopped.
  */
 async function stopStragglers() {
-  await until(() => {
+  // One scan of the whole table is slow, so the processes that it finds are awaited by their ids before the next one.
+  await until(async () => {
     const { error, stdout } = spawnSync("lsof", ["-a", "-d", "cwd", "-Fpn"], { encoding: "utf8", maxBuffer: Infinity });
     if (error) throw error;
     let pid = 0;
-    let found = false;
+    const found: number[] = [];
     for (const line of stdout.split("\n")) {
       if (line.startsWith("p")) pid = Number(line.slice(1));
-      if (!line.startsWith(`n${root}/`) || pid === process.pid) continue;
-      found = true;
+      if (line.startsWith(`n${root}/`) && pid !== process.pid) found.push(pid);
+    }
+    for (const pid of found) {
       try {
         process.kill(pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
     }
-    return !found;
+    if (found.length) await until(() => !found.some(alive), `the processes ${found.join(", ")} to end`);
+    return !found.length;
   }, `the processes in ${root} to end`);
 }
 
@@ -154,12 +207,7 @@ export const agentRunning = (runDir: string) => () => {
   const db = new DatabaseSync(join(runDir, "../../../../churn.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
     const group = db.prepare("SELECT group_pid FROM attempts WHERE run_dir = ?").get(runDir)?.group_pid;
-    if (!group) return false;
-    process.kill(Number(group), 0);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
+    return Boolean(group) && alive(Number(group));
   } finally {
     db.close();
   }
