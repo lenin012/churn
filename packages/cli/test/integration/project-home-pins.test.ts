@@ -1,18 +1,18 @@
 // Every intake records the home's commit, and the work keeps it. The real hc and wt, and stub workers.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, git, hc, HOME, makeRepo, repo, root, started, TEST_LIMIT_MS, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { pickFiles } from "../src/checks.ts";
-import { createRequest, type Db, finishRequest, openDb } from "../src/db.ts";
-import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { agentDir } from "../src/pi.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { pickFiles } from "../../src/checks.ts";
+import { createRequest, type Db, finishRequest, openDb } from "../../src/db.ts";
+import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
+import { agentDir } from "../../src/pi.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo({ "README.md": "code\n" });
 

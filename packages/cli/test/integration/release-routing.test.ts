@@ -2,17 +2,17 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, configure, finished, hc, HOME, json, makeRepo, PROJECT_STATE_DIR, repo,
   root, started, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
-import { mainOf } from "../src/release-state.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { churnTree, mark, pin, ran, select } from "./release-env.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
+import { mainOf } from "../../src/release-state.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { churnTree, mark, pin, ran, select } from "../release-env.ts";
 
 const checked = join(root, "checked");
 const files = foremanFactory();

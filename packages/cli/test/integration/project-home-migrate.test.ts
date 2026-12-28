@@ -1,7 +1,7 @@
 // `churn home migrate` and `relink`: the factory of a checkout moves into a home of its own, and both may move.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, finished, git, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, chmodSync, cpSync } from "node:fs";
@@ -9,11 +9,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { commitSource, loadDefinition, loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { createOrder, openDb } from "../src/db.ts";
-import { loadFactory } from "../src/start.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained } from "./wait-state.ts";
+import { createOrder, openDb } from "../../src/db.ts";
+import { loadFactory } from "../../src/start.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained } from "../wait-state.ts";
 
 // No order here is handed to the foreman. If one were woken all the same, its foreman would talk to this, and do nothing.
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.

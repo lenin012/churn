@@ -1,13 +1,13 @@
 // `churn roster` and the dashboard say when a checkout's own `.factory/` is ignored, and when a home cannot be used.
-import { CHURN_CONFIG_DIR, churn, git, makeRepo, repo, root } from "./env.ts";
+import { CHURN_CONFIG_DIR, churn, git, makeRepo, repo, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { statePaths } from "@churn/journal";
-import { readFloor } from "../src/dashboard-data.ts";
-import { createOrder, openDb } from "../src/db.ts";
+import { readFloor } from "../../src/dashboard-data.ts";
+import { createOrder, openDb } from "../../src/db.ts";
 
 // A tree that no factory reader would accept.
 makeRepo({ ".factory/factory.yaml": "not: [a factory\n" });

@@ -1,16 +1,16 @@
 // A candidate release is made from one commit of the source, and proven by all of that commit's checks.
-import { git, root, TEST_LIMIT_MS } from "./env.ts";
+import { git, root, TEST_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { migrations } from "../src/db.ts";
-import { prepareRelease, resolveCommit, sourceOf } from "../src/release-prepare.ts";
-import { mainOf, releasesDir, runtimeDir, schemaOf, type Selection } from "../src/release-state.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { commit, select, sourceRepo } from "./release-env.ts";
+import { migrations } from "../../src/db.ts";
+import { prepareRelease, resolveCommit, sourceOf } from "../../src/release-prepare.ts";
+import { mainOf, releasesDir, runtimeDir, schemaOf, type Selection } from "../../src/release-state.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { commit, select, sourceRepo } from "../release-env.ts";
 
 const FULL = `fixed: { run: "echo full-ran", runFiles: { run: "echo files-ran", files: "**/*.ts" } }`;
 const LANE = `
@@ -55,7 +55,7 @@ test("the default tip and an explicit revision resolve", async () => {
 
 test("the first update runs in its own main checkout, and a later one keeps its source", async () => {
   // As the source's own code sees itself.
-  symlinkSync(fileURLToPath(new URL("../../../node_modules", import.meta.url)), join(source, "node_modules"));
+  symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(source, "node_modules"));
   const own = await import(join(source, "packages/cli/src/release-prepare.ts")) as { sourceOf: typeof sourceOf };
   const cwd = process.cwd();
   try {

@@ -6,13 +6,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { createOrder, lock, openDb } from "../src/db.ts";
+import { createOrder, lock, openDb } from "../../src/db.ts";
 import {
   finished, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, started, until,
-} from "./env.ts";
-import { type Call, fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, pending, waking } from "./wait-state.ts";
+} from "../env.ts";
+import { type Call, fakeModel, withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, pending, waking } from "../wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.

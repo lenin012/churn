@@ -1,19 +1,19 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { admission } from "../src/admission.ts";
-import { migrations, openDb } from "../src/db.ts";
-import { agentDir } from "../src/pi.ts";
-import { HomeError, sourceFor } from "../src/project-home.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { landed, pending, waking } from "./wait-state.ts";
+import { admission } from "../../src/admission.ts";
+import { migrations, openDb } from "../../src/db.ts";
+import { agentDir } from "../../src/pi.ts";
+import { HomeError, sourceFor } from "../../src/project-home.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { landed, pending, waking } from "../wait-state.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);

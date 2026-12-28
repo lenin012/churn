@@ -6,11 +6,11 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { migrations, openDb } from "../src/db.ts";
+import { migrations, openDb } from "../../src/db.ts";
 import {
   agentRunning, cli, finished, git, hc, json, makeRepo, processes, repo, root, PROJECT_STATE_DIR, churn, started,
   until, worker,
-} from "./env.ts";
+} from "../env.ts";
 
 // `churn start` carries this to the wrapper. It fits the normal commits and the 30 seconds that `finished` waits.
 process.env.CHURN_COMMIT_LIMIT_MS = "10000";
@@ -566,7 +566,7 @@ test("a file at schema version 0 is brought to the current version, also by many
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'proofs'").all().length, 1);
   db.close();
 
-  const module = JSON.stringify(new URL("../src/db.ts", import.meta.url).href);
+  const module = JSON.stringify(new URL("../../src/db.ts", import.meta.url).href);
   const fresh = JSON.stringify(join(root, "raced.sqlite"));
   const openers = Array.from({ length: 12 }, () =>
     spawn(process.execPath, ["--input-type=module", "-e", `(await import(${module})).openDb(${fresh}).close()`], {

@@ -1,7 +1,7 @@
 // A switch of the runtime release and work exclude each other.
 import {
   CHURN_CONFIG_DIR, churn, cli, configure, hc, HOME, makeRepo, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -11,11 +11,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { statePaths } from "@churn/journal";
-import { claimAttempt, createOrder, createRequest, lock, migrations, openDb } from "../src/db.ts";
-import { activities, assertQuiet, leave, noteStart, share, withSwitch } from "../src/release-guard.ts";
-import { runtimeDir } from "../src/release-state.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { churnTree, pin, select } from "./release-env.ts";
+import { claimAttempt, createOrder, createRequest, lock, migrations, openDb } from "../../src/db.ts";
+import { activities, assertQuiet, leave, noteStart, share, withSwitch } from "../../src/release-guard.ts";
+import { runtimeDir } from "../../src/release-state.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { churnTree, pin, select } from "../release-env.ts";
 
 makeRepo(foremanFactory());
 configure(`factories:\n  - {path: ${repo}}\n`);

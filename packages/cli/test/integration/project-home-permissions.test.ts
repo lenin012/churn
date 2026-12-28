@@ -1,14 +1,14 @@
 // What a worker of a factory with a project home gets, and what of the code checkout stays out. The real hc and wt,
 // stub workers, and a fake ai-memory: the real one is never run.
-import { churn, configure, finished, git, hc, makeRepo, repo, root, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { churn, configure, finished, git, hc, makeRepo, repo, root, started, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { createClaudeCodeAdapter } from "@churn/agents";
-import { loadFactory } from "../src/start.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { landed, waking } from "./wait-state.ts";
+import { loadFactory } from "../../src/start.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { landed, waking } from "../wait-state.ts";
 
 // Before anything starts hc, so that every process of this file finds the fake first.
 const bin = join(root, "bin");
