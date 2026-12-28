@@ -102,6 +102,16 @@ before it runs passes the read state to `checkTarget` or `checkOrder`, so older
 data is only looked at. `callChurn` errors carry `kind`: `missing`, `refused` or
 `unknown`.
 
+It also holds `filter` (a station), `groups` and `open` (which sections and orders
+are open) and `more` (how far the settled lists go).
+
+## Work view
+
+A station button shows the orders there now; selecting it filters to orders with
+recorded work there, settled ones too. Orders record no request station, so that
+filter lists the curator's requests. With no project, the welcome and the notice
+are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu.
+
 ## Rules
 
 - A mod copy starts the first time it shows and stays alive while its block is in

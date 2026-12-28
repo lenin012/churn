@@ -191,7 +191,10 @@ export function bar(view, t = theme()) {
 }
 
 export function menu(view, t = theme()) {
-  const close = () => closeOverlay(props().overlay);
+  const close = () => {
+    const overlay = props()?.overlay;
+    if (overlay) closeOverlay(overlay);
+  };
   const current = shared("layout");
   const row = (id, label, command, args, on = false) =>
     Button.new(id)

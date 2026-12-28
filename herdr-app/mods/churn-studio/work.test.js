@@ -125,7 +125,15 @@ test("station counts keep now apart from recorded", () => {
   assert.deepEqual(counts.build, { now: 1, recorded: 2 });
   assert.deepEqual(counts.request, { now: 1, recorded: 2 });
   assert.deepEqual(counts.gate, { now: 0, recorded: 1 });
-  assert.deepEqual(ids(workGroups(projects, { station: "build" }), "In progress"), ["app/a"]);
+  const build = workGroups(projects, { station: "build", limit: { Completed: 0, Cancelled: 20 } });
+  assert.deepEqual(ids(build, "In progress"), ["app/a"]);
+  assert.equal(shown(build, "Completed").left, 1);
+});
+
+test("a station filter keeps the orders with recorded work there, also settled ones", () => {
+  const done = order("app/done", { state: "merged", tasks: [task("implementer"), task("reviewer")] });
+  assert.deepEqual(ids(workGroups([project([done])], { station: "review" }), "Completed"), ["app/done"]);
+  assert.deepEqual(ids(workGroups([project([done])], { station: "plan" }), "Completed"), []);
 });
 
 test("a refresh keeps the same keys", () => {

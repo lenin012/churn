@@ -3,6 +3,8 @@ import { Button, h_flex, v_flex } from "gpui-base";
 import { checking, exec, panes, props, run, setShared, settings, shared, spaces, theme, watchFolder, window } from "herdr";
 import { bar, menu, showTerminals, welcome } from "./native.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
+import { accordion, stationRow } from "./work-view.js";
+import { groupOf } from "./work.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -15,12 +17,18 @@ const READS = {
 const LIST = { factories: "factories", roster: "repos", requests: "requests" };
 
 // `project`: a repo path, "all", or null while the owner has chosen nothing.
-const viewState = () => ({ project: null, closed: {}, ...shared(VIEW) });
+const viewState = () => ({ project: null, closed: {}, filter: null, groups: {}, open: {}, more: {}, ...shared(VIEW) });
 const changeView = (change) => setShared(VIEW, { ...viewState(), ...change });
+
+function age(since) {
+  const minutes = Math.floor((Date.now() - since) / 60_000);
+  if (minutes < 1) return "less than a minute ago";
+  return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
+}
 
 function projectState(project) {
   if (!project.registered) return ["Not registered", "muted"];
-  const needs = project.orders.filter((o) => (o.state === "blocked" && !o.hold) || (o.state === "open" && o.mergeable)).length;
+  const needs = project.orders.filter((o) => groupOf(o) === "Needs you").length;
   if (needs) return [`Needs you · ${needs}`, "blocked"];
   const active = project.running + project.requests.filter((r) => r.state === "running").length;
   return active ? [`${active} active`, "working"] : ["Quiet", "muted"];
@@ -40,8 +48,14 @@ export default class ChurnStudio extends View {
     this.loading = false;
     this.readAt = 0;
     this.factoriesReadAt = 0;
+    this.dataAt = 0;
+    this.minute = 0;
+    this.panelWidth = undefined;
+    this.logs = new Map();
+    this.summaries = new Set();
     if (checking()) return;
-    if (props()?.role === "menu") this.focus.focus();
+    // `mod.open churn-studio` gives no role: it is the menu.
+    if (!props()?.role || props().role === "menu") this.focus.focus();
     if (props()?.role !== "factory") return;
 
     this.sent = shared("churn.sent");
@@ -50,6 +64,12 @@ export default class ChurnStudio extends View {
     cx.timer.every(1000, (cx) => {
       const age = Date.now() - this.readAt;
       const visible = window()?.visible !== false;
+      // Ages and the minutes of a running attempt change with no new data.
+      const minute = Math.floor(Date.now() / 60_000);
+      if (visible && minute !== this.minute) {
+        this.minute = minute;
+        cx.notify();
+      }
       // A killed foreman run, merge or curator run changes no file, so only a re-read ends its count.
       const counting = this.counting();
       const running = this.projects?.some((p) => p.running > 0);
@@ -109,6 +129,7 @@ export default class ChurnStudio extends View {
         }
       }));
       this.loading = false;
+      if (!Object.keys(this.errors).length) this.dataAt = Date.now();
       if (!changed) return;
       const { factories, roster, requests } = this.data;
       this.projects = factories && roster ? joinProjects(factories, roster, requests) : null;
@@ -123,9 +144,14 @@ export default class ChurnStudio extends View {
 
   render() {
     const role = props()?.role;
-    if (role === "menu") return menu(this);
+    if (role === "bar") return bar(this);
     if (role === "factory") return this.factory();
-    return bar(this);
+    return menu(this);
+  }
+
+  change(change, cx) {
+    changeView(change);
+    cx.notify();
   }
 
   factory() {
@@ -137,17 +163,39 @@ export default class ChurnStudio extends View {
     const t = theme();
     const view = viewState();
     const card = welcome(t);
-    return v_flex()
+    const root = v_flex()
       .id("churn-studio-factory")
       .size_full()
       .min_h(0)
       .pl(8)
-      .gap(10)
       .text_size(12)
       .overflow_y_scrollbar()
+      .on_size_change((size, cx) => {
+        const width = size.width / this.zoom();
+        if (width === this.panelWidth) return;
+        this.panelWidth = width;
+        cx.notify();
+      });
+
+    // With no project there is no work to show: the welcome and the notice take the panel.
+    if (!this.projects?.length) {
+      return root.child(v_flex().flex_none().min_h("100%").justify_center().items_center()
+        .child(v_flex().w_full().max_w(520).gap(10)
+          .when(Boolean(card), (el) => el.child(card))
+          .child(this.notice(t))
+          .child(this.workspaceList(t, view))));
+    }
+
+    const scope = view.project === null || view.project === ALL
+      ? this.projects
+      : this.projects.filter((project) => project.repo === view.project);
+    return root
+      .gap(10)
       .when(Boolean(card), (el) => el.child(card))
       .child(this.notice(t))
-      .when(Boolean(this.projects?.length), (el) => el.child(this.projectList(t, view)))
+      .child(this.projectList(t, view))
+      .child(stationRow(this, t, scope, view))
+      .child(accordion(this, t, scope, view))
       .child(this.workspaceList(t, view));
   }
 
@@ -157,7 +205,7 @@ export default class ChurnStudio extends View {
       loading: "Reading the factory…",
       missing: "Churn is not installed on this computer. Terminals and workspaces work without it.",
       unavailable: `Cannot read the factory: ${message}`,
-      stale: `Showing older data, so factory actions wait. The last read failed: ${message}`,
+      stale: `Showing data read ${this.dataAt ? age(this.dataAt) : "earlier"}, so factory actions wait. The last read failed: ${message}`,
       empty: "No repository has a factory yet. Run `churn onboard <repository>` in a terminal.",
       ready: "",
     }[this.state];

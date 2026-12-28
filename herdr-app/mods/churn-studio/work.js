@@ -85,14 +85,16 @@ export function groupOf(order) {
   return "Waiting";
 }
 
-// Every group, also an empty one. `station` keeps the orders that are there now; `left` counts those past `limit`.
+// Every group, also an empty one. `station` keeps the orders with recorded work there; `left` counts those past
+// `limit`, a number or one for each settled group.
 export function workGroups(projects, { station, limit = Infinity } = {}) {
   const entries = entriesOf(projects)
-    .filter((entry) => !station || currentStation(entry.order) === station)
+    .filter((entry) => !station || recordedStations(entry.order).includes(station))
     .sort((a, b) => (b.order.updatedAt ?? "").localeCompare(a.order.updatedAt ?? ""));
   return GROUPS.map((group) => {
     const all = entries.filter((entry) => groupOf(entry.order) === group);
-    const shown = group === "Completed" || group === "Cancelled" ? all.slice(0, limit) : all;
+    const cap = typeof limit === "number" ? limit : limit[group];
+    const shown = group === "Completed" || group === "Cancelled" ? all.slice(0, cap) : all;
     return { group, entries: shown, left: all.length - shown.length };
   });
 }
