@@ -6,13 +6,13 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { openDb, requestRevision, requestRows } from "../src/db.ts";
+import { openDb, requestRevision, requestRows } from "../../src/db.ts";
 import {
   answer, answered, asking, blocked, clean, draft, handedIn, handIn, listed, newestOrder, noSecondRun, orderCount, prompts,
   proposing, rows, runEnded, settled, sliced, submit, wakes,
-} from "./curate-env.ts";
-import { cli, PROJECT_STATE_DIR, repo, root, churn } from "./env.ts";
-import { drained } from "./wait-state.ts";
+} from "../curate-env.ts";
+import { cli, PROJECT_STATE_DIR, repo, root, churn } from "../env.ts";
+import { drained } from "../wait-state.ts";
 
 /** The revision of a request as the commands' database holds it now. */
 function revisionOf(id: string): string {

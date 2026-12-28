@@ -1,12 +1,12 @@
 // Handing a curator's draft in, and what `churn say` does with the order that comes of it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { FeatureDraft } from "../src/draft.ts";
+import type { FeatureDraft } from "../../src/draft.ts";
 import {
   answer, answered, asking, blocked, blockedOrder, clean, draft, ended, handedIn, handIn, listed, newestOrder, orderCount,
   prompts, proposing, rows, say, slice, sliced, submit, wakes, woken,
-} from "./curate-env.ts";
-import { churn } from "./env.ts";
+} from "../curate-env.ts";
+import { churn } from "../env.ts";
 
 const { need } = draft;
 const facts = (orderId: string) => {

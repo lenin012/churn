@@ -5,8 +5,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { findProjects } from "../src/dashboard-data.ts";
-import { serveDashboard } from "../src/dashboard-server.ts";
+import { findProjects } from "../../src/dashboard-data.ts";
+import { serveDashboard } from "../../src/dashboard-server.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-dashboard-http-")));
 Object.assign(process.env, {
@@ -111,7 +111,7 @@ test("the onboarding page draws the guide, which leads with a project home", asy
     assert.ok(page.body.includes("const SOURCE = `${FILES}docs/ONBOARDING.md`;"));
     const served = await get("/projects/churn/files/docs/ONBOARDING.md", { to });
     assert.equal(served.status, 200);
-    const guide = readFileSync(new URL("../../../docs/ONBOARDING.md", import.meta.url), "utf8");
+    const guide = readFileSync(new URL("../../../../docs/ONBOARDING.md", import.meta.url), "utf8");
     assert.equal(served.body, guide);
 
     const first = guide.split(/^## /m).find((section) => /^\d+\. /.test(section))!;

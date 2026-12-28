@@ -7,10 +7,10 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { runCurator } from "../src/curator-pi.ts";
-import curator, { type CuratorContext } from "../src/curator.ts";
-import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
-import { glob, reader } from "../src/reader.ts";
+import { runCurator } from "../../src/curator-pi.ts";
+import curator, { type CuratorContext } from "../../src/curator.ts";
+import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
+import { glob, reader } from "../../src/reader.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "churn-curator-"));
 after(() => rmSync(temp, { recursive: true }));
@@ -296,7 +296,7 @@ test("pi gets what the role declares, and nothing of the caller's", async () => 
   assert.match(appended[2]!, /owner decides[^]*- public_name: A name that[^]*- breaking: Whether[^]*`assumptions`\.$/);
   assert.deepEqual(seen.args, [
     "--mode", "json", "-p",
-    "--no-extensions", "-e", fileURLToPath(new URL("../src/curator.ts", import.meta.url)),
+    "--no-extensions", "-e", fileURLToPath(new URL("../../src/curator.ts", import.meta.url)),
     "--no-builtin-tools", "--tools", "read,grep,find,ls,propose_order,propose_feature,ask_owner",
     "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve",
     "--offline",

@@ -8,16 +8,16 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
-import { isKilled, requestList } from "../src/curate.ts";
+import { isKilled, requestList } from "../../src/curate.ts";
 import {
   claimAttempt, createOrder, createRequest, type Db, finishRequest, migrations, openDb, openDbForReading, readSnapshot,
   recordRepos, requestRows, rosterRows, timingRecords,
-} from "../src/db.ts";
-import { rosterOf } from "../src/roster.ts";
-import { readDbs } from "../src/state.ts";
-import { measure, timingGroups } from "../src/timing.ts";
+} from "../../src/db.ts";
+import { rosterOf } from "../../src/roster.ts";
+import { readDbs } from "../../src/state.ts";
+import { measure, timingGroups } from "../../src/timing.ts";
 
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-dashboard-read-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 process.env.HOME = root;

@@ -7,13 +7,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { OrderDraft } from "../src/draft.ts";
+import type { OrderDraft } from "../../src/draft.ts";
 import {
   answer, answered, asking, asks, curateNew, draft, ended, kinds, list, listed, noSecondRun, prompts, proposing, question,
   runEnded, runners, said, sliced, submit,
-} from "./curate-env.ts";
-import { cli, PROJECT_STATE_DIR, repo, root, churn, until } from "./env.ts";
-import { exited, requestRow } from "./wait-state.ts";
+} from "../curate-env.ts";
+import { cli, PROJECT_STATE_DIR, repo, root, churn, until } from "../env.ts";
+import { exited, requestRow } from "../wait-state.ts";
 
 test("a request with questions ends asked, and the list shows them", async () => {
   const script = { calls: [["ask_owner", { questions: [question] }]] };

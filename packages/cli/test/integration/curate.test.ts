@@ -3,16 +3,16 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { CuratorResult } from "../src/curator.ts";
+import type { CuratorResult } from "../../src/curator.ts";
 import {
   addAnswer, createRequest, failRequest, finishRequest, migrations, openDb, requestById, requestRows, setRunner,
-} from "../src/db.ts";
-import { featureDraft, orderDraft, withLane } from "../src/draft.ts";
+} from "../../src/db.ts";
+import { featureDraft, orderDraft, withLane } from "../../src/draft.ts";
 import {
   answered, asking, blocked, blockedOrder, clean, curateNew, draft, ended, handedIn, handIn, list, listed, newestOrder,
   noSecondRun, orderCount, prompts, proposing, rows, runEnded, said, settled, sliced, submit,
-} from "./curate-env.ts";
-import { configure, repo, root, churn } from "./env.ts";
+} from "../curate-env.ts";
+import { configure, repo, root, churn } from "../env.ts";
 
 const db = openDb(join(root, "requests.sqlite"));
 const create = (text: string) => createRequest(db, { repo, text });

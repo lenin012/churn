@@ -8,9 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
-import { createOrder, migrations, openDb } from "../src/db.ts";
+import { createOrder, migrations, openDb } from "../../src/db.ts";
 
-const cli = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-dashboard-cli-")));
 const repo = join(root, "project");
 const bin = join(root, "bin");
@@ -200,7 +200,7 @@ test("the snapshot lists each roadmap that reads, and Onboarding's targets do no
   const [, files, roadmap] = /<body data-files="([^"]*)" data-roadmap="([^"]*)">/.exec(onboarding) ?? [];
   assert.equal(files, "/projects/churn/files/");
   assert.equal(roadmap, "/projects/churn/roadmap/");
-  const own = (path: string) => readFileSync(new URL(`../../../docs/${path}`, import.meta.url), "utf8");
+  const own = (path: string) => readFileSync(new URL(`../../../../docs/${path}`, import.meta.url), "utf8");
   assert.equal(await found(`${files}docs/ONBOARDING.md`), own("ONBOARDING.md"));
   assert.equal(await found(`${roadmap}roadmap.json`), own("roadmap/roadmap.json"));
 });

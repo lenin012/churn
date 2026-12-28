@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { finished, git, hc, json, makeRepo, repo, root, churn, PROJECT_STATE_DIR, started, worker } from "./env.ts";
+import { finished, git, hc, json, makeRepo, repo, root, churn, PROJECT_STATE_DIR, started, worker } from "../env.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"

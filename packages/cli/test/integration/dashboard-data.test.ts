@@ -7,11 +7,11 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { findProjects, ownRepo, readFloor, repoFile } from "../src/dashboard-data.ts";
+import { findProjects, ownRepo, readFloor, repoFile } from "../../src/dashboard-data.ts";
 import {
   anchorOf, lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
-} from "../src/dashboard-line.ts";
-import { createOrder, type Db, migrations, openDb, recordGateRun } from "../src/db.ts";
+} from "../../src/dashboard-line.ts";
+import { createOrder, type Db, migrations, openDb, recordGateRun } from "../../src/db.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-dashboard-data-")));
 after(() => rmSync(root, { recursive: true, force: true }));
