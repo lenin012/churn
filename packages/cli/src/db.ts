@@ -563,6 +563,8 @@ export const migrations = [
      commit_sha TEXT NOT NULL,
      home_commit TEXT
    );`,
+  // 'transcript_quiet' for a reported agent that was ended without an hc status (ADR 0090); NULL for every other attempt.
+  `ALTER TABLE attempts ADD COLUMN end_reason TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1042,13 +1044,23 @@ function setUsage(db: Db, attemptId: string, usage?: Usage) {
 export function recordResult(
   db: Db,
   attemptId: string,
-  result: { result: string; outcome?: string; summary?: string; changedLines: number; endedAt: string; usage?: Usage },
+  result: {
+    result: string;
+    outcome?: string;
+    summary?: string;
+    changedLines: number;
+    endedAt: string;
+    usage?: Usage;
+    endReason?: "transcript_quiet";
+  },
 ): boolean {
   return transaction(db, () => {
     if (isDropped(db, attemptId)) return false;
     db.prepare(
-      "UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ? WHERE attempt_id = ?",
-    ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt, attemptId);
+      `UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ?, end_reason = ?
+       WHERE attempt_id = ?`,
+    ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt,
+      result.endReason ?? null, attemptId);
     setUsage(db, attemptId, result.usage);
     return true;
   });
