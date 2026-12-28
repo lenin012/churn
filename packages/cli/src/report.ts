@@ -18,7 +18,7 @@ const tally = (values: string[]) =>
 
 const KINDS = ["wrong-behavior", "missing-test", "weakened-check", "outside-plan", "other"];
 
-/** The kind of each finding line of a review report that records a required finding with a known kind (ADR 0092). */
+/** The kind of each finding line of a review report that records a required finding with a known kind (ADR 0094). */
 export function requiredKinds(summary: string): string[] {
   const lines = summary.matchAll(/^[-+#\d.)*_` \t]*(?:new[*_` \t:]*)?[Rr]equired[*_` \t:]*\[([a-z-]+)\]/gm);
   return [...lines].map((line) => line[1]!).filter((kind) => KINDS.includes(kind));
