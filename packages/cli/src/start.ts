@@ -17,7 +17,7 @@ import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
-  oneOrderFeature, openDb, openDbToResolve, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport,setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
   workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
@@ -25,7 +25,7 @@ import { exportHome, homeSection } from "./home-patch.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
-  changeId, featureSections, fixDiff, repeatReviewSection, reviewOutcomes, reviewRole, reviewSections,
+  changeId, featureSections, fixDiff, ownerRevisionSection, repeatReviewSection,reviewOutcomes, reviewRole, reviewSections,
   wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
@@ -420,12 +420,15 @@ export async function launchAttempt(
     }
     if (reviewing) {
       const previous = whole ? undefined : reviewReport(db, orderId);
-      if (previous?.outcome === "changes_requested") {
+      if (previous && (previous.outcome === "changes_requested" || openRevision(db, orderId))) {
         // Without the commit there is no baseline, and none is guessed.
         const read = previous.commit && (await wtDriver.resolve(worktree.path, previous.commit));
         const diff = read ? fixDiff(worktree.path, read, base) : undefined;
         section += repeatReviewSection({ ...previous, head: base, diff });
       }
+      // Also once a revision is done, so that a later review does not reject its work as outside the plan.
+      const directions = ownerRevisions(db, orderId);
+      if (directions.length) section += ownerRevisionSection(directions.map(({ text }) => text));
       review = { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });

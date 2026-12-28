@@ -7,9 +7,11 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   addInput, addReviewedTask, addTask, blockIfIdle, blockOrder, createOrder, createRequest, type Db, isRevision,
-  mergeRefusal, once, openDb, openRevision, orderById, orderHistory, ownerDirections, ownerRevisions, type OwnerStep,
-  reopenDelegated, replyStep, setOneOrderFeature, settleEvent,
+  mergeRefusal, nextEvent, once, openDb, openRevision, orderById, orderHistory, ownerDirections, ownerRevisions,
+  type OwnerStep, reopenDelegated, replyStep, setOneOrderFeature, settleEvent,
 } from "../../src/db.ts";
+import { ownerMerge } from "../../src/merge.ts";
+import { eventPrompt } from "../../src/prompt.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-owner-revision-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -222,6 +224,76 @@ test("a standalone order's tester-fixer is not added for a revision", () => {
     { reviewRole: "reviewer", verifyRole: "tester-fixer", eventId },
   );
   assert.ok("refused" in add);
+});
+
+const prompt = (db: Db, orderId: string, review = true) =>
+  eventPrompt(orderHistory(db, orderId), nextEvent(db, orderId)!, { roles: [], attempts: 3, review });
+const settle = (db: Db) => {
+  for (const { event_id } of db.prepare("SELECT event_id FROM events").all()) settleEvent(db, event_id as string);
+};
+
+test("the foreman is told of a revision until it is done", () => {
+  const { db, orderId, run, review, stop } = setup();
+  run("implementer");
+  review();
+  stop();
+  settle(db);
+  addInput(db, orderId, "Rename it.\nKeep the rest.");
+  const sent = prompt(db, orderId);
+  assert.match(sent, /\n\nRevision: .*no task has revised it since\. No earlier approval counts\./);
+  assert.ok(sent.includes("The owner's words:\n    Rename it.\n    Keep the rest.\n\n"), sent);
+  assert.match(sent, /Event: the owner sent the change back, and this approves nothing\..*role that fixes a review/);
+  assert.match(sent, /Add no reviewer before the task passes, and do not merge\./);
+  assert.match(prompt(db, orderId, false), /Add one task and start it, in the role that did the work\./);
+
+  // A later event.
+  settle(db);
+  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES ('later', ?, 'input', ?, 'at')")
+    .run(orderId, JSON.stringify({ text: "note" }));
+  run("implementer");
+  assert.match(prompt(db, orderId), /Revision: .*the revision has no review/);
+  review();
+  assert.doesNotMatch(prompt(db, orderId), /Revision:/);
+});
+
+test("a revision of a one-order feature goes to its tester-fixer, with no second review", () => {
+  const { db, orderId, run, review, stop } = setup();
+  setOneOrderFeature(db, orderId, createRequest(db, { repo: "/repo", text: "x" }), {
+    reviewer: "reviewer", verifier: "tester-fixer",
+  });
+  run("implementer");
+  review();
+  run("tester-fixer");
+  stop();
+  settle(db);
+  addInput(db, orderId, "Rename it.");
+  const sent = prompt(db, orderId);
+  assert.ok(
+    sent.includes("Review: done; the owner sent the change back to the tester-fixer, and there is no second review"),
+    sent,
+  );
+  assert.ok(sent.includes("Add one task for the tester-fixer and start it; there is no second review."), sent);
+});
+
+test("a revision that is the order's first input is not told as a new order", () => {
+  const { db, orderId, stop } = setup();
+  settle(db);
+  db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
+  stop();
+  addInput(db, orderId, "Rename it.");
+  const sent = prompt(db, orderId);
+  assert.match(sent, /Event: the owner sent the change back/);
+  assert.doesNotMatch(sent, /a new work order/);
+});
+
+test("the owner's merge stop names the commit, where it is known, and both commands", () => {
+  const { db, orderId } = setup();
+  const order = orderById(db, orderId);
+  const next = (head?: string) => ownerMerge("why", order, "main", [], head).step.next;
+  const rest = `with \`git -C '/repo' diff 'main...${order.branch}'\`, then run \`churn merge ${orderId}\`. ` +
+    `To send it back instead, put what to change in a file and run \`churn say ${orderId} --text-file <file>\``;
+  assert.equal(next("0123456789abcdef"), `Read the change at commit \`0123456\` ${rest}`);
+  assert.equal(next(), `Read the change ${rest}`);
 });
 
 test("an idle revised order is blocked, and no grant reopens its merge stop", () => {

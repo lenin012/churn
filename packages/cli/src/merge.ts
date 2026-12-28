@@ -83,12 +83,23 @@ export function refuseRemovedLane(db: Db, orderId: string, by: Merger, { message
   });
 }
 
-/** A handoff to the owner's merge, after they have read what it would land on `target`. */
-export function ownerMerge(message: string, { orderId, repo, branch }: Order, target: string, protectedPaths: string[]) {
+/**
+ * A handoff to the owner's merge, after they have read what it would land on `target`, with the way to send it back
+ * instead. `head` is the branch's commit, where it is known.
+ */
+export function ownerMerge(
+  message: string,
+  { orderId, repo, branch }: Order,
+  target: string,
+  protectedPaths: string[],
+  head?: string,
+) {
   const diff = `git -C ${quoted(repo)} diff ${quoted(`${target}...${branch}`)}`;
+  const read = head ? `Read the change at commit \`${head.slice(0, 7)}\`` : "Read the change";
   return new OwnerStepError(message, {
     action: { kind: "merge", protectedPaths },
-    next: `Read the change with \`${diff}\`, then run \`churn merge ${orderId}\``,
+    next: `${read} with \`${diff}\`, then run \`churn merge ${orderId}\`. To send it back instead, put what to change ` +
+      `in a file and run \`churn say ${orderId} --text-file <file>\``,
   });
 }
 
@@ -168,7 +179,7 @@ async function prove(
     const declared = Object.keys(definition.checks).filter((name) => !deferred(name));
     if (required.every(deferred) && !declared.length && by === "foreman") {
       const why = "no check proved it: its tasks name none and the factory declares none; only the owner merges it";
-      throw ownerMerge(why, order, targetName, []);
+      throw ownerMerge(why, order, targetName, [], head);
     }
     const wanted = known([
       ...(full || !required.length ? declared : []),
@@ -450,7 +461,7 @@ async function land(
       if (by === "foreman") {
         const changed = await protectedChanges(worktree.path, pinned, definition.protectedPaths);
         const why = `changes the definition of lane "${proposal.lane}"; only the owner merges it`;
-        throw ownerMerge(why, order, target, [...new Set(changed)]);
+        throw ownerMerge(why, order, target, [...new Set(changed)], head);
       }
     }
     if (by === "foreman") {
@@ -458,16 +469,16 @@ async function land(
       const changed = await protectedChanges(worktree.path, pinned, definition.protectedPaths);
       if (changed.length) {
         const why = `changes protected paths ${changed.join(", ")}; only the owner merges it`;
-        throw ownerMerge(why, order, target, [...new Set(changed)]);
+        throw ownerMerge(why, order, target, [...new Set(changed)], head);
       }
       if (workOf(db, order.orderId)) {
         const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, factory.config, definition),
           await wtDriver.changedPaths(worktree.path, pinned));
-        if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, []);
+        if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, [], head);
       }
       // The policy may have changed since the foreman, or the wake, read it.
       if (factory.homeCommit !== null && definition.merge.policy !== "auto") {
-        throw ownerMerge("the approved merge policy is manual; only the owner merges it", order, target, []);
+        throw ownerMerge("the approved merge policy is manual; only the owner merges it", order, target, [], head);
       }
     }
     // A slice declares what it likes: its feature's landing proves it. With a project home, no `.factory/` in the code
@@ -482,7 +493,7 @@ async function land(
       if (changed.length) declared = { ...gateChecks(order.lane, before, after, changed), changed };
       if (declared && by === "foreman") {
         const why = `changes the declared checks ${changed.join(", ")}; only the owner merges it`;
-        throw ownerMerge(why, order, target, []);
+        throw ownerMerge(why, order, target, [], head);
       }
     }
     // On every try, and before the checks: what lands is what was approved.
@@ -514,7 +525,7 @@ async function land(
     // A grant may have been paused, revoked or left to expire while the checks ran.
     if (by === "foreman") {
       const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, config, definition));
-      if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, []);
+      if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, [], head);
     }
     // The evidence lies outside the commit, and may have changed while the checks ran.
     const changedSince = unapproved(pinned);

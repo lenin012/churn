@@ -414,7 +414,8 @@ export async function wakeRun(orderId: string): Promise<void> {
         const manualMerge = definition.merge.policy !== "auto";
         if (approved && manualMerge) {
           const why = "merge: you approved it at its owner gate, and the merge policy is manual; only you merge it";
-          blockOrder(db, orderId, why, ownerMerge(why, order, definition.merge.target, []).step);
+          const head = (await wtDriver.find(order.repo, order.branch))?.head;
+          blockOrder(db, orderId, why, ownerMerge(why, order, definition.merge.target, [], head).step);
           log(why);
         } else if (!landing || !manualMerge) {
           // Under a manual policy the owner merges a landing order.

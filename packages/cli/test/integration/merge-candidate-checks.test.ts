@@ -157,7 +157,12 @@ function assertHandoff(slug: string) {
   const shown = JSON.parse(result.stdout).repos[0].orders.find((o: { order: string }) => o.order === `t/${slug}`);
   assert.deepEqual(shown.ownerAction, { kind: "merge", protectedPaths: [] });
   const diff = `git -C '${repo}' diff 'main...churn/${slug}'`;
-  assert.equal(shown.reason, `${orderOf(slug).reason}. Read the change with \`${diff}\`, then run \`churn merge t/${slug}\``);
+  const head = git(repo, "rev-parse", `churn/${slug}`).slice(0, 7);
+  assert.equal(
+    shown.reason,
+    `${orderOf(slug).reason}. Read the change at commit \`${head}\` with \`${diff}\`, then run \`churn merge t/${slug}\`. ` +
+      `To send it back instead, put what to change in a file and run \`churn say t/${slug} --text-file <file>\``,
+  );
   assert.match(execFileSync("/bin/sh", ["-c", diff], { cwd: root, encoding: "utf8" }), /factory\.yaml/);
 }
 

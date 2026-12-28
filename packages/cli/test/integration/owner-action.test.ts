@@ -116,7 +116,12 @@ function assertOwnerMerge(slug: string, target: string, protectedPaths: string[]
     { kind: "merge", protectedPaths },
   );
   const diff = `git -C '${repo}' diff '${target}...churn/${slug}'`;
-  assert.equal(shown.reason, `${raw}. Read the change with \`${diff}\`, then run \`churn merge t/${slug}\``);
+  const head = git(repo, "rev-parse", `churn/${slug}`).slice(0, 7);
+  assert.equal(
+    shown.reason,
+    `${raw}. Read the change at commit \`${head}\` with \`${diff}\`, then run \`churn merge t/${slug}\`. To send it ` +
+      `back instead, put what to change in a file and run \`churn say t/${slug} --text-file <file>\``,
+  );
   assert.equal(orderRow(slug).reason, raw);
   // From outside the repository, as the owner may paste it anywhere.
   return execFileSync("/bin/sh", ["-c", diff], { cwd: root, encoding: "utf8" });

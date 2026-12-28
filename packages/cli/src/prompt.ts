@@ -62,9 +62,16 @@ export function eventPrompt(
     `Roles that may have a task: ${roles.join(", ")}`,
     ...(lane ? [laneSection(lane)] : []),
     shownTasks.length ? shownTasks.join("\n") : "Tasks: none yet",
+    ...(history.revision
+      ? [
+          "Revision: the owner sent the change back, and " +
+            `${history.revision.missing === "work" ? "no task has revised it since" : "the revision has no review"}. ` +
+            `No earlier approval counts. The owner's words:\n${indented(history.revision.text)}`,
+        ]
+      : []),
     `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
     ...(review ? [`Review: ${reviewLine(history)}`] : []),
-    `Event: ${describe(history, event, checks)}`,
+    `Event: ${describe(history, event, checks, Boolean(review))}`,
   ].join("\n\n");
 }
 
@@ -109,13 +116,14 @@ const oneReview = (verifier: string) =>
   `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
 
 function reviewLine(
-  { reviews, rejections, tasks, approvalCounts, ungated, landing, verifier }: ReturnType<typeof orderHistory>,
+  { reviews, rejections, tasks, approvalCounts, ungated, landing, verifier, revision }: ReturnType<typeof orderHistory>,
 ): string {
   // The first task of a landing order is its tester-fixer's.
   if (landing) return `none needed: the slices were reviewed, and only the ${tasks[0]!.role} works on this landing order`;
   const latest = reviews.at(-1);
   if (verifier) {
     if (!latest) return `none yet; ${oneReview(verifier)}`;
+    if (revision) return `done; the owner sent the change back to the ${verifier}, and there is no second review`;
     const then = approvalCounts ? `the ${verifier} has passed since, so it can merge` : `its report goes to the ${verifier}`;
     return `done; ${then}`;
   }
@@ -136,7 +144,22 @@ function describe(
   history: ReturnType<typeof orderHistory>,
   { eventId, kind, payload }: Event,
   checks: (list: { name: string; passed: boolean }[]) => string,
+  review: boolean,
 ): string {
+  // Before the first input: an order made with `churn start` may have the revision as its first.
+  if (kind === "input" && payload.revisesAfter !== undefined) {
+    // The first task of a landing order is its tester-fixer's.
+    const verifier = history.landing ? history.tasks[0]!.role : history.verifier;
+    const fixer = review
+      ? "the role that fixes a review's findings (the spiker for a spike; in a lane, the role of the stage that " +
+        "changes_requested leads to)"
+      : "the role that did the work";
+    const task = verifier
+      ? `Add one task for the ${verifier} and start it; there is no second review.`
+      : `Add one task and start it, in ${fixer}.`;
+    return `the owner sent the change back, and this approves nothing. ${task} The factory adds the owner's words to ` +
+      "that task's brief. Add no reviewer before the task passes, and do not merge.";
+  }
   if (kind === "input" && payload.answer !== undefined) {
     return `the owner answered "${payload.answer}" at the owner gate, which leads to stage "${payload.to}". ` +
       `The owner's directions:\n${payload.directions}`;
