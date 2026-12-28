@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { alive } from "../src/db.ts";
-import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+import { alive } from "../../src/db.ts";
+import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 // The check and the commit each say that they have begun, and then wait while their hold file exists.
 const checking = join(root, "checking");

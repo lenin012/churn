@@ -7,9 +7,9 @@ import { directorySource, loadDefinition } from "@churn/definition";
 import {
   agentRunning, configure, finished, git, hc, json, makeRepo, processes, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, start, started,
   terminals, until, worker,
-} from "./env.ts";
-import { writeShim } from "../src/start.ts";
-import { drained } from "./wait-state.ts";
+} from "../env.ts";
+import { writeShim } from "../../src/start.ts";
+import { drained } from "../wait-state.ts";
 
 const factory = `schemaVersion: "0.2.0"
 name: test

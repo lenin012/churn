@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { excerpt } from "../src/check-log.ts";
+import { excerpt } from "../../src/check-log.ts";
 
-const source = fileURLToPath(new URL("../../../", import.meta.url));
+const source = fileURLToPath(new URL("../../../../", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-turbo-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 const repo = join(root, "repo");

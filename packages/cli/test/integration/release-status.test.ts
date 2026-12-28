@@ -1,16 +1,16 @@
 // The roster and the dashboard show which release is selected, and how far the source has moved on. They only read.
-import { git, root } from "./env.ts";
+import { git, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { readFloor } from "../src/dashboard-data.ts";
-import { openDb } from "../src/db.ts";
-import { releasesDir, selectionFile, writeSelection } from "../src/release-state.ts";
-import { rosterOf } from "../src/roster.ts";
-import { show } from "./dashboard-dom.ts";
-import { commit } from "./release-env.ts";
+import { readFloor } from "../../src/dashboard-data.ts";
+import { openDb } from "../../src/db.ts";
+import { releasesDir, selectionFile, writeSelection } from "../../src/release-state.ts";
+import { rosterOf } from "../../src/roster.ts";
+import { show } from "../dashboard-dom.ts";
+import { commit } from "../release-env.ts";
 
 const NOW = Date.parse("2026-01-02T12:00:00Z");
 const top = statePaths(process.env).top;

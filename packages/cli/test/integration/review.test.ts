@@ -1,4 +1,4 @@
-import { finished, git, HOME, json, makeRepo, repo, root, churn, CHURN_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { finished, git, HOME, json, makeRepo, repo, root, churn, CHURN_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,12 +7,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { addMerge, latestReview, openDb } from "../src/db.ts";
-import { mergeRun } from "../src/merge.ts";
-import { changeId, reviewRole, verdicts, verifyRole } from "../src/review.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+import { addMerge, latestReview, openDb } from "../../src/db.ts";
+import { mergeRun } from "../../src/merge.ts";
+import { changeId, reviewRole, verdicts, verifyRole } from "../../src/review.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -453,7 +453,7 @@ test("an order whose foreman skips the review is blocked", loopOptions, async ()
 });
 
 test("this repository's factory turns the review and the verifier on", async () => {
-  const source = directorySource(fileURLToPath(new URL("../../..", import.meta.url)));
+  const source = directorySource(fileURLToPath(new URL("../../../..", import.meta.url)));
   // Asking wt for the default branch would write to this repository's git config.
   const loaded = await loadDefinition({ ...source, defaultBranch: undefined });
   assert.ok(loaded.ok, JSON.stringify(loaded.problems));

@@ -8,14 +8,14 @@ import {
   addInput, addMerge, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, type Db, endLeadRun, finishAttempt, HELD,
   holdOrder, mergeRefusal, openDb, orderById, ownerHold, queueDigest, queuedCandidates, queuedStart, releasedOrders,
   releaseOrder, replyStep, rosterRows, setLeadWaits, setMerged, settleEvent, settleStopped, unhandledOrders, waitsFor,
-} from "../src/db.ts";
-import { reconcile } from "../src/reconcile.ts";
+} from "../../src/db.ts";
+import { reconcile } from "../../src/reconcile.ts";
 import {
   hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
-} from "./env.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, pending, waking } from "./wait-state.ts";
+} from "../env.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, pending, waking } from "../wait-state.ts";
 
 // Policy auto, so that the foreman has its merge tool.
 const factory = foremanFactory();

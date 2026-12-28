@@ -1,5 +1,5 @@
 // A switch publishes a release only with a whole copy of every database from before it.
-import { cli, root } from "./env.ts";
+import { cli, root } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,9 +10,9 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { createRequest, migrations, openDb } from "../src/db.ts";
-import { mainOf, readSelection, runtimeDir, schemaOf } from "../src/release-state.ts";
-import { backupDir, opens, restoreDatabase, rollBack, take } from "../src/release-switch.ts";
+import { createRequest, migrations, openDb } from "../../src/db.ts";
+import { mainOf, readSelection, runtimeDir, schemaOf } from "../../src/release-state.ts";
+import { backupDir, opens, restoreDatabase, rollBack, take } from "../../src/release-switch.ts";
 
 const schema = schemaOf(migrations);
 const release = (id: string, ids = schema) => ({ id, commit: `commit-of-${id}`, schema: ids });

@@ -1,5 +1,5 @@
 // `churn update` moves one installation at a time, and only at the owner's word.
-import { cli, git, root, TEST_LIMIT_MS } from "./env.ts";
+import { cli, git, root, TEST_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,11 +9,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
-import { migrations, openDb } from "../src/db.ts";
-import { noteStart } from "../src/release-guard.ts";
-import { mainOf, readSelection, releasesDir, runtimeDir, selectionFile } from "../src/release-state.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { commit, sourceRepo } from "./release-env.ts";
+import { migrations, openDb } from "../../src/db.ts";
+import { noteStart } from "../../src/release-guard.ts";
+import { mainOf, readSelection, releasesDir, runtimeDir, selectionFile } from "../../src/release-state.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { commit, sourceRepo } from "../release-env.ts";
 
 function factory(run = "true") {
   const files = foremanFactory();
@@ -23,7 +23,7 @@ function factory(run = "true") {
 
 const source = sourceRepo(join(root, "source"), factory());
 // For the source's own code, which makes the first update.
-symlinkSync(fileURLToPath(new URL("../../../node_modules", import.meta.url)), join(source, "node_modules"));
+symlinkSync(fileURLToPath(new URL("../../../../node_modules", import.meta.url)), join(source, "node_modules"));
 
 /** `churn` of the installation at `top`: this repository's, which hands over to the selected release. */
 const run = (top: string, args: string[], { cwd = root, main = cli, env = {} } = {}) =>

@@ -2,7 +2,7 @@
 // First, because it sets the environment of the whole file.
 import {
   finished, git, HOME, makeRepo, repo, root as envRoot, churn, CHURN_STATE_DIR, started, TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,11 +13,11 @@ import {
   addReviewedTask, addTask, blockIfIdle, blockOrder, claimTask, createOrder, createRequest, type Db, finishAttempt,
   holdOrder, mergeRefusal, openDb, orderById, orderHistory, queuedStart, recordProof, recordTables, releaseOrder,
   requiredChecks, retireTask,
-} from "../src/db.ts";
-import { eventPrompt } from "../src/prompt.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { eventPrompt } from "../../src/prompt.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"

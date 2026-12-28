@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { terminalName } from "../src/start.ts";
+import { terminalName } from "../../src/start.ts";
 
 const long = "a-very-long-work-order-slug-that-goes-on";
 const hashOf = (order: string) => createHash("sha256").update(order).digest("hex").slice(0, 6);
