@@ -33,7 +33,7 @@ ${JSON.stringify(definition, null, 2)}
 
 - Use \`lane_definition\` in \`propose_order\` only when the owner asks to add, change or remove a lane, and leave out \`lane\` and \`lane_reason\` then.
 - Reuse a suitable role before adding one, and give the whole lane as it will be.
-- Ask with \`ask_owner\` about a missing name, goal, route, approval point or breaking choice.
+- Ask with \`ask_owner\` about a missing name, goal, route, approval point or breaking choice. Say in a question about a new lane's name that the answer must write the name out: a reply such as "the first one" does not count.
 - Churn adds the preview and the affected orders itself.`;
 
 /** Runs the curator once on a request. Returns its checked draft or questions, or throws why there is none. */

@@ -376,6 +376,16 @@ for (const [name, slug, lanes, diagnostic] of brokenLanes) {
   });
 }
 
+test("a title alone makes no order a lane edit", limit, async () => {
+  await standalone("add-a-lane");
+  withDb((db) => db.prepare("UPDATE orders SET title = 'add a lane' WHERE order_id = 't/add-a-lane'").run());
+  const head = headOf("add-a-lane");
+  await foremanMerge("add-a-lane");
+
+  assertLanded("add-a-lane", head);
+});
+
+// The last test, because a start in a factory with lanes must name one.
 test("the foreman leaves a lane edit to the owner, whose merge runs the checks and lands it", limit, async () => {
   await standalone("docs-lane", undefined, [], docsLane());
   linkLaneDraft("docs-lane");
@@ -393,13 +403,4 @@ test("the foreman leaves a lane edit to the owner, whose merge runs the checks a
 
   assertLanded("docs-lane", head);
   assert.deepEqual(ran(), lines("placeholder", head, "install", "typecheck", "test"));
-});
-
-test("a title alone makes no order a lane edit", limit, async () => {
-  await standalone("add-a-lane");
-  withDb((db) => db.prepare("UPDATE orders SET title = 'add a lane' WHERE order_id = 't/add-a-lane'").run());
-  const head = headOf("add-a-lane");
-  await foremanMerge("add-a-lane");
-
-  assertLanded("add-a-lane", head);
 });

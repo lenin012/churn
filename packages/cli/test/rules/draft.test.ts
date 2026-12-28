@@ -321,7 +321,7 @@ const added: LaneDefinitionDraft = {
   lane: "research",
   goal: "Answer questions.",
   stages: [{ id: "study", role: "researcher", purpose: "Find the answer.", checks: ["typecheck", "cite"] }],
-  new_roles: [{ name: "researcher", kind: "build", why: "None reads papers.", instructions: "Read, then report." }],
+  new_roles: [{ name: "researcher", kind: "implement",why: "None reads papers.", instructions: "Read, then report." }],
   checks: [{ name: "cite", run: "npm run cite", why: "Claims need sources." }],
   approvals: [{ stage: "study", asks: "Is the answer enough?" }],
 };
@@ -383,6 +383,67 @@ const laneCases: [string, LaneDefinitionDraft, (order: OrderDraft) => void, stri
     removed,
     (o) => (lane(o).stages = changed.stages),
     "To remove a lane, leave goal empty and stages, new_roles, checks and approvals without entries.",
+  ],
+  ["an empty goal", changed, (o) => (lane(o).goal = " "), "lane_definition needs a goal."],
+  ["no stages", changed, (o) => (lane(o).stages = []), "lane_definition needs at least one stage."],
+  [
+    "a stage id used twice",
+    changed,
+    (o) => lane(o).stages.push(structuredClone(changed.stages[0]!)),
+    "Stage id build is used twice.",
+  ],
+  [
+    "a new role that appears twice",
+    added,
+    (o) => lane(o).new_roles.push(structuredClone(added.new_roles[0]!)),
+    "The new role researcher appears twice.",
+  ],
+  [
+    "a new role that is declared already",
+    added,
+    () => {},
+    "The new role researcher is declared already.",
+    { ...defining, definition: { ...definition, roles: { researcher: { kind: "implement", description: "Reads." } } } },
+  ],
+  [
+    "a new role that no stage uses",
+    added,
+    (o) => (lane(o).stages[0]!.role = "implementer"),
+    "No stage uses the new role researcher.",
+  ],
+  [
+    "a new role of a kind that it cannot have",
+    added,
+    (o) => (lane(o).new_roles[0]!.kind = "foreman"),
+    "The new role researcher has kind foreman; it must be one of: triage, spec, implement, review, verify, custom.",
+  ],
+  ["a stage of the curator", changed, (o) => (lane(o).stages[0]!.role = "curator"), "Stage build may not use the curator."],
+  [
+    "an added check that appears twice",
+    added,
+    (o) => lane(o).checks.push(structuredClone(added.checks[0]!)),
+    "The added check cite appears twice.",
+  ],
+  [
+    "an added check with a colon in its name",
+    added,
+    (o) => {
+      lane(o).checks[0]!.name = "docs:cite";
+      lane(o).stages[0]!.checks = ["docs:cite"];
+    },
+    'The added check docs:cite must not have ":" in its name.',
+  ],
+  [
+    "an approval at no stage",
+    added,
+    (o) => (lane(o).approvals[0]!.stage = "review"),
+    "An approval names review, which is not a stage.",
+  ],
+  [
+    "a scope without factory.yaml",
+    changed,
+    (o) => (o.scope.change = [".factory/workers/implementer/worker.md"]),
+    "scope.change must name .factory/factory.yaml.",
   ],
   [
     "a stage check that the lane has not",

@@ -110,6 +110,11 @@ const list = (properties: Record<string, object>, description: string) => ({
   description,
 });
 
+/** The kinds that a lane's new role may have: a factory has one foreman. */
+const NEW_ROLE_KINDS = ["triage", "spec", "implement", "review", "verify", "custom"];
+/** Marked by their folder's name, and used by no stage. */
+const STAGELESS = ["curator", "lead", "driver"];
+
 export const laneDefinitionDraft = object(
   {
     operation: { type: "string", enum: ["add", "change", "remove"], description: "What happens to the lane." },
@@ -127,7 +132,7 @@ export const laneDefinitionDraft = object(
     new_roles: list(
       {
         name: text("The role's name."),
-        kind: text("The role's kind."),
+        kind: { type: "string", enum: NEW_ROLE_KINDS, description: "The role's kind." },
         why: text("Why no declared role will do."),
         instructions: text("A summary of the role's instructions."),
       },
@@ -328,6 +333,11 @@ function stageProblems(draft: LaneDefinitionDraft, definition: DefinitionFacts):
     if (Object.hasOwn(definition.roles, name)) problems.push(`The new role ${name} is declared already.`);
     if (!stages.some((stage) => stage.role === name)) problems.push(`No stage uses the new role ${name}.`);
   }
+  for (const { name, kind } of new_roles) {
+    if (!NEW_ROLE_KINDS.includes(kind)) {
+      problems.push(`The new role ${name} has kind ${kind}; it must be one of: ${NEW_ROLE_KINDS.join(", ")}.`);
+    }
+  }
 
   const added = checks.map((check) => check.name);
   for (const name of repeated(added)) problems.push(`The added check ${name} appears twice.`);
@@ -341,7 +351,9 @@ function stageProblems(draft: LaneDefinitionDraft, definition: DefinitionFacts):
     for (const name of definition.lanes[lane]!.checks) known.add(name);
   }
   for (const stage of stages) {
-    if (!Object.hasOwn(definition.roles, stage.role) && !newRoles.has(stage.role)) {
+    if (STAGELESS.includes(stage.role)) {
+      problems.push(`Stage ${stage.id} may not use the ${stage.role}.`);
+    } else if (!Object.hasOwn(definition.roles, stage.role) && !newRoles.has(stage.role)) {
       problems.push(`Stage ${stage.id} has role ${stage.role}, which is neither declared nor in new_roles.`);
     }
     for (const name of stage.checks) {

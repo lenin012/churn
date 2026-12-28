@@ -243,7 +243,7 @@ export async function curateRun(requestId: string): Promise<void> {
       if (result.kind === "order" && result.order.lane_definition) {
         const { operation, lane } = result.order.lane_definition;
         const affected = operation === "remove" ? ordersInLane(db, repo, lane) : [];
-        result = { ...result, order: withPreview(result.order, affected) };
+        result = { ...result, order: withPreview(result.order, affected, definition.lanes?.[lane]) };
       }
       finishRequest(db, requestId, result);
       log(`the curator ended with ${result.kind}`);
@@ -449,7 +449,7 @@ export interface HandedIn {
  *
  * In a factory with lanes the orders go to `lane`, or else to the one that the draft proposes, and nothing is made of an
  * `automatic` hand-in: the owner accepts the lane. Nor of one for a draft with a lane definition, which makes one order
- * on the top-level blueprint (ADR 0086).
+ * on the top-level blueprint (ADR 0087).
  */
 export async function handInDraft(
   paths: StatePaths,

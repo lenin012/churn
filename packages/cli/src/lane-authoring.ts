@@ -1,7 +1,7 @@
 // What the curator is told of a factory's definition, what the owner reads of a lane definition before Hand in, and the
-// goal of the order that writes it (ADR 0086).
+// goal of the order that writes it (ADR 0087).
 import { readFileSync } from "node:fs";
-import type { FactoryDefinition } from "@churn/contracts";
+import type { FactoryDefinition, Lane } from "@churn/contracts";
 import { parseFile } from "@churn/definition";
 import type { DefinitionFacts, LaneDefinitionDraft, OrderDraft } from "./draft.ts";
 import { HOME_COPY } from "./home-patch.ts";
@@ -38,7 +38,11 @@ const PREVIEW = "lane_definition.";
 
 type Affected = NonNullable<OrderDraft["affected_orders"]>;
 
-function rows({ operation, lane, goal, stages, new_roles, checks, approvals }: LaneDefinitionDraft, affected: Affected) {
+function rows(
+  { operation, lane, goal, stages, new_roles, checks, approvals }: LaneDefinitionDraft,
+  affected: Affected,
+  before?: Lane,
+) {
   if (operation === "remove") {
     return [
       `Remove the lane "${lane}".`,
@@ -46,13 +50,16 @@ function rows({ operation, lane, goal, stages, new_roles, checks, approvals }: L
       `Warning: removing the lane "${lane}" blocks the landing of its orders until the lane is back.`,
     ];
   }
+  const dropped = Object.keys(before?.stages ?? {}).filter((name) => !stages.some(({ id }) => id === name));
   return [
     `${operation === "add" ? "Add" : "Change"} the lane "${lane}".`,
     `Its goal: ${goal}`,
     ...stages.map(({ id, role, purpose, checks }) =>
       `Stage ${id}, by the role ${role}: ${purpose} Checks: ${checks.join(", ") || "none"}.`),
+    ...dropped.map((name) => `Stage ${name} is dropped.`),
     ...new_roles.map(({ name, kind, instructions }) => `New role ${name}, of kind ${kind}: ${instructions}`),
-    ...checks.map(({ name, run }) => `Added check ${name} runs \`${run}\`.`),
+    ...checks.map(({ name, run }) =>
+      `${before && Object.hasOwn(before.checks, name) ? "Changed" : "Added"} check ${name} runs \`${run}\`.`),
     ...approvals.map(({ stage, asks }) => `The owner approves at the stage ${stage}: ${asks}`),
   ];
 }
@@ -67,10 +74,13 @@ function unshown(order: OrderDraft): OrderDraft {
   };
 }
 
-/** The draft with its lane definition as outcomes, which every client shows. `affected` are the orders in the lane. */
-export function withPreview(order: OrderDraft, affected: Affected): OrderDraft {
+/**
+ * The draft with its lane definition as outcomes, which every client shows. `affected` are the orders in the lane, and
+ * `before` is the lane as it is declared now.
+ */
+export function withPreview(order: OrderDraft, affected: Affected, before?: Lane): OrderDraft {
   const draft = unshown(order);
-  const outcome = rows(draft.lane_definition!, affected).map((text, i) => ({ id: `${PREVIEW}${i + 1}`, text }));
+  const outcome = rows(draft.lane_definition!, affected, before).map((text, i) => ({ id: `${PREVIEW}${i + 1}`, text }));
   return {
     ...draft,
     outcome: [...draft.outcome, ...outcome],

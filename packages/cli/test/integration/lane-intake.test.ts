@@ -344,6 +344,10 @@ test("with a home, the order gives a patch and leaves the approved home as it is
   commitFactory(automatic);
   const home = join(root, "lane-home");
   git(root, "clone", "-q", repo, home);
+  // Only a planner and an implementer work on a patch order.
+  writeFileSync(join(home, ".factory/workers/implementer/worker.md"), worker("implement"));
+  git(home, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-q", "-am", "implementer");
   const approved = git(home, "rev-parse", "HEAD");
   configure(`factories:\n  - path: ${repo}\n    home: { path: ${home}, commit: "${approved}" }\n`);
   try {

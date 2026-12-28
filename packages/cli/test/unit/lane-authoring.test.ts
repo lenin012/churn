@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { FactoryDefinition } from "@churn/contracts";
+import type { FactoryDefinition, Lane } from "@churn/contracts";
 import type { LaneDefinitionDraft, OrderDraft } from "../../src/draft.ts";
 import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "../../src/lane-authoring.ts";
 
@@ -39,6 +39,14 @@ test("the preview of an added or changed lane says what it will be", () => {
   assert.deepEqual(shown(withPreview(order(definition), [])), ['Add the lane "docs".', ...rest]);
   const changed = withPreview(order({ ...definition, operation: "change" }), []);
   assert.deepEqual(shown(changed), ['Change the lane "docs".', ...rest]);
+});
+
+test("the preview of a change names a dropped stage and a redefined check", () => {
+  const before = { goal: "Docs.", start: "plan", stages: { plan: {}, write: {} }, checks: { links: {} } } as unknown as Lane;
+  const rows = shown(withPreview(order({ ...definition, operation: "change" }), [], before));
+  assert.ok(rows.includes("Stage plan is dropped."), rows.join("\n"));
+  assert.ok(!rows.includes("Stage write is dropped."), rows.join("\n"));
+  assert.ok(rows.includes("Changed check links runs `npm run links`."), rows.join("\n"));
 });
 
 test("the preview of a removal lists the affected orders and warns", () => {
