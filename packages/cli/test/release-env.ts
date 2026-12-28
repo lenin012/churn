@@ -35,7 +35,7 @@ export function churnTree(tree: string, marker: string): string {
   mark(tree, marker);
 
   const main = mainOf(tree);
-  const dispatched = "  dispatch(resolve(statePaths(process.env).top));\n";
+  const dispatched = "  enter(resolve(statePaths(process.env).top));\n";
   const text = readFileSync(main, "utf8");
   assert.ok(text.includes(dispatched));
   const record = `  appendFileSync(${JSON.stringify(ranFile(tree))}, JSON.stringify({

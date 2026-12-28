@@ -24,7 +24,7 @@ import { onboard } from "./onboard.ts";
 import { ownerConsole } from "./owner-console-launch.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
-import { dispatch } from "./release-state.ts";
+import { enter, leave } from "./release-guard.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { superviseRun } from "./supervision-wake.ts";
@@ -164,7 +164,7 @@ async function dashboard(option = "4173") {
 
 async function main() {
   // Before the arguments are read, because the selected release may know other options.
-  dispatch(resolve(statePaths(process.env).top));
+  enter(resolve(statePaths(process.env).top));
   // Only alone, and not as a parser option: `churn reconcile --help` must fail rather than reconcile.
   const [only, ...rest] = process.argv.slice(2);
   if (!process.env.CHURN_WORKER && !rest.length && (only === "--help" || only === "-h")) {
@@ -238,6 +238,9 @@ async function main() {
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
   process.env.CHURN_CONFIG_DIR = resolve(process.env.CHURN_CONFIG_DIR || join(homedir(), ".config/churn"));
+
+  // It serves until it is stopped, and must not keep a switch waiting.
+  if (command === "dashboard") leave();
 
   if (command === "start" && first && values.brief && values.order) {
     const { brief, order, repo, event, lane } = values;

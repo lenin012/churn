@@ -2351,7 +2351,7 @@ export function alive(pid: number): boolean {
 }
 
 /** When the process started, to the second, or nothing if there is no such process. */
-function startTime(pid: number): string | undefined {
+export function startTime(pid: number): string | undefined {
   try {
     // The text depends on the time zone and the locale, and two callers may not share them.
     return execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
@@ -4218,6 +4218,60 @@ export function openDbToResolve(path: string): Db {
     }
     return openDb(path);
   }
+}
+
+/** Read-only, at whatever schema version the database has. */
+export function openAsIs(path: string): Db {
+  return new DatabaseSync(path, { readOnly: true, timeout: 5_000 });
+}
+
+export function schemaVersion(db: Db): number {
+  return Number(db.prepare("SELECT version FROM schema_version").get()?.version ?? 0);
+}
+
+/** Work that a row says may be going on. `factory` is null where the row names none. */
+export interface Active {
+  operation: string;
+  id: string;
+  factory: string | null;
+  /** Its process is gone. */
+  dead?: true;
+}
+
+/** Of any schema version: a table or column that an older one lacks holds no work. Only reads. */
+export function activeRows(db: Db): Active[] {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map((row) => row.name));
+  // `*`, because an older schema may lack some of the columns.
+  const all = (table: string, sql: string) => (tables.has(table) ? db.prepare(sql).all() : []);
+  const active = (operation: string, id: SQLOutputValue, factory: SQLOutputValue, dead = false): Active => ({
+    operation, id: String(id), factory: factory as string | null, ...(dead && { dead: true as const }),
+  });
+  const ticketOf = (row: Record<string, SQLOutputValue>) => ({
+    group: (row.group_pid ?? null) as number | null,
+    groupStarted: (row.group_started ?? null) as string | null,
+  });
+
+  const attempts = all("attempts",
+    `SELECT attempts.*, factory FROM attempts JOIN orders USING (order_id) WHERE attempt_id IN (
+       SELECT attempt_id FROM attempts WHERE (${unfinished}) OR (${isPendingStop})
+       UNION SELECT (SELECT attempt_id FROM attempts WHERE task_id = tasks.task_id ORDER BY rowid DESC LIMIT 1)
+       FROM tasks WHERE state = 'running')`,
+  ).map((row) => active("attempt", row.attempt_id!, row.factory!,
+    !alive(row.starter_pid as number) && groupState(ticketOf(row)) === "ended"));
+  const merges = all("merges", "SELECT merges.*, factory FROM merges JOIN orders USING (order_id)").map((row) =>
+    active(row.doing === "waiting" ? "waiting merge" : "merge", row.order_id!, row.factory!,
+      !mergeLives(row.pid as number, (row.started ?? null) as string | null)));
+  const tickets = all("test_line", "SELECT test_line.*, factory FROM test_line JOIN orders USING (order_id)")
+    .filter((row) =>
+      occupies({ pid: row.pid as number, started: row.started as string | null, ...ticketOf(row) } as Ticket))
+    .map((row) => active("test line", row.order_id!, row.factory!));
+  const requests = all("requests", "SELECT * FROM requests WHERE state = 'running'")
+    .filter((row) => alive(row.runner_pid as number))
+    .map((row) => active("curator", row.request_id!, null));
+  const leads = all("orders", "SELECT * FROM orders")
+    .filter((row) => row.lead_pid != null && alive(row.lead_pid as number))
+    .map((row) => active("lead", row.order_id!, row.factory!));
+  return [...attempts, ...merges, ...tickets, ...requests, ...leads];
 }
 
 /**

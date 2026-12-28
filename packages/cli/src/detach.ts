@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
@@ -8,6 +8,7 @@ import {
   type Db, delegatedRepos, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, supervisionDue,
   unhandledOrders,
 } from "./db.ts";
+import { noteStart } from "./release-guard.ts";
 import { eligibleStarts } from "./worker-allowance.ts";
 
 type DetachedOrder = { orderId: string; slug: string };
@@ -26,6 +27,10 @@ function detach(paths: StatePaths, dir: string, command: string[], logName: stri
     detached: true,
     stdio: ["ignore", log, log],
   });
+  // While this process still holds the guard, so that no switch comes before the child holds it.
+  if (child.pid !== undefined) {
+    noteStart(paths.top, child.pid, command[0]!, paths.root === paths.top ? "shared" : basename(paths.root));
+  }
   child.unref();
   closeSync(log);
   return child.pid;
