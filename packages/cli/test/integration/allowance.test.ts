@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AccountAllowance, AllowanceHold, AllowanceWindow, UserConfig } from "@churn/contracts";
-import { applyReading, evaluateAllowance, readAllowance, recordHold, refreshAllowance } from "../src/allowance.ts";
+import { applyReading, evaluateAllowance, readAllowance, recordHold, refreshAllowance } from "../../src/allowance.ts";
 
 const NOW = new Date("2026-12-26T12:00:00.000Z");
 const THRESHOLDS = { slowPercent: 80, holdPercent: 95 };
@@ -170,7 +170,7 @@ const stored = (top: string) => readFileSync(join(top, "allowance.json"), "utf8"
 
 test("hold writes of concurrent processes are all kept", async (t) => {
   const { top } = setup(t);
-  const src = JSON.stringify(new URL("../src/allowance.ts", import.meta.url).href);
+  const src = JSON.stringify(new URL("../../src/allowance.ts", import.meta.url).href);
   const holds = Array.from({ length: 8 }, (_, n) => held("weekly_scoped", at(60), `Model ${n}`));
   const codes = await Promise.all(
     holds.map(async (hold) => {

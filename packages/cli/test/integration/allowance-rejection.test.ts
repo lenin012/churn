@@ -10,14 +10,14 @@ import {
   addInput, addTask, allowanceEndedBefore, cancelOrder, claimAttempt, claimTask, createOrder, type Db, holdOrder,
   migrations, nextEvent, openDb, orderById, orderHistory, originEvent, outboxAfter, queuedCandidates, recordMergeFailure,
   recordProof, setNotStarted, settleEvent, settleRejected, unfinishedAttempts, unstartedAttempt,
-} from "../src/db.ts";
+} from "../../src/db.ts";
 import {
   finished, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root as envRoot, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, started,
   terminals, TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
-import { fakeModel, type Reply } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, waking } from "./wait-state.ts";
+} from "../env.ts";
+import { fakeModel, type Reply } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, waking } from "../wait-state.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-rejection-"));
 after(() => rmSync(root, { recursive: true, force: true }));

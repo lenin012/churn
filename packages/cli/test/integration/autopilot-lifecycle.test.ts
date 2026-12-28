@@ -2,7 +2,7 @@
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
   worker,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,23 +10,23 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
+import { attach, type Context, type Pi, type Provider } from "../../assets/owner-console/attach.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
 import {
   blockOrder, createOrder, createRequest, type Db, finishRequest, linkWork, openDb, orderById, packetRows,
   requestById, requestEntries, requestRevision, requestRows, settleEvent, setRunner,
-} from "../src/db.ts";
-import { handInDelegated } from "../src/delegated-hand-in.ts";
-import { submitDelegated } from "../src/delegated-intake.ts";
-import { checksOfLandings, delegatedReport } from "../src/delegated-report.ts";
-import { beginLaunch, currentAuthority } from "../src/delegated-spend.ts";
-import { type Criterion, type DelegationCode, type GrantInput, issueGrant, liveGrant, revokeGrant } from "../src/delegation.ts";
-import type { OrderDraft } from "../src/draft.ts";
-import { agentDir } from "../src/pi.ts";
-import { project } from "../src/supervision-state.ts";
-import { superviseRun } from "../src/supervision-wake.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanWorker } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { handInDelegated } from "../../src/delegated-hand-in.ts";
+import { submitDelegated } from "../../src/delegated-intake.ts";
+import { checksOfLandings, delegatedReport } from "../../src/delegated-report.ts";
+import { beginLaunch, currentAuthority } from "../../src/delegated-spend.ts";
+import { type Criterion, type DelegationCode, type GrantInput, issueGrant, liveGrant, revokeGrant } from "../../src/delegation.ts";
+import type { OrderDraft } from "../../src/draft.ts";
+import { agentDir } from "../../src/pi.ts";
+import { project } from "../../src/supervision-state.ts";
+import { superviseRun } from "../../src/supervision-wake.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
 
 // Before the first test: during an await between two, the first could end the file, and `env.ts` would clean up.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);

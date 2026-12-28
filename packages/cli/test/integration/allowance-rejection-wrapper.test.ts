@@ -6,15 +6,15 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { AllowanceHold } from "@churn/contracts";
-import { confirmedRejection } from "../src/rejection.ts";
-import type { AttemptRecord } from "../src/start.ts";
+import { confirmedRejection } from "../../src/rejection.ts";
+import type { AttemptRecord } from "../../src/start.ts";
 import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, started, terminals,
   TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+} from "../env.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { waking } from "../wait-state.ts";
 
 const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
 const resetsAt = new Date(resetSeconds * 1000).toISOString();

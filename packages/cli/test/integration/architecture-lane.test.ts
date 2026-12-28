@@ -1,17 +1,17 @@
 // This repository's lane `architecture`: what it declares, then its blueprint and prompts in a test factory with stub
 // workers. First the curator tests' repository, which sets the environment of the whole file.
-import { clean, handIn, proposing, rows, settled, submit } from "./curate-env.ts";
-import { CHURN_STATE_DIR, git, HOME, repo, root, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { clean, handIn, proposing, rows, settled, submit } from "../curate-env.ts";
+import { CHURN_STATE_DIR, git, HOME, repo, root, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
-import { type Call, fakeModel } from "./fake.ts";
-import { mergeRow, orderState, waking } from "./wait-state.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { mergeRow, orderState, waking } from "../wait-state.ts";
 
-const source = fileURLToPath(new URL("../../..", import.meta.url));
+const source = fileURLToPath(new URL("../../../..", import.meta.url));
 const real = (file: string) => readFileSync(join(source, ".factory", file), "utf8");
 const stages = ["assess", "plan", "implement", "review"];
 const roles = ["architect", "planner", "implementer", "reviewer"];

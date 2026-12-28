@@ -6,11 +6,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
-import { runCurator } from "../src/curator-pi.ts";
-import { loadFactory } from "../src/start.ts";
-import { cli, HOME, makeRepo, repo, CHURN_STATE_DIR } from "./env.ts";
-import { fakeModel, withoutPi } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { runCurator } from "../../src/curator-pi.ts";
+import { loadFactory } from "../../src/start.ts";
+import { cli, HOME, makeRepo, repo, CHURN_STATE_DIR } from "../env.ts";
+import { fakeModel, withoutPi } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 const words: string[] = [];
 const word = (name: string) => {

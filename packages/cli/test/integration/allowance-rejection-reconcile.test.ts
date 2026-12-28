@@ -10,12 +10,12 @@ import type { AllowanceHold } from "@churn/contracts";
 import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, terminals,
   TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
+} from "../env.ts";
 import { statePaths } from "@churn/journal";
-import { claimAttempt, openDb, setTerminal } from "../src/db.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { drained, exited, waking } from "./wait-state.ts";
+import { claimAttempt, openDb, setTerminal } from "../../src/db.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { drained, exited, waking } from "../wait-state.ts";
 
 const resetSeconds = Math.floor(Date.now() / 1000) + 3600;
 const resetsAt = new Date(resetSeconds * 1000).toISOString();

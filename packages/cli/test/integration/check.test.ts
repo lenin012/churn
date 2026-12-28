@@ -4,13 +4,13 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { excerpt } from "../src/check-log.ts";
+import { excerpt } from "../../src/check-log.ts";
 import {
   claimAttempt, type Claimed, createOrder, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof,
   removeTicket, unstartedAttempt,
-} from "../src/db.ts";
-import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, churn, start, started, until, worker } from "./env.ts";
-import { mergeRow, orderState } from "./wait-state.ts";
+} from "../../src/db.ts";
+import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, churn, start, started, until, worker } from "../env.ts";
+import { mergeRow, orderState } from "../wait-state.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
       worker: ${role}

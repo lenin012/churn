@@ -10,18 +10,18 @@ import { statePaths } from "@churn/journal";
 import {
   addTask, claimAttempt, claimTask, createOrder, type Db, lock, markStopped, migrations, openDb, orderById, orderHistory,
   putBack, recheckClaim, rosterRows, setTerminal, type StartAllowance,
-} from "../src/db.ts";
-import foreman, { type ForemanContext } from "../src/foreman.ts";
-import { rosterOf } from "../src/roster.ts";
-import { type Factory, loadFactory } from "../src/start.ts";
-import { eligibleStarts, startAllowances } from "../src/worker-allowance.ts";
+} from "../../src/db.ts";
+import foreman, { type ForemanContext } from "../../src/foreman.ts";
+import { rosterOf } from "../../src/roster.ts";
+import { type Factory, loadFactory } from "../../src/start.ts";
+import { eligibleStarts, startAllowances } from "../../src/worker-allowance.ts";
 import {
   finished, HOME, json, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, start, started, terminals,
   TEST_LIMIT_MS, until, worker,
-} from "./env.ts";
-import { fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { pending, waking } from "./wait-state.ts";
+} from "../env.ts";
+import { fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { pending, waking } from "../wait-state.ts";
 
 // Before the first test: the tests made before an `await` can all end during it, and then the root is removed.
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);

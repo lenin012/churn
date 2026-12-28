@@ -9,14 +9,14 @@ import {
   addMerge, addReviewedTask, addTask, blockOrder, cancelOrder, claimAttempt, claimLeadRun, claimTask, createOrder,
   createRequest, type Db, handIn, holdOrder, openDb, orderById, orderHistory, pendingStops, queueDigest, queuedCandidates,
   recordTables, releasedOrders, setLeadWaits, setMerged, settleStopped, unhandledOrders,
-} from "../src/db.ts";
-import { reconcile } from "../src/reconcile.ts";
+} from "../../src/db.ts";
+import { reconcile } from "../../src/reconcile.ts";
 import {
   hc, HOME, makeRepo, PROJECT_STATE_DIR, processes, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, terminals, until,
-} from "./env.ts";
-import { type Call, fakeModel } from "./fake.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { exited, waking } from "./wait-state.ts";
+} from "../env.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { exited, waking } from "../wait-state.ts";
 
 makeRepo(foremanFactory());
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
