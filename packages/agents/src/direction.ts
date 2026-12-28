@@ -53,7 +53,7 @@ function readTokens(usage: any): TokenCounts | undefined {
   return Object.values(counts).every(Number.isFinite) ? counts : undefined;
 }
 
-function parse(text: string): Direction {
+function parse(text: string): { direction: Direction; endsWithMessage: boolean } {
   const todos = new Map<string, Direction["todos"][number]>();
   const calls = new Map<string, { name: string; input: any }>();
   const recentTools: Direction["recentTools"] = [];
@@ -63,6 +63,8 @@ function parse(text: string): Direction {
   const usage = new Map<string, TokenCounts>();
   let lastMessage: string | undefined;
   let lastMessageId: string | undefined;
+  // Whether the last work was an assistant's text. Metadata entries are not work.
+  let rested = false;
 
   let apiError: Direction["apiError"];
   let context: Direction["context"];
@@ -73,6 +75,8 @@ function parse(text: string): Direction {
   for (const line of lines) {
     const entry = JSON.parse(line);
     const content = entry.message?.content;
+    // A sidechain's work counts too, though nothing else of it is read.
+    if (entry.type === "assistant" || entry.type === "user") rested = false;
     if (entry.isSidechain) continue;
     if (entry.type === "assistant") {
       if (entry.isApiErrorMessage === true) {
@@ -94,7 +98,9 @@ function parse(text: string): Direction {
         // One message is written as one line per block.
         lastMessage = entry.message.id === lastMessageId ? `${lastMessage}\n\n${block.text}` : block.text;
         lastMessageId = entry.message.id;
+        rested = true;
       } else if (block.type === "tool_use") {
+        rested = false;
         calls.set(block.id, block);
         recentTools.push({ name: block.name, summary: summarize(block.input), at: entry.timestamp });
         const todo = block.name === "TaskUpdate" && todos.get(block.input.taskId);
@@ -123,7 +129,7 @@ function parse(text: string): Direction {
     tokens.cacheCreation += counts.cacheCreation;
     tokens.output += counts.output;
   }
-  return {
+  const direction = {
     todos: [...todos.values()],
     ...(lastMessage !== undefined && { lastMessage }),
     ...(context && !unfinished && { context }),
@@ -134,16 +140,27 @@ function parse(text: string): Direction {
     // The unfinished line may be model output after the error, so it confirms no rejection.
     ...(apiError && { apiError: unfinished ? {} : apiError }),
   };
+  return { direction, endsWithMessage: rested && !unfinished };
 }
 
-/** `from` is the transcript's length in bytes before a launch resumed it, so that only that launch is read. */
-export async function readDirection(transcriptPath: string, from = 0): Promise<Direction | undefined> {
+/**
+ * One reading of a transcript. `from` is its length in bytes before a launch resumed it, so that only that launch is
+ * read; `size` is the length of the whole file as read.
+ */
+export async function readTranscript(
+  transcriptPath: string,
+  from = 0,
+): Promise<{ direction: Direction; endsWithMessage: boolean; size: number } | undefined> {
   try {
     const transcript = await readFile(transcriptPath);
     if (transcript.length < from) return undefined;
-    return parse(transcript.subarray(from).toString("utf8"));
+    return { ...parse(transcript.subarray(from).toString("utf8")), size: transcript.length };
   } catch {
     // The format is not documented; a failure hides the panel and nothing else (ADR 0012).
     return undefined;
   }
+}
+
+export async function readDirection(transcriptPath: string, from = 0): Promise<Direction | undefined> {
+  return (await readTranscript(transcriptPath, from))?.direction;
 }

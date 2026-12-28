@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, readDirection } from "../../src/index.ts";
+import { createClaudeCodeAdapter, readDirection, readTranscript } from "../../src/index.ts";
 
 const sample = fileURLToPath(new URL("../fixtures/session.jsonl", import.meta.url));
 const { direction } = createClaudeCodeAdapter({});
@@ -219,4 +219,40 @@ test("counts every distinct call a permission rule refused", async () => {
 
 test("a transcript shorter than where the launch began cannot be read", async () => {
   assert.equal(await readDirection(transcript(turn("a")), 10_000), undefined);
+});
+
+const metadata = { type: "system", subtype: "turn_duration" };
+const endsWithMessage = async (text: string) => (await readTranscript(transcript(text)))?.endsWithMessage;
+
+test("says that a transcript rests on a final message", async () => {
+  assert.equal(await endsWithMessage(jsonl(said("OUTCOME: done"))), true);
+  assert.equal(await endsWithMessage(jsonl(said("OUTCOME: done"), metadata)), true);
+});
+
+test("work after a message, an error or an unfinished line leaves a transcript not resting on it", async () => {
+  const report = jsonl(said("OUTCOME: done"));
+  const later = [
+    jsonl(tool),
+    jsonl({ type: "user", message: { content: "Go on." } }),
+    jsonl(said("Sub.", { isSidechain: true })),
+    jsonl(limit({ quotaLimits: quota })),
+    `{"type":"assi`,
+  ];
+  for (const text of later) assert.equal(await endsWithMessage(report + text), false, text);
+  assert.equal(await endsWithMessage(report + jsonl(tool, said("OUTCOME: failed"), metadata)), true);
+});
+
+test("a message before where the launch began is not one to rest on", async () => {
+  const path = transcript(jsonl(said("OUTCOME: done")));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(metadata));
+  const read = (await readTranscript(path, from))!;
+  assert.equal(read.endsWithMessage, false);
+  assert.equal(read.direction.lastMessage, undefined);
+  assert.equal(read.size, statSync(path).size);
+});
+
+test("gives no reading of a damaged or truncated transcript", async () => {
+  assert.equal(await readTranscript(transcript("not json\n")), undefined);
+  assert.equal(await readTranscript(transcript(jsonl(said("a"))), 10_000), undefined);
 });
