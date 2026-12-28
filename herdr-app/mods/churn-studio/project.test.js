@@ -107,14 +107,22 @@ test("records are old only when the last read failed and the good one is past th
 
 test("a selected workspace shows its project, or else its folder", () => {
   const registered = { repo: "/work/app", registered: true };
-  assert.deepEqual(followed(registered, "/work/app/src", null), { project: "/work/app", outside: null });
-  assert.deepEqual(followed(null, "/work/site/src", "/work/site"),
+  const local = { name: "notes", machine: null };
+  assert.deepEqual(followed(registered, local, "/work/app/src", null), { project: "/work/app", outside: null });
+  assert.deepEqual(followed(null, local, "/work/site/src", "/work/site"),
     { project: "/work/site", outside: { path: "/work/site", git: true } });
-  assert.deepEqual(followed(null, "/tmp/notes", null), { project: "/tmp/notes", outside: { path: "/tmp/notes", git: false } });
+  assert.deepEqual(followed(null, local, "/tmp/notes", null),
+    { project: "/tmp/notes", outside: { path: "/tmp/notes", git: false } });
+});
+
+test("a workspace on another machine shows as that, also with the path of a local project", () => {
+  const view = followed(null, { name: "api", machine: "server" }, "/work/app", null);
+  assert.deepEqual(view.outside, { path: "server:/work/app", git: false, machine: "server", name: "api" });
+  assert.equal(outsideOf(view, [{ repo: "/work/app", registered: true }]), view.outside);
 });
 
 test("a folder with no factory shows until another project is picked or it is onboarded", () => {
-  const view = followed(null, "/work/site", "/work/site");
+  const view = followed(null, { machine: null }, "/work/site", "/work/site");
   assert.equal(outsideOf(view, []), view.outside);
   assert.equal(outsideOf(view, [{ repo: "/work/site", registered: false }]), view.outside);
   assert.equal(outsideOf(view, [{ repo: "/work/site", registered: true }]), null);

@@ -99,7 +99,9 @@ Factory the panel follows it and the terminals stay folded.
 The panel follows the selected workspace (`follow` in `main.js`). `space` is the last one it followed, so what
 the switcher picks stays until another is selected. The project is the one `suggestProject` gives among the
 registered ones. With none, `project` is the folder itself and `outside` is `{ path, git }`: the panel offers to
-onboard a Git repository, and says that any other folder has no project. A remote folder is not read.
+onboard a Git repository, and says that any other folder has no project. A remote folder is not read: `outside` is
+then `{ path, git: false, machine, name }`, `path` is `machine:folder` so that it matches no local project, and the
+panel says which machine the workspace is on and offers only "See all projects".
 
 ## Projects and targets
 
@@ -121,6 +123,8 @@ the factory view's own field.
 - The station filter keeps the open work that is at that station now, as its card counts it, so settled
   orders are hidden. It is one filter: the card, the stations dropdown and the chip all set `filter`.
 - A group with no rows is not drawn.
+- The sidebar's "Agents" part lists the factory's orders, then every other running agent (`sidebarList` in
+  `side-model.js`). An agent whose terminal is an attempt's of a listed order is that order's row.
 - Waiting and Completed start folded below `WIDE`, unless a filter is on.
 - A copy with no `role` (`mod.open`) is the menu.
 

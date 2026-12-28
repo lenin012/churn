@@ -18,6 +18,7 @@ export function sidebarOrders(projects, items) {
       name: order.slug ?? order.order,
       station: station[0].toUpperCase() + station.slice(1),
       needs,
+      terminals: order.tasks.flatMap((task) => task.attempts.map((attempt) => attempt.terminal)).filter(Boolean),
       since: needs || !running ? null : Date.parse(running.startedAt),
     };
   };
@@ -32,6 +33,12 @@ export function sidebarOrders(projects, items) {
     }
   }
   return [...rows.values()];
+}
+
+// What the sidebar's "Agents" part lists: the orders, then every agent that is not the worker of one of them.
+export function sidebarList(orders, agents, now) {
+  const workers = new Set(orders.flatMap((order) => order.terminals));
+  return { orders, agents: agentRows(agents.filter((agent) => !workers.has(agent.address)), now) };
 }
 
 export function age(ms) {

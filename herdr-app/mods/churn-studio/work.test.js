@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   asSentence, quietLine, stepChoice, afterOf, atStation, checksOf, currentStation, explain, featureOf, groupOf, hiddenLine, recordedStations, shownLine,
   stagesOf, stationCounts, totalLine, workGroups, workList,
+  markRuns,
 } from "./work.js";
 
 const task = (role, state = "passed", attempts = []) => ({ role, state, attempts });
@@ -233,4 +234,14 @@ test("a reason reads as a sentence, and the arrow keys go around a list", () => 
   assert.equal(stepChoice(choices, "a", 1), "b");
   assert.equal(stepChoice(choices, "a", -1), "b");
   assert.equal(stepChoice(choices, "b", 1), "a");
+});
+
+test("bold and code are split into runs, and an unclosed mark or a glob shows as typed", () => {
+  const run = (text, bold = false, code = false) => ({ text, bold, code });
+  assert.deepEqual(markRuns("Run **`churn check` now** or `a ** b`."), [
+    run("Run "), run("churn check", true, true), run(" now", true), run(" or "), run("a ** b", false, true), run("."),
+  ]);
+  for (const plain of ["**open", "a `tick", "2 ** 3 ** 4", "packages/** and test/**/*.js"]) {
+    assert.deepEqual(markRuns(plain), [run(plain)]);
+  }
 });

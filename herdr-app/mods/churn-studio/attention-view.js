@@ -8,10 +8,10 @@ import { ask, closeSelf, openDialog, RESULT } from "./host.js";
 import { OPEN } from "./native.js";
 import { lockTarget } from "./project.js";
 import {
-  accentButton, ago, backdrop, badge, card, COLUMNS, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, MONO,
-  path, radio, raisedButton, sheet, text, tint,
+  accentButton, ago, backdrop, badge, card, COLUMNS, dialogButton, dialogHead, dropdown, emptyState, icon, iconTile, label, marked,
+  MONO, path, radio, raisedButton, sheet, text, tint,
 } from "./ui.js";
-import { asSentence, checksOf, explain, quietLine, shortId, workList } from "./work.js";
+import { asSentence, checksOf, explain, markRuns, quietLine, shortId, workList } from "./work.js";
 
 const SEND = { Merge: "Merge now", Release: "Release now", Reply: "Send reply", Answer: "Send answer", Retry: "Send", "Hand in": "Hand in now" };
 
@@ -302,23 +302,24 @@ function questions(t, current) {
 function draft(t, record) {
   const entry = record.draft;
   if (!entry) return [prose("The draft cannot be shown.", t.blocked)];
-  const guesses = (list) => (list ?? []).map((a) => prose(`Assumption: ${a.text}`, t.accent));
+  const rich = (id, value, color) => prose(marked(`draft-${id}`, value), color);
+  const guesses = (list) => (list ?? []).map((a, i) => rich(`guess-${i}`, `Assumption: ${a.text}`, t.accent));
   if (entry.order) {
     const { title, scope, outcome, assumptions } = entry.order;
     return [part(t, "Draft", box(t)
-      .child(prose(title).font_semibold())
+      .child(rich("title", title).font_semibold())
       .when(Boolean(scope?.change?.length), (el) => el.child(prose(`Changes: ${scope.change.join(", ")}`, t.muted)))
       .when(Boolean(scope?.add?.length), (el) => el.child(prose(`Adds: ${scope.add.join(", ")}`, t.muted)))
-      .children((outcome ?? []).map((o) => prose(o.text)))
+      .children((outcome ?? []).map((o, i) => rich(`outcome-${i}`, o.text)))
       .children(guesses(assumptions)))];
   }
   const { title, slices, assumptions } = entry.feature;
   return [
-    part(t, "Draft", box(t).child(prose(title).font_semibold()).children(guesses(assumptions))),
+    part(t, "Draft", box(t).child(rich("title", title).font_semibold()).children(guesses(assumptions))),
     ...slices.map((s) => box(t)
-      .child(prose(`${s.id} · ${s.title}`).font_semibold())
-      .child(prose(s.change, t.muted))
-      .child(prose(s.outcome, t.muted))),
+      .child(rich(`${s.id}-title`, `${s.id} · ${s.title}`).font_semibold())
+      .child(rich(`${s.id}-change`, s.change, t.muted))
+      .child(rich(`${s.id}-outcome`, s.outcome, t.muted))),
   ];
 }
 
@@ -326,12 +327,15 @@ function content(t, current) {
   const { item, open } = current;
   const record = open.shown;
   if (item.kind === "request") {
-    const rows = [part(t, "Request", prose(record.text ?? ""))];
-    if (!current.form) return rows;
-    if (record.reason) rows.push(prose(record.reason, t.blocked));
-    if (open.action === "Answer") return [...rows, ...questions(t, current)];
-    if (open.action === "Retry") return [...rows, part(t, "Your answer", C.field(t, current.form.text).h(90))];
-    return [...rows, ...draft(t, record)];
+    const request = part(t, "Request", prose(marked("request-text", record.text ?? "")));
+    const reason = record.reason ? [prose(record.reason, t.blocked)] : [];
+    if (open.action === "Retry") {
+      const field = current.form ? [...reason, part(t, "Your answer", C.field(t, current.form.text).h(90))] : [];
+      return [request, ...field];
+    }
+    // What the owner acts on comes first, so the request waits for the read: it would move down when that lands.
+    if (!current.form) return current.busy ? [] : [request];
+    return [...(open.action === "Answer" ? questions(t, current) : draft(t, record)), ...reason, request];
   }
   const paths = record.ownerAction?.protectedPaths ?? [];
   const rows = [part(t, "Why it waits", prose(record.reason ? asSentence(record.reason) : explain(record)))];
@@ -378,7 +382,8 @@ export function actionDialog(view, t = theme()) {
       .child(h_flex().flex_none().gap(10).items_center()
         .child(iconTile(mark, t.blocked, tint(t.blocked)))
         .child(v_flex().flex_1().min_w(0).gap(1)
-          .child(div().whitespace_normal().text_size(13.5).font_semibold().child(item.what))
+          .child(div().truncate().text_size(13.5).font_semibold()
+            .child(markRuns(item.what).map((run) => run.text).join("")))
           .child(div().truncate().text_size(12).text_color(t.muted)
             .child(`${kind} · ${open.target.label} · ${where} · ${ago(item.record.updatedAt)}`))))
       .children(content(t, current)))

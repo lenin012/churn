@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attentionOf } from "./attention.js";
-import { age, agentRows, machineGroups, moveIndex, neighbor, sidebarOrders, spaceNeeds } from "./side-model.js";
+import { age, agentRows, machineGroups, moveIndex, neighbor, sidebarList, sidebarOrders, spaceNeeds } from "./side-model.js";
 
 const task = (role, state, result, startedAt = "2026-12-28T10:00:00Z") =>
   ({ role, state, attempts: result ? [{ result, startedAt }] : [], proofs: [] });
@@ -77,4 +77,15 @@ test("plain agents: the most urgent first, and a tab name only where two names a
     ["codex · api", "Done"],
     ["claude · website · 1", "6m"],
   ]);
+});
+
+test("the list has the orders, then every agent that is not a worker of one of them", () => {
+  const projects = [{
+    repo: "/demo", name: "demo", label: "demo", requests: [],
+    orders: [order("running", { tasks: [{ ...task("implementer", "running"), attempts: [{ result: "running", terminal: "t1" }] }] })],
+  }];
+  const agent = (address) => ({ address, status: "idle", app: "claude-code", space_name: address, tab_name: "1", seq: 0 });
+  const found = sidebarList(sidebarOrders(projects, []), [agent("t1"), agent("t2")], 0);
+  assert.deepEqual(found.orders.map((o) => o.name), ["running"]);
+  assert.deepEqual(found.agents.map((row) => row.name), ["claude-code · t2"]);
 });

@@ -4,7 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { readTextFile, run } from "herdr";
 import { openItem } from "./attention-view.js";
 import * as C from "./controls.js";
-import { accentButton, ago, icon, MONO, path, press, raisedButton, text, tint } from "./ui.js";
+import { accentButton, ago, icon, marked, MONO, path, press, raisedButton, text, tint } from "./ui.js";
 import { asSentence, checksOf, currentStation, explain, featureOf, stagesOf } from "./work.js";
 
 const STATION_NAMES = { request: "Request", plan: "Plan", build: "Build", review: "Review", test: "Test", gate: "Gate" };
@@ -151,11 +151,11 @@ function logPanel(view, t, order, check, cx) {
         .child(line || " "))));
 }
 
-function reportPanel(t, attempt) {
+function reportPanel(t, order, attempt) {
   return panel(t)
     .child(h_flex().flex_none().h(28).child(panelTitle("Last report")))
     .child(div().flex_none().max_h(130).overflow_hidden().whitespace_normal().line_height(1.45).text_size(13)
-      .child(attempt.summary));
+      .child(marked(`report-${order.order}`, attempt.summary)));
 }
 
 function detailsPanel(view, t, project, order, attempts, live) {
@@ -202,7 +202,7 @@ export function details(view, t, project, order, id, live, item, cx, width = vie
       .when(stacked, (el) => el.flex_col())
       .child(column(checkRows(view, t, order, checks, picked), 27))
       .when(Boolean(picked), (el) => el.child(column(logPanel(view, t, order, picked, cx), 34)))
-      .when(Boolean(report), (el) => el.child(column(reportPanel(t, report), 34)))
+      .when(Boolean(report), (el) => el.child(column(reportPanel(t, order, report), 34)))
       .child(column(detailsPanel(view, t, project, order, attempts, live), 37)))
     .when(order.tasks.length > 0, (el) => el
       .child(press(`history-${order.order}`, `${history ? "Hide" : "Show"} tasks and attempts`, (_e, cx) => {

@@ -11,7 +11,7 @@ import { agents, checking, run, setShared, shared, theme, updates, window } from
 import * as C from "./controls.js";
 import { openMachines, resizeSidebar, SIDEBAR_WIDTH, sidebarWidth, SUMMARY } from "./native.js";
 import { openSideMenu } from "./side-menus.js";
-import { orders } from "./side-orders.js";
+import { listed, orders } from "./side-orders.js";
 import { initSpaces, readMachines, sidebarRow, workspaces } from "./side-spaces.js";
 import { badge, icon, path } from "./ui.js";
 
@@ -97,7 +97,8 @@ export function sidebar(view, t = theme()) {
 
 // The rail of the folded terminals, in the factory view.
 export function rail(t = theme()) {
-  const count = shared(SUMMARY)?.orders?.length || agents().length;
+  const found = listed();
+  const count = found.orders.length + found.agents.length;
   return v_flex().size_full().pt(10).gap(10).items_center()
     .child(C.icon(t, "rail-terminals", path("terminal"), "Show terminals", () => {
       run("layout.show", { id: "sheet" });

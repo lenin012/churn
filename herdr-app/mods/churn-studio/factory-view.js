@@ -24,7 +24,8 @@ const WHY = {
   "Start new work": "Reply unread",
 };
 
-const attemptsOf = (record) => Math.max(0, ...(record.tasks ?? []).map((task) => task.attempts.length));
+const attemptsOf = (record) => (record.tasks ?? []).reduce((sum, task) => sum + task.attempts.length, 0);
+const attemptsLabel = (count) => `${count} attempt${count === 1 ? "" : "s"}`;
 const stationOf = (item) => (item.kind === "request" ? "request" : currentStation(item.record));
 // The narrowest panel where the table has its header and every column, and the title still reads.
 const WIDE = 860;
@@ -124,13 +125,20 @@ function workRow(view, t, size, group, row, state, live, columns, cx) {
   const last = text(ago(row.updatedAt), 12, t.muted);
   // A column has room for one of the two: what it waits for says more than its age.
   if (columns) end = h_flex().flex_none().gap(8).items_center().child(why || last).when(Boolean(end), (el) => el.child(end));
+  // Over every project the row says which one it is, without a column of its own.
+  const scoped = state.project === null || state.project === "all";
+  const work = scoped
+    ? h_flex().min_w(0).gap(8).items_center()
+      .child(text(project.label, 12, t.muted).max_w(110).truncate())
+      .child(title(row.title))
+    : title(row.title);
   line.children(cells(t, size, {
     mark: icon(mark, 15, t[color]),
     id: mono(t, row.name).flex_shrink(1),
-    title: title(row.title),
+    title: work,
     station: row.station && chip(NAMES[row.station], t),
     why,
-    attempts: tries > 0 && text(`Attempt ${tries}`, 12, t.muted),
+    attempts: tries > 0 && text(attemptsLabel(tries), 12, t.muted),
     last,
     end,
   }));
@@ -166,7 +174,7 @@ function progressCard(view, t, row, state) {
     .child(stageBar(t, row.station).w_full())
     .when(Boolean(order), (el) => el.child(h_flex().w_full().gap(8).items_center()
       .child(div().flex_1().min_w(0).child(mono(t, order.branch ?? "").flex_shrink(1)))
-      .when(tries > 0, (card) => card.child(text(`Attempt ${tries}`, 12, t.muted)))));
+      .when(tries > 0, (card) => card.child(text(attemptsLabel(tries), 12, t.muted)))));
 }
 
 // Waiting and Completed start folded where there is no room for the wide table.
@@ -247,7 +255,7 @@ function orderColumn(view, t, { project, order, item }, state, live, cx) {
       .child(div().flex_none().whitespace_normal().text_size(15).font_semibold().child(order.title || order.slug))
       .child(h_flex().flex_none().gap(8).flex_wrap()
         .when(Boolean(station), (el) => el.child(chip(NAMES[station], t)))
-        .when(tries > 0, (el) => el.child(chip(`Attempt ${tries}`, t)))
+        .when(tries > 0, (el) => el.child(chip(attemptsLabel(tries), t)))
         .when(blocked, (el) => el.child(pill(order.state === "blocked" ? "Blocked" : "Check failed", t.blocked)))))
     .child(details(view, t, project, order, `${project.repo} ${order.order}`, live, item, cx, width));
 }

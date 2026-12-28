@@ -111,6 +111,24 @@ export function stepChoice(choices, at, by) {
   return choices[(place + by + choices.length) % choices.length][0];
 }
 
+// Splits text at `**bold**` and backtick code, the two marks that are drawn. An unclosed mark stays as typed.
+// Stars beside a word or a slash are a glob, not a mark.
+const MARKED = /`([^`\n]+)`|(?<![\w*/])\*\*(?=[^\s*])((?:`[^`\n]*`|[^`\n])*?[^\s*])\*\*(?![\w*/])/g;
+
+export function markRuns(value, bold = false) {
+  const runs = [];
+  const add = (text, code = false) => text && runs.push({ text, bold, code });
+  let from = 0;
+  for (const found of value.matchAll(MARKED)) {
+    add(value.slice(from, found.index));
+    if (found[1] === undefined) runs.push(...markRuns(found[2], true));
+    else add(found[1], true);
+    from = found.index + found[0].length;
+  }
+  add(value.slice(from));
+  return runs;
+}
+
 export const shortId = (request) => `REQ-${request.slice(-3)}`;
 // How many completed orders show before "Show more".
 const COMPLETED_SHOWN = 3;

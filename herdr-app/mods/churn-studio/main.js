@@ -213,7 +213,7 @@ export default class ChurnStudio extends View {
       this.following = false;
       // Another one was selected meanwhile: the next turn takes it.
       if (spaces().find((s) => s.active)?.id !== space.id) return;
-      const next = followed(project, folder || space.name, top);
+      const next = followed(project, space, folder || space.name, top);
       // The onboarding of this very folder stays: its own terminal is a new workspace.
       if (this.onboard && !this.onboard.busy && this.onboard.repo?.top !== next.project) this.onboard = null;
       this.openList = null;
@@ -482,8 +482,18 @@ export default class ChurnStudio extends View {
     return (Object.values(this.errors)[0]?.message ?? "").replace(/[.\s]+$/, "");
   }
 
-  // The selected workspace's folder has no factory.
-  outsidePage(t, { path: folder, git }) {
+  // The selected workspace's folder has no factory, or is on another machine.
+  outsidePage(t, { path: folder, git, machine, name: space }) {
+    const link = { id: "outside-all", label: "See all projects", action: (_e, cx) => this.change({ project: ALL }, cx) };
+    if (machine) {
+      return emptyState(t, {
+        id: "studio-outside",
+        mark: "folder",
+        title: `${space} is on ${machine}`,
+        line: "The factory here sees only the projects on this computer.",
+        link,
+      });
+    }
     const name = folder.split("/").filter(Boolean).at(-1);
     return emptyState(t, {
       id: "studio-outside",
@@ -495,7 +505,7 @@ export default class ChurnStudio extends View {
       buttons: [git
         ? { id: "outside-onboard", label: `Onboard ${name}`, action: (cx) => openOnboarding(this, folder, cx) }
         : { id: "outside-open", label: "Open a project", action: (cx) => chooseRepository(this, "open", cx) }],
-      link: { id: "outside-all", label: "See all projects", action: (_e, cx) => this.change({ project: ALL }, cx) },
+      link,
     });
   }
 

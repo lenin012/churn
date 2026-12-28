@@ -4,12 +4,12 @@
 // Copyright 2026 Stefano Ginella, Apache License 2.0. Power Tools' files derive from Herdr (https://herdr.dev),
 // also Apache License 2.0. Modified for Churn Studio.
 //
-// The "Agents" part of the sidebar: the factory's orders, or without a factory the terminals' agents.
+// The "Agents" part of the sidebar: the factory's orders, then the terminals' other agents.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, run, setAgentOrder, setShared, shared } from "herdr";
 import { OPEN, showTerminals, SUMMARY } from "./native.js";
-import { age, agentRows } from "./side-model.js";
+import { age, sidebarList } from "./side-model.js";
 import { sectionHeading, sidebarRow } from "./side-spaces.js";
 import { icon, text } from "./ui.js";
 
@@ -65,27 +65,20 @@ function agentRow(t, { agent, name, note: said }) {
     .child(note(t, said));
 }
 
+export const listed = () => sidebarList(shared(SUMMARY)?.orders ?? [], agents(), Date.now());
+
 export function orders(t) {
-  const summary = shared(SUMMARY);
-  // With no registered repository there is no factory, so the plain agents are what there is to list.
-  const factory = summary?.projects?.some((project) => project.registered);
   const now = Date.now();
-  let rows;
-  if (factory) {
-    rows = (summary.orders ?? []).map((order) => orderRow(t, order, now));
-  } else {
-    const found = agentRows(agents(), now);
-    setAgentOrder(found.map(({ agent }) => agent.address));
-    rows = found.map((row) => agentRow(t, row));
-  }
+  const found = listed();
+  setAgentOrder(found.agents.map(({ agent }) => agent.address));
+  const rows = [...found.orders.map((order) => orderRow(t, order, now)), ...found.agents.map((row) => agentRow(t, row))];
   return [
     sectionHeading(t, "Agents").mt(14).pr(16)
       .child(h_flex().flex_none().h(20).min_w(20).px(6).rounded(10).items_center().justify_center().bg(t.raised)
         .child(text(`${rows.length}`, 11.5, t.muted).font_bold())),
     v_flex().id("side-agents").flex_1().min_h(64).gap(1).overflow_y_scroll()
       .children(rows.length ? rows : [
-        div().flex_none().h(26).px(16).flex().items_center().text_size(13).text_color(t.muted)
-          .child(factory ? "No orders in progress" : "No agents running"),
+        div().flex_none().h(26).px(16).flex().items_center().text_size(13).text_color(t.muted).child("Nothing is running"),
       ]),
   ];
 }

@@ -1,9 +1,9 @@
 // The brand's parts, drawn from the theme: icons, pills, chips and buttons.
 import { div, image, svg } from "gpui-kit";
-import { Button, h_flex, Popover, v_flex } from "gpui-base";
+import { Button, h_flex, Popover, TextView, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import * as C from "./controls.js";
-import { stepChoice } from "./work.js";
+import { markRuns, stepChoice } from "./work.js";
 
 export const MONO = "JetBrains Mono";
 // From this panel width the factory's groups stand side by side and an opened order has a column of its own.
@@ -32,6 +32,20 @@ export const badge = (count, color, fill = tint(color)) =>
 export const chip = (label, t) =>
   h_flex().flex_none().h(22).px(9).rounded(6).items_center().bg(t.raised).border(1).border_color(t.border)
     .child(text(label, 12, t.muted).font_medium());
+
+const escaped = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+// Text with its marks drawn. Only TextView wraps differently styled runs as one line, and only a marked line needs it.
+export const marked = (id, value) =>
+  v_flex().flex_none().children(value.split("\n").map((line, i) => {
+    const runs = markRuns(line);
+    if (!runs.some((run) => run.bold || run.code)) return div().whitespace_normal().child(line || " ");
+    const html = runs.map(({ text, bold, code }) => {
+      const inner = code ? `<code>${escaped(text)}</code>` : escaped(text);
+      return bold ? `<b>${inner}</b>` : inner;
+    });
+    return TextView.html(`${id}-${i}`, `<p>${html.join("")}</p>`);
+  }));
 
 // A bare clickable box: the caller styles it.
 export const press = (id, label, action) =>
