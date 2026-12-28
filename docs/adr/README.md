@@ -206,3 +206,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair | proposed |
 | [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix | proposed |
 | [0087](0087-author-lane-definitions-through-intake.md) | The owner authors lane definitions through intake | proposed |
+| [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
