@@ -11,7 +11,7 @@ import {
   requestEntries, requestRevision, type RequestRow, requestRows, workOf,
 } from "./db.ts";
 import { compareDraft, currentDraft, handInDelegated } from "./delegated-hand-in.ts";
-import { act, covers, DelegationError, liveGrant, type Operation, type Scope } from "./delegation.ts";
+import { act, assertRetryLeft, covers, DelegationError, liveGrant, type Operation, type Scope } from "./delegation.ts";
 import { superviseDetached } from "./detach.ts";
 import { KINDS, type Questions } from "./draft.ts";
 import { canonical } from "./project-home.ts";
@@ -197,12 +197,12 @@ export async function answerDelegated(
         exists: (name) => inBranch(authority.repo, branch, name),
       });
       if (refusal) throw new DelegationError("ineligible", refusal);
+      if (by.actor === "supervision") assertRetryLeft(db, requestId, grant);
     } else if (!asked.length || choices.length !== asked.length || asked.some((q, i) => !q.options[choices[i]!])) {
       throw new DelegationError("ineligible", "it takes one listed option for each question that waits");
     }
     const questions = asked.map(({ question, options }, i) => ({ question, options, chosen: options[choices[i]!]! }));
     const text = questions.map(({ chosen }, i) => `${i + 1}. ${chosen}`).join("\n");
-    delegate(db, authority, by, requestId);
     addAnswer(db, requestId, text, { grantId, confirmationId, operationId: by.id, questions, justification });
   });
 }
@@ -306,14 +306,16 @@ export async function reviseDelegated(
     const { state, entries } = rowOf(db, authority, requestId);
     const grant = liveGrant(db, grantId!, authority, { session });
     const found = compareDraft(grant, state === "drafted" ? currentDraft(entries) : undefined, protectedPaths);
-    if (found.verdict === "correct") return found.sentences.join("\n");
+    if (found.verdict === "correct") {
+      if (by.actor === "supervision") assertRetryLeft(db, requestId, grant);
+      return found.sentences.join("\n");
+    }
     throw new DelegationError("ineligible",
       found.verdict === "owner" ? found.reasons.join(" ") : "the draft fits, and needs no correction");
   };
   return curated(intake, operation, () => {
     if (confirmationId && !text?.trim()) throw new DelegationError("bad_input", "a revision has a text");
     const answer = confirmationId ? text! : corrections();
-    delegate(db, authority, by, requestId);
     addAnswer(db, requestId, answer, { grantId, confirmationId, operationId: by.id });
   });
 }

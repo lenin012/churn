@@ -10,7 +10,13 @@ import {
 import { classify, project, type Snapshot } from "../src/supervision-state.ts";
 
 const now = new Date();
-const newDb = () => openDb(join(mkdtempSync(join(root, "supervision-")), "churn.sqlite"));
+function newDb() {
+  const db = openDb(join(mkdtempSync(join(root, "supervision-")), "churn.sqlite"));
+  db.exec(`INSERT INTO grants (grant_id, repo, level, side, account, route, criteria, scope, actions, choices, limits, state,
+    version, expires_at, created_at, updated_at) VALUES ('g', '/a', 'outcome', 's', 'a', 'r', '[]', '{}', '[]', '[]', '{}',
+    'active', 1, '', '', '')`);
+  return db;
+}
 
 /** A delegated work order. Its grant is only named: supervision reads what is linked. */
 function delegated(db: Db, repo: string, slug: string, title = slug) {

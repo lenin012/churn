@@ -2,14 +2,18 @@ import { configure, repo, root } from "./env.ts";
 import { commitOnMain } from "./feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CheckSpec } from "@churn/contracts";
 import { statePaths } from "@churn/journal";
-import { createRequest, finishRequest, openDb, requestRevision, requestRows, setMerged } from "../src/db.ts";
+import {
+  createOrder, createRequest, finishRequest, linkWork, openDb, operationById, pendingIntents, requestById,
+  requestEntries, requestRevision, requestRows, setMerged,
+} from "../src/db.ts";
+import { resolveIntent } from "../src/delegated-blockers.ts";
 import { handInDelegated } from "../src/delegated-hand-in.ts";
-import { delegatedReport } from "../src/delegated-report.ts";
+import { delegatedReport, followUpId } from "../src/delegated-report.ts";
 import { currentAuthority } from "../src/delegated-spend.ts";
 import { type GrantInput, issueGrant } from "../src/delegation.ts";
 import type { OrderDraft } from "../src/draft.ts";
@@ -34,7 +38,7 @@ const grantInput: GrantInput = {
     { id: "o2", text: "The name is readable.", check: "test", evidence: "visual" },
   ],
   scope: { paths: ["src/**"], leave: [] },
-  actions: ["hand_in"],
+  actions: ["submit", "hand_in"],
   choices: [],
   limits: { retries: 1, concurrent: 2, ceilingMicros: null },
   expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
@@ -57,16 +61,34 @@ async function setUp() {
   const db = openDb(paths.db);
   const { grantId } = issueGrant(db, authority, "issue", grantInput);
   const requestId = createRequest(db, { repo, text: "PRIVATE-TEXT", origin: "external" });
+  linkWork(db, { subjectId: requestId, repo: authority.repo, kind: "request", grantId, scope: grantInput.scope });
   finishRequest(db, requestId, { kind: "order", order: draft });
   const revision = requestRevision(requestRows(db)[0]!)!;
   const { orders } = await handInDelegated({ db, paths, authority, wake: () => {} },
     { id: randomUUID(), grantId, actor: "assistant" }, { requestId, revision });
   const orderId = orders[0]!.order;
   const report = (now = new Date()) => delegatedReport(db, authority.repo, now, checksOf).grants[0]!;
-  return { db, grantId, orderId, report };
+  /** The order of a later slice of the same request. */
+  const later = () => {
+    const { orderId: id } = createOrder(db, {
+      factory: "t", repo, slug: "later", title: "later", goal: "g", direct: false, definitionHash: "",
+    });
+    linkWork(db, { subjectId: id, repo: authority.repo, kind: "order", grantId, scope: grantInput.scope });
+    db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)").run(id, requestId);
+    return id;
+  };
+  const started: string[] = [];
+  /** One run of supervision. Returns the follow-up request, if there is one. */
+  const supervise = async () => {
+    project(db, authority.repo);
+    const start = (_: unknown, __: unknown, id: string) => void started.push(id);
+    for (const id of pendingIntents(db, authority.repo)) await resolveIntent({ db, paths, wake: () => {}, start }, id);
+    return operationById(db, authority.repo, followUpId(grantId))?.target;
+  };
+  return { db, grantId, orderId, later, report, started, supervise };
 }
 
-/** A finished task, and the merge's passed proof on `at`. */
+/** A finished task, and the merge's passed proofs on `at`, one of each check that the factory requires. */
 function prove(db: ReturnType<typeof openDb>, orderId: string, at: string) {
   const now = new Date().toISOString();
   db.prepare(
@@ -79,7 +101,8 @@ function prove(db: ReturnType<typeof openDb>, orderId: string, at: string) {
   ).run(orderId, now, now);
   db.prepare(
     `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
-       output_sha256, ran_at) VALUES (?, 'test', ?, 'task', 'attempt', 't', 0, 1, 0, '/merge/test.log', 'h', ?)`,
+       output_sha256, ran_at) SELECT ?, value, ?, 'task', 'attempt', 't', 0, 1, 0, '/merge/test.log', 'h', ?
+     FROM json_each('["install", "typecheck", "test"]')`,
   ).run(orderId, at, now);
 }
 
@@ -108,6 +131,41 @@ test("a passed proof on another commit does not verify", async () => {
   prove(made.db, made.orderId, "0".repeat(40));
   setMerged(made.db, made.orderId, commit);
   assert.equal(made.report().work[0]!.criteria![0]!.status, "unverified");
+});
+
+test("one follow-up is submitted for a missing proof, once no other work of the grant is unfinished", async () => {
+  const { db, orderId, later, started, supervise } = await setUp();
+  const second = later();
+  setMerged(db, orderId, commit);
+  assert.equal(await supervise(), undefined);
+
+  setMerged(db, second, commit);
+  const requestId = await supervise();
+  assert.ok(requestId);
+  assert.equal(requestById(db, requestId).text, grantInput.criteria[0]!.text);
+  assert.equal(await supervise(), requestId);
+  assert.deepEqual(started, [requestId]);
+  assert.deepEqual(requestEntries(db, requestId), []);
+});
+
+test("no follow-up is submitted when only the coverage of the checks is unknown", async () => {
+  const { db, orderId, supervise } = await setUp();
+  // The factory of the repository declares no `runFiles`.
+  prove(db, orderId, commit);
+  setMerged(db, orderId, commit);
+  assert.equal(await supervise(), undefined);
+});
+
+test("no follow-up is submitted for a criterion that another landing verifies", async () => {
+  const factory = readFileSync(join(repo, ".factory/factory.yaml"), "utf8");
+  const covering = commitOnMain(".factory/factory.yaml",
+    factory.replace(/(\n    test: .*) \}\n/, `$1, runFiles: { run: "true", files: "**/*.test.ts" } }\n`).trimEnd());
+  const { db, orderId, later, supervise } = await setUp();
+  const verifying = later();
+  prove(db, verifying, covering);
+  setMerged(db, verifying, covering);
+  setMerged(db, orderId, covering);
+  assert.equal(await supervise(), undefined);
 });
 
 test("a finished worker with no merge is not landed, and cancelled and stalled differ from it", async () => {

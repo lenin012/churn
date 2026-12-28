@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import { authorityFrom } from "../src/admission.ts";
-import { type Db, linkWork, openDb, orderRevision, workOf } from "../src/db.ts";
+import { type Db, linkWork, openDb, orderRevision, releaseWork, workOf } from "../src/db.ts";
 import {
   act, adjustGrant, confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, liveGrant,
   type Operation, pauseGrant, resumeGrant, revokeGrant,
@@ -142,11 +142,15 @@ const operation = (db: Db, grantId: string, changes: Partial<Operation> = {}): O
   ...changes,
 });
 
-/** A database with an order and a grant, and an effect that changes the order and counts its runs. */
+const link = (db: Db, subjectId: string, grantId: string) =>
+  linkWork(db, { subjectId, repo: "/repo", kind: "order", grantId, scope: { paths: [], leave: [] } });
+
+/** A database with a grant and an order of it, and an effect that changes the order and counts its runs. */
 function gated(changes: Partial<GrantInput> = {}) {
   const db = newDb();
   addOrder(db, "t/a");
   const { grantId } = issueGrant(db, authority, "issue", input(changes), before);
+  link(db, "t/a", grantId);
   const runs = { n: 0 };
   const effect = () => {
     runs.n++;
@@ -169,6 +173,8 @@ test("a refused operation runs no effect and changes no order or request", () =>
     ["action", () => [{ action: "merge" }]],
     ["revision", () => [{ revision: "old" }]],
     ["revision", () => [{ revision: null }]],
+    ["request", ({ db }) => (releaseWork(db, "t/a"), [{}])],
+    ["request", ({ db }) => (addOrder(db, "t/own"), [{ target: "t/own", revision: orderRevision(db, "t/own")! }])],
     ["over_limit", () => [{ action: "hand_in" }], { limits: { ...limits, concurrent: 0 } }],
   ];
   for (const [code, arrange, changes] of cases) {
@@ -212,7 +218,7 @@ test("an expiry seen by a refused operation survives its rollback", () => {
 test("linked work counts against concurrent until it is finished", () => {
   const { db, grantId, effect } = gated({ limits: { ...limits, concurrent: 1 } });
   addOrder(db, "t/b");
-  linkWork(db, { subjectId: "t/b", repo: "/repo", kind: "order", grantId, scope: { paths: [], leave: [] } });
+  link(db, "t/b", grantId);
   assert.equal(workOf(db, "t/b")!.grantId, grantId);
   const asked = operation(db, grantId, { action: "hand_in" });
   refused("over_limit", () => act(db, asked, authority, effect, before));
@@ -248,6 +254,7 @@ test("a revoke stops an operation only when it commits first", () => {
     const [owner, assistant] = [openDb(path), openDb(path)];
     addOrder(owner, "t/a");
     const { grantId } = issueGrant(owner, authority, "issue", input(), before);
+    link(owner, "t/a", grantId);
     const asked = operation(assistant, grantId);
     const run = () => act(assistant, asked, authority, () => "done", before);
     if (revokeFirst) {

@@ -97,8 +97,14 @@ export function makeRepo(files: Record<string, string>) {
   configure();
 }
 
-export const configure = (extra = "") =>
-  writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"), `accounts:\n  personal: {}\n  work: {}\n${extra}`);
+export function configure(extra = "") {
+  // With a side, the account needs a sign-in for pi.
+  const signIn = extra.startsWith("side:") ? join(root, "sign-in") : undefined;
+  if (signIn) mkdirSync(signIn, { recursive: true });
+  if (signIn) writeFileSync(join(signIn, "auth.json"), "{}");
+  writeFileSync(join(CHURN_CONFIG_DIR!, "config.yaml"),
+    `accounts:\n  personal: {${signIn ? ` piSignInDir: ${signIn} ` : ""}}\n  work: {}\n${extra}`);
+}
 
 export const churn = (args: string[], env: Record<string, string> = {}) =>
   spawnSync(process.execPath, [cli, ...args], { cwd: repo, env: { ...process.env, ...env }, encoding: "utf8" });

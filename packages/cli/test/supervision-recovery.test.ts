@@ -8,13 +8,13 @@ import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import {
   createOrder, createRequest, type Db, failRequest, finishRequest, linkWork, openDb, packetRows, requestById,
-  requestEntries, settleEvent, setRunner, supervisionDue,
+  blockOrder, orderById, requestEntries, settleEvent, setRunner, supervisionDue,
 } from "../src/db.ts";
 import { submitDelegated } from "../src/delegated-intake.ts";
 import { currentAuthority } from "../src/delegated-spend.ts";
-import { issueGrant, revokeGrant } from "../src/delegation.ts";
+import { adjustGrant, issueGrant, pauseGrant, resumeGrant, revokeGrant } from "../src/delegation.ts";
 import { superviseDetached } from "../src/detach.ts";
-import type { OrderDraft } from "../src/draft.ts";
+import type { OrderDraft, Questions } from "../src/draft.ts";
 import { project } from "../src/supervision-state.ts";
 import { superviseRun } from "../src/supervision-wake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -35,7 +35,12 @@ const draft: OrderDraft = {
   assumptions: [],
   decided: [],
 };
-const minutesLater = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+type Result = Parameters<typeof finishRequest>[2];
+const asks = (question: string, kind: Questions["questions"][number]["kind"] = "public_name"): Result => ({
+  kind: "questions",
+  questions: [{ field: "outcome.o1", question, kind, options: ["ERR_NEW", "ERR_OTHER"], default: "ERR_NEW", blocks: true }],
+});
+const minutesLater =(minutes: number) => new Date(Date.now() + minutes * 60_000);
 
 /** Its own state directory, with a grant, and stand-ins for what the run starts. */
 function setUp() {
@@ -47,8 +52,8 @@ function setUp() {
     outcome: "errors have names",
     criteria: [{ id: "o1", text: "An error has a name.", check: "test", evidence: "automated" }],
     scope: { paths: ["src/**"], leave: [] },
-    actions: ["submit", "hand_in", "retry"],
-    choices: [],
+    actions: ["submit", "answer", "revise", "hand_in", "retry"],
+    choices: ["public_name"],
     limits: { retries: 1, concurrent: 9, ceilingMicros: null },
     expiresAt: minutesLater(180).toISOString(),
   });
@@ -62,11 +67,11 @@ function setUp() {
     },
   };
   /** A delegated request with a draft that fits, as the curator's run leaves it. */
-  const drafted = () => {
+  const drafted = (result: Result = { kind: "order", order: draft }) => {
     const requestId = randomUUID();
     submitDelegated({ db, paths, authority, start: stand.start }, { id: randomUUID(), grantId, actor: "assistant" },
       { requestId, text: "name the error" });
-    finishRequest(db, requestId, { kind: "order", order: draft });
+    finishRequest(db, requestId, result);
     return requestId;
   };
   return { db, paths, grantId, woken, started, stand, drafted };
@@ -114,6 +119,64 @@ test("a stall wakes the order once, and then asks the owner", async () => {
   await superviseRun(authority.repo, { ...stand, now: minutesLater(62) });
   assert.deepEqual(woken, [orderId]);
   assert.equal(packetRows(db, authority.repo).length, 1);
+});
+
+test("a curator that never settles is sent back up to the retry limit, and then the owner is asked", async () => {
+  const reworded = (n: number): Result =>
+    ({ kind: "order", order: { ...draft, outcome: [{ id: "o1", text: `Wording ${n}.` }] } });
+  for (const result of [reworded, (n: number) => asks(`Which name, time ${n}?`)]) {
+    const { db, started, stand, drafted } = setUp();
+    const id = drafted(result(1));
+    await superviseRun(authority.repo, stand);
+    finishRequest(db, id, result(2));
+    await superviseRun(authority.repo, stand);
+    await superviseRun(authority.repo, stand);
+    // The submission, and one retry.
+    assert.deepEqual(started, [id, id]);
+    assert.equal(requestById(db, id).state, result === reworded ? "drafted" : "asked");
+    const packets = packetRows(db, authority.repo);
+    assert.equal(packets.length, 1);
+    assert.match(JSON.stringify(packets[0]!.body), /its 1 retries are used up/);
+  }
+});
+
+test("what a pause or a ceiling stopped goes on after the resume or the adjustment, and nothing else does", async () => {
+  const { db, grantId, woken, stand, drafted } = setUp();
+  const { orderId, eventId } = createOrder(db, {
+    factory: "t", repo, slug: "a", title: "a", goal: "g", direct: false, definitionHash: "",
+  });
+  settleEvent(db, eventId);
+  linkWork(db, { subjectId: orderId, repo: authority.repo, kind: "order", grantId, scope: { paths: [], leave: [] } });
+  blockOrder(db, orderId, "the grant is paused", undefined, "grant");
+  const requestId = drafted();
+  const open = () => packetRows(db, authority.repo).filter(({ state }) => state === "open");
+  const states = () => [requestById(db, requestId).state, orderById(db, orderId).state];
+  const seen = new Set<string>();
+  for (const round of [1, 2]) {
+    pauseGrant(db, authority, `pause ${round}`, grantId);
+    await superviseRun(authority.repo, stand);
+    assert.deepEqual(states(), ["drafted", "blocked"]);
+    assert.equal(open().length, 2);
+    for (const { id } of open()) seen.add(id);
+    resumeGrant(db, authority, `resume ${round}`, grantId);
+    assert.equal(open().length, 0);
+    assert.equal(supervisionDue(db, authority.repo), true);
+  }
+  // Each pause tells the owner anew.
+  assert.equal(seen.size, 4);
+
+  const asked = drafted(asks("Which behavior?", "behavior"));
+  const cap = (ceilingMicros: number | null) =>
+    adjustGrant(db, authority, `cap ${ceilingMicros}`, grantId, { limits: { retries: 1, concurrent: 9, ceilingMicros } });
+  cap(10);
+  await superviseRun(authority.repo, stand);
+  assert.deepEqual(states(), ["handed_in", "blocked"]);
+  assert.equal(open().length, 2);
+  cap(null);
+  await superviseRun(authority.repo, stand);
+  assert.deepEqual(states(), ["handed_in", "open"]);
+  assert.equal(woken.at(-1), orderId);
+  assert.deepEqual(open().map(({ subjectId }) => subjectId), [asked]);
 });
 
 test("nothing starts after a revocation or an expiry", async () => {

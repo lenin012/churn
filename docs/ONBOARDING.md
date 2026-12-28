@@ -606,9 +606,9 @@ For a small change that you do not want to send through the factory, ask the ass
 
 The mode is kept in memory only. After a start, a reload, a change of session, or a change of anything that the console is bound to, it is Read-only again. What you type in the chat gives no permission.
 
-**A grant** says what the factory may do without you. Choose **New grant**, and type the outcome, the criteria (one per line, with `visual:` before one that needs eyes) and the paths (a file or `dir/**`, with `!` before one to leave alone). Then pick the permissions, the choices it may make, the retries, the work at once, the hours, and an optional monetary ceiling. It shows the whole grant before you issue it. A live grant moves its work also with the console closed, in every mode.
+**A grant** says what the factory may do without you. Choose **New grant**, and type the outcome, the criteria (one per line, with `visual:` before one that needs eyes) and the paths (a file or `dir/**`, with `!` before one to leave alone). Then pick the permissions, the choices it may make, the retries, the work at once, the hours, and an optional monetary ceiling. It shows the whole grant before you issue it. A live grant moves its work also with the console closed, in every mode. It moves only what was submitted under it, and never what you took over. Each answer and correction that it makes with the console closed counts as a retry.
 
-To stop it, open the grant and choose **Pause** or **Revoke**. Both stop new operations, launches and landings by the foreman. Running work finishes, and the console names it. **Resume** takes up a paused grant. A revoke is final. Neither undoes a landing.
+To stop it, open the grant and choose **Pause** or **Revoke**. Both stop new operations, launches and landings by the foreman. Running work finishes, and the console names it. **Resume** takes up a paused grant and the work that the pause stopped, and new limits take up what the old ones stopped. A revoke is final. Neither undoes a landing.
 
 **These always come back to you**, as a decision under `Autopilot` or as a blocked order:
 

@@ -3742,14 +3742,34 @@ export interface StoredPacket {
   resolution: string | null;
 }
 
-/** One packet for a subject's state: a second one of the same is not stored. */
+/**
+ * What was refused for one of these reasons is pending again, and its open packets are out of date. A project or session
+ * bound narrows every grant of the repository, so it revives the work of all.
+ */
+export function reviveIntents(db: Db, { repo, level, grantId }: Grant, codes: string[]): void {
+  const stopped = `state = 'open' AND repo = ?1 AND (?2 IS NULL OR grant_id = ?2)
+    AND json_extract(body, '$.why.code') IN (SELECT value FROM json_each(?3))`;
+  const of = [repo, level === "outcome" ? grantId : null, JSON.stringify(codes)];
+  db.prepare(
+    `UPDATE intents SET state = 'pending' WHERE state = 'refused'
+     AND (subject_id, state_key) IN (SELECT subject_id, state_key FROM packets WHERE ${stopped})`,
+  ).run(...of);
+  db.prepare(`UPDATE packets SET state = 'stale', resolved_at = ?4 WHERE ${stopped}`).run(...of, now());
+}
+
+/**
+ * One packet for a subject's state: a second one of the same is not stored, unless the first is out of date. It then has
+ * a new id, so that the owner is told of it again.
+ */
 export function addPacket(
   db: Db,
   packet: { repo: string; grantId: string; subjectId: string; stateKey: string; body: unknown },
 ): void {
   db.prepare(
     `INSERT INTO packets (id, repo, grant_id, subject_id, state_key, body, state, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?) ON CONFLICT (subject_id, state_key) DO NOTHING`,
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?) ON CONFLICT (subject_id, state_key) DO UPDATE SET id = excluded.id,
+       grant_id = excluded.grant_id, body = excluded.body, state = 'open', resolution = NULL,
+       created_at = excluded.created_at, resolved_at = NULL WHERE packets.state = 'stale'`,
   ).run(randomUUID(), packet.repo, packet.grantId, packet.subjectId, packet.stateKey, JSON.stringify(packet.body), now());
 }
 
@@ -3779,12 +3799,16 @@ export function stalePackets(db: Db, subjectId: string, stateKey: string | null)
     .run(now(), subjectId, stateKey);
 }
 
-/** How often the work of a subject has been retried under a grant. */
+/**
+ * How often the work of a subject has been retried under a grant. Each answer and correction of supervision starts the
+ * curator again too, so it counts as one.
+ */
 export function countRetries(db: Db, subjectId: string, grantId: string): number {
   return db
     .prepare(
-      `SELECT count(*) AS n FROM operations WHERE target = ? AND grant_id = ? AND action = 'retry' AND outcome = 'committed'
-       AND json_extract(result, '$.counted')`,
+      `SELECT count(*) AS n FROM operations WHERE target = ? AND grant_id = ? AND outcome = 'committed'
+       AND (action = 'retry' AND json_extract(result, '$.counted')
+         OR actor = 'supervision' AND action IN ('answer', 'revise'))`,
     )
     .get(subjectId, grantId)!.n as number;
 }

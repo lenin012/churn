@@ -5,7 +5,7 @@ import { checksAt, eligibleFiles } from "./checks.ts";
 import {
   countRetries, type Db, fileProof, grantOperations, grantRows, grantWork, hasPassingProof, isLanding, landedFacts,
   latestReview, milestoneRows, oneOrderFeature, operationById, packetRows, readSnapshot, requestEntries, requiredChecks,
-  unverified,
+  delegatedLandings, unverified,
 } from "./db.ts";
 import { claims, currentDraft } from "./delegated-hand-in.ts";
 import { spendOf } from "./delegated-spend.ts";
@@ -53,21 +53,24 @@ const isFile = (repo: string, commit: string, path: string) => {
   }
 };
 
+/** Why a criterion is not proved. What the factory's checks do not tell stays `unknown`, whatever lands next. */
+type Gap = string | { unknown: string };
+
 /**
  * Why the test files are not proved to have run on the landed commit. Every required check must have passed on exactly
  * that commit, and one of them must have taken each file: by its `runFiles` glob, or in a run of that file alone.
  */
-function unproved(db: Db, repo: string, orderId: string, files: string[], checksOf: ChecksOf): string | undefined {
+function unproved(db: Db, repo: string, orderId: string, files: string[], checksOf: ChecksOf): Gap | undefined {
   const { commit, home } = landedFacts(db, orderId)!;
   const declared = checksOf(commit!, home);
-  if (!declared) return "the checks of the landed commit cannot be read";
+  if (!declared) return { unknown: "the checks of the landed commit cannot be read" };
   const full = home !== null || isLanding(db, orderId) || Boolean(oneOrderFeature(db, orderId)) ||
     Object.values(declared).some((check) => check.workerDefault === false || check.runFiles);
   const named = requiredChecks(db, orderId);
   const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
     // A project home drops a check that it no longer declares.
     .filter((name) => home === null || Object.hasOwn(declared, name));
-  if (!required.length) return "no check is required of it";
+  if (!required.length) return { unknown: "no check is required of it" };
   const passed = (name: string, proof: string, command: string | undefined) =>
     hasPassingProof(db, orderId, proof, commit!, full ? "merge" : undefined,
       home === null ? undefined : { commit: home, command: command! });
@@ -80,7 +83,7 @@ function unproved(db: Db, repo: string, orderId: string, files: string[], checks
       return runFiles &&
         (eligibleFiles(repo, commit!, runFiles.files).has(file) || passed(name, fileProof(name, file), runFiles.run));
     });
-    if (!ran) return `no passed check is known to run ${file}`;
+    if (!ran) return { unknown: `no passed check is known to run ${file}` };
   }
 }
 
@@ -92,6 +95,7 @@ export function judgeOrder(db: Db, grant: Grant, orderId: string, checksOf: Chec
     : currentDraft(requestEntries(db, requestId));
   const results = draft ? claims(draft).results : [];
   const lacking: Criterion[] = [];
+  const unknown: Criterion[] = [];
   const criteria = grant.criteria.map((criterion): Judged => {
     const unmet = (reason: string): Judged => ({ criterion: criterion.id, status: "unverified", reason });
     if (criterion.evidence === "visual") return unmet("no visual or interaction evidence");
@@ -108,12 +112,30 @@ export function judgeOrder(db: Db, grant: Grant, orderId: string, checksOf: Chec
     }
     const reason = proofs.every(({ check }) => check === "test")
       ? unproved(db, grant.repo, orderId, proofs.map(({ where }) => where), checksOf)
-      : "its proof is not a test";
+      : { unknown: "its proof is not a test" };
     if (!reason) return { criterion: criterion.id, status: "verified" };
     lacking.push(criterion);
-    return unmet(reason);
+    if (typeof reason === "string") return unmet(reason);
+    unknown.push(criterion);
+    return unmet(reason.unknown);
   });
-  return { criteria, lacking };
+  return { criteria, lacking, unknown };
+}
+
+/**
+ * The first criterion whose proof a follow-up could still give, once nothing else of the grant is unfinished, also
+ * nothing that the owner took back. One that any landing verifies, or leaves unknown, needs none.
+ */
+export async function repairableCriterion(db: Db, grant: Grant): Promise<Criterion | undefined> {
+  const work = grantWork(db, grant.grantId);
+  if (work.some(({ status }) => !["merged", "cancelled", "handed_in"].includes(status!))) return;
+  const checksOf = await checksOfLandings(grant.repo, delegatedLandings(db).filter(({ repo }) => repo === grant.repo));
+  const judged = work.filter(({ status }) => status === "merged")
+    .map(({ subject }) => judgeOrder(db, grant, subject, checksOf));
+  const settled = ({ id }: Criterion) => judged.some(({ criteria, unknown }) =>
+    unknown.some((criterion) => criterion.id === id) ||
+    criteria.some(({ criterion, status }) => criterion === id && status === "verified"));
+  return judged.flatMap(({ lacking }) => lacking).find((criterion) => !settled(criterion));
 }
 
 /** The id of the one follow-up that supervision may submit under a grant. */

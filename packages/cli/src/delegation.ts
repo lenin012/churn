@@ -2,9 +2,9 @@
 import { randomUUID } from "node:crypto";
 import { type Authority, authorityOf, digest, sidedConfig } from "./admission.ts";
 import {
-  boundGrants, confirmationById, type Db, grantById, insertConfirmation, insertGrant, insertOperation, operationById,
-  type OwnerStep, releaseWork, type StoredOperation, targetOf, transaction, unfinishedWork, updateGrant,
-  useConfirmation, workOf,
+  boundGrants, confirmationById, countRetries, type Db, grantById, insertConfirmation, insertGrant, insertOperation,
+  operationById, type OwnerStep, releaseWork, reviveIntents, type StoredOperation, targetOf, transaction,
+  unfinishedWork, updateGrant, useConfirmation, workOf,
 } from "./db.ts";
 import { canonical } from "./project-home.ts";
 
@@ -164,6 +164,10 @@ export function issueGrant(db: Db, authority: Authority, key: string, input: Gra
   });
 }
 
+/** The refusals that a resumed grant, and one with other limits, may no longer give. */
+const RESUMED: DelegationCode[] = ["paused", "side", "account", "route"];
+const ADJUSTED: DelegationCode[] = ["over_limit", "unpriced", "exhausted"];
+
 /** An owner's change of a grant that is neither revoked nor expired. `bound` is what of its authority must still hold. */
 function change(
   db: Db,
@@ -222,6 +226,7 @@ export function resumeGrant(
   const what = { action: "grant.resume", input: null, bound: BOUND, now, version };
   return change(db, authority, key, grantId, what, (grant) => {
     if (grant.state !== "paused") throw new DelegationError("not_paused", `grant ${grantId} is not paused`);
+    reviveIntents(db, grant, RESUMED);
     return { state: "active" };
   });
 }
@@ -237,12 +242,13 @@ export function adjustGrant(
   version?: number,
 ): Grant {
   const what = { action: "grant.adjust", input: changes, bound: BOUND, now, version };
-  return change(db, authority, key, grantId, what, () => {
+  return change(db, authority, key, grantId, what, (grant) => {
     const { limits, expiresAt, ...other } = changes;
     if (Object.keys(other).length) {
       throw new DelegationError("bad_input", `${Object.keys(other).join(", ")} cannot change; issue a new grant`);
     }
     if (limits) assertLimits(limits);
+    reviveIntents(db, grant, ADJUSTED);
     return { ...(limits && { limits }), ...(expiresAt !== undefined && { expiresAt: expiry(expiresAt, now) }) };
   });
 }
@@ -310,6 +316,13 @@ export function liveGrant(
     if (state !== "active") throw new DelegationError(state, `grant ${id} is ${state}`);
   }
   return bounds.reduce(narrow, grant);
+}
+
+/** Call inside the transaction of the retry, answer or correction that it counts. */
+export function assertRetryLeft(db: Db, subjectId: string, { grantId, limits }: Grant): void {
+  if (countRetries(db, subjectId, grantId) >= limits.retries) {
+    throw new DelegationError("over_limit", `its ${limits.retries} retries are used up`);
+  }
 }
 
 /** For after a refusal has rolled back, which takes the expiries that were seen with it. */
@@ -432,6 +445,10 @@ function authorize(db: Db, operation: Operation, authority: Authority, now: Date
   // One that exists and has no revision, such as a running request, matches none.
   if (found ? found.revision === undefined || found.revision !== revision : revision !== null) {
     throw new DelegationError("revision", `${target} is not at that revision`);
+  }
+  // Only a submission makes work of the grant's own. It moves nothing else, also not what the owner took back.
+  if (grant && action !== "submit" && workOf(db, target)?.grantId !== grant.grantId) {
+    throw new DelegationError("request", `${target} is not work of grant ${grantId}`);
   }
   if (grant && STARTS_WORK.includes(action) && unfinishedWork(db, grant.grantId, target) >= grant.limits.concurrent) {
     throw new DelegationError("over_limit", `grant ${grantId} has its ${grant.limits.concurrent} pieces of work at once`);

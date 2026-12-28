@@ -1,16 +1,17 @@
-import { churn, configure, repo, root, until } from "./env.ts";
+import { churn, CHURN_STATE_DIR, configure, repo, root, until } from "./env.ts";
 import {
   blocked, commitOnMain, mainHead, merged, model, options, orderOf, rows, withDb,
 } from "./feature-landing-env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { handInDraft } from "../src/curate.ts";
 import {
-  createRequest, finishRequest, openDb, requestById, requestEntries, requestRevision, requestRows, workOf,
+  createRequest, type Db, finishRequest, linkWork, openDb, releaseWork, requestById, requestEntries, requestRevision,
+  requestRows, workOf,
 } from "../src/db.ts";
 import { compareDraft, handInDelegated, inScope } from "../src/delegated-hand-in.ts";
 import { type By, reviseDelegated } from "../src/delegated-intake.ts";
@@ -19,10 +20,14 @@ import {
   confirmAction, type DelegationCode, DelegationError, type GrantInput, issueGrant, revokeGrant,
 } from "../src/delegation.ts";
 import type { FeatureDraft, OrderDraft } from "../src/draft.ts";
+import { agentDir } from "../src/pi.ts";
 import { pathsOfRequest } from "../src/state.ts";
 import type { Call } from "./fake.ts";
 
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
+// With a side, pi has a directory of its own for the account's sign-in.
+const agent = agentDir(CHURN_STATE_DIR!, join(root, "sign-in/auth.json"));
+copyFileSync(join(CHURN_STATE_DIR!, "pi-agent/models.json"), join(agent, "models.json"));
 
 const authority = await currentAuthority(repo, { account: "personal" });
 const criterion = "An error has a name.";
@@ -49,11 +54,15 @@ const draft: OrderDraft = {
   decided: [],
 };
 
+const link = (db: Db, subjectId: string, grantId: string) =>
+  linkWork(db, { subjectId, repo: authority.repo, kind: "request", grantId, scope: grantInput.scope });
+
 function setUp(order: OrderDraft = draft) {
   const paths = statePaths({ CHURN_STATE_DIR: mkdtempSync(join(root, "hand-in-")) });
   const db = openDb(paths.db);
   const { grantId } = issueGrant(db, authority, "issue", grantInput);
   const requestId = createRequest(db, { repo, text: "name the error", origin: "external" });
+  link(db, requestId, grantId);
   finishRequest(db, requestId, { kind: "order", order });
   const woken: [order: string, grant: string | undefined][] = [];
   const wake = (_: unknown, { orderId }: { orderId: string }) => void woken.push([orderId, workOf(db, orderId)?.grantId]);
@@ -99,6 +108,16 @@ test("no order is made of a draft that does not fit, or at another revision", as
   const stale = { requestId: made.requestId, revision: "old" };
   await assert.rejects(handInDelegated(made.intake, made.by(), stale), refused("revision"));
   assert.equal(made.orders(), 0);
+});
+
+test("a request that the owner took back is not handed in under the grant", async () => {
+  const made = setUp();
+  releaseWork(made.db, made.requestId);
+  const at = { requestId: made.requestId, revision: made.revision() };
+  await assert.rejects(handInDelegated(made.intake, made.by(), at), refused("request"));
+  assert.equal(made.orders(), 0);
+  assert.equal(workOf(made.db, made.requestId), undefined);
+  assert.deepEqual(made.woken, []);
 });
 
 test("the owner's confirmation hands in the revision they saw, and links nothing", async () => {
@@ -172,6 +191,7 @@ async function deliverOrder(
       ...grantInput.limits, concurrent: 20,
     } });
     const id = createRequest(db, { repo, text: slug, origin: "external" });
+    if (grant) link(db, id, grant.grantId);
     finishRequest(db, id, { kind: "order", order });
     return { requestId: id, grantId: grant?.grantId };
   });

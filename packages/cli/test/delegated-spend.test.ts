@@ -254,7 +254,7 @@ test("a run of the lead reserves once for a grant, and blocks the orders that it
 });
 
 /** A claimed attempt of the order t/a, and the worker launch of it with an hc that starts nothing. */
-async function claimed(db: Db, bound: LaunchBound | undefined = live) {
+async function claimed(db: Db, bound: typeof boundOf = () => live) {
   const factory = await loadFactory(repo);
   const claim = claimAttempt(db, {
     factory: "t", repo, slug: "a", title: "a", goal: "g", definitionHash: factory.hash, role: "implementer",
@@ -265,7 +265,7 @@ async function claimed(db: Db, bound: LaunchBound | undefined = live) {
   const started: unknown[] = [];
   const hc = { run: async (request: unknown) => (started.push(request), { address: "t1" }), list: async () => [] };
   const run = () => launchAttempt(
-    { db, hc: hc as unknown as HcDriver, paths: statePaths(process.env), factory, bound: () => bound },
+    { db, hc: hc as unknown as HcDriver, paths: statePaths(process.env), factory, bound },
     { id, order: "a", role: "implementer", repo, title: "a", brief: "b", checks: [], runDir, startedAt },
   );
   return { id, run, started };
@@ -288,7 +288,7 @@ test("a worker reserves once for its attempt, and takes one launch", async () =>
 
 test("a worker is not started without a price or a live grant", async () => {
   const unpriced = await delegatedRepo(1000, ["t/a"]);
-  const first = await claimed(unpriced.db, undefined);
+  const first = await claimed(unpriced.db, () => undefined);
   await assert.rejects(first.run(), SpendError);
   assert.equal(first.started.length, 0);
 

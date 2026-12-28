@@ -1,4 +1,4 @@
-import { configure, git, makeRepo, repo, root } from "./env.ts";
+import { configure, makeRepo, repo, root } from "./env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -10,15 +10,14 @@ import {
   answerDelegated, type By, eligibleAnswer, type Eligibility, readDelegated, reviseDelegated, submitDelegated,
 } from "../src/delegated-intake.ts";
 import {
-  createRequest, finishRequest, openDb, requestById, requestEntries, requestRevision, requestRows, workOf,
+  createRequest, finishRequest, linkWork, openDb, releaseWork, requestById, requestEntries, requestRevision, requestRows,
+  workOf,
 } from "../src/db.ts";
 import { confirmAction, type DelegationCode, DelegationError, issueGrant } from "../src/delegation.ts";
 import type { Questions } from "../src/draft.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 
 makeRepo({ ...foremanFactory(), "src/names.ts": "export const OLD_NAME = 1;\n" });
-git("add", "-A");
-git("commit", "-qm", "names");
 configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
 
 const authority = await currentAuthority(repo, { account: "personal" });
@@ -44,9 +43,10 @@ function setUp() {
   });
   const by = (): By => ({ id: randomUUID(), grantId, actor: "assistant" });
   const revision = (id: string) => requestRevision(requestRows(db).find((row) => row.requestId === id)!)!;
-  /** A request that waits with these questions. */
+  /** A request of the grant that waits with these questions. */
   const asked = (questions: Questions["questions"], text = "name the error") => {
     const id = createRequest(db, { repo, text, origin: "external" });
+    linkWork(db, { subjectId: id, repo: authority.repo, kind: "request", grantId, scope: { paths: [], leave: [] } });
     finishRequest(db, id, { kind: "questions", questions });
     return id;
   };
@@ -95,6 +95,22 @@ test("nothing is written for a choice that is not the grant's to make", async ()
   assert.deepEqual(made.started, []);
   const count = made.db.prepare("SELECT count(*) AS n FROM request_entries WHERE kind = 'answer'").get()!.n;
   assert.equal(count, 0);
+});
+
+test("a grant moves no request that it was not given, or that the owner took back", async () => {
+  const made = setUp();
+  const own = createRequest(made.db, { repo, text: "mine", origin: "owner" });
+  finishRequest(made.db, own, { kind: "questions", questions: [question] });
+  const taken = made.asked([question]);
+  releaseWork(made.db, taken);
+  for (const requestId of [own, taken]) {
+    const revision = made.revision(requestId);
+    await assert.rejects(answer(made, requestId), refused("request"));
+    await assert.rejects(reviseDelegated(made.intake, made.by(), { requestId, revision }), refused("request"));
+    assert.equal(workOf(made.db, requestId), undefined);
+    assert.equal(made.revision(requestId), revision);
+  }
+  assert.deepEqual(made.started, []);
 });
 
 test("eligibility refuses what is not one new public name, or a path outside the grant", () => {
