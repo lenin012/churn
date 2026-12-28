@@ -447,6 +447,27 @@ export const migrations = [
    );`,
   // When the wrapper of a delegated attempt took its one launch of the agent.
   `ALTER TABLE attempts ADD COLUMN launched_at TEXT;`,
+  // What supervision last saw of delegated work, and what it has yet to do about it (ADR 0079).
+  `CREATE TABLE supervision (repo TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+   CREATE TABLE supervised (
+     subject_id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     grant_id TEXT NOT NULL,
+     state TEXT NOT NULL,
+     state_key TEXT NOT NULL,
+     since TEXT NOT NULL,
+     due TEXT
+   );
+   CREATE TABLE intents (
+     id TEXT PRIMARY KEY,
+     repo TEXT NOT NULL,
+     subject_id TEXT NOT NULL,
+     state_key TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('pending', 'done', 'stale', 'refused')),
+     at TEXT NOT NULL,
+     UNIQUE (subject_id, state_key, kind)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -3287,7 +3308,7 @@ export const recordTables: [table: string, where: string][] = [
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
-  ...["reservations", "grants", "delegated_work", "confirmations", "operations"]
+  ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
 
@@ -3514,6 +3535,120 @@ export function linkWork(db: Db, { subjectId, repo, kind, grantId, scope }: Dele
   });
 }
 
+export function supervisionCursor(db: Db, repo: string): number {
+  return (db.prepare("SELECT cursor FROM supervision WHERE repo = ?").get(repo)?.cursor as number | undefined) ?? 0;
+}
+
+export function setSupervisionCursor(db: Db, repo: string, cursor: number): void {
+  db.prepare("INSERT INTO supervision (repo, cursor) VALUES (?, ?) ON CONFLICT (repo) DO UPDATE SET cursor = excluded.cursor")
+    .run(repo, cursor);
+}
+
+/** The delegated work of a repository that the owner has not taken back. */
+export function delegatedSubjects(db: Db, repo: string): DelegatedWork[] {
+  return db
+    .prepare("SELECT subject_id FROM delegated_work WHERE repo = ? AND released_at IS NULL ORDER BY rowid")
+    .all(repo)
+    .map(({ subject_id }) => workOf(db, subject_id as string)!);
+}
+
+export interface Supervised {
+  subjectId: string;
+  repo: string;
+  grantId: string;
+  state: string;
+  stateKey: string;
+  since: string;
+  due: string | null;
+}
+
+export function supervisedRows(db: Db, repo: string): Supervised[] {
+  return db
+    .prepare(
+      `SELECT subject_id AS subjectId, repo, grant_id AS grantId, state, state_key AS stateKey, since, due
+       FROM supervised WHERE repo = ? ORDER BY rowid`,
+    )
+    .all(repo)
+    .map((row) => ({ ...row }) as unknown as Supervised);
+}
+
+export function storeSupervised(db: Db, { subjectId, repo, grantId, state, stateKey, since, due }: Supervised): void {
+  db.prepare(
+    `INSERT INTO supervised (subject_id, repo, grant_id, state, state_key, since, due) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (subject_id) DO UPDATE SET repo = excluded.repo, grant_id = excluded.grant_id, state = excluded.state,
+       state_key = excluded.state_key, since = excluded.since, due = excluded.due`,
+  ).run(subjectId, repo, grantId, state, stateKey, since, due);
+}
+
+export function dropSupervised(db: Db, subjectId: string): void {
+  db.prepare("DELETE FROM supervised WHERE subject_id = ?").run(subjectId);
+}
+
+/** What is pending of a subject and is not about `stateKey` is of a state that has passed. */
+export function staleIntents(db: Db, subjectId: string, stateKey: string | null): void {
+  db.prepare("UPDATE intents SET state = 'stale' WHERE subject_id = ? AND state = 'pending' AND state_key IS NOT ?")
+    .run(subjectId, stateKey);
+}
+
+/** One intent for a subject's state and kind. A stale one is pending again when its state is back. */
+export function addIntent(
+  db: Db,
+  intent: { repo: string; subjectId: string; stateKey: string; kind: string; at: string },
+): void {
+  db.prepare(
+    `INSERT INTO intents (id, repo, subject_id, state_key, kind, state, at) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+     ON CONFLICT (subject_id, state_key, kind) DO UPDATE SET state = 'pending', at = excluded.at WHERE intents.state = 'stale'`,
+  ).run(randomUUID(), intent.repo, intent.subjectId, intent.stateKey, intent.kind, intent.at);
+}
+
+/** The recorded facts of a delegated work order, none of them read from its text. */
+export function orderFacts(db: Db, orderId: string) {
+  const row = db
+    .prepare("SELECT order_id, state, reason, owner_action, merged_commit, updated_at FROM orders WHERE order_id = ?")
+    .get(orderId);
+  if (!row) return;
+  const lastAt = db
+    .prepare(
+      `SELECT max(at) AS at FROM (
+         SELECT created_at AS at FROM events WHERE order_id = ?1
+         UNION ALL SELECT coalesce(ended_at, started_at) FROM attempts WHERE order_id = ?1)`,
+    )
+    .get(orderId)!.at as string | null;
+  const running = db
+    .prepare("SELECT role FROM tasks WHERE order_id = ? AND state = 'running' AND retired_at IS NULL ORDER BY n")
+    .get(orderId);
+  return {
+    state: row.state as Order["state"],
+    commit: row.merged_commit as string | null,
+    action: ownerStep(row)?.action.kind ?? null,
+    held: Boolean(ownerHold(db, orderId)),
+    merging: Boolean(mergeUnderWay(db, orderId)),
+    runningRole: (running?.role as string | undefined) ?? null,
+    foreman: Boolean(foremanRun(db, orderId)),
+    queued: Boolean(db.prepare("SELECT 1 FROM queued_starts WHERE order_id = ?").get(orderId)),
+    waiting: waitsFor(db, orderId).length > 0,
+    unhandled: Boolean(nextEvent(db, orderId)),
+    lastAt: lastAt !== null && lastAt > (row.updated_at as string) ? lastAt : (row.updated_at as string),
+  };
+}
+
+/** Every grant, and every piece of work delegated under one and not taken back, with what supervision last stored. */
+export function delegationRows(db: Db) {
+  return transaction(db, () => ({
+    grants: db.prepare("SELECT grant_id FROM grants ORDER BY rowid").all()
+      .map(({ grant_id }) => grantById(db, grant_id as string)!),
+    work: db
+      .prepare(
+        `SELECT work.repo, work.subject_id AS subject, work.kind, work.grant_id AS "grant", supervised.state,
+           supervised.since, supervised.due
+         FROM delegated_work work LEFT JOIN supervised ON supervised.subject_id = work.subject_id
+         WHERE work.released_at IS NULL ORDER BY work.rowid`,
+      )
+      .all()
+      .map((row) => ({ ...row }) as Record<string, string | null>),
+  }));
+}
+
 /** The work goes on as the owner's own. */
 export function releaseWork(db: Db, subjectId: string): void {
   db.prepare("UPDATE delegated_work SET released_at = ? WHERE subject_id = ? AND released_at IS NULL").run(now(), subjectId);
@@ -3637,6 +3772,8 @@ function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (
   }
   // The new database gives its own numbers.
   if (table === "outbox" || table === "test_line") delete moved.seq;
+  // So a cursor of the old numbers starts again.
+  if (table === "supervision") moved.cursor = 0;
   return moved;
 }
 

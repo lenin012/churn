@@ -113,6 +113,13 @@ function fill(db: Db, repo: string, name: string, pid: number) {
     operation_id: `${name}-op`, repo, grant_id: `${name}-grant`, actor: "owner", action: "a", target: order,
     input_hash: "h", outcome: "committed", result: "{}", at,
   });
+  insert(db, "supervision", { repo, cursor: 7 });
+  insert(db, "supervised", {
+    subject_id: order, repo, grant_id: `${name}-grant`, state: "blocked", state_key: "k", since: at,
+  });
+  insert(db, "intents", {
+    id: `${name}-intent`, repo, subject_id: order, state_key: "k", kind: "report", state: "pending", at,
+  });
 }
 
 /** Every row of every table, without the outbox numbers. */
@@ -216,6 +223,7 @@ test("a copy and a drop move every row of one repository and no other", () => {
   for (const row of [...moved.proofs!, ...moved.check_passes!]) row.log_path = newPath(row.log_path as string);
   for (const row of moved.home_patches!) row.patch_path = newPath(row.patch_path as string);
   for (const row of moved.events!) row.payload = newPath(row.payload as string);
+  for (const row of moved.supervision!) row.cursor = 0;
 
   const ids = idsOf(from, "/a");
   copyRecords(from, to, ids, newPath);
