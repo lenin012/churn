@@ -20,6 +20,11 @@ export interface Selection {
   previous: RuntimeRelease | null;
   /** A name under `releases/backups/`. */
   backup: string | null;
+  /**
+   * Set while a rollback copies `backup` over databases, named by their paths from the state folder. `saved` is the set
+   * made of them just before.
+   */
+  restoring?: { saved: string; databases: string[] };
 }
 
 export const releasesDir = (top: string) => join(top, "releases");
@@ -55,11 +60,13 @@ export function readSelection(top: string): Selection | undefined {
   } catch (error) {
     throw new Error(`${file} is not valid JSON: ${(error as Error).message}`);
   }
-  const { version, source, current, previous, backup } = selection;
+  const { version, source, current, previous, backup, restoring } = selection;
   if (version !== 1) throw new Error(`${file} has version ${JSON.stringify(version)}, and this Churn reads only 1`);
   if (
     typeof source !== "string" || !isRelease(current) || !(previous === null || isRelease(previous)) ||
-    !(backup === null || typeof backup === "string")
+    !(backup === null || typeof backup === "string") ||
+    !(restoring === undefined || (typeof restoring?.saved === "string" && Array.isArray(restoring.databases) &&
+      restoring.databases.every((path) => typeof path === "string")))
   ) {
     throw new Error(`${file} has a missing or wrong field`);
   }
@@ -74,6 +81,10 @@ export function writeSelection(top: string, selection: Selection) {
 export function dispatch(top: string): void {
   const selection = readSelection(top);
   if (!selection) return;
+  // The databases may be of two releases, so only the command that finishes the rollback may run.
+  if (selection.restoring && process.argv[2] !== "update") {
+    throw new Error("a rollback has not finished restoring the databases; run `churn update --rollback --restore-backup`");
+  }
   const { id, commit } = selection.current;
   const runtime = runtimeDir(top, id);
   const main = mainOf(runtime);

@@ -1,15 +1,18 @@
 // A switch publishes a release only with a whole copy of every database from before it.
-import { root } from "./env.ts";
+import { cli, root } from "./env.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import { createRequest, migrations, openDb } from "../src/db.ts";
 import { mainOf, readSelection, runtimeDir, schemaOf } from "../src/release-state.ts";
-import { backupDir, opens, take } from "../src/release-switch.ts";
+import { backupDir, opens, restoreDatabase, rollBack, take } from "../src/release-switch.ts";
 
 const schema = schemaOf(migrations);
 const release = (id: string, ids = schema) => ({ id, commit: `commit-of-${id}`, schema: ids });
@@ -77,12 +80,13 @@ test("the first release has no previous one, and a whole backup with what is sti
     const dir = backupDir(top, selection.backup!);
     const { databases } = JSON.parse(readFileSync(join(dir, "backup.json"), "utf8"));
     assert.deepEqual(databases.map((entry: { path: string }) => entry.path), ["churn.sqlite", "projects/a/churn.sqlite"]);
+    // Before the copies are read below, which leaves files of SQLite's beside them.
+    assert.deepEqual(readdirSync(dir).sort(), ["0.sqlite", "1.sqlite", "backup.json"]);
     for (const [n, { file, version, sha256 }] of databases.entries()) {
       assert.equal(version, migrations.length);
       assert.equal(createHash("sha256").update(readFileSync(join(dir, file))).digest("hex"), sha256);
       assert.deepEqual(read(join(dir, file), "SELECT text FROM requests"), [{ text: `request ${n}` }]);
     }
-    assert.deepEqual(readdirSync(dir).sort(), ["0.sqlite", "1.sqlite", "backup.json"]);
 
     const next = await take(top, release("r2"), "/source", selection);
     assert.deepEqual(next.previous, selection.current);
@@ -129,6 +133,125 @@ test("a candidate with an older or a diverging schema is refused", async () => {
   assert.equal(readSelection(top), undefined);
   assert.equal(shim(), undefined);
   assert.ok(!existsSync(join(top, "releases/backups")));
+});
+
+const shorter = schema.slice(0, -1);
+const names = ["projects/a/churn.sqlite", "projects/b/churn.sqlite"];
+
+/** A database as the release with the shorter schema leaves it. */
+function shortDb(project: string) {
+  const paths = statePaths(process.env, project);
+  mkdirSync(paths.root, { recursive: true });
+  const db = new DatabaseSync(paths.db);
+  db.exec("PRAGMA journal_mode = WAL; BEGIN");
+  for (const migration of migrations.slice(0, shorter.length)) db.exec(migration);
+  db.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL);
+    INSERT INTO schema_version VALUES (${shorter.length}); COMMIT`);
+  db.close();
+  return paths.db;
+}
+
+/** A write of the owner's work, in a table that no migration touches. */
+function note(path: string, text: string) {
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE IF NOT EXISTS notes (text TEXT)");
+  db.prepare("INSERT INTO notes VALUES (?)").run(text);
+  db.close();
+}
+
+const notes = (path: string) => read(path, "SELECT text FROM notes").map((row) => row.text);
+const version = (path: string) => read(path, "SELECT version FROM schema_version")[0]!.version;
+const migrate = (path: string) => openDb(path).close();
+
+/** Two databases, taken from release r0 to r1, whose schema is `ids`, with a note from before and after. */
+async function updated(name: string, ids = schema) {
+  const top = fresh(name);
+  const paths = [shortDb("a"), shortDb("b")] as const;
+  await take(top, release("r0", shorter), "/source", undefined);
+  for (const path of paths) note(path, "before");
+  const selection = await take(top, release("r1", ids), "/source", readSelection(top));
+  for (const path of paths) note(path, "after");
+  return { top, paths, selection };
+}
+
+test("a compatible rollback keeps later writes, and can itself be rolled back", async () => {
+  const { top, paths, selection } = await updated("compatible");
+  const back = await rollBack(top);
+  assert.deepEqual(readSelection(top), back);
+  assert.deepEqual([back.current.id, back.previous], ["r0", selection.current]);
+  assert.notEqual(back.backup, selection.backup);
+  assert.ok(shim()!.includes(mainOf(runtimeDir(top, "r0"))));
+  for (const path of paths) assert.deepEqual(notes(path), ["before", "after"]);
+
+  const again = await rollBack(top);
+  assert.deepEqual([again.current.id, again.previous?.id], ["r1", "r0"]);
+  for (const path of paths) assert.deepEqual(notes(path), ["before", "after"]);
+});
+
+test("an incompatible rollback restores only what the previous release cannot open, when told to", async () => {
+  const { top, paths: [a, b], selection } = await updated("incompatible");
+  migrate(a);
+  await assert.rejects(rollBack(top), (error: Error) =>
+    error.message.includes(`cannot open ${names[0]}.`) && /--restore-backup.*is lost/.test(error.message));
+  assert.deepEqual(readSelection(top), selection);
+  assert.deepEqual([version(a), notes(a)], [migrations.length, ["before", "after"]]);
+
+  const back = await rollBack(top, { restore: true });
+  assert.deepEqual([back.current.id, back.restoring], ["r0", undefined]);
+  assert.deepEqual([version(a), notes(a)], [shorter.length, ["before"]]);
+  assert.deepEqual(notes(b), ["before", "after"]);
+  // What the restore discarded is in the new set.
+  assert.deepEqual(notes(join(backupDir(top, back.backup!), "0.sqlite")), ["before", "after"]);
+
+  assert.equal((await rollBack(top)).current.id, "r1");
+  assert.deepEqual(notes(a), ["before"]);
+});
+
+test("a missing or altered copy refuses, and so does a database made since the update", async () => {
+  const { top, paths: [a], selection } = await updated("refusals");
+  migrate(a);
+  const copy = join(backupDir(top, selection.backup!), "0.sqlite");
+  const whole = readFileSync(copy);
+  const refused = async (diagnostic: RegExp) => {
+    await assert.rejects(rollBack(top, { restore: true }), diagnostic);
+    assert.deepEqual(readSelection(top), selection);
+    assert.deepEqual(notes(a), ["before", "after"]);
+  };
+
+  rmSync(copy);
+  await refused(/missing or altered/);
+  writeFileSync(copy, Buffer.concat([whole, Buffer.from("x")]));
+  await refused(/missing or altered/);
+  writeFileSync(copy, whole);
+  const made = statePaths(process.env, "c").db;
+  migrate(made);
+  await refused(/has no copy of projects\/c\/churn\.sqlite/);
+  assert.equal(version(made), migrations.length);
+});
+
+test("a restore that fails halfway leaves every other command refused until a second run", async () => {
+  const { top, paths, selection } = await updated("halfway");
+  paths.forEach(migrate);
+  let restored = 0;
+  const restoreOne: typeof restoreDatabase = async (from, to) => {
+    if (restored++) throw new Error("disk full");
+    await restoreDatabase(from, to);
+  };
+  await assert.rejects(rollBack(top, { restore: true, restoreOne }), /disk full/);
+  const half = readSelection(top)!;
+  assert.deepEqual([half.current, half.restoring?.databases], [selection.current, names]);
+  assert.deepEqual(paths.map(version), [shorter.length, migrations.length]);
+
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: "utf8" });
+  assert.match(run("outbox", "--json").stderr, /churn update --rollback --restore-backup/);
+  // `update` goes on to the selected release, which this test has not made.
+  assert.match(run("update").stderr, /is missing from/);
+  await assert.rejects(rollBack(top), /has not finished/);
+  await assert.rejects(take(top, release("r2"), "/source", half), /has not finished/);
+
+  const back = await rollBack(top, { restore: true });
+  assert.deepEqual([back.current.id, back.restoring, back.backup], ["r0", undefined, half.restoring!.saved]);
+  for (const path of paths) assert.deepEqual([version(path), notes(path)], [shorter.length, ["before"]]);
 });
 
 test("no live database is migrated", async () => {
