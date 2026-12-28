@@ -20,7 +20,12 @@ export const awaitsFix = (order) =>
     task.attempts.some((a) => a.result !== "not_started" && a.startedAt >= order.mergeFailure.at));
 export const isBlocked = (order) => order.state === "blocked" && !order.hold && !order.merge;
 export const isReady = (order) =>
-  order.state === "open" && Boolean(order.mergeable) && !order.hold && !order.merge && !order.foreman && !awaitsFix(order);
+  order.state === "open" && Boolean(order.mergeable) && !order.hold && !order.merge && !order.foreman && !order.queued &&
+  !awaitsFix(order);
+// A hold that waits for a cancelled order never ends by itself. `orders` are those of the held order's repository.
+export const isUnsatisfied = (order, orders) =>
+  Boolean(order.hold?.until) && !isSettled(order) &&
+  orders.some((o) => o.order === order.hold.until && o.state === "cancelled");
 
 // A tester-fixer's own checks also take a place in the line, so a running task is not at the gate by that alone.
 const inLine = (order) => order.linePlace != null && !running(order);
@@ -74,12 +79,13 @@ export function stationCounts(projects) {
   return counts;
 }
 
-export function groupOf(order) {
+// `orders` are those of the order's repository.
+export function groupOf(order, orders = []) {
   // A patch of the project home waits for the owner, also once its order has merged.
   if (order.homePatch) return "Needs you";
   if (order.state === "merged") return "Completed";
   if (order.state === "cancelled") return "Cancelled";
-  if (order.hold) return "Waiting";
+  if (order.hold) return isUnsatisfied(order, orders) ? "Needs you" : "Waiting";
   if (isBlocked(order) || isReady(order)) return "Needs you";
   if (running(order) || order.foreman || order.merge) return "In progress";
   return "Waiting";
@@ -92,7 +98,7 @@ export function workGroups(projects, { station, limit = Infinity } = {}) {
     .filter((entry) => !station || recordedStations(entry.order).includes(station))
     .sort((a, b) => (b.order.updatedAt ?? "").localeCompare(a.order.updatedAt ?? ""));
   return GROUPS.map((group) => {
-    const all = entries.filter((entry) => groupOf(entry.order) === group);
+    const all = entries.filter((entry) => groupOf(entry.order, entry.project.orders) === group);
     const cap = typeof limit === "number" ? limit : limit[group];
     const shown = group === "Completed" || group === "Cancelled" ? all.slice(0, cap) : all;
     return { group, entries: shown, left: all.length - shown.length };

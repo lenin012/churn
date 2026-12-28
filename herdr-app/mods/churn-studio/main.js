@@ -28,7 +28,7 @@ function age(since) {
 
 function projectState(project) {
   if (!project.registered) return ["Not registered", "muted"];
-  const needs = project.orders.filter((o) => groupOf(o) === "Needs you").length;
+  const needs = project.orders.filter((o) => groupOf(o, project.orders) === "Needs you").length;
   if (needs) return [`Needs you · ${needs}`, "blocked"];
   const active = project.running + project.requests.filter((r) => r.state === "running").length;
   return active ? [`${active} active`, "working"] : ["Quiet", "muted"];
