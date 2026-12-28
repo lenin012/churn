@@ -5,6 +5,7 @@ import {
   exec,
   layoutOptions,
   notify,
+  panes,
   playSound,
   readTextFile,
   run,
@@ -169,7 +170,9 @@ export default class FactoryDesk extends View {
   }
 
   activeRepo(space = spaces().find((s) => s.active)) {
-    return workspaceRepo(space, withRequestRepos(this.repos ?? [], this.requests));
+    const tabs = new Set(space?.tabs.map((tab) => tab.id));
+    const firstTerminal = panes().find((pane) => pane.terminal && tabs.has(pane.tab));
+    return workspaceRepo(space, withRequestRepos(this.repos ?? [], this.requests), firstTerminal?.cwd);
   }
 
   openComposer(repo, cx) {
