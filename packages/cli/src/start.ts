@@ -9,7 +9,7 @@ import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
   type UserConfig,
 } from "@churn/contracts";
-import { checkAccount, factoryId, loadDefinition, loadUserConfig } from "@churn/definition";
+import { checkAccount, factoryId, laneDefinition, loadDefinition, loadUserConfig, resolveLane } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
@@ -74,6 +74,8 @@ export interface StartOptions {
   order: string;
   repo?: string;
   event?: string;
+  /** Of a new work order. An existing one keeps its own. */
+  lane?: string;
 }
 
 /** The changed lines above which an implementer attempt of a one-order feature fails: its steps are not cut small. */
@@ -174,9 +176,14 @@ export interface Factory {
 
 /**
  * The definition of the repository and the user config, after checking that the account may run there. `pin` is that of
- * `sourceFor`. Without `wt`, nothing is written: the merge target is not compared with the default branch.
+ * `sourceFor`. Without `wt`, nothing is written: the merge target is not compared with the default branch. With `lane`,
+ * the definition is as work in that lane sees it; the hash stays that of the whole one.
  */
-export async function loadFactory(repo: string, pin?: string | null, { wt = true } = {}): Promise<Factory> {
+export async function loadFactory(
+  repo: string,
+  pin?: string | null,
+  { wt = true, lane = null }: { wt?: boolean; lane?: string | null } = {},
+): Promise<Factory> {
   const config = await loadUserConfig(process.env.CHURN_CONFIG_DIR!);
   // Before the definition: loading it runs `wt`, which may write to the repository's git config.
   await assertAdmitted(repo, config, pin);
@@ -186,7 +193,8 @@ export async function loadFactory(repo: string, pin?: string | null, { wt = true
   if (!loaded.ok) {
     throw new Error(loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n"));
   }
-  const { definition, hash } = loaded;
+  const { hash } = loaded;
+  const definition = laneDefinition(loaded.definition, lane);
   const assertAccount = (dir: string) => {
     const problem = checkAccount(config, definition.account, dir);
     if (problem) throw new Error(problem.message);
@@ -491,10 +499,10 @@ export async function launchAttempt(
 }
 
 /**
- * The pin of the repository's work order of this slug, read before the factory is loaded; undefined for a new order.
- * What cannot be read is left for `loadFactory` to explain.
+ * The pin and lane of the repository's work order of this slug, read before the factory is loaded; undefined for a new
+ * order. What cannot be read is left for `loadFactory` to explain.
  */
-async function pinBeforeLoad(repo: string, slug: string): Promise<string | null | undefined> {
+async function pinBeforeLoad(repo: string, slug: string): Promise<ReturnType<typeof orderPin>> {
   // The factory's id tells where the records are, and needs no more of the factory.
   const id = await loadUserConfig(process.env.CHURN_CONFIG_DIR!)
     .then((config) => factoryId(sourceFor(config, repo).source))
@@ -504,7 +512,7 @@ async function pinBeforeLoad(repo: string, slug: string): Promise<string | null 
   if (!existsSync(path)) return undefined;
   const db = openDbToResolve(path);
   try {
-    return orderPin(db, repo, slug)?.homeCommit;
+    return orderPin(db, repo, slug);
   } finally {
     db.close();
   }
@@ -514,8 +522,15 @@ export async function start(options: StartOptions): Promise<void> {
   const { order } = options;
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
-  // An existing work order keeps the factory that it was made with.
-  const factory = await loadFactory(repo, await pinBeforeLoad(repo, order));
+  // An existing work order keeps the factory and the lane that it was made with.
+  const existing = await pinBeforeLoad(repo, order);
+  const whole = await loadFactory(repo, existing?.homeCommit);
+  if (existing && options.lane !== undefined && options.lane !== existing.lane) {
+    const stored = existing.lane === null ? "no lane" : `lane "${existing.lane}"`;
+    throw new Error(`work order "${order}" is in ${stored}, not in lane "${options.lane}"`);
+  }
+  const lane = existing ? existing.lane : resolveLane(whole.definition, options.lane);
+  const factory = { ...whole, definition: laneDefinition(whole.definition, lane) };
   const { definition, hash, homeCommit } = factory;
   const { role } = await trustedAdapter(factory, options.role, repo);
   const brief = readFileSync(options.brief, "utf8");
@@ -545,6 +560,7 @@ export async function start(options: StartOptions): Promise<void> {
       goal: brief,
       definitionHash: hash,
       homeCommit,
+      lane: lane ?? undefined,
       role: role.name,
       checks: [...new Set(stageChecks)],
       eventId: options.event,

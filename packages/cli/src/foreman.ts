@@ -12,6 +12,8 @@ export interface ForemanContext {
   slug: string;
   event: string;
   wakePid: number;
+  /** The order's lane; `roles`, `review` and `verify` are its own. */
+  lane?: string | null;
   /** The roles that may have a task. */
   roles: Record<string, { minutes: number; checks: string[] }>;
   attempts: number;
@@ -83,7 +85,8 @@ export default function foreman(pi: Pi) {
     ),
     ({ role, brief }) => {
       if (!Object.hasOwn(context.roles, role)) {
-        return `refused: "${role}" is not a role that may have a task; the roles are: ${Object.keys(context.roles).join(", ")}`;
+        const where = context.lane ? ` in lane "${context.lane}"` : "";
+        return `refused: "${role}" is not a role that may have a task${where}; the roles are: ${Object.keys(context.roles).join(", ")}`;
       }
       const task = { role, brief, checks: context.roles[role]!.checks };
       if (!context.review) return `added task ${addTask(db, context.order, task)} for the ${role}`;

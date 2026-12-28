@@ -39,7 +39,7 @@ function log(text: string) {
 
 /** Asks the model about one event. Returns the last line it said. */
 async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promise<string> {
-  const factory = await loadFactory(order.repo, order.homeCommit);
+  const factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
   const { definition } = factory;
   const access = piAccess(factory.config, definition.account, definition.roles[definition.foreman]!);
   const roles = Object.fromEntries(
@@ -63,6 +63,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     slug: order.slug,
     event: event.eventId,
     wakePid: process.pid,
+    lane: order.lane,
     roles,
     attempts,
     workers,
@@ -75,6 +76,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     roles: Object.keys(roles),
     attempts,
     review: Boolean(context.review),
+    lane: order.lane === null ? undefined : { id: order.lane, goal: definition.lanes![order.lane]!.goal, definition },
   });
   addForemanRun(db, order.orderId);
   try {
@@ -117,7 +119,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
 
   setStarter(db, id);
   try {
-    const factory = await loadFactory(order.repo, order.homeCommit);
+    const factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
     // A verifier's retry has another event, and must still be told what the merge found.
     // So must a retry after an attempt that the allowance ended.
     const origin = originEvent(db, event);
@@ -200,7 +202,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
 
   let factory: Factory;
   try {
-    factory = await loadFactory(order.repo, order.homeCommit);
+    factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
   } catch (error) {
     return giveUp((error as Error).message);
   }
@@ -247,7 +249,7 @@ export async function wakeRun(orderId: string): Promise<void> {
   const hc = createHcDriver();
   let unlock: (() => void) | undefined;
   try {
-    const { repo, slug } = orderById(db, orderId);
+    const { repo, slug, lane } = orderById(db, orderId);
     unlock = lock(join(paths.order(slug), "wake.lock"));
     log(`wake ${orderId}`);
     const freed = await reconcile(db, hc, paths, { fill: false });
@@ -269,7 +271,8 @@ export async function wakeRun(orderId: string): Promise<void> {
     let said = "";
     const idleReason = () => `foreman took no action: ${said}`;
     // A definition that no longer loads leaves the rule of a factory without a review.
-    const hasReview = () => loadFactory(repo).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
+    const hasReview = () =>
+      loadFactory(repo, undefined, { lane }).then(({ definition }) => Boolean(reviewRole(definition)), () => false);
     // An order that was never handed to the foreman is worked by hand: a queued start is all that an automatic wake does
     // for it. The owner's `churn wake` handles its events.
     const manual = process.env.CHURN_AUTO_WAKE === "1" && !orderHistory(db, orderId).firstInput;

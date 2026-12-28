@@ -1,4 +1,5 @@
-import { type Event, type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
+import type { FactoryDefinition } from "@churn/contracts";
+import { type Event,type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
 
 const OLD_SUMMARY_LINES = 3;
 
@@ -6,7 +7,7 @@ const OLD_SUMMARY_LINES = 3;
 export function eventPrompt(
   history: ReturnType<typeof orderHistory>,
   event: Event,
-  { roles, attempts, review }: { roles: string[]; attempts: number; review?: boolean },
+  { roles, attempts, review, lane }: { roles: string[]; attempts: number; review?: boolean; lane?: NamedLane },
 ): string {
   const { order, tasks, commit, proofs } = history;
   const indented = (text: string) => text.trim().replace(/^/gm, "    ");
@@ -38,6 +39,7 @@ export function eventPrompt(
     `Direct: ${history.direct ? "yes" : "no"}`,
     `Goal:\n${indented(order.goal)}`,
     `Roles that may have a task: ${roles.join(", ")}`,
+    ...(lane ? [laneSection(lane)] : []),
     shownTasks.length ? shownTasks.join("\n") : "Tasks: none yet",
     `Proofs of the newest commit${commit ? ` ${commit.slice(0, 7)}` : ""}: ${checks(proofs)}`,
     ...(review ? [`Review: ${reviewLine(history)}`] : []),
@@ -45,7 +47,33 @@ export function eventPrompt(
   ].join("\n\n");
 }
 
-const oneReview = (verifier: string) =>
+/** `definition` is the one that work in the lane sees. */
+interface NamedLane {
+  id: string;
+  goal: string;
+  definition: FactoryDefinition;
+}
+
+/** The foreman's instructions speak of the top-level blueprint, so a named lane's route is told with each event. */
+function laneSection({ id, goal, definition: { start, stages, checks, roles } }: NamedLane): string {
+  const list = (names: string[]) => names.join(", ") || "none";
+  return [
+    `Lane: ${id}`,
+    `  Goal: ${goal.trim().replace(/\n/g, "\n    ")}`,
+    `  Entry stage: ${start}`,
+    "  Stages:",
+    ...Object.values(stages).flatMap(({ name, role, checks, gate, to }) => [
+      `    ${name}: worker ${role} (${roles[role]!.kind}); checks: ${list(checks)}; gate: ` +
+        (gate ? `${gate.name}, opened by ${list(gate.openOn)}, answered with ${list(gate.answers)}` : "none"),
+      ...to.map((edge) => `      to ${edge.to} on ${list(edge.outcomes)}${edge.when ? `: ${edge.when}` : ""}`),
+    ]),
+    `  Landing needs these checks: ${list(Object.keys(checks))}`,
+    "Work starts at the entry stage. Where your instructions name a planner, implementer, reviewer or tester-fixer, use " +
+      "this lane's worker of that kind, and skip a kind that the lane lacks.",
+  ].join("\n");
+}
+
+const oneReview =(verifier: string) =>
   `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
 
 function reviewLine({ reviews, rejections, tasks, approvalCounts, landing, verifier }: ReturnType<typeof orderHistory>): string {
