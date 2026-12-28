@@ -9,7 +9,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { hc, machines, panes, run, shared, spaces } from "herdr";
 import * as C from "./controls.js";
-import { addMachine, openFolder, resizeSidebar, RAIL_WIDTH, showTerminals, SUMMARY } from "./native.js";
+import { addMachine, openFolder, resizeSidebar, RAIL_WIDTH, SUMMARY } from "./native.js";
 import { openSideMenu, place } from "./side-menus.js";
 import { machineGroups, moveIndex, spaceNeeds } from "./side-model.js";
 import { icon, path, text } from "./ui.js";
@@ -79,10 +79,7 @@ function machineRow(view, t, group, folded) {
 }
 
 function spaceRow(view, t, space, all, needs) {
-  const select = () => {
-    showTerminals();
-    run("space.select", { id: space.id });
-  };
+  const select = () => run("space.select", { id: space.id });
   const dragging = view.pressed !== null && view.pressed !== space.id;
   const target = dragging && view.over === space.id ? moveIndex(all, view.pressed, space.id) : null;
   const down = target !== null && all.findIndex((s) => s.id === view.pressed) < target - 1;

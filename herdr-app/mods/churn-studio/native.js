@@ -97,7 +97,9 @@ const machineName = (space) => space?.machine ?? "this computer";
 
 // A new terminal must be seen, also from the Factory view.
 export function showTerminals() {
-  if (!isShown("sheet")) run("layout.show", { id: "sheet" });
+  if (isShown("sheet")) return;
+  run("layout.show", { id: "sheet" });
+  run("layout.hide", { id: "rail" });
 }
 
 export function newTerminal() {

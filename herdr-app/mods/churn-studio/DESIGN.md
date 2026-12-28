@@ -84,7 +84,8 @@ From `AGENTS.md` and `herdr.d.ts` as installed; not observed at run time.
 
 The mode comes from the `hidden` flags: `sheet` hidden is Factory; otherwise
 `factory` hidden is Terminal, else Split. The Sidebar toggle is separate. New
-terminal and Open folder show `sheet` first, so the new terminal is seen.
+terminal and Open folder show `sheet` first, so the new terminal is seen. Selecting a workspace keeps the view: in
+Factory the panel follows it and the terminals stay folded.
 
 ## Shared keys
 
