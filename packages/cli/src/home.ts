@@ -12,7 +12,7 @@ import {
   factoryIdProblem, homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
 } from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
-import { changedDeclarations, type Check,firstFile, logName, runCheck } from "./checks.ts";
+import { changedDeclarations, type Check, firstFile, logName, runCheck } from "./checks.ts";
 import { lock, openDb, quietRefusal, readyHomePatches, recordsOf, runningRefusal, unfinishedOrders } from "./db.ts";
 import { changedPaths, isApplied, patchedTree, scratchOf } from "./home-patch.ts";
 import { commitGit, questions } from "./onboard.ts";

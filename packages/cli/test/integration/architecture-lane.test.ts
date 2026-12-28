@@ -22,7 +22,7 @@ const lane = /^    architecture:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real("factory.y
 const factory = readFileSync(join(repo, ".factory/factory.yaml"), "utf8")
   .replace("    target: main\n", "    target: main\n    policy: auto\n")
   .replace(/fixed: \{ run: .*\}/, () => `fixed: { run: ${JSON.stringify(`test ! -e ${failing}`)} }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`)
-  .replace("checks: [fixed]", "checks: [fixed, typecheck]")
+  .replace("checks: [fixed]", "checks: [fixed, typecheck, unit]")
   .replace("\nblueprint:\n", () => `\n  lanes:\n${lane}blueprint:\n`);
 for (const [name, text] of Object.entries({
   ".factory/factory.yaml": factory,

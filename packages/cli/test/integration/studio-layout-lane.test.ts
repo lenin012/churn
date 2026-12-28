@@ -36,8 +36,8 @@ const studio = /^    studio-layout:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real(".facto
 const stages = ["plan", "implement", "render", "review"];
 
 /**
- * The factory-wide `fixed` and `typecheck`; `design`, which needs evidence, and `late` of `ui`; `smoke` of the sibling
- * `other`; and this repository's `studio-layout`.
+ * The factory-wide `fixed`, `typecheck` and `unit`; `design`, which needs evidence, and `late` of `ui`; `smoke` of the
+ * sibling `other`; and this repository's `studio-layout`.
  */
 function factory(smoke = "smoke"): Record<string, string> {
   const lanes = `  lanes:
@@ -66,7 +66,7 @@ function factory(smoke = "smoke"): Record<string, string> {
   const fixed = `fixed: { run: ${run(`${note("fixed")}; test ! -e ${failingFixed}`)} }\n    typecheck: { run: "true" }\n    unit: { run: "true" }`;
   const yaml = files[".factory/factory.yaml"]!
     .replace(/fixed: \{ run: .*\}/, () => fixed)
-    .replace("checks: [fixed]", "checks: [fixed, typecheck]")
+    .replace("checks: [fixed]", "checks: [fixed, typecheck, unit]")
     .replace("\nblueprint:\n", () => `\n${lanes}${studio}blueprint:\n`);
   return {
     ...files,

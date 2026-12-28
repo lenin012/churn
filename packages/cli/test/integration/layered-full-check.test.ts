@@ -62,6 +62,7 @@ const declare = () => {
   const block = Object.entries(checks).map(([name, spec]) => `    ${name}: ${JSON.stringify(spec)}\n`).join("");
   writeFileSync(path, readFileSync(path, "utf8")
     .replace(/  checks:\n(    .*\n)+/, () => `  layeredChecks: { enabled: true }\n  checks:\n${block}`)
+    .replace("[install, typecheck, test]", "[install, typecheck, unit, integration]")
     .replace("\nblueprint:\n", () => `\n${lanes}blueprint:\n`));
   git(repo, "commit", "-q", "-a", "-m", "checks");
 };
@@ -82,9 +83,13 @@ async function attempt(role: string, slug: string, script: string) {
 /** A reviewed work order of the lane `docs`, with its branch and head. */
 async function reviewed(slug: string) {
   mkdirSync(PROJECT_STATE_DIR, { recursive: true });
-  withDb((db) => createOrder(db, {
-    factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", lane: "docs",
-  }));
+  withDb((db) => {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", lane: "docs",
+    });
+    // Without its input the order is worked by hand, so no foreman run changes the records meanwhile.
+    db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
+  });
   await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
   await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
   clearLedger();
@@ -208,7 +213,7 @@ test("a failing full check refuses `churn update` and leaves the selected runtim
   checks:
     fixed: { run: "true", level: station }
     integration: { run: "${integration}", level: full }
-`);
+`).replace("checks: [fixed]", "checks: [fixed, integration]");
     assert.notEqual(yaml, files[factoryFile]);
     return { ...files, [factoryFile]: yaml };
   };

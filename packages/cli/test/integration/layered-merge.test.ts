@@ -1,5 +1,5 @@
 // The ordinary merge gate of a factory with layered checks: every check but those of level `full`.
-import { finished, git, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until } from "../env.ts";
+import { configure, finished, git, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,8 +65,10 @@ const lanes = `  lanes:
 function commitChecks(dir: string, declared: Checks = checks, enabled = true) {
   const path = join(dir, factoryFile);
   const block = Object.entries(declared).map(([name, spec]) => `    ${name}: ${JSON.stringify(spec)}\n`).join("");
-  writeFileSync(path, readFileSync(path, "utf8").replace(
-    /(  layeredChecks: .*\n)?  checks:\n(    .*\n)+/, () => `  layeredChecks: { enabled: ${enabled} }\n  checks:\n${block}`));
+  writeFileSync(path, readFileSync(path, "utf8")
+    .replace(/(  layeredChecks: .*\n)?  checks:\n(    .*\n)+/,
+      () => `  layeredChecks: { enabled: ${enabled} }\n  checks:\n${block}`)
+    .replace("[install, typecheck, test]", "[install, typecheck, unit, integration]"));
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "--allow-empty", "-m", "checks");
 }
@@ -86,9 +88,13 @@ async function attempt(role: string, slug: string, script: string) {
 async function reviewed(slug: string, { enabled = true, branch }: { enabled?: boolean; branch?: () => void } = {}) {
   commitChecks(repo, checks, enabled);
   mkdirSync(PROJECT_STATE_DIR, { recursive: true });
-  withDb((db) => createOrder(db, {
-    factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", lane: "docs",
-  }));
+  withDb((db) => {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "", lane: "docs",
+    });
+    // Without its input the order is worked by hand: no attempt's end wakes the foreman, and a failed merge blocks it.
+    db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
+  });
   await attempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
   branch?.();
   await attempt("reviewer", slug, "stub reviewer:\nsay OUTCOME: approve");
@@ -121,6 +127,8 @@ test("a landed enabled order is not reported as lacking a full check", limit, as
   mkdirSync(join(repo, "src"), { recursive: true });
   commitChecks(repo, { ...checks, unit: { ...checks.unit, runFiles: { run: "true", files: "**/*.test.ts" } } });
   const landed = commitOnMain(file);
+  // Only an installation with a side delegates. The other tests need none.
+  configure(`side: personal\nfactories:\n  - path: ${repo}\ntrees:\n  - path: ${root}\n    accounts: [personal]\n`);
   const authority = await currentAuthority(repo, { account: "personal" });
   const grant: GrantInput = {
     level: "outcome",
@@ -185,6 +193,7 @@ test("a landed enabled order is not reported as lacking a full check", limit, as
       { criterion: "o1", status: "unverified", reason: `no passed check is known to run ${file}` });
   } finally {
     db.close();
+    configure();
   }
 });
 
@@ -202,12 +211,12 @@ test("an ordinary merge runs all but the full checks, with the lane's additions"
 });
 
 test("a task or an earlier failure does not bring a full check back", limit, async () => {
-  await reviewed("named");
-  withDb((db) => {
-    db.prepare("UPDATE tasks SET checks = ? WHERE order_id = 't/named'").run('["typecheck","integration"]');
-    recordMergeFailure(db, "t/named",
-      { cause: "check", commit: headOf("named"), checks: [{ name: "integration", logPath: "" }] }, 5);
-  });
+  // Before the review, because the foreman may merge again only after a later event.
+  const fail = () => withDb((db) => recordMergeFailure(db, "t/named",
+    { cause: "check", commit: headOf("named"), checks: [{ name: "integration", logPath: "" }] }, 5));
+  await reviewed("named", { branch: () => assert.ok(fail()) });
+  withDb((db) =>
+    db.prepare("UPDATE tasks SET checks = ? WHERE order_id = 't/named'").run('["typecheck","integration"]'));
   const head = headOf("named");
   await foremanMerge("named");
 

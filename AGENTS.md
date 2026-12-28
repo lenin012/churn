@@ -37,7 +37,11 @@ npm test -w @churn/wt  # one package
 
 A factory worker runs the typecheck and the tests only with `churn check` (ADR 0048). It runs `churn check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
 
-The rules depend on `x-churn.layeredChecks.enabled` in `.factory/factory.yaml` ([ADR 0084](docs/adr/0084-layered-checks.md), proposed). A reviewer runs no check in either mode.
+The rules depend on `x-churn.layeredChecks.enabled` in `.factory/factory.yaml` ([ADR 0084](docs/adr/0084-layered-checks.md), proposed). In either mode a reviewer runs no check, and `churn check typecheck` and `churn check install` run those checks for a role that has them, such as the tester-fixer or the spiker.
+
+The spiker is an exception to both modes (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `churn` only against throwaway `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `churn check` before it reports.
+
+Tests must never touch the owner's state: set `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR`, and `HC_SESSION` to test values.
 
 ### With layered checks off
 
@@ -64,10 +68,6 @@ An implementer's bare `churn check` is the typecheck plus the unit files that th
 A tester-fixer or a spiker names files with `churn check unit <file>...`, `churn check rules <file>...` or `churn check integration <file>...`, each in its own layer. Only `integration` takes a turn in the test line.
 
 An ordinary merge runs the whole `unit` and `rules` layers and not `integration`. The owner runs that with `churn full-check <commit>`; a change of a check, a level or the switch also runs it at the owner's merge.
-
-The spiker is the exception (ADR 0036): it may run tests and other commands directly, but those runs are not factory proofs. Its scripts may run `churn` only against throwaway `CHURN_STATE_DIR` and `CHURN_CONFIG_DIR` directories and a test `HC_SESSION`. It still runs `churn check` before it reports.
-
-Tests must never touch the owner's state: set `CHURN_STATE_DIR`, `CHURN_CONFIG_DIR`, and `HC_SESSION` to test values.
 
 ## Landing
 

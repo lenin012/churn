@@ -8,7 +8,7 @@ import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import {
-  changedDeclarations, type Check,definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
+  changedDeclarations, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
   addMerge, approvedOwnerGate, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
