@@ -4827,27 +4827,36 @@ export function timingRecords(db: Db) {
     orders: all<{
       orderId: string; repo: string; slug: string; title: string; state: Order["state"]; createdAt: string;
       updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
-      featureTitle: string | null; landing: number;
+      featureTitle: string | null; landing: number; lane: string | null; blockCause: BlockCause | null;
+      ownerActionKind: OwnerAction["kind"] | null; homePatch: number; requestId: string | null; handedInAt: string | null;
     }>(
       `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
          updated_at AS updatedAt, merged_commit AS mergedCommit,
          (SELECT at FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = orders.order_id) AS mergedAt,
          COALESCE(features.request_id, one.request_id) AS featureId,
          CASE WHEN one.order_id IS NULL THEN features.title ELSE orders.title END AS featureTitle,
-         features.landing_order_id IS orders.order_id OR one.order_id IS NOT NULL AS landing
+         features.landing_order_id IS orders.order_id OR one.order_id IS NOT NULL AS landing,
+         orders.lane, block_cause AS blockCause, json_extract(owner_action, '$.action.kind') AS ownerActionKind,
+         EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id) AS homePatch,
+         COALESCE(features.request_id, one.request_id, link.request_id) AS requestId,
+         (SELECT updated_at FROM requests WHERE state = 'handed_in'
+            AND requests.request_id = COALESCE(features.request_id, one.request_id, link.request_id)) AS handedInAt
        FROM orders
        LEFT JOIN features ON features.landing_order_id = orders.order_id
          OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)
        LEFT JOIN one_order_features one ON one.order_id = orders.order_id
+       LEFT JOIN request_orders link ON link.order_id = orders.order_id
        ORDER BY orders.rowid`,
     ),
     attempts: all<{
       attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
       baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
       inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
-      outputTokens: number | null; refusedCalls: number | null;
+      outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
+      stoppedBy: StopCause | null;
     }>(
-      `SELECT attempt_id AS attemptId, order_id AS orderId, role, result, started_at AS startedAt, ended_at AS endedAt,
+      `SELECT attempt_id AS attemptId, order_id AS orderId, task_id AS taskId, outcome, stopped_by AS stoppedBy, role,
+         result, started_at AS startedAt, ended_at AS endedAt,
          base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
          input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
          cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls
@@ -4857,6 +4866,54 @@ export function timingRecords(db: Db) {
       "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
     ),
   }));
+}
+
+/**
+ * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
+ * the same factory id share a database. Only structured columns and fields are read, never a reason or other text.
+ */
+export function reportRecords(db: Db, repo: string) {
+  const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
+  const ofRepo = "(SELECT order_id FROM orders WHERE repo = ?)";
+  return transaction(db, () => {
+    const records = timingRecords(db);
+    const orders = records.orders.filter((order) => order.repo === repo);
+    const ids = new Set(orders.map((order) => order.orderId));
+    return {
+      orders,
+      attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
+      gates: records.gates.filter((gate) => ids.has(gate.orderId)),
+      changes: all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
+        `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
+         WHERE name IN ('order.blocked', 'order.reopened', 'order.merged') AND json_extract(data, '$.id') IN ${ofRepo}
+         ORDER BY seq`,
+      ),
+      startedAttempts: all<{ id: string }>(
+        `SELECT json_extract(data, '$.id') AS id FROM outbox
+         WHERE name = 'attempt.started' AND json_extract(data, '$.orderId') IN ${ofRepo} ORDER BY seq`,
+      ).map(({ id }) => id),
+      // `delegated` is the grant of an input that the factory added, and `cause` is that of a failed merge.
+      events: all<{
+        orderId: string; kind: "input" | "merge_failed"; delegated: string | null; cause: MergeFailure["cause"] | null;
+        at: string;
+      }>(
+        `SELECT order_id AS orderId, kind, json_extract(payload, '$.delegated') AS delegated,
+           json_extract(payload, '$.cause') AS cause, created_at AS at
+         FROM events WHERE kind IN ('input', 'merge_failed') AND order_id IN ${ofRepo} ORDER BY rowid`,
+      ),
+      ownerGates: all<{ orderId: string; openedAt: string; answeredAt: string | null }>(
+        `SELECT order_id AS orderId, opened_at AS openedAt, answered_at AS answeredAt FROM owner_gates
+         WHERE order_id IN ${ofRepo} ORDER BY rowid`,
+      ),
+      fullRuns: all<{
+        runId: string; commit: string | null; askedAt: string; endedAt: string | null;
+        result: "running" | RunResult["state"];
+      }>(
+        `SELECT run_id AS runId, commit_sha AS "commit", asked_at AS askedAt, ended_at AS endedAt, state AS result
+         FROM full_check_runs WHERE repo = ? AND source = 'periodic' ORDER BY rowid`,
+      ),
+    };
+  });
 }
 
 export function setSession(db: Db, attemptId: string, sessionId: string, resumed: boolean) {

@@ -7,12 +7,12 @@ import { dbDirs, firstOfEach } from "./state.ts";
 export type Records = ReturnType<typeof timingRecords>;
 type Orders = Records["orders"];
 type Attempts = Records["attempts"];
-type Interval = [start: number, end: number];
+export type Interval = [start: number, end: number];
 
 const minutes = (ms: number) => Math.round(ms / 6_000) / 10;
 
 /** The length of what the intervals cover together. */
-function covered(intervals: Interval[]): number {
+export function covered(intervals: Interval[]): number {
   let total = 0;
   let end = -Infinity;
   for (const [from, to] of intervals.toSorted((a, b) => a[0] - b[0])) {
@@ -33,7 +33,7 @@ function peak(intervals: Interval[]): number {
  * The lines that the feature or order changed, as it landed: from below its own commits at the top of `commit` to
  * `commit`. Null when its commits do not show where it starts, as after a conflict folded some of them into one.
  */
-function changedLines(repo: string, commit: string, slugs: Set<string>, attempts: Attempts): number | null {
+export function changedLines(repo: string,commit: string, slugs: Set<string>, attempts: Attempts): number | null {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "ignore"] });
   try {
