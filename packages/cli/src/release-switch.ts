@@ -82,6 +82,13 @@ export async function backUp(top: string): Promise<string> {
   }
 }
 
+/** Called under the guard, for a command that read `expected` before it held it. */
+function assertUnchanged(top: string, expected: Selection | undefined) {
+  if (!isDeepStrictEqual(readSelection(top), expected)) {
+    throw new Error("another update ran meanwhile, so nothing was changed; run it again");
+  }
+}
+
 /**
  * Selects `candidate`, unless the selection is no longer `expected`. Old release folders stay, because a client that
  * started earlier may still use files in one.
@@ -93,9 +100,7 @@ export function take(
   expected: Selection | undefined,
 ): Promise<Selection> {
   return withSwitch(top, async () => {
-    if (!isDeepStrictEqual(readSelection(top), expected)) {
-      throw new Error("another update ran meanwhile, so nothing was changed; run it again");
-    }
+    assertUnchanged(top, expected);
     if (expected?.restoring) {
       throw new Error("a rollback has not finished; run `churn update --rollback --restore-backup` first");
     }
@@ -159,17 +164,23 @@ export async function restoreDatabase(from: string, to: string): Promise<void> {
 }
 
 /**
- * Selects the previous release. With `restore`, the databases that it cannot open are first put back from the backup of
- * the last switch. `restoreOne` stands in for tests.
+ * Selects the previous release of `selection`, unless that is no longer the selection. With `restore`, the databases that
+ * it cannot open are first put back from the backup of the last switch. `restoreOne` stands in for tests.
  */
 export function rollBack(
   top: string,
+  selection: Selection | undefined,
   { restore = false, restoreOne = restoreDatabase }: { restore?: boolean; restoreOne?: typeof restoreDatabase } = {},
 ): Promise<Selection> {
   return withSwitch(top, async () => {
-    const selection = readSelection(top);
+    assertUnchanged(top, selection);
     if (!selection?.previous) throw new Error("there is no previous release to roll back to");
     const { source, current, previous } = selection;
+    // Once selected, a missing release would stop every command, `update` too.
+    const runtime = runtimeDir(top, previous.id);
+    if (!existsSync(mainOf(runtime))) {
+      throw new Error(`the previous Churn release, commit ${previous.commit}, is missing from ${runtime}`);
+    }
     let { restoring } = selection;
     if (restoring && !restore) {
       throw new Error("a rollback has not finished; run `churn update --rollback --restore-backup`");

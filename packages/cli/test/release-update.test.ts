@@ -3,7 +3,7 @@ import { cli, git, root, TEST_LIMIT_MS } from "./env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, renameSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { statePaths } from "@churn/journal";
 import { migrations, openDb } from "../src/db.ts";
 import { noteStart } from "../src/release-guard.ts";
-import { mainOf, readSelection, selectionFile } from "../src/release-state.ts";
+import { mainOf, readSelection, releasesDir, runtimeDir, selectionFile } from "../src/release-state.ts";
 import { foremanFactory } from "./foreman-factory.ts";
 import { commit, sourceRepo } from "./release-env.ts";
 
@@ -123,6 +123,33 @@ test("a refused update leaves the selection as it was", { timeout: TEST_LIMIT_MS
     refused(args, /usage:/);
   }
   refused(["update", "--rollback"], /no previous release/);
+});
+
+test("work that starts during the checks refuses the update, which leaves no candidate", { timeout: TEST_LIMIT_MS }, async () => {
+  const top = join(root, "overtaken");
+  first(top);
+  const before = text(top);
+  const busy = spawn("sleep", ["300"]);
+  try {
+    // The check puts the marker of a started process in its place.
+    noteStart(top, busy.pid!, "wake-run", "a");
+    const marker = join(releasesDir(top), "starts", `${busy.pid}.json`);
+    const aside = join(root, "marker.json");
+    renameSync(marker, aside);
+    const candidate = commit(source, factory(`cp ${aside} ${marker}`));
+    const result = run(top, ["update"]);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /running fixed/);
+    assert.match(result.stderr, /wake-run process .* of project a is active[\s\S]*runtime release is unchanged/);
+    assert.equal(text(top), before);
+    const id = readdirSync(releasesDir(top)).find((name) => name.startsWith(candidate))!;
+    assert.ok(!existsSync(runtimeDir(top, id)));
+    assert.ok(existsSync(join(releasesDir(top), id, "logs")));
+  } finally {
+    commit(source, factory());
+    busy.kill("SIGKILL");
+    await once(busy, "exit");
+  }
 });
 
 test("a rollback over a migration restores the backup only when told to", { timeout: TEST_LIMIT_MS }, () => {

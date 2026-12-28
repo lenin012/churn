@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
@@ -163,9 +163,17 @@ const notes = (path: string) => read(path, "SELECT text FROM notes").map((row) =
 const version = (path: string) => read(path, "SELECT version FROM schema_version")[0]!.version;
 const migrate = (path: string) => openDb(path).close();
 
+/** A stand-in for the code of a release, which a rollback to it needs. */
+function install(top: string, id: string) {
+  const main = mainOf(runtimeDir(top, id));
+  mkdirSync(dirname(main), { recursive: true });
+  writeFileSync(main, "");
+}
+
 /** Two databases, taken from release r0 to r1, whose schema is `ids`, with a note from before and after. */
 async function updated(name: string, ids = schema) {
   const top = fresh(name);
+  install(top, "r0");
   const paths = [shortDb("a"), shortDb("b")] as const;
   await take(top, release("r0", shorter), "/source", undefined);
   for (const path of paths) note(path, "before");
@@ -176,34 +184,61 @@ async function updated(name: string, ids = schema) {
 
 test("a compatible rollback keeps later writes, and can itself be rolled back", async () => {
   const { top, paths, selection } = await updated("compatible");
-  const back = await rollBack(top);
+  const back = await rollBack(top, selection);
   assert.deepEqual(readSelection(top), back);
   assert.deepEqual([back.current.id, back.previous], ["r0", selection.current]);
   assert.notEqual(back.backup, selection.backup);
   assert.ok(shim()!.includes(mainOf(runtimeDir(top, "r0"))));
   for (const path of paths) assert.deepEqual(notes(path), ["before", "after"]);
 
-  const again = await rollBack(top);
+  install(top, "r1");
+  const again = await rollBack(top, back);
   assert.deepEqual([again.current.id, again.previous?.id], ["r1", "r0"]);
   for (const path of paths) assert.deepEqual(notes(path), ["before", "after"]);
+});
+
+test("a second rollback that began before the first one ended does not undo it", async () => {
+  const { top, selection } = await updated("twice");
+  install(top, "r1");
+  const back = await rollBack(top, selection);
+  await assert.rejects(rollBack(top, selection), /another update ran meanwhile/);
+  assert.deepEqual(readSelection(top), back);
+});
+
+test("a rollback to a release that is gone changes nothing", async () => {
+  const { top, paths, selection } = await updated("gone");
+  paths.forEach(migrate);
+  const runtime = runtimeDir(top, "r0");
+  rmSync(runtime, { recursive: true });
+  const before = shim();
+  const backups = readdirSync(join(top, "releases/backups"));
+  for (const restore of [false, true]) {
+    await assert.rejects(rollBack(top, selection, { restore }), (error: Error) =>
+      error.message.includes("commit-of-r0") && error.message.includes(runtime));
+  }
+  assert.deepEqual(readSelection(top), selection);
+  assert.equal(shim(), before);
+  assert.deepEqual(readdirSync(join(top, "releases/backups")), backups);
+  for (const path of paths) assert.deepEqual([version(path), notes(path)], [migrations.length, ["before", "after"]]);
 });
 
 test("an incompatible rollback restores only what the previous release cannot open, when told to", async () => {
   const { top, paths: [a, b], selection } = await updated("incompatible");
   migrate(a);
-  await assert.rejects(rollBack(top), (error: Error) =>
+  await assert.rejects(rollBack(top, selection), (error: Error) =>
     error.message.includes(`cannot open ${names[0]}.`) && /--restore-backup.*is lost/.test(error.message));
   assert.deepEqual(readSelection(top), selection);
   assert.deepEqual([version(a), notes(a)], [migrations.length, ["before", "after"]]);
 
-  const back = await rollBack(top, { restore: true });
+  const back = await rollBack(top, selection, { restore: true });
   assert.deepEqual([back.current.id, back.restoring], ["r0", undefined]);
   assert.deepEqual([version(a), notes(a)], [shorter.length, ["before"]]);
   assert.deepEqual(notes(b), ["before", "after"]);
   // What the restore discarded is in the new set.
   assert.deepEqual(notes(join(backupDir(top, back.backup!), "0.sqlite")), ["before", "after"]);
 
-  assert.equal((await rollBack(top)).current.id, "r1");
+  install(top, "r1");
+  assert.equal((await rollBack(top, back)).current.id, "r1");
   assert.deepEqual(notes(a), ["before"]);
 });
 
@@ -213,7 +248,7 @@ test("a missing or altered copy refuses, and so does a database made since the u
   const copy = join(backupDir(top, selection.backup!), "0.sqlite");
   const whole = readFileSync(copy);
   const refused = async (diagnostic: RegExp) => {
-    await assert.rejects(rollBack(top, { restore: true }), diagnostic);
+    await assert.rejects(rollBack(top, selection, { restore: true }), diagnostic);
     assert.deepEqual(readSelection(top), selection);
     assert.deepEqual(notes(a), ["before", "after"]);
   };
@@ -237,7 +272,7 @@ test("a restore that fails halfway leaves every other command refused until a se
     if (restored++) throw new Error("disk full");
     await restoreDatabase(from, to);
   };
-  await assert.rejects(rollBack(top, { restore: true, restoreOne }), /disk full/);
+  await assert.rejects(rollBack(top, selection, { restore: true, restoreOne }), /disk full/);
   const half = readSelection(top)!;
   assert.deepEqual([half.current, half.restoring?.databases], [selection.current, names]);
   assert.deepEqual(paths.map(version), [shorter.length, migrations.length]);
@@ -246,10 +281,10 @@ test("a restore that fails halfway leaves every other command refused until a se
   assert.match(run("outbox", "--json").stderr, /churn update --rollback --restore-backup/);
   // `update` goes on to the selected release, which this test has not made.
   assert.match(run("update").stderr, /is missing from/);
-  await assert.rejects(rollBack(top), /has not finished/);
+  await assert.rejects(rollBack(top, half), /has not finished/);
   await assert.rejects(take(top, release("r2"), "/source", half), /has not finished/);
 
-  const back = await rollBack(top, { restore: true });
+  const back = await rollBack(top, half, { restore: true });
   assert.deepEqual([back.current.id, back.restoring, back.backup], ["r0", undefined, half.restoring!.saved]);
   for (const path of paths) assert.deepEqual([version(path), notes(path)], [shorter.length, ["before"]]);
 });

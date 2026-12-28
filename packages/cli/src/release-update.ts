@@ -1,10 +1,10 @@
 // `churn update`: the owner moves this installation to another commit of Churn, or back.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { statePaths } from "@churn/journal";
 import { assertQuiet } from "./release-guard.ts";
 import { prepareRelease, resolveCommit, sourceOf } from "./release-prepare.ts";
-import { readSelection, releasesDir, selectionFile } from "./release-state.ts";
+import { readSelection, releasesDir, runtimeDir, selectionFile } from "./release-state.ts";
 import { restoreDatabase, rollBack, take } from "./release-switch.ts";
 
 /** Set for what a worker, a check, a driver session or the owner console runs. */
@@ -21,16 +21,16 @@ const selectionText = (top: string) =>
   existsSync(selectionFile(top)) ? readFileSync(selectionFile(top), "utf8") : undefined;
 
 async function back(top: string, restore: boolean) {
-  const left = readSelection(top)?.current.commit;
+  const selection = readSelection(top);
   const restored: string[] = [];
-  const { current } = await rollBack(top, {
+  const { current } = await rollBack(top, selection, {
     restore,
     restoreOne: async (from, to) => {
       await restoreDatabase(from, to);
       restored.push(to);
     },
   });
-  console.log(`left ${left}, took ${current.commit}`);
+  console.log(`left ${selection?.current.commit}, took ${current.commit}`);
   for (const path of restored) console.log(`restored ${path}`);
 }
 
@@ -47,7 +47,15 @@ async function forward(top: string, rev?: string) {
   // From here on, new commands share the guard.
   mkdirSync(releasesDir(top), { recursive: true, mode: 0o700 });
   const candidate = await prepareRelease(top, source, commit);
-  await take(top, candidate, source, selection);
+  try {
+    await take(top, candidate, source, selection);
+  } catch (error) {
+    // It may be selected already, if only the shim could not be written.
+    if (!selectionText(top)?.includes(candidate.id)) {
+      rmSync(runtimeDir(top, candidate.id), { recursive: true, force: true });
+    }
+    throw error;
+  }
   console.log(`left ${selection?.current.commit ?? "the source checkout"}, took ${commit}`);
 }
 

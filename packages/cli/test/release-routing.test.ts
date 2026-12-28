@@ -74,7 +74,7 @@ test("start, the driver, the console, a wake and an attempt run the release", { 
   };
   const runs = (command: string) => ran(release).filter(({ argv }) => argv[0] === command).length;
 
-  const { terminal, runDir } = started("implementer", "x", "write fixed x");
+  const { terminal, runDir } = started("implementer", "x", "write fixed x\nsay Did it.\\nOUTCOME: done");
   await finished(terminal);
   assert.equal(runs("attempt"), 1);
   assert.equal(readFileSync(checked, "utf8").trim(), realpathSync(json(runDir, "attempt.json").worktree));

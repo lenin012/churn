@@ -389,6 +389,7 @@ Nothing deletes old releases or backups. A client that started earlier may still
 | `cannot back up <database>: …` | Fix what it reports, such as a full disk or a damaged database. |
 | `another update ran meanwhile, …` | Run it again. |
 | `there is no previous release to roll back to` | The first release has none. |
+| `the previous Churn release, commit <sha>, is missing from <path>` | Make it again in that folder, as below, or keep the current release. |
 | `commit <sha> cannot open <databases>. …` | Keep the current release, or add `--restore-backup` and accept the loss. |
 | `the backup <path> has no copy of <database>` | The database was made since the update, and is never deleted. Keep the current release. |
 | `the copy of <database>, <file>, is missing or altered`, `there is no backup of …` or `… cannot open the copy of …` | Put the backup file back as it was, or keep the current release. |
