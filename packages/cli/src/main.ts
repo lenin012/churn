@@ -32,6 +32,7 @@ import { schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
+import { report } from "./report.ts";
 import { superviseRun } from "./supervision-wake.ts";
 import { rm } from "./rm.ts";
 import { rosterOf } from "./roster.ts";
@@ -73,7 +74,8 @@ const usage = `usage:
   churn driver-floor --repo <repo> --json [--details [--after <seq>]]
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
-  churn timing [<feature or order>] [--json]`;
+  churn timing [<feature or order>] [--json]
+  churn report [--repo <path>] [--days <n>] [--json]`;
 
 /**
  * A line for each repository, registered or with work going on, that this installation refuses. Returns those lines.
@@ -220,6 +222,7 @@ async function main() {
       home: { type: "string" },
       from: { type: "string" },
       port: { type: "string" },
+      days: { type: "string" },
       continue: { type: "boolean" },
       details: { type: "boolean" },
       rollback: { type: "boolean" },
@@ -250,6 +253,7 @@ async function main() {
     throw new Error(`--side is work or personal, not "${side}"`);
   }
   if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
+  if (command !== "report" && values.days !== undefined) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
 
@@ -399,6 +403,11 @@ async function main() {
   } else if (command === "timing" && !second) {
     timing(first, values.json);
     await warnRefused();
+  } else if (
+    command === "report" && positionals.length === 1 && values.repo !== "" &&
+    Object.keys(values).every((name) => ["repo", "days", "json"].includes(name))
+  ) {
+    report({ repo: values.repo, days: values.days, json: values.json });
   } else {
     throw new Error(usage);
   }
