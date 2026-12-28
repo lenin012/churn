@@ -5201,7 +5201,7 @@ export function reportRecords(db: Db, repo: string) {
          WHERE result = 'reported' AND outcome IN ('changes_requested', '${TOO_LARGE}') AND order_id IN ${ofRepo}
          ORDER BY rowid`,
       ),
-      changes:all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
+      changes: all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
         `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
          WHERE name IN ('order.blocked', 'order.reopened', 'order.merged') AND json_extract(data, '$.id') IN ${ofRepo}
          ORDER BY seq`,
