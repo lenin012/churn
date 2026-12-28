@@ -216,7 +216,9 @@ export async function curateRun(requestId: string): Promise<void> {
         .map((entry) => entry.text as string);
       const work = workOf(db, requestId);
       const prompt = promptFor(text, entries, origin, work && grantById(db, work.grantId));
-      const run = { paths, id: requestId, repo, prompt, answers, ...access };
+      const lanes = definition.lanes &&
+        Object.fromEntries(Object.entries(definition.lanes).map(([id, { goal }]) => [id, goal]));
+      const run = { paths, id: requestId, repo, prompt, answers, lanes, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
         () => currentAuthority(repo, definition));
@@ -294,7 +296,9 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
   const entry = entries.findLast((entry) => entry.kind === "order" || entry.kind === "feature")!;
   if (entry.kind === "order") {
     const draft = entry.order as OrderDraft;
-    const goal = [section("Work order", draft), ...decisionsOf(draft.decided, entries)].join("\n\n");
+    // Not in the goal, because the owner may choose another lane than the curator proposed.
+    const { lane, lane_reason, ...shown } = draft;
+    const goal = [section("Work order", shown), ...decisionsOf(draft.decided, entries)].join("\n\n");
     const files = [...draft.scope.change, ...draft.scope.add];
     return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [], kind: draft.kind, need: draft.need, files }];
   }

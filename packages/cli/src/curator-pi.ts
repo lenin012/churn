@@ -21,11 +21,25 @@ ${kinds.map((kind) => `- ${kind}: ${KINDS[kind]}`).join("\n")}
 
 If the work order depends on one of these, call ask_owner about it, with your recommendation as the first option and \`blocks\` set to true. When the owner has answered, write each answer you rely on in \`decided\`, and do not repeat it in \`assumptions\`.`;
 
+const lanesText = (lanes: Record<string, string>) => `This factory has lanes. Each takes one kind of work on its own route.
+
+${Object.entries(lanes).map(([id, goal]) => `- ${id}: ${goal.trim()}`).join("\n")}
+
+A work order or a feature goes through exactly one of them. Propose it in \`lane\`, and say in \`lane_reason\` why the work belongs there. The owner may choose another.`;
+
 /** Runs the curator once on a request. Returns its checked draft or questions, or throws why there is none. */
 export async function runCurator(
   role: Role,
   rules: CuratorRules,
-  run: { paths: StatePaths; id: string; repo: string; prompt: string; answers: string[] } & PiAccess,
+  run: {
+    paths: StatePaths;
+    id: string;
+    repo: string;
+    prompt: string;
+    answers: string[];
+    /** The goal of each declared lane, by id. */
+    lanes?: Record<string, string>;
+  } & PiAccess,
   { command, limitMs = LIMIT_MS, spend }: { command?: string; limitMs?: number; spend?: Spend } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
@@ -42,10 +56,12 @@ export async function runCurator(
     mustAsk: rules.mustAsk,
     publicNames: rules.publicNames,
     answers: run.answers.join("\n"),
+    lanes: run.lanes,
   };
   const appended = [
     ...role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`),
     ...(rules.mustAsk.length ? [mustAskText(rules.mustAsk)] : []),
+    ...(run.lanes ? [lanesText(run.lanes)] : []),
   ];
   const args = (agentDir: string) => [
     ...isolation(extension, TOOLS),

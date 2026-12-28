@@ -104,7 +104,20 @@ export const orderDraft = object({
   decided,
 });
 
+/** `schema` of a draft, which with `lanes` also asks for one of them and why. */
+export function withLane<Schema extends ReturnType<typeof object>>(schema: Schema, lanes?: Record<string, string>) {
+  if (!lanes) return schema;
+  return object({
+    ...schema.properties,
+    lane: { type: "string", enum: Object.keys(lanes), description: "The lane that the work belongs to." },
+    lane_reason: text("Why the work belongs to that lane."),
+  });
+}
+
 export interface OrderDraft {
+  /** Both only in a factory that declares lanes. The curator proposes; the owner may choose another lane. */
+  lane?: string;
+  lane_reason?: string;
   title: string;
   kind: "feat" | "fix" | "refactor" | "docs" | "test" | "chore" | "spike";
   need: string;
@@ -143,7 +156,8 @@ export const featureDraft = object({
 });
 
 export interface FeatureDraft
-  extends Pick<OrderDraft, "title" | "need" | "evidence" | "decisions" | "assumptions" | "decided"> {
+  extends Pick<OrderDraft,
+    "lane" | "lane_reason" | "title" | "need" | "evidence" | "decisions" | "assumptions" | "decided"> {
   slices: {
     id: string;
     title: string;
@@ -201,6 +215,20 @@ export interface Rules {
   answers: string;
   /** Whether the name occurs anywhere in the repository. */
   exists(name: string): boolean;
+  /** The goal of each declared lane, by id; absent in a factory without lanes. */
+  lanes?: Record<string, string>;
+}
+
+function laneProblems({ lane, lane_reason }: Pick<OrderDraft, "lane" | "lane_reason">, { lanes }: Rules): string[] {
+  if (!lanes) {
+    return lane === undefined && lane_reason === undefined
+      ? []
+      : ["This factory declares no lanes; leave out lane and lane_reason."];
+  }
+  return [
+    ...(lane !== undefined && Object.hasOwn(lanes, lane) ? [] : [`lane must be one of: ${Object.keys(lanes).join(", ")}.`]),
+    ...(lane_reason?.trim() ? [] : ["lane_reason must say why the work belongs to its lane."]),
+  ];
 }
 
 const MAX_FILES = 10;
@@ -308,7 +336,7 @@ export function groundOrder(order: OrderDraft, repo: string, rules: Rules): stri
     ...order.outcome.map((outcome) => outcome.text),
     ...order.acceptance.flatMap(({ where, shows }) => [where, shows]),
   ];
-  problems.push(...unasked(order, texts, rules));
+  problems.push(...unasked(order, texts, rules), ...laneProblems(order, rules));
   return problems;
 }
 
@@ -377,6 +405,6 @@ export function groundFeature(feature: FeatureDraft, repo: string, rules: Rules)
     feature.title,
     ...slices.flatMap(({ title, change, outcome, proof }) => [title, change, outcome, proof.where, proof.shows]),
   ];
-  problems.push(...unasked(feature, texts, rules));
+  problems.push(...unasked(feature, texts, rules), ...laneProblems(feature, rules));
   return problems;
 }

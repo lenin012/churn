@@ -101,7 +101,16 @@ export async function driverFloor(dir: string, { details = false, after }: { det
         origin,
         updatedAt,
         ...(newest?.kind === "questions" ? { questions: newest.questions.map((q: any) => q.question) } : {}),
-        ...(draft ? { draft: { kind: newest.kind, title: draft.title, assumptions: draft.assumptions.length } } : {}),
+        ...(draft
+          ? {
+              draft: {
+                kind: newest.kind,
+                title: draft.title,
+                assumptions: draft.assumptions.length,
+                ...(draft.lane === undefined ? {} : { lane: draft.lane, lane_reason: draft.lane_reason }),
+              },
+            }
+          : {}),
       };
     });
 

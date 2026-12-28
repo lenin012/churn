@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -7,6 +7,7 @@ import type { CuratorResult } from "../src/curator.ts";
 import {
   addAnswer, createRequest, failRequest, finishRequest, migrations, openDb, requestById, requestRows, setRunner,
 } from "../src/db.ts";
+import { featureDraft, orderDraft, withLane } from "../src/draft.ts";
 import {
   answered, asking, blocked, blockedOrder, clean, curateNew, draft, ended, handedIn, handIn, list, listed, newestOrder,
   noSecondRun, orderCount, prompts, proposing, rows, runEnded, said, settled, sliced, submit,
@@ -301,6 +302,96 @@ test("a database of a newer schema version is refused", () => {
   raw.prepare("UPDATE schema_version SET version = ?").run(migrations.length + 1);
   raw.close();
   assert.throws(() => openDb(path), /newer than this churn/);
+});
+
+const lane = (id: string, goal: string) => `    ${id}:
+      goal: ${goal}
+      blueprint:
+        worker: foreman
+        start: { to: ${id}-work }
+        stages:
+          ${id}-work: { worker: implementer, prompt: Do it., to: end }
+`;
+
+/** Runs `run` while the factory declares two lanes. */
+async function withLanes<T>(run: () => Promise<T>): Promise<T> {
+  const file = join(repo, ".factory/factory.yaml");
+  const without = readFileSync(file, "utf8");
+  const lanes = lane("docs", "Change the documents.") + lane("hotfix", "Fix an urgent bug.");
+  writeFileSync(file, without.replace("\nblueprint:\n", () => `\n  lanes:\n${lanes}blueprint:\n`));
+  try {
+    return await run();
+  } finally {
+    writeFileSync(file, without);
+  }
+}
+
+const choice = { lane: "hotfix", lane_reason: "It is urgent." };
+const proposed = async (script: object) => {
+  const id = submit(script);
+  const request = await settled(id);
+  return { id, request };
+};
+
+test("a draft's schema asks for a lane only in a factory that declares lanes", () => {
+  for (const schema of [orderDraft, featureDraft]) {
+    assert.equal(withLane(schema), schema);
+    const asked = withLane(schema, { docs: "d", hotfix: "h" });
+    assert.deepEqual(asked.required, [...schema.required, "lane", "lane_reason"]);
+    assert.deepEqual((asked.properties.lane as { enum: string[] }).enum, ["docs", "hotfix"]);
+  }
+});
+
+test("the curator proposes a lane and why, which the list and the floor show and the goal leaves out", async () => {
+  const { order, feature } = await withLanes(async () => ({
+    order: await proposed(proposing({ ...draft, ...choice })),
+    feature: await proposed({ calls: [["propose_feature", { ...sliced, ...choice }]] }),
+  }));
+
+  const system = readFileSync(join(root, `${order.id}.system`), "utf8");
+  assert.ok(system.includes("- docs: Change the documents.\n- hotfix: Fix an urgent bug."), system);
+
+  for (const [{ request }, kind] of [[order, "order"], [feature, "feature"]] as const) {
+    assert.equal(request.state, "drafted", request.reason);
+    const { lane: proposedLane, lane_reason } = request.entries.at(-1)[kind];
+    assert.deepEqual({ lane: proposedLane, lane_reason }, choice);
+  }
+
+  const floor = churn(["driver-floor", "--repo", repo, "--json"]);
+  assert.equal(floor.status, 0, floor.stderr);
+  const shown = JSON.parse(floor.stdout).requests.find((request: { request: string }) => request.request === order.id);
+  assert.deepEqual(shown.draft, { kind: "order", title: draft.title, assumptions: 1, ...choice });
+
+  // Handed in once the factory has no lanes again, so that no lane has to be chosen.
+  const [made] = handIn(order.id);
+  const { goal } = newestOrder();
+  assert.ok(goal.includes(draft.need), goal);
+  assert.doesNotMatch(goal, /"lane|It is urgent\./);
+  await blocked(made!.slug);
+});
+
+test("a draft with no lane, an unknown one or a blank reason is not stored", async () => {
+  const cases = [
+    [{}, /lane must be one of: docs, hotfix\..*lane_reason must say why/],
+    [{ ...choice, lane: "nope" }, /lane must be one of: docs, hotfix\./],
+    [{ ...choice, lane_reason: "  " }, /lane_reason must say why/],
+  ] as const;
+  await withLanes(async () => {
+    for (const [fields, problem] of cases) {
+      for (const script of [proposing({ ...draft, ...fields }), { calls: [["propose_feature", { ...sliced, ...fields }]] }]) {
+        const { request } = await proposed(script);
+        assert.equal(request.state, "failed");
+        assert.match(request.reason, problem);
+        assert.deepEqual(request.entries, []);
+      }
+    }
+  });
+});
+
+test("without lanes a draft that names one is refused", async () => {
+  const { request } = await proposed(proposing({ ...draft, ...choice }));
+  assert.equal(request.state, "failed");
+  assert.match(request.reason, /declares no lanes/);
 });
 
 test("a factory with no curator refuses a request and stores nothing", () => {

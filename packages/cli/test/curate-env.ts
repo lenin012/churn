@@ -39,6 +39,8 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const session = import.meta.dirname + "/" + args[args.indexOf("--session-id") + 1];
 appendFileSync(session + ".prompts", JSON.stringify(args.at(-1)) + "\\n");
+const appended = args.filter((_, i) => args[i - 1] === "--append-system-prompt");
+appendFileSync(session + ".system", appended.join("\\n\\n"));
 // A first prompt is a heading, a blank line and the request, whose lines an external one has quoted.
 const script = JSON.parse(existsSync(session + ".json")
   ? readFileSync(session + ".json", "utf8")
