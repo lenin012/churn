@@ -8,9 +8,10 @@ import { finished, git, hc, repo, root, until } from "./env.ts";
 import { type Call } from "./fake.ts";
 import {
   accepted, allWaiting, brief, commitOnMain, doing, ended, firstTask, handIn, hasBranch, head, heldAuto, hold, idle,
-  merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, running, script, sql,
-  task, toolNames, unchecked, underAuto, underWay, withFull, withPi, worktree,
+  merge, mergeFailures, mergeLog, model, options, order, passed, proofs, refused, rosterOrder, script, sql,
+  task, toolNames, unchecked, underAuto, withFull, withPi, worktree,
 } from "./merge-env.ts";
+import { merging, waking, wakesLogged } from "./wait-state.ts";
 
 test("with policy auto an order goes from churn order to merged with no other command", withPi, async () => {
   const factory = join(repo, ".factory/factory.yaml");
@@ -40,7 +41,7 @@ test("two orders of one repository merged at once both land, one after the other
     accepted("second");
     await allWaiting(["first", "second"]);
     rmSync(hold, { force: true });
-    await until(() => !running("merge-run", "first") && !running("merge-run", "second"), "both merges");
+    await until(() => !merging("t/first") && !merging("t/second"), "both merges");
   } finally {
     rmSync(hold, { force: true });
   }
@@ -129,9 +130,10 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
     assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. From its log:\n[\s\S]*?\n~~~~\nBROKEN-FILE\n~~~~/);
+    const wakes = wakesLogged("t/told");
     await hc.kill(attempt().terminal);
     await finished(attempt().terminal);
-    await until(() => idle("told"), "told to settle");
+    await until(() => wakesLogged("t/told") > wakes && !waking("t/told"), "told to settle");
   } finally {
     git(repo, "rm", "-q", "broken");
     git(repo, "commit", "-q", "-m", "mended again");
@@ -285,24 +287,27 @@ function underWayForForeman(slug: string) {
   const shown = rosterOrder(slug);
   assert.deepEqual([shown.merge.by, shown.mergeable], ["foreman", false]);
   refused(slug, /a merge is already under way/);
+  return shown.merge;
 }
 
 test("the roster shows a foreman's merge as waiting, then checking, until it ends", withPi, async () => {
   await heldAuto(async (release) => {
     script("shown");
-    const waiting = await doing("shown", "waiting");
+    await doing("shown", "waiting");
+    const waiting = underWayForForeman("shown");
+    assert.equal(waiting.doing, "waiting");
     assert.ok(Date.parse(waiting.askedAt));
-    underWayForForeman("shown");
     // The rebased commit needs a check run of its own.
     commitOnMain("before-shown", "x\n");
     writeFileSync(hold, "");
     release();
-    assert.deepEqual(await doing("shown", "checking"), { askedAt: waiting.askedAt, doing: "checking", by: "foreman" });
-    underWayForForeman("shown");
+    await doing("shown", "checking");
+    assert.deepEqual(underWayForForeman("shown"), { askedAt: waiting.askedAt, doing: "checking", by: "foreman" });
     rmSync(hold);
     await until(() => order("shown").state === "merged" && idle("shown"), "shown to merge");
-    assert.equal(underWay("shown"), null);
-    assert.equal(rosterOrder("shown").unreadReply, false);
+    const shown = rosterOrder("shown");
+    assert.equal(shown.merge, null);
+    assert.equal(shown.unreadReply, false);
   });
 });
 
@@ -319,7 +324,7 @@ test("a foreman's merge that failed is no longer on the roster", withPi, async (
       release();
       await until(() => order("sunk").state === "blocked" && idle("sunk"), "sunk to be blocked");
       assert.equal(mergeFailures("sunk").length, 1, mergeLog("sunk"));
-      assert.equal(underWay("sunk"), null);
+      assert.equal(rosterOrder("sunk").merge, null);
     } finally {
       git(repo, "rm", "-q", "broken");
       git(repo, "commit", "-q", "-m", "mended after sunk");

@@ -3,7 +3,6 @@
 // directory: orders/show-early-check-failures-in-fix-briefs/merge/368077c/test.log
 // Estimated sums: tests 1–11 94.5 s, 12–24 91.3 s, 25–43 93.7 s; 279.6 s in total before per-part rounding.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import { lock } from "../src/db.ts";
 import { finished, git, hc, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, started, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import * as state from "./wait-state.ts";
 
 const files = foremanFactory();
 // A test can make the check fail with a file `broken`, move main while the check runs with a file `move`, or keep it
@@ -37,7 +37,6 @@ export function sql(statement: string, ...values: string[]): any[] {
 export const order = (slug: string) => sql("SELECT state, reason, merged_commit FROM orders WHERE slug = ?", slug)[0];
 export const proofs = (slug: string, commit: string) =>
   sql("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ?", `t/${slug}`, commit);
-export const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} (--foreman )?t/${slug}$`]).status === 0;
 export const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
 /** Waits until the merge of every order has stood in line. */
 export const allWaiting = (slugs: string[]) =>
@@ -75,7 +74,9 @@ export function accepted(slug: string) {
 
 export async function merge(slug: string) {
   accepted(slug);
-  await until(() => !running("merge-run", slug), `the merge of ${slug}`);
+  const pid = state.mergeRow(`t/${slug}`)?.pid;
+  await until(() => !state.merging(`t/${slug}`), `the merge of ${slug}`);
+  if (pid !== undefined) await state.exited([pid]);
 }
 
 export function refused(slug: string, reason: RegExp) {
@@ -106,7 +107,7 @@ export function handIn(slug: string) {
   assert.equal(churn(["order", "--title", slug, "--goal-file", goal, "--direct"]).status, 0);
 }
 
-export const idle = (slug: string) => !running("wake-run", slug) && !running("merge-run", slug);
+export const idle = (slug: string) => state.idle(`t/${slug}`);
 
 export const mergeFailures = (slug: string) =>
   sql("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid", `t/${slug}`).map((e) =>
@@ -170,9 +171,12 @@ function holdMerges() {
   return lock(join(PROJECT_STATE_DIR, "merge", `${key}.lock`));
 }
 
-export const underWay = (slug: string) => rosterOrder(slug)?.merge;
+const underWay = (slug: string) => (state.merging(`t/${slug}`) ? state.mergeRow(`t/${slug}`) : undefined);
 export const doing = (slug: string, what: string) =>
-  until(() => underWay(slug)?.doing === what && underWay(slug), `the merge of ${slug} to be ${what}`);
+  until(() => {
+    const row = underWay(slug);
+    return row?.doing === what && row;
+  }, `the merge of ${slug} to be ${what}`);
 
 /** Holds the merges until the function it returns is first called. */
 export function heldMerges() {

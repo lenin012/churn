@@ -1,6 +1,5 @@
 // `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the real pi against a fake model.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +9,7 @@ import {
   commitOnMain, hasBranch, head, idle, merge, mergeLog, model, move, options, order, proofs, refused, rosterOrder, script,
   sql, task, toolNames, withPi, worktree,
 } from "./merge-env.ts";
+import { drained } from "./wait-state.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
   await task("clean", "clean-a");
@@ -136,7 +136,7 @@ test("churn merge killed after the fast-forward ends merged when run again", opt
   chmodSync(hook, 0o700);
   await merge("killed");
   rmSync(hook, { force: true });
-  await until(() => spawnSync("pgrep", ["-f", `${worktree("killed")} step push`]).status !== 0, "wt to end");
+  await drained(`${worktree("killed")} step push`);
   assert.equal(head("main"), tip);
   assert.equal(order("killed").state, "open");
   assert.ok(existsSync(worktree("killed")));
