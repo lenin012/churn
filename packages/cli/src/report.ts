@@ -6,7 +6,7 @@ import { TOO_LARGE } from "./review.ts";
 import { changedLines, covered, finalLanding, type Interval, timingGroups } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
-type Group = ReturnType<typeof groupsIn>[number];
+type Group = ReturnType<typeof recordsIn>["groups"][number];
 
 const DAY = 86_400_000;
 /** Statements of one transaction each read the clock, so what they record may differ by this much. */
@@ -17,21 +17,21 @@ const tally = (values: string[]) =>
   Object.fromEntries([...Map.groupBy(values, (value) => value)].map(([value, all]) => [value, all.length]));
 
 /**
- * The groups of the repository in one database; none, at any schema version, if it has no records there. A database
- * that is not asked stays as it is.
+ * The groups and full runs of the repository in one database; none, at any schema version, if it has no records there.
+ * A database that is not asked stays as it is.
  */
-function groupsIn(path: string, repo: string) {
+function recordsIn(path: string, repo: string) {
   try {
     const asIs = openAsIs(path);
     try {
-      if (!hasRecords(asIs, repo)) return [];
+      if (!hasRecords(asIs, repo)) return { groups: [], fullRuns: [] };
     } finally {
       asIs.close();
     }
     const db = openDbForReading(path);
     try {
       const records = readSnapshot(db, () => reportRecords(db, repo));
-      return [...timingGroups(records.orders)].map(([key, orders]) => {
+      const groups = [...timingGroups(records.orders)].map(([key, orders]) => {
         const ids = new Set(orders.map((order) => order.orderId));
         const own = <T extends { orderId: string }>(rows: T[]) => rows.filter((row) => ids.has(row.orderId));
         return {
@@ -45,6 +45,7 @@ function groupsIn(path: string, repo: string) {
           started: new Set(records.startedAttempts),
         };
       });
+      return { groups, fullRuns: records.fullRuns };
     } finally {
       db.close();
     }
@@ -128,6 +129,34 @@ function measuresOf(group: Group, orderId: string, start: number, end: number) {
   };
 }
 
+/**
+ * The orders blocked now, and the kinds of the blocks begun in the window. A block's kind is kept only while it is the
+ * present one, so an older block has a known kind only if an owner gate opened with it.
+ */
+function blocksOf({ orders, changes, ownerGates }: Group, from: number, to: number) {
+  const blockedNow: { orderId: string; kind: string | null; ageSeconds: number | null }[] = [];
+  const kinds: (string | null)[] = [];
+  for (const order of orders) {
+    const gates = ownerGates.filter((gate) => gate.orderId === order.orderId);
+    const own = changes.filter((change) => change.orderId === order.orderId && change.name !== "order.merged");
+    const last = own.at(-1);
+    const present = order.state === "blocked" && last?.name === "order.blocked" ? last : undefined;
+    const unanswered = gates.length > 0 && gates.at(-1)!.answeredAt === null;
+    const recorded = unanswered ? "owner_gate" : (order.blockCause ?? order.ownerActionKind);
+    if (order.state === "blocked") {
+      const ageSeconds = present ? Math.max(0, to - ms(present.at)) / 1000 : null;
+      blockedNow.push({ orderId: order.orderId, kind: recorded, ageSeconds });
+    }
+    for (const block of own) {
+      if (block.name !== "order.blocked" || ms(block.at) < from || ms(block.at) >= to) continue;
+      if (gates.some((gate) => Math.abs(ms(gate.openedAt) - ms(block.at)) <= SAME)) kinds.push("owner_gate");
+      // A later update of the order may have replaced the kind.
+      else kinds.push(block === present && Math.abs(ms(order.updatedAt) - ms(block.at)) <= SAME ? recorded : null);
+    }
+  }
+  return { blockedNow, kinds };
+}
+
 function closureOf(group: Group, from: number, to: number) {
   const { orders } = group;
   const attempts = group.attempts.filter((a) => a.result !== "not_started");
@@ -159,6 +188,7 @@ function closureOf(group: Group, from: number, to: number) {
     cancelled: open || merged ? false : cancelledIn(orders, attempts, from, to),
     failures: group.events.filter((e) => e.kind === "merge_failed" && inWindow(e.at)).map((e) => String(e.cause)),
     results: group.attempts.filter((a) => a.endedAt && inWindow(a.endedAt)).map((a) => a.result),
+    blocks: blocksOf(group, from, to),
   };
 }
 
@@ -176,6 +206,11 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
   const roles = [...new Set(landed.flatMap((group) => [...group.roles.keys()]))].sort();
   const passes = landed.map((group) => group.firstPass);
   const results = groups.flatMap((group) => group.results);
+  const kinds = groups.flatMap((group) => group.blocks.kinds);
+  const topKinds = Object.entries(tally(kinds.filter((kind) => kind !== null)))
+    .sort(([a, m], [b, n]) => n - m || (a < b ? -1 : 1))
+    .slice(0, 5)
+    .map(([kind, count]) => ({ kind, count }));
   return {
     output: {
       landed: undated ? null : landed.length,
@@ -207,14 +242,23 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
       attemptsByResult: tally(results),
       abnormalAttemptsByResult: tally(results.filter((result) => result !== "reported")),
     },
+    ownerBlocks: {
+      topKinds,
+      unknownKindCount: kinds.filter((kind) => kind === null).length,
+      blockedNow: groups.flatMap((group) => group.blocks.blockedNow),
+    },
   };
 }
 
 /** The report of the repository for the window `[from, to)`, in ms. */
 export function reportOf(repo: string, from: number, to: number) {
   // A killed `move-state` leaves copies.
-  const found = firstOfEach(dbDirs().flatMap(({ db }) => groupsIn(db, repo)), (group) => group.key);
-  const groups = found.map((group) => closureOf(group, from, to));
+  const found = dbDirs().map(({ db }) => recordsIn(db, repo));
+  const groups = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key)
+    .map((group) => closureOf(group, from, to));
+  const fullRuns = firstOfEach(found.flatMap((records) => records.fullRuns), (run) => run.runId)
+    .filter((run) => ms(run.askedAt) >= from && ms(run.askedAt) < to)
+    .sort((a, b) => ms(a.askedAt) - ms(b.askedAt));
   const lanes = [...new Set(groups.map((group) => group.lane))]
     .sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
   return {
@@ -223,15 +267,43 @@ export function reportOf(repo: string, from: number, to: number) {
     to: new Date(to).toISOString(),
     overall: summaryOf(groups),
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
+    fullRuns,
   };
 }
 
-export function report({ repo, days = "7" }: { repo?: string; days?: string; json?: boolean }): void {
+const shown = (key: string, value: unknown) =>
+  value === null ? "not recorded" : `${value}${key.endsWith("Seconds") ? "s" : ""}`;
+
+/** A value of the report as indented lines under its JSON name. A list holds only flat objects. */
+function textOf(key: string, value: unknown, indent: string): string[] {
+  if (value === null || typeof value !== "object") return [`${indent}${key}: ${shown(key, value)}`];
+  const inner = Array.isArray(value)
+    ? value.map((item: object) =>
+      `${indent}  - ${Object.entries(item).map(([name, v]) => `${name}: ${shown(name, v)}`).join(", ")}`)
+    : Object.entries(value).flatMap(([name, v]) => textOf(name, v, `${indent}  `));
+  return inner.length ? [`${indent}${key}:`, ...inner] : [`${indent}${key}: none`];
+}
+
+export function reportText({ repo, from, to, overall, lanes, fullRuns }: ReturnType<typeof reportOf>): string {
+  const section = (title: string, summary: object) =>
+    ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
+  return [
+    `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
+    ...section("Project", overall),
+    ...lanes.length
+      ? lanes.flatMap(({ lane, ...summary }) => section(lane === null ? "no lane" : `Lane ${lane}`, summary))
+      : ["", "lanes: none"],
+    "", ...textOf("fullRuns", fullRuns, ""),
+  ].join("\n");
+}
+
+export function report({ repo, days = "7", json }: { repo?: string; days?: string; json?: boolean }): void {
   const to = Date.now();
   const count = Number(days);
   const from = to - count * DAY;
   if (!/^[1-9]\d*$/.test(days) || !Number.isSafeInteger(count) || Number.isNaN(new Date(from).getTime())) {
     throw new Error(`--days must be a positive whole number, not "${days}"`);
   }
-  console.log(JSON.stringify(reportOf(mainCheckout(repo ?? process.cwd()), from, to)));
+  const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to);
+  console.log(json ? JSON.stringify(found) : reportText(found));
 }

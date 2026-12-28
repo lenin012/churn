@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createOrder, type Db, openDb } from "../../src/db.ts";
-import { reportOf } from "../../src/report.ts";
+import { reportOf, reportText } from "../../src/report.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-report-")));
@@ -201,13 +201,54 @@ attempt(db, "retried", 40, null, { k: 2 });
 for (const [minute, cause] of [[50, "conflict"], [60, "check"], [70, "review"]] as const) {
   event(db, "unmerged", minute, { cause }, "merge_failed");
 }
+
+/** A blocked order whose latest block, if it has one, began at `minute`. */
+function stuck(slug: string, minute: number | null, f: { cause?: string; action?: string; updated?: number } = {}) {
+  order(db, slug, { repo: "/blocks", state: "blocked", updated: f.updated ?? minute ?? 0 });
+  db.prepare("UPDATE orders SET block_cause = ?, owner_action = ? WHERE order_id = ?").run(
+    f.cause ?? null, f.action ? JSON.stringify({ action: { kind: f.action } }) : null, `t/${slug}`);
+  if (minute !== null) change(db, "order.blocked", slug, minute);
+}
+// The unanswered gate outranks the block cause.
+stuck("gated", 10, { cause: "grant" });
+ownerGate(db, "gated", 10, null);
+order(db, "past", { repo: "/blocks" });
+blocked(db, "past", 5, 8);
+ownerGate(db, "past", 5, 8);
+change(db, "order.blocked", "past", 20);
+change(db, "order.reopened", "past", 21);
+// Its former block does not take the present kind.
+change(db, "order.blocked", "again", 12);
+change(db, "order.reopened", "again", 15);
+stuck("again", 30, { cause: "foreman_run" });
+stuck("later", 14, { cause: "not_started", updated: 40 });
+stuck("reopened", 16);
+change(db, "order.reopened", "reopened", 17);
+stuck("bare", null, { action: "reply" });
+for (const [slug, minute, f] of [
+  ["run", 31, { cause: "foreman_run" }], ["grant", 32, { cause: "grant" }], ["merge", 33, { action: "merge" }],
+  ["reply", 34, { action: "reply" }], ["release", 35, { action: "release" }], ["fix", 36, { action: "fix" }],
+] as const) stuck(slug, minute, f);
+
+// Full runs of the main repository, not in the order they were asked for.
+for (const [id, asked, state, source, of] of [
+  ["failed", 40, "failed", "periodic", repo], ["running", 60, "running", "periodic", repo],
+  ["passed", 0, "passed", "periodic", repo], ["interrupted", 50, "interrupted", "periodic", repo],
+  ["late", 100, "passed", "periodic", repo], ["manual", 45, "passed", "manual", repo],
+  ["theirs", 45, "passed", "periodic", "/elsewhere"],
+] as const) {
+  db.prepare(
+    `INSERT INTO full_check_runs (run_id, repo, source, commit_sha, state, pid, asked_at, ended_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).run(id, of, source, state === "running" ? null : "c", state, at(asked), state === "running" ? null : at(asked + 1));
+}
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
   spawnSync(process.execPath, [cli, ...args], { cwd, env: { ...env, ...extra }, encoding: "utf8" });
 const churn = (args: string[], cwd?: string, extra?: Record<string, string>) => run(["report", ...args], cwd, extra);
 function reportJson(args: string[], cwd?: string, extra?: Record<string, string>) {
-  const result = churn(args, cwd, extra);
+  const result = churn([...args, "--json"], cwd, extra);
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -216,7 +257,7 @@ const summary = (landed: number | null, openNow: number, changedLines: number | 
   p90: number | null, cancelled: number | null = 0) =>
   ({ output: { landed, cancelled, openNow, changedLines }, leadTime: { medianSeconds: median, p90Seconds: p90 } });
 /** A summary without the measures that have their own tests. */
-const basic = ({ timeShares, firstPassYield, rework, ...rest }: Record<string, unknown>) => rest;
+const basic = ({ timeShares, firstPassYield, rework, ownerBlocks, ...rest }: Record<string, unknown>) => rest;
 const full = (of: string, from = 0, to = 200) => reportOf(of, ms(from), ms(to)).overall;
 const overall = (of: string, from: number, to: number) => basic(full(of, from, to));
 const output = (of: string, from: number, to: number) => full(of, from, to).output;
@@ -259,7 +300,7 @@ test("first-pass yield and rework", () => {
 });
 
 test("standalone orders and features count once each, by lane", () => {
-  const found = reportOf(repo, ms(0), ms(100));
+  const { fullRuns, ...found } = reportOf(repo, ms(0), ms(100));
   assert.deepEqual({ ...found, overall: basic(found.overall), lanes: found.lanes.map(basic) }, {
     repo,
     from: at(0),
@@ -302,6 +343,131 @@ test("a cancellation counts where its time can be told", () => {
   }
 });
 
+test("the top kinds of block, the unknown ones, and the age of each present block", () => {
+  const blocks = (from = 0, to = 100) => full("/blocks", from, to).ownerBlocks;
+  const { topKinds, unknownKindCount, blockedNow } = blocks();
+  assert.deepEqual(topKinds.map(({ kind, count }) => `${kind} ${count}`),
+    ["foreman_run 2", "owner_gate 2", "fix 1", "grant 1", "merge 1"]);
+  // `past` at 20, `again` at 12, `later` and `reopened`.
+  assert.equal(unknownKindCount, 4);
+  assert.deepEqual(blockedNow.map((b) => `${b.orderId} ${b.kind} ${b.ageSeconds}`), [
+    "t/gated owner_gate 5400", "t/again foreman_run 4200", "t/later not_started 5160", "t/reopened null null",
+    "t/bare reply null", "t/run foreman_run 4140", "t/grant grant 4080", "t/merge merge 4020", "t/reply reply 3960",
+    "t/release release 3900", "t/fix fix 3840",
+  ]);
+  assert.deepEqual(blocks(10, 30).topKinds, [{ kind: "owner_gate", count: 1 }]);
+  assert.equal(blocks(10, 30).unknownKindCount, 4);
+  const text = reportText(reportOf("/blocks", ms(0), ms(100)));
+  assert.ok(text.includes("      - kind: foreman_run, count: 2\n"), text);
+  assert.ok(text.includes("      - orderId: t/gated, kind: owner_gate, ageSeconds: 5400s\n"), text);
+  assert.ok(text.includes("      - orderId: t/bare, kind: reply, ageSeconds: not recorded\n"), text);
+});
+
+const run_ = (runId: string, asked: number, result: string) => ({
+  runId, commit: result === "running" ? null : "c", askedAt: at(asked),
+  endedAt: result === "running" ? null : at(asked + 1), result,
+});
+const fullRuns = [run_("passed", 0, "passed"), run_("failed", 40, "failed"), run_("interrupted", 50, "interrupted"),
+  run_("running", 60, "running")];
+
+/** A whole summary of the fixture's repository from minute 0 to 100. */
+function expected(output: number[], lead: number, p90: number, share: number, ids: string[], reported: number,
+  old: boolean) {
+  const [landed, openNow, changedLines] = output;
+  return {
+    output: { landed, cancelled: 0, openNow, changedLines },
+    leadTime: { medianSeconds: lead, p90Seconds: p90 },
+    timeShares: { workersByRole: { implementer: share }, mergeGate: null, waitingForOwner: null, ...unrecorded },
+    firstPassYield: null,
+    rework: {
+      reviewChangesByOrder: ids.map((id) => ({ orderId: `t/${id}`, count: 0 })),
+      mergeFailuresByCause: {}, attemptsByResult: { reported }, abnormalAttemptsByResult: {},
+    },
+    ownerBlocks: {
+      topKinds: [], unknownKindCount: 0,
+      blockedNow: old ? [{ orderId: "t/old", kind: null, ageSeconds: null }] : [],
+    },
+  };
+}
+
+test("the whole report, and its full runs", () => {
+  assert.deepEqual(reportOf(repo, ms(0), ms(100)), {
+    repo,
+    from: at(0),
+    to: at(100),
+    overall: expected([4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true),
+    lanes: [
+      { lane: null, ...expected([1, 1, 3], 600, 600, 0.1, ["solo"], 1, false) },
+      { lane: "code", ...expected([2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false) },
+      { lane: "docs", ...expected([1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true) },
+    ],
+    fullRuns,
+  });
+  // The start of the window counts, and its end does not.
+  assert.deepEqual(reportOf(repo, ms(40), ms(60)).fullRuns.map((r) => r.runId), ["failed", "interrupted"]);
+});
+
+/** The text of `expected`, with the same arguments. */
+function section(title: string, output: number[], lead: number, p90: number, share: number, ids: string[],
+  reported: number, old: boolean) {
+  const [landed, openNow, changedLines] = output;
+  return `
+${title}
+  output:
+    landed: ${landed}
+    cancelled: 0
+    openNow: ${openNow}
+    changedLines: ${changedLines}
+  leadTime:
+    medianSeconds: ${lead}s
+    p90Seconds: ${p90}s
+  timeShares:
+    workersByRole:
+      implementer: ${share}
+    mergeGate: not recorded
+    waitingForOwner: not recorded
+    waitingForWorker: not recorded
+    waitingForOrder: not recorded
+    held: not recorded
+  firstPassYield: not recorded
+  rework:
+    reviewChangesByOrder:
+${ids.map((id) => `      - orderId: t/${id}, count: 0`).join("\n")}
+    mergeFailuresByCause: none
+    attemptsByResult:
+      reported: ${reported}
+    abnormalAttemptsByResult: none
+  ownerBlocks:
+    topKinds: none
+    unknownKindCount: 0
+    blockedNow:${old ? "\n      - orderId: t/old, kind: not recorded, ageSeconds: not recorded" : " none"}
+`;
+}
+
+test("the text has every value of the report", () => {
+  const runs = fullRuns.map((r) => `  - runId: ${r.runId}, commit: ${r.commit ?? "not recorded"}, askedAt: ${
+    r.askedAt}, endedAt: ${r.endedAt ?? "not recorded"}, result: ${r.result}`);
+  assert.equal(reportText(reportOf(repo, ms(0), ms(100))), [
+    `repo: ${repo}\nfrom: ${at(0)}\nto: ${at(100)}\n`,
+    section("Project", [4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true),
+    section("no lane", [1, 1, 3], 600, 600, 0.1, ["solo"], 1, false),
+    section("Lane code", [2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false),
+    section("Lane docs", [1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true),
+    `\nfullRuns:\n${runs.join("\n")}`,
+  ].join(""));
+});
+
+test("the command prints the report of its window, as text or JSON, and changes no byte", () => {
+  const before = readFileSync(database);
+  const found = reportJson(["--days", "100000"]);
+  assert.deepEqual(found, reportOf(repo, Date.parse(found.from), Date.parse(found.to)));
+  const printed = churn(["--days", "100000"]);
+  assert.equal(printed.status, 0, printed.stderr);
+  const [from, to] = ["from", "to"].map((name) => Date.parse(printed.stdout.match(new RegExp(`^${name}: (.*)$`, "m"))![1]!));
+  assert.equal(printed.stdout, `${reportText(reportOf(repo, from!, to!))}\n`);
+  assert.deepEqual(readFileSync(database), before);
+});
+
 test("the command reads the project of the checkout, and changes nothing", () => {
   const before = readFileSync(database);
   const wide = ["--days", "100000"];
@@ -334,8 +500,23 @@ test("wrong arguments are refused", () => {
 test("without records the report is empty, and creates no state", () => {
   const state = join(root, "none");
   const empty = reportJson([], repo, { CHURN_STATE_DIR: state });
-  assert.deepEqual(basic(empty.overall), summary(0, 0, 0, null, null));
-  assert.deepEqual(empty.lanes, []);
+  assert.deepEqual(empty, {
+    repo, from: empty.from, to: empty.to,
+    overall: {
+      ...summary(0, 0, 0, null, null),
+      timeShares: { workersByRole: {}, mergeGate: null, waitingForOwner: null, ...unrecorded },
+      firstPassYield: null,
+      rework: {
+        reviewChangesByOrder: [], mergeFailuresByCause: {}, attemptsByResult: {}, abnormalAttemptsByResult: {},
+      },
+      ownerBlocks: { topKinds: [], unknownKindCount: 0, blockedNow: [] },
+    },
+    lanes: [],
+    fullRuns: [],
+  });
+  const text = churn([], repo, { CHURN_STATE_DIR: state }).stdout;
+  assert.match(text, /^lanes: none$/m);
+  assert.match(text, /^fullRuns: none$/m);
   assert.equal(existsSync(state), false);
 });
 
