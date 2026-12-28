@@ -2,7 +2,6 @@
 // about it. Its foreman asks for a worker, but the only one is busy, so every start is queued and the order stays open
 // and unstarted. A blocked order would start further runs of the lead.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +10,7 @@ import type { FeatureDraft } from "../src/draft.ts";
 import { HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, exited } from "./wait-state.ts";
 
 const files = foremanFactory();
 files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace("attempts: 2\n", "attempts: 2\n    workers: 1\n");
@@ -71,12 +71,9 @@ function holdLead(waits?: Record<string, string[]>) {
   return release;
 }
 
-const processes = (pattern: string) =>
-  spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number);
-const leadRuns = () => processes(`main.ts lead-run ${repo}$`);
-// Every slug here starts with "led-", which keeps the wakes of other test files out.
-const wakes = () => processes("main.ts wake-run t/led-");
-const idle = () => until(() => leadRuns().length === 0 && wakes().length === 0, "the lead's runs and the wakes to end");
+// Every slug here starts with "led-", which keeps the wakes of other test files out. A run or a wake that was just
+// started holds no lock yet, so the process table is asked.
+const idle = () => drained(`main.ts (lead-run (--again )?${repo}$|wake-run t/led-)`);
 const starts = (...slugs: string[]) => until(() => slugs.every(started), `${slugs.join(" and ")} to start`);
 
 function file(name: string, text: string) {
@@ -140,7 +137,7 @@ test("handed-in orders start only after the lead has answered, and only those th
 
   succeed(["reconcile"]);
   succeed(["say", "t/led-one", "--text-file", file("more", "More.")]);
-  await until(() => wakes().length === 0, "the wakes to end");
+  await drained("main.ts wake-run t/led-");
   assert.deepEqual(["led-one", "led-two", "led-three"].filter(started), []);
 
   release();
@@ -181,7 +178,9 @@ test("the orders of a killed run of the lead start at the next reconcile", optio
   try {
     order("led-killed");
     await until(() => asked() === before + 1, "the lead to be asked");
-    for (const pid of leadRuns()) process.kill(pid, "SIGKILL");
+    const pid = row("SELECT lead_pid FROM orders WHERE slug = ?", "led-killed").lead_pid as number;
+    process.kill(pid, "SIGKILL");
+    await exited([pid]);
     await idle();
     assert.equal(started("led-killed"), false);
 

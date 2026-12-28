@@ -1,6 +1,6 @@
 // What a lead's order of the queue is stored in (ADR 0037), and how a queued start obeys it.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +13,7 @@ import {
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
 import { fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, merging, pending, waking } from "./wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.
@@ -42,8 +43,6 @@ const settleAll = () => withDb((db) => db.exec("UPDATE events SET settled_at = c
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
 const queuedOf = (orderId: string) => count("SELECT 1 FROM queued_starts WHERE order_id = ?", orderId);
-const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
-
 /** `churn wake-run`, without blocking this process, which serves the model. */
 async function wake(orderId: string) {
   const child = spawn(process.execPath, [cli, "wake-run",orderId], { cwd: repo });
@@ -60,7 +59,7 @@ const settled = (orderId: string) =>
     () =>
       attemptsOf(orderId) === 1 &&
       count("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", orderId) === 0 &&
-      count("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", orderId) === 0 &&
+      !pending(orderId) &&
       !waking(orderId),
     `${orderId} to settle`,
   );
@@ -81,7 +80,7 @@ test("a queued start of an order that was made to wait happens after the merge",
   try {
     base = start("base");
     await wake(base);
-    // A slug of its own: `waking` also sees the wakes of the test files that run beside this one.
+    // A slug of its own: `drained` also sees the wakes of the test files that run beside this one.
     held = start("made-to-wait");
     await wake(held);
     assert.equal(queuedOf(held), 1);
@@ -90,12 +89,13 @@ test("a queued start of an order that was made to wait happens after the merge",
     rmSync(hold);
   }
   await settled(base);
+  await drained(`main.ts wake-run ${held}$`);
   assert.equal(waking(held), false);
   assert.deepEqual([attemptsOf(held), queuedOf(held)], [0, 1]);
 
   const merged = churn(["merge", base]);
   assert.equal(merged.status, 0, merged.stderr);
-  await until(() => spawnSync("pgrep", ["-f", `main.ts merge-run ${base}$`]).status !== 0, "the merge of base");
+  await until(() => !merging(base), "the merge of base");
   await settled(held);
   assert.deepEqual([attemptsOf(held), queuedOf(held)], [1, 0]);
 });

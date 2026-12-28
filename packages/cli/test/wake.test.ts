@@ -11,6 +11,7 @@ import { lock, openDb, rosterRows } from "../src/db.ts";
 import { roster } from "../src/roster.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { exited, waking } from "./wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),
@@ -74,8 +75,15 @@ const settled = (slug: string) =>
   until(() => {
     const done =
       order(slug).state === "blocked" || (!tasks(slug).some((task) => task.endsWith("running")) && unsettled(slug) === 0);
-    return done && wakes(slug).length === 0;
+    return done && !waking(`t/${slug}`);
   }, `${slug} to settle`);
+
+/** Kills the order's wakes, found once. */
+async function killWakes(slug: string) {
+  const pids = wakes(slug);
+  for (const pid of pids) process.kill(pid, "SIGKILL");
+  await exited(pids);
+}
 
 async function wake(slug: string) {
   const child = spawn(process.execPath, [cli, "wake-run", `t/${slug}`], { cwd: repo, stdio: ["ignore", "pipe", "inherit"] });
@@ -236,7 +244,7 @@ test("two start_attempt calls in one run start one worker", options, async () =>
       ? [add("implementer", brief("write fixed yes")), add("implementer", brief()), startTask(1), startTask(2)]
       : [];
   handIn("double");
-  await until(() => wakes("double").length === 0 && unsettled("double") === 0 && order("double").state === "blocked", "double");
+  await until(() => order("double").state === "blocked" && unsettled("double") === 0 && !waking("t/double"), "double");
 
   assert.deepEqual(attempts("double").map((a) => a.attempt_id), ["double/implementer/1"]);
   assert.ok(rows("SELECT result FROM decisions").some((d) => d.result === "refused: this event has already started an attempt"));
@@ -288,9 +296,9 @@ test("churn wake starts a background wake and returns at once, unless the order'
   try {
     try {
       handIn("background");
-      await until(() => wakes("background").length === 1, "the wake of the hand-in");
-      process.kill(wakes("background")[0]!, "SIGKILL");
-      await until(() => wakes("background").length === 0, "the wake to die");
+      // The hand-in has spawned it, and it waits for the lock.
+      assert.equal(wakes("background").length, 1);
+      await killWakes("background");
       assert.deepEqual(await churnWake(), line(false));
       assert.deepEqual(wakes("background"), []);
     } finally {
@@ -325,8 +333,7 @@ test("a wake killed between the tool's row and the terminal is finished by the n
   const blocker = await hc.run({ name: "killed-implementer", cwd: root, labels: {}, command: { argv: ["sleep", "600"] }, env: {} });
   handIn("killed");
   await until(() => existsSync(join(PROJECT_STATE_DIR, "orders/killed/wake.log")) && wakeLog("killed").includes("the foreman says"), "the answer");
-  for (const pid of wakes("killed")) process.kill(pid, "SIGKILL");
-  await until(() => wakes("killed").length === 0, "the wake to die");
+  await killWakes("killed");
 
   // Reconcile must not take the attempt for lost.
   assert.equal(churn(["reconcile"]).status, 0);
@@ -375,7 +382,8 @@ test("the roster shows a running foreman, with and without tasks", options, asyn
     assert.ok(Date.parse(foreman.askedAt));
 
     first.release();
-    await until(() => tasks("shown")[0] === "implementer running" && shown("shown").foreman === null, "the worker alone");
+    await until(() => tasks("shown")[0] === "implementer running" && !foremanRows("shown").length, "the worker alone");
+    assert.equal(shown("shown").foreman, null);
     writeFileSync(release, "");
 
     await asked("shown", 2);
@@ -417,8 +425,7 @@ test("a foreman whose wake was killed is not shown", options, async () => {
     handIn("dead");
     await asked("dead", 1);
     assert.ok(shown("dead").foreman);
-    for (const pid of wakes("dead")) process.kill(pid, "SIGKILL");
-    await until(() => wakes("dead").length === 0, "the wake to die");
+    await killWakes("dead");
     assert.equal(foremanRows("dead").length, 1);
     assert.equal(shown("dead").foreman, null);
   } finally {

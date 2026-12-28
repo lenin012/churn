@@ -4,7 +4,6 @@ import {
   finished, git, HOME, makeRepo, repo, root as envRoot, churn, CHURN_STATE_DIR, started, TEST_LIMIT_MS, until, worker,
 } from "./env.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +17,7 @@ import {
 import { eventPrompt } from "../src/prompt.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
+import { waking } from "./wait-state.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -293,8 +293,7 @@ const settled = (slug: string) =>
       !query(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL
         UNION ALL SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
     const done = ["blocked", "merged"].includes(String(stateOf(slug).state)) || still();
-    const waking = spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
-    return done && !waking && !query("SELECT 1 FROM merges").length;
+    return done && !waking(`t/${slug}`) && !query("SELECT 1 FROM merges").length;
   }, `${slug} to settle`);
 
 test("after the owner retires a superseded task, a real review and the checks land the change",

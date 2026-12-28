@@ -7,10 +7,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createOrder, lock, openDb } from "../src/db.ts";
 import {
-  agentRunning, finished, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, started, until,
+  finished, HOME, makeRepo, processes, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, started, until,
 } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, pending, waking } from "./wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which holds the only worker.
@@ -42,7 +43,6 @@ const tasks = (slug: string) => rows("SELECT state FROM tasks WHERE order_id = ?
 const attempts = (slug: string) => rows("SELECT * FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const queued = (slug: string) => rows("SELECT 1 FROM queued_starts WHERE order_id = ?", `t/${slug}`).length;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const rosterOrder = (slug: string) =>
   JSON.parse(churn(["roster", "--json"]).stdout).repos[0].orders.find((o: { slug: string }) => o.slug === slug);
 const rosterQueued = (slug: string) => rosterOrder(slug).queued;
@@ -59,12 +59,12 @@ function handIn(slug: string) {
 }
 
 /** Until the foreman is done with the order's events, whatever its workers and its queued start do. */
-const answered = (slug: string) => until(() => !waking(slug) && unsettled(slug) === 0, `the foreman on ${slug}`);
+const answered = (slug: string) => until(() => !pending(`t/${slug}`) && !waking(`t/${slug}`), `the foreman on ${slug}`);
 
 // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
 const settled = (slug: string) =>
   until(
-    () => queued(slug) === 0 && !tasks(slug).includes("running") && unsettled(slug) === 0 && !waking(slug),
+    () => queued(slug) === 0 && !tasks(slug).includes("running") && !pending(`t/${slug}`) && !waking(`t/${slug}`),
     `${slug} to settle`,
   );
 
@@ -160,7 +160,8 @@ test("an attempt settled as lost starts what is queued", options, async () => {
   handIn("orphan");
   await answered("orphan");
   const { run_dir: runDir } = attempts("orphan")[0];
-  await until(agentRunning(runDir), "the agent");
+  // The wrapper records the group once it has spawned the agent.
+  await until(() => attempts("orphan")[0].group_pid, "the agent");
   model.scripts.heir = startsOne;
   await queue("heir");
 
@@ -168,10 +169,9 @@ test("an attempt settled as lost starts what is queued", options, async () => {
   const agents = processes(runDir).filter((pid) => pid !== wrapper);
   process.kill(Number(wrapper), "SIGKILL");
   try {
-    await until(() => {
-      assert.equal(churn(["reconcile"]).status, 0);
-      return attempts("orphan")[0].result === "lost";
-    }, "the attempt to be lost");
+    await finished(attempts("orphan")[0].terminal);
+    assert.equal(churn(["reconcile"]).status, 0);
+    assert.equal(attempts("orphan")[0].result, "lost");
     await settled("heir");
     await settled("orphan");
   } finally {
@@ -241,7 +241,7 @@ for (const [slug, how] of [["asked", "its wrapper"], ["reasked", "reconcile"]] a
         await finished(terminal);
       }
       await until(() => existsSync(log), "a run of the lead");
-      await until(() => spawnSync("pgrep", ["-f", `main.ts lead-run --again ${repo}$`]).status !== 0, "the lead to end");
+      await drained(`main.ts lead-run --again ${repo}$`);
       assert.equal(order(slug).state, "blocked");
     } finally {
       rmSync(lead, { recursive: true });

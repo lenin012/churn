@@ -12,6 +12,7 @@ import { mergeRun } from "../src/merge.ts";
 import { changeId, reviewRole, verdicts, verifyRole } from "../src/review.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanWorker } from "./foreman-factory.ts";
+import { waking } from "./wait-state.ts";
 
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
@@ -317,7 +318,6 @@ function handIn(slug: string) {
   assert.equal(made.status, 0, made.stderr);
 }
 
-const wakes = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 const settled = (slug: string) =>
   until(() => {
     // One statement, because an attempt that ends between two would show neither its running task nor its event.
@@ -325,7 +325,7 @@ const settled = (slug: string) =>
       !rows(`SELECT 1 FROM events WHERE order_id = 't/${slug}' AND settled_at IS NULL
         UNION ALL SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND state = 'running'`).length;
     const done = ["blocked", "merged"].includes(String(stateOf(slug).state)) || still();
-    return done && !wakes(slug) && !rows("SELECT 1 FROM merges").length;
+    return done && !waking(`t/${slug}`) && !rows("SELECT 1 FROM merges").length;
   }, `${slug} to settle`);
 const rolesOf = (slug: string) =>
   rows(`SELECT role FROM tasks WHERE order_id = 't/${slug}' ORDER BY n`).map((t) => t.role);

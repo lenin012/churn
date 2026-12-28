@@ -9,6 +9,7 @@ import { blockOrder, createOrder, migrations, openDb, setMerged, waitsFor } from
 import { cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, merging, pending, waking } from "./wait-state.ts";
 
 const files = foremanFactory();
 // The check waits while this file exists, which keeps a worker running.
@@ -43,7 +44,6 @@ const order = (slug: string) => rows("SELECT state, reason FROM orders WHERE slu
 const attempts = (slug: string) => rows("SELECT attempt_id FROM attempts WHERE order_id = ?", `t/${slug}`);
 const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const running = (slug: string) => rows("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`).length;
-const waking = (slug: string) => spawnSync("pgrep", ["-f", `main.ts wake-run t/${slug}$`]).status === 0;
 
 /** An order whose foreman would start a worker, if it were asked. */
 function create(slug: string, dependsOn?: string[]) {
@@ -113,7 +113,7 @@ test("a reply to a waiting order starts nothing", options, async () => {
   writeFileSync(join(root, "go"), "Go on.");
   const said = churn(["say", "t/told", "--text-file", join(root, "go")]);
   assert.equal(said.status, 0, said.stderr);
-  await until(() => !waking("told"), "the wake of told");
+  await drained("main.ts wake-run t/told$");
   await wake("told");
   assertWaits("told", 2);
 });
@@ -135,7 +135,7 @@ test("an independent order starts while another order's worker is running", opti
     rmSync(hold);
   }
   for (const slug of ["busy", "apart"]) {
-    await until(() => !running(slug) && unsettled(slug) === 0 && !waking(slug), `${slug} to settle`);
+    await until(() => !running(slug) && !pending(`t/${slug}`) && !waking(`t/${slug}`), `${slug} to settle`);
   }
 });
 
@@ -143,17 +143,16 @@ test("an independent order starts while another order's worker is running", opti
 const settled = (slug: string) =>
   until(
     // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
-    () => attempts(slug).length === 1 && !running(slug) && unsettled(slug) === 0 && !waking(slug),
+    () => attempts(slug).length === 1 && !running(slug) && !pending(`t/${slug}`) && !waking(`t/${slug}`),
     `${slug} to settle`,
   );
-const merging = (slug: string) => spawnSync("pgrep", ["-f", `main.ts merge-run t/${slug}$`]).status === 0;
 const wakeLogged = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
 
 /** `churn merge`, until it has landed. Returns the commit. */
 async function merge(slug: string): Promise<string> {
   const result = churn(["merge", `t/${slug}`]);
   assert.equal(result.status, 0, result.stderr);
-  await until(() => !merging(slug), `the merge of ${slug}`);
+  await until(() => !merging(`t/${slug}`), `the merge of ${slug}`);
   assert.equal(order(slug).state, "merged", order(slug).reason);
   return rows("SELECT merged_commit FROM orders WHERE slug = ?", slug)[0].merged_commit;
 }

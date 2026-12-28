@@ -1,6 +1,5 @@
 // The memory write at the end of a merge, with a fake ai-memory: the real one is never run.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +7,7 @@ import { beforeEach, test } from "node:test";
 import { finished, hc, makeRepo, repo, PROJECT_STATE_DIR, root, CHURN_STATE_DIR, churn, started, TEST_LIMIT_MS, until, WAIT_LIMIT_MS } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { merging, pending, waking } from "./wait-state.ts";
 
 // Before anything starts hc, so that every process of this file finds the fake first.
 const bin = join(root, "bin");
@@ -39,7 +39,6 @@ beforeEach(() => {
 });
 
 const read = (name: string) => readFileSync(join(memory, name), "utf8");
-const running = (command: string, slug: string) => spawnSync("pgrep", ["-f", `main.ts ${command} t/${slug}$`]).status === 0;
 const mergeLog = (slug: string) => readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8");
 const notWritten = (slug: string) => mergeLog(slug).split("\n").filter((line) => line.includes("memory page not written: "));
 
@@ -56,7 +55,7 @@ const state = (slug: string) => sql("SELECT state FROM orders WHERE slug = ?", s
 async function merge(slug: string) {
   const result = churn(["merge", `t/${slug}`]);
   assert.equal(result.status, 0, result.stderr);
-  await until(() => !running("merge-run", slug), `the merge of ${slug}`);
+  await until(() => !merging(`t/${slug}`), `the merge of ${slug}`);
 }
 
 /** Merges an order whose one stub worker has passed. */
@@ -82,7 +81,11 @@ test("a merged order's page is written from the order's repository", { ...option
   const handedIn = churn(["order", "--title", "Tried twice", "--goal-file", goal, "--direct"]);
   assert.equal(handedIn.status, 0, handedIn.stderr);
   await until(
-    () => !running("wake-run", "tried-twice") && sql("SELECT 1 FROM tasks WHERE order_id = 't/tried-twice' AND state = 'passed'").length === 1,
+    // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
+    () =>
+      sql("SELECT 1 FROM tasks WHERE order_id = 't/tried-twice' AND state = 'passed'").length === 1 &&
+      !pending("t/tried-twice") &&
+      !waking("t/tried-twice"),
     "the task to pass",
   );
   await merge("tried-twice");

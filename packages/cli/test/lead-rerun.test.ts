@@ -1,7 +1,7 @@
 // The lead is asked again when an order merges or blocks: the real pi against a fake model, with stub workers in real
 // hc terminals. The tests share one queue, so an order that one leaves unfinished is in the digest of the next.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import { addInput, addTask, claimTask, createOrder, openDb, setLeadWaits, settle
 import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, merging, pending, waking } from "./wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),
@@ -53,21 +54,11 @@ const rows = (sql: string, ...values: string[]): any[] =>
   withDb((db) => db.prepare(sql).all(...values).map((row) => ({ ...row })));
 const order = (slug: string) => rows("SELECT state, reason FROM orders WHERE slug = ?", slug)[0];
 const attempts = (slug: string) => rows("SELECT attempt_id FROM attempts WHERE order_id = ?", `t/${slug}`);
-const unsettled = (slug: string) => rows("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", `t/${slug}`).length;
 const running = (slug: string) => rows("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", `t/${slug}`).length;
 
-const processes = (pattern: string) => spawnSync("pgrep", ["-f", pattern]).status === 0;
-const waking = (slug: string) => processes(`main.ts wake-run t/${slug}$`);
-const merging = (slug: string) => processes(`main.ts merge-run t/${slug}$`);
-// Every slug here starts with "rr-", which keeps the processes of other test files out.
-const idle = () =>
-  until(
-    () =>
-      !processes("main.ts wake-run t/rr-") &&
-      !processes("main.ts merge-run t/rr-") &&
-      !processes(`main.ts lead-run --again ${repo}$`),
-    "the wakes, merges and lead runs to end",
-  );
+// Every slug here starts with "rr-", which keeps the processes of other test files out. A process that was just started
+// holds no lock yet, so the process table is asked.
+const idle = () => drained(`main.ts (wake-run t/rr-|merge-run (--foreman )?t/rr-|lead-run --again ${repo}$)`);
 
 /** An order whose foreman would start a worker, if it were asked. */
 function create(slug: string, dependsOn?: string[]) {
@@ -98,7 +89,7 @@ async function wake(slug: string): Promise<string> {
 const settled = (slug: string) =>
   until(
     // The order of the reads matters: an attempt's end changes its task and adds its event in one step.
-    () => attempts(slug).length === 1 && !running(slug) && unsettled(slug) === 0 && !waking(slug),
+    () => attempts(slug).length === 1 && !running(slug) && !pending(`t/${slug}`) && !waking(`t/${slug}`),
     `${slug} to settle`,
   );
 
@@ -106,7 +97,7 @@ const settled = (slug: string) =>
 async function merge(slug: string) {
   const result = churn(["merge", `t/${slug}`]);
   assert.equal(result.status, 0, result.stderr);
-  await until(() => !merging(slug), `the merge of ${slug}`);
+  await until(() => !merging(`t/${slug}`), `the merge of ${slug}`);
   assert.equal(order(slug).state, "merged", order(slug).reason);
 }
 
@@ -206,7 +197,7 @@ test("a merge that fails asks the lead once, and not again for the order it left
   const failMerge = async () => {
     const result = churn(["merge", "t/rr-dirty"]);
     assert.equal(result.status, 0, result.stderr);
-    await until(() => !merging("rr-dirty"), "the merge of rr-dirty");
+    await until(() => !merging("t/rr-dirty"), "the merge of rr-dirty");
   };
   const before = asked();
 

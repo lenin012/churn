@@ -1,6 +1,5 @@
 // `churn release`: the owner overrules the lead (ADR 0037).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +15,7 @@ import {
 } from "./env.ts";
 import { type Call, fakeModel, withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
+import { drained, pending, waking } from "./wait-state.ts";
 
 // Policy auto, so that the foreman has its merge tool.
 const factory = foremanFactory();
@@ -49,7 +49,6 @@ const dependencies = (orderId: string) =>
   withDb((db) => db.prepare("SELECT depends_on, reason FROM order_dependencies WHERE order_id = ?").all(orderId));
 const count = (sql: string, orderId: string) => withDb((db) => db.prepare(sql).all(orderId).length);
 const attemptsOf = (orderId: string) => count("SELECT 1 FROM attempts WHERE order_id = ?", orderId);
-const waking = (orderId: string) => spawnSync("pgrep", ["-f", `main.ts wake-run ${orderId}$`]).status === 0;
 /** `churn release` makes the file before it exits, if it starts a wake. */
 const woken = (slug: string) => existsSync(join(PROJECT_STATE_DIR, "orders", slug, "wake.log"));
 
@@ -93,7 +92,7 @@ test("a queued start of a released order happens", { skip: withoutPi, timeout: 1
     () =>
       attemptsOf(orderId) === 1 &&
       count("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'running'", orderId) === 0 &&
-      count("SELECT 1 FROM events WHERE order_id = ? AND settled_at IS NULL", orderId) === 0 &&
+      !pending(orderId) &&
       !waking(orderId),
     `${orderId} to settle`,
   );
@@ -562,7 +561,7 @@ const passed = (orderId: string) =>
   until(
     () =>
       count("SELECT 1 FROM tasks WHERE order_id = ? AND state = 'passed'", orderId) === 1 &&
-      unsettledOf(orderId) === 0 &&
+      !pending(orderId) &&
       !waking(orderId),
     `${orderId} to pass`,
   );
@@ -603,7 +602,7 @@ test("an unstarted held order is started by nothing, and once by its release", o
   const started = churn(["start", "implementer", "--brief", brief, "--order", "hold-unstarted"]);
   assert.equal(started.status, 1);
   assert.match(started.stderr, new RegExp(HELD));
-  await until(() => !waking(orderId), "the wakes to end");
+  await drained(`main.ts wake-run ${orderId}$`);
   assert.deepEqual([model.prompts["hold-unstarted"], attemptsOf(orderId), unsettledOf(orderId)], [undefined, 0, 2]);
 
   release(orderId, "hold-unstarted");
@@ -631,7 +630,7 @@ test("a running attempt is stopped uncounted, keeps its files, and resumes once"
   release(orderId, "hold-running");
   await passed(orderId);
   release(orderId, "hold-running");
-  await until(() => !waking(orderId), "the last wake to end");
+  await drained(`main.ts wake-run ${orderId}$`);
   assert.deepEqual(attemptRows(orderId).map((a) => a.result), ["stopped", "reported"]);
   assert.equal(model.prompts["hold-running"]!.length, 2);
 });
