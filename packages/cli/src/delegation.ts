@@ -170,7 +170,8 @@ function change(
   authority: Authority,
   key: string,
   grantId: string,
-  { action, input, bound, now }: { action: string; input: unknown; bound: (keyof Authority)[]; now: Date },
+  { action, input, bound, now, version }:
+    { action: string; input: unknown; bound: (keyof Authority)[]; now: Date; version?: number },
   apply: (grant: Grant) => Partial<Grant>,
 ): Grant {
   // In its own transaction, which a refusal does not undo.
@@ -178,10 +179,13 @@ function change(
     const grant = grantById(db, grantId);
     if (grant) seen(db, grant, now);
   });
-  return once(db, authority, key, action, [grantId, input], () => {
+  return once(db, authority, key, action, [grantId, input, version], () => {
     const grant = grantById(db, grantId);
     if (!grant) throw new DelegationError("unknown_grant", `no grant ${grantId}`);
     assertAuthority(grant, authority, bound);
+    if (version !== undefined && grant.version !== version) {
+      throw new DelegationError("revision", `grant ${grantId} has changed since it was read: it is at version ${grant.version}`);
+    }
     if (grant.state === "revoked" || grant.state === "expired") {
       throw new DelegationError(grant.state, `grant ${grantId} is ${grant.state}, which is final`);
     }
@@ -192,16 +196,31 @@ function change(
 }
 
 // Pause and revoke only take authority away, so they need no more than the repository.
-export function pauseGrant(db: Db, authority: Authority, key: string, grantId: string, now = new Date()): Grant {
-  const what = { action: "grant.pause", input: null, bound: ["repo" as const], now };
+export function pauseGrant(
+  db: Db,
+  authority: Authority,
+  key: string,
+  grantId: string,
+  now = new Date(),
+  version?: number,
+): Grant {
+  const what = { action: "grant.pause", input: null, bound: ["repo" as const], now, version };
   return change(db, authority, key, grantId, what, (grant) => {
     if (grant.state === "paused") throw new DelegationError("paused", `grant ${grantId} is already paused`);
     return { state: "paused" };
   });
 }
 
-export function resumeGrant(db: Db, authority: Authority, key: string, grantId: string, now = new Date()): Grant {
-  return change(db, authority, key, grantId, { action: "grant.resume", input: null, bound: BOUND, now }, (grant) => {
+export function resumeGrant(
+  db: Db,
+  authority: Authority,
+  key: string,
+  grantId: string,
+  now = new Date(),
+  version?: number,
+): Grant {
+  const what = { action: "grant.resume", input: null, bound: BOUND, now, version };
+  return change(db, authority, key, grantId, what, (grant) => {
     if (grant.state !== "paused") throw new DelegationError("not_paused", `grant ${grantId} is not paused`);
     return { state: "active" };
   });
@@ -215,8 +234,10 @@ export function adjustGrant(
   grantId: string,
   changes: { limits?: Limits; expiresAt?: string },
   now = new Date(),
+  version?: number,
 ): Grant {
-  return change(db, authority, key, grantId, { action: "grant.adjust", input: changes, bound: BOUND, now }, () => {
+  const what = { action: "grant.adjust", input: changes, bound: BOUND, now, version };
+  return change(db, authority, key, grantId, what, () => {
     const { limits, expiresAt, ...other } = changes;
     if (Object.keys(other).length) {
       throw new DelegationError("bad_input", `${Object.keys(other).join(", ")} cannot change; issue a new grant`);
@@ -226,8 +247,15 @@ export function adjustGrant(
   });
 }
 
-export function revokeGrant(db: Db, authority: Authority, key: string, grantId: string, now = new Date()): Grant {
-  const what = { action: "grant.revoke", input: null, bound: ["repo" as const], now };
+export function revokeGrant(
+  db: Db,
+  authority: Authority,
+  key: string,
+  grantId: string,
+  now = new Date(),
+  version?: number,
+): Grant {
+  const what = { action: "grant.revoke", input: null, bound: ["repo" as const], now, version };
   return change(db, authority, key, grantId, what, () => ({ state: "revoked" }));
 }
 

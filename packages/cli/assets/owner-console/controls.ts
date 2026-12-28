@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Context } from "./attach.ts";
 import type { Binding } from "./binding.ts";
 import { historyLines } from "./briefing.ts";
-import { consoleClient, type Exec, type Floor, type Outcome } from "./client.ts";
+import { consoleClient, type Exec, type Floor, type GrantOp, type GrantReport, type Limits, type Outcome } from "./client.ts";
 import type { directEdit, Preview, Proposal } from "./direct-edit.ts";
 import { curating, monitor, needsOwner, shownState } from "./monitor.ts";
 import type { Operation } from "./operations.ts";
@@ -32,6 +32,62 @@ const READ_AGAIN = "Return to read-only";
 const CANCEL = "Cancel: change nothing";
 const APPLY = "Apply this patch";
 const FACTORY = "Use the factory instead";
+const AUTOPILOT = "Autopilot";
+const NEW_GRANT = "New grant";
+const ISSUE = "Issue this grant";
+const DONE = "Done";
+
+/** What a grant may allow, each only when the owner picks it. */
+const PERMISSIONS = ["submit", "answer", "revise", "hand_in", "retry"];
+/** A `breaking` or `behavior` choice is always the owner's. */
+const CHOICE_KINDS = ["public_name", "placement", "internal"];
+
+const dollars = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
+
+const ceilingLine = (ceiling: number | null) =>
+  ceiling === null
+    ? "No monetary ceiling"
+    : `Monetary ceiling ${dollars(ceiling)}: a route without an enforceable price will pause this grant`;
+
+const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+
+function termLines(grant: Pick<GrantReport, "outcome" | "criteria" | "scope" | "actions" | "choices" | "limits">) {
+  return [
+    `Outcome: ${grant.outcome ?? "(bounds other grants)"}`,
+    "Criteria:",
+    ...grant.criteria.map(({ id, text, check, evidence }) =>
+      `  ${id}: ${text} (${evidence === "visual" ? "needs eyes" : `proved by ${check}`})`),
+    `Paths: ${grant.scope.paths.join(", ") || "(none)"}`,
+    `Leave alone: ${grant.scope.leave.join(", ") || "(none)"}`,
+    `Permissions: ${grant.actions.join(", ") || "(none)"}`,
+    `Choices it may make: ${grant.choices.join(", ") || "(none)"}`,
+    `Limits: ${grant.limits.retries} retries, ${grant.limits.concurrent} at once`,
+  ];
+}
+
+function grantLines(grant: GrantReport): string[] {
+  const short = (subject: string) => subject.slice(0, 8);
+  const listed = (title: string, items: string[]) => [`${title}:`, ...(items.length ? items.map((i) => `  ${i}`) : ["  (none)"])];
+  return [
+    `Grant ${grant.grantId}`,
+    `${grant.state} · version ${grant.version} · ${grant.level}`,
+    ...termLines(grant),
+    ceilingLine(grant.ceiling?.ceiling ?? grant.limits.ceilingMicros),
+    ...(grant.ceiling
+      ? [`Spent ${dollars(grant.ceiling.spent)}, held ${dollars(grant.ceiling.held)}`]
+      : []),
+    `Expires: ${grant.expiresAt}`,
+    ...(grant.result ? [`Result: ${grant.result}`] : []),
+    ...listed("Active", grant.inFlight.map(({ subject, kind, state }) => `${kind} ${subject}: ${state ?? "not seen yet"}`)),
+    ...listed("Milestones", grant.milestones.map(({ subject, name, at }) => `${at} ${name} [${short(subject)}]`)),
+    ...listed("Decisions", grant.operations.map(({ actor, action, target, outcome, justification, answers }) =>
+      `${actor} ${action} [${short(target)}]: ${outcome}` +
+      (Array.isArray(answers) ? ` · chose ${answers.map((a: any) => a.chosen).join(", ")}` : "") +
+      (typeof justification === "string" ? ` · ${justification}` : ""))),
+    ...listed("Retries", grant.retries.map(({ subject, used, left }) => `[${short(subject)}] ${used} used, ${left} left`)),
+    ...listed("Open packets", grant.packets.map(({ id, subject }) => `${short(id)} about [${short(subject)}]`)),
+  ];
+}
 
 /** Records are data: nothing in them may reach the terminal as a control sequence. */
 const plain = (text: string) => text.replaceAll("\t", "  ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
@@ -330,10 +386,202 @@ export function controls(
     }
   }
 
+  const autopilotLines = (grants: GrantReport[]) => [
+    AUTOPILOT,
+    "Mode: Read-only — the assistant changes nothing. A live grant still lets the factory move delegated work.",
+    ...(grants.length ? grants.flatMap((grant) => ["", ...grantLines(grant)]) : ["", "No grants."]),
+  ];
+
+  const grantsNow = async () => (await read()).delegation?.grants ?? [];
+
+  async function sendGrant(ctx: Context, operation: GrantOp) {
+    const text = JSON.stringify(operation);
+    texts.set(hashOf(text), text);
+    const outcome = await client.grant(operation);
+    if (outcome?.kind !== "applied") {
+      report(ctx, outcome as Outcome | undefined);
+      return false;
+    }
+    const { done, grantId, state, version, result } = outcome.result;
+    note(ctx, done === "resolve"
+      ? result === "stale" ? "the packet is out of date: nothing was done" : "the packet is resolved"
+      : `done: grant ${grantId} is ${state}, version ${version}`);
+    return true;
+  }
+
+  /** A whole number that the owner types, or nothing when they leave. */
+  async function numberFrom(ctx: Context, title: string, hint: string, parse = (text: string) => Number(text)) {
+    const typed = (await ctx.ui.input(title, hint))?.trim();
+    if (typed === undefined) return undefined;
+    const value = typed ? parse(typed) : Number.NaN;
+    if (Number.isSafeInteger(value) && value >= 0) return value;
+    note(ctx, `"${typed}" is not a number of 0 or more: nothing was sent`, "warning");
+    return undefined;
+  }
+
+  const micros = (text: string) => Math.round(Number(text.replace(/^\$/, "")) * 1_000_000);
+  const expiryIn = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
+  /** The items that the owner switches on, one at a time; nothing when they leave. */
+  async function pick(ctx: Context, title: string, items: string[]): Promise<string[] | undefined> {
+    const on = new Set<string>();
+    for (;;) {
+      const options = items.map((item) => `${on.has(item) ? "[x]" : "[ ]"} ${item}`);
+      const choice = await ctx.ui.select(title, [DONE, ...options]);
+      if (choice === undefined) return undefined;
+      if (choice === DONE) return items.filter((item) => on.has(item));
+      const item = items[options.indexOf(choice)]!;
+      if (!on.delete(item)) on.add(item);
+    }
+  }
+
+  /** Every word of the grant is the owner's: nothing is filled in. */
+  async function newGrant(ctx: Context) {
+    const outcome = (await ctx.ui.editor("New grant: the outcome, in your words", ""))?.trim();
+    if (!outcome) return;
+    const wanted = await ctx.ui.editor("Criteria, one per line; put visual: before one that needs eyes", "");
+    const criteria = lines(wanted ?? "").map((line, i) => {
+      const visual = /^visual:/i.test(line);
+      return {
+        id: `c${i + 1}`,
+        text: visual ? line.slice("visual:".length).trim() : line,
+        check: visual ? "inspect" : "test",
+        evidence: visual ? "visual" as const : "automated" as const,
+      };
+    });
+    if (!criteria.length) return;
+    const typed = lines(await ctx.ui.editor("Paths, one per line: a file or dir/**; ! before one to leave alone", "") ?? "");
+    if (!typed.length) return;
+    const scope = {
+      paths: typed.filter((path) => !path.startsWith("!")),
+      leave: typed.filter((path) => path.startsWith("!")).map((path) => path.slice(1).trim()),
+    };
+    const actions = await pick(ctx, "Permissions", PERMISSIONS);
+    if (!actions) return;
+    const choices = await pick(ctx, "Choices it may make for you", CHOICE_KINDS);
+    if (!choices) return;
+    const retries = await numberFrom(ctx, "Retries for each piece of work", "a number");
+    if (retries === undefined) return;
+    const concurrent = await numberFrom(ctx, "Pieces of work at once", "a number");
+    if (concurrent === undefined) return;
+    const hours = await numberFrom(ctx, "Hours until the grant expires", "a number");
+    if (hours === undefined) return;
+    const money = (await ctx.ui.input("Monetary ceiling in dollars", "leave empty for none"))?.trim();
+    if (money === undefined) return;
+    const ceilingMicros = money ? micros(money) : null;
+    if (ceilingMicros !== null && !(Number.isSafeInteger(ceilingMicros) && ceilingMicros >= 0)) {
+      return note(ctx, `"${money}" is not an amount: nothing was sent`, "warning");
+    }
+    const input = {
+      level: "outcome" as const, outcome, criteria, scope, actions, choices,
+      limits: { retries, concurrent, ceilingMicros }, expiresAt: expiryIn(hours),
+    };
+    const shown = [
+      "New grant, not issued",
+      `Project: ${binding.repo}`,
+      ...termLines(input),
+      ceilingLine(ceilingMicros),
+      `Expires: ${input.expiresAt}`,
+    ];
+    if (!(await show(ctx, widths, shown))) return;
+    // Cancel is first, so that a second Enter cannot issue.
+    if (await ctx.ui.select("Issue this grant?", [CANCEL, ISSUE]) !== ISSUE) return;
+    await sendGrant(ctx, { op: "issue", input });
+  }
+
+  /** The limits and expiry that the owner changes; an empty answer keeps one as it is. */
+  async function adjustments(ctx: Context, grant: GrantReport) {
+    const { retries, concurrent, ceilingMicros } = grant.limits;
+    const ask = async (title: string, now: string) => (await ctx.ui.input(`${title} (now ${now})`, "empty keeps it"))?.trim();
+    const answers = [
+      await ask("Retries for each piece of work", String(retries)),
+      await ask("Pieces of work at once", String(concurrent)),
+      await ask("Hours from now until it expires", grant.expiresAt),
+      await ask("Monetary ceiling in dollars, or none", ceilingMicros === null ? "none" : dollars(ceilingMicros)),
+    ];
+    if (answers.some((answer) => answer === undefined)) return undefined;
+    const [r, c, hours, money] = answers as string[];
+    const limits: Limits = {
+      retries: r ? Number(r) : retries,
+      concurrent: c ? Number(c) : concurrent,
+      ceilingMicros: !money ? ceilingMicros : money === "none" ? null : micros(money),
+    };
+    const whole = (value: number) => Number.isSafeInteger(value) && value >= 0;
+    const ceiling = limits.ceilingMicros;
+    if (![limits.retries, limits.concurrent, hours ? Number(hours) : 0].every(whole) || (ceiling !== null && !whole(ceiling))) {
+      note(ctx, "not a number of 0 or more: nothing was sent", "warning");
+      return undefined;
+    }
+    return { limits, ...(hours ? { expiresAt: expiryIn(Number(hours)) } : {}) };
+  }
+
+  async function openGrant(ctx: Context, grant: GrantReport) {
+    const { grantId, version, state } = grant;
+    const actions = state === "active" ? ["Pause", "Adjust limits", "Revoke"]
+      : state === "paused" ? ["Resume", "Adjust limits", "Revoke"]
+      : [];
+    const action = await ctx.ui.select(`Grant ${grantId.slice(0, 8)}: ${state}`, [...actions, "Back"]);
+    if (!action || action === "Back") return;
+    let operation: GrantOp;
+    let change = "";
+    if (action === "Adjust limits") {
+      const changes = await adjustments(ctx, grant);
+      if (!changes) return;
+      const { limits, expiresAt } = changes;
+      change = `\nLimits: ${limits.retries} retries, ${limits.concurrent} at once\n${ceilingLine(limits.ceilingMicros)}` +
+        `\nExpires: ${expiresAt ?? grant.expiresAt}`;
+      operation = { op: "adjust", grantId, version, ...changes };
+    } else {
+      operation = { op: action.toLowerCase() as "pause" | "resume" | "revoke", grantId, version };
+    }
+    const sure = await ctx.ui.confirm(`${action}?`,
+      `Project: ${binding.repo}\nGrant: ${grantId}\nVersion: ${version}${change}`);
+    if (!sure || !(await sendGrant(ctx, operation))) return;
+    if (action === "Pause" || action === "Revoke") {
+      const running = (await grantsNow()).find((found) => found.grantId === grantId)?.inFlight ?? [];
+      note(ctx, running.length
+        ? `still in flight: ${running.map(({ kind, subject }) => `${kind} ${subject}`).join(", ")}`
+        : "nothing is in flight");
+    }
+  }
+
+  async function openPacket(ctx: Context, { id, subject, stateKey, body }: GrantReport["packets"][number]) {
+    if (!(await show(ctx, widths, [`Packet ${id}`, `About ${subject}`, "", ...linesOf(body)]))) return;
+    const options = body.choices.map(({ id, consequence }) => `${id}: ${consequence}`);
+    const chosen = await ctx.ui.select(`Packet ${id.slice(0, 8)}`, [...options, "Back"]);
+    const choice = body.choices[options.indexOf(chosen ?? "")]?.id;
+    if (!choice) return;
+    if (!(await ctx.ui.confirm(`${choice}?`, `Project: ${binding.repo}\nPacket: ${id}\nAbout: ${subject}`))) return;
+    await sendGrant(ctx, { op: "resolve", packetId: id, stateKey, choice });
+  }
+
+  async function autopilot(ctx: Context) {
+    for (;;) {
+      const grants = await grantsNow();
+      if (!(await show(ctx, widths, autopilotLines(grants)))) return;
+      const items: Item[] = [
+        [NEW_GRANT, newGrant],
+        ...grants.map((grant): Item => (
+          [`Grant ${grant.grantId.slice(0, 8)}: ${grant.state}`, (ctx) => openGrant(ctx, grant)]
+        )),
+        ...grants.flatMap(({ packets }) => packets.map((packet): Item => (
+          [`Packet ${packet.id.slice(0, 8)} [${packet.subject.slice(0, 8)}]`, (ctx) => openPacket(ctx, packet)]
+        ))),
+      ];
+      const choice = await ctx.ui.select(AUTOPILOT, [...items.map(([label]) => label), "Back"]);
+      const open = items.find(([label]) => label === choice)?.[1];
+      if (!open) return;
+      await open(ctx);
+    }
+  }
+
   async function openUnknown(ctx: Context, operation: Operation) {
     const { command, request, revision, origin, textHash, at, key } = operation;
     const title = `${command}, sent ${at}: outcome unknown\nRequest: ${request ?? "new"}\nOrigin: ${origin}`;
-    const action = await ctx.ui.select(title, [RETRY, DROP, "Back"]);
+    // After a restart a grant's text is gone: the owner looks at what is there, and drops the record.
+    const gone = command === "grant-run" && !texts.has(textHash!);
+    if (gone) await show(ctx, widths, autopilotLines(await grantsNow()));
+    const action = await ctx.ui.select(title, gone ? [DROP, "Back"] :[RETRY, DROP, "Back"]);
     if (action === DROP) {
       const sure = await ctx.ui.confirm(`${DROP}?`,
         "Its key is lost. The write may have applied: look at the floor before you send it again.");
@@ -341,6 +589,10 @@ export function controls(
       return;
     }
     if (action !== RETRY) return;
+    if (command === "grant-run") {
+      if (!(await ctx.ui.confirm(`${RETRY}?`, `Project: ${binding.repo}\n${texts.get(textHash!)}`))) return;
+      return void await sendGrant(ctx, JSON.parse(texts.get(textHash!)!));
+    }
     let text = textHash === null ? "" : texts.get(textHash);
     if (text === undefined) {
       text = command === "curate new"
@@ -455,6 +707,7 @@ export function controls(
             ["New request", newRequest],
             [REVIEW, reviewEdit],
             ...(direct.status() === "proposed" ? [[READ_AGAIN, async () => direct.clear()] satisfies Item] : []),
+            [AUTOPILOT, autopilot],
           ]
           : [];
         const all = [...own, ...items];

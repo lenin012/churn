@@ -41,6 +41,17 @@ export function unresolved(floor: Floor): Notice[] {
       key: `home:${order}:${updatedAt}`,
       label: `home approval: ${first(title)} [${order}]`,
     })),
+    ...(floor.delegation?.grants ?? []).flatMap(({ milestones, packets }) => [
+      // A packet has a notice of its own.
+      ...milestones.filter(({ name }) => !name.startsWith("packet ")).map(({ subject, name }) => ({
+        key: `milestone:${subject}:${name}`,
+        label: `${name} [${subject.slice(0, 8)}]`,
+      })),
+      ...packets.map(({ id, subject }) => ({
+        key: `packet:${id}`,
+        label: `decision needed: [${subject.slice(0, 8)}], under Autopilot in /churn`,
+      })),
+    ]),
   ];
 }
 

@@ -35,6 +35,7 @@ export interface Floor {
   }[];
   orders: { order: string; title: string; status: string; cause: string | null; [field: string]: unknown }[];
   homePatches: { order: string; title: string; updatedAt: string; command: string; needs: string }[];
+  delegation?: { grants: GrantReport[] };
   outbox: {
     store: string | null;
     cursor: number;
@@ -50,19 +51,77 @@ export interface Written {
   orders?: { order: string; slug: string }[];
 }
 
-export type Outcome =
-  | { kind: "applied"; result: Written }
+export interface Limits {
+  retries: number;
+  concurrent: number;
+  /** null is no ceiling. */
+  ceilingMicros: number | null;
+}
+
+/** One grant of `delegation`, as far as it is used here. */
+export interface GrantReport {
+  grantId: string;
+  level: "outcome" | "project" | "session";
+  version: number;
+  state: "active" | "paused" | "revoked" | "expired";
+  outcome: string | null;
+  criteria: { id: string; text: string; check: string; evidence: "automated" | "visual" }[];
+  scope: { paths: string[]; leave: string[] };
+  actions: string[];
+  choices: string[];
+  limits: Limits;
+  expiresAt: string;
+  ceiling: { ceiling: number; spent: number; held: number; available: number } | null;
+  inFlight: { subject: string; kind: string; state: string | null }[];
+  retries: { subject: string; used: number; left: number }[];
+  operations: { actor: string; action: string; target: string; outcome: string; at: string; [field: string]: unknown }[];
+  packets: { id: string; subject: string; stateKey: string; body: { choices: { id: string; consequence: string }[] } }[];
+  milestones: { subject: string; name: string; at: string }[];
+  result: string | null;
+}
+
+export type GrantOp =
+  | {
+    op: "issue";
+    input: {
+      level: "outcome";
+      outcome: string;
+      criteria: GrantReport["criteria"];
+      scope: GrantReport["scope"];
+      actions: string[];
+      choices: string[];
+      limits: Limits;
+      expiresAt: string;
+    };
+  }
+  | { op: "pause" | "resume" | "revoke"; grantId: string; version: number }
+  | { op: "adjust"; grantId: string; version: number; limits?: Limits; expiresAt?: string }
+  | { op: "confirm"; action: string; target: string; revision: string | null; input: unknown }
+  | { op: "resolve"; packetId: string; stateKey: string; choice: string };
+
+/** What `churn grant-run` printed. */
+export interface Granted {
+  done: GrantOp["op"];
+  grantId?: string;
+  state?: string;
+  version?: number;
+  confirmationId?: string;
+  result?: "resolved" | "stale";
+}
+
+export type Outcome<T = Written> =
+  | { kind: "applied"; result: T }
   | { kind: "refused"; reason: string }
   | { kind: "unknown"; reason: string };
 
 const TIMEOUT_MS = 120_000;
 
 /** The result line, which the CLI prints right after its commit. */
-function written(stdout: string, request: string | null): Written | undefined {
+function resultLine<T>(stdout: string, is: (value: any) => boolean): T | undefined {
   for (const line of stdout.split("\n")) {
     try {
       const value = JSON.parse(line);
-      if (typeof value?.request === "string" && (request === null || value.request === request)) return value;
+      if (is(value)) return value;
     } catch {
       // Not the result, or one that was cut off.
     }
@@ -78,10 +137,10 @@ export function consoleClient(pi: Exec, binding: Binding) {
   const churn = (args: string[], signal?: AbortSignal) =>
     pi.exec(binding.churn, args, { cwd: binding.repo, timeout: TIMEOUT_MS, signal });
 
-  async function call(args: string[], request: string | null): Promise<Outcome> {
+  async function call<T>(args: string[], is: (value: any) => boolean): Promise<Outcome<T>> {
     try {
       const { stdout, stderr, code, killed } = await churn(args);
-      const result = written(stdout, request);
+      const result = resultLine<T>(stdout, is);
       if (result) return { kind: "applied", result };
       const reason = stderr.trim() || `churn ${killed ? "was stopped" : `exited with ${code}`} and printed no result`;
       // The CLI exits 1 without a result only for what it refused before the commit.
@@ -92,11 +151,12 @@ export function consoleClient(pi: Exec, binding: Binding) {
   }
 
   /** Nothing while another write is in flight. */
-  async function write(
+  async function write<T = Written>(
     intent: Omit<Intent, "textHash">,
     text: string | null,
     retries: (operation: Operation) => boolean,
-  ): Promise<Outcome | undefined> {
+    granted?: GrantOp["op"],
+  ): Promise<Outcome<T> | undefined> {
     if (writing) return undefined;
     writing = true;
     let textFile: string | undefined;
@@ -114,15 +174,19 @@ export function consoleClient(pi: Exec, binding: Binding) {
       const textHash = text === null ? null : createHash("sha256").update(text).digest("hex");
       const { operation, retried } = records.begin({ ...intent, textHash }, retries);
       const { command, request, revision, origin } = operation;
-      const outcome = await call([
+      const grant = command === "grant-run";
+      const outcome = await call<T>([
         ...command.split(" "),
-        ...(request === null ? [] : [request]),
+        // The text of a grant names what it changes.
+        ...(grant || request === null ? [] : [request]),
         ...(textFile === undefined ? [] : ["--text-file", textFile]),
         "--repo", binding.repo,
-        ...(revision === null ? [] : ["--if-current", revision]),
+        ...(grant || revision === null ? [] : ["--if-current", revision]),
         "--key", operation.key,
         ...(command === "curate new" && origin === "external" ? ["--external"] : []),
-      ], request);
+      ], grant
+        ? (value) => value?.done === granted
+        : (value) => typeof value?.request === "string" && (request === null || value.request === request));
       // A refused retry says nothing of the call before it, which may have committed.
       if (outcome.kind === "refused" && retried) return { kind: "unknown", reason: outcome.reason };
       if (outcome.kind !== "unknown") records.end(operation.key);
@@ -161,6 +225,24 @@ export function consoleClient(pi: Exec, binding: Binding) {
 
     handIn: (request: string, revision: string) =>
       write({ command: "curate hand-in", request, revision, origin: "owner" }, null, () => true),
+
+    /** For the `/churn` handlers only. The same operation again retries a pending one with its key. */
+    grant: (operation: GrantOp) =>
+      write<Granted>(
+        {
+          command: "grant-run",
+          request: "grantId" in operation ? operation.grantId
+            : operation.op === "resolve" ? operation.packetId
+            : operation.op === "confirm" ? operation.target : null,
+          revision: "version" in operation ? String(operation.version)
+            : operation.op === "resolve" ? operation.stateKey
+            : operation.op === "confirm" ? operation.revision : null,
+          origin: "owner",
+        },
+        JSON.stringify(operation),
+        () => true,
+        operation.op,
+      ),
 
     /** The writes whose outcome is not known. */
     pending: records.pending,
