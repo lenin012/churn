@@ -73,18 +73,33 @@ export function stationRow(view, t, projects, state) {
   return v_flex().flex_none().gap(2).children(rows.map((row) => h_flex().gap(2).children(row.map(button))));
 }
 
-function requestList(view, t, projects, state) {
+// Left-aligned, with the chevron before the title and the count at the right.
+export function heading(view, t, id, title, count, open, action) {
+  return view
+    .row(t, id, `${open ? "Hide" : "Show"} ${title}, ${count}`, false, action)
+    .child(div().flex_1().min_w(0).font_semibold().text_color(t.muted).child(`${open ? "▾" : "▸"} ${title}`))
+    .child(div().flex_none().text_color(t.muted).child(`${count}`));
+}
+
+function requestList(view, t, projects, state, items, onItem) {
   const all = projects
     .flatMap((project) => project.requests.map((request) => ({ project, request })))
     .sort((a, b) => (b.request.updatedAt ?? "").localeCompare(a.request.updatedAt ?? ""));
   const limit = state.more.Requests ?? MORE;
   const rows = all.slice(0, limit).map(({ project, request }) => {
     const [words, tone] = REQUEST_STATES[request.state] ?? [request.state, "muted"];
-    return v_flex().flex_none().px(8).py(3)
-      .child(div().truncate().child(request.text.trim().split("\n")[0] || "Untitled request"))
+    const item = items.find((i) => i.kind === "request" && i.repo === project.repo && i.id === request.request);
+    const title = request.text.trim().split("\n")[0] || "Untitled request";
+    const body = v_flex().flex_1().min_w(0)
+      .child(div().truncate().child(title))
       .child(h_flex().gap(8)
         .child(div().text_color(t[tone]).child(words))
-        .child(div().min_w(0).truncate().text_color(t.muted).child(`${project.label} · ${when(request.updatedAt)}`)));
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(projects.length > 1 ? project.label : ""))
+        .child(nextAndTime(t, item, request.updatedAt)));
+    if (!item) return v_flex().flex_none().px(8).py(3).child(body);
+    return view
+      .row(t, `studio-request-${item.key}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
+      .child(body);
   });
   return v_flex().flex_none().gap(2)
     .child(note(t, all.length ? "Recorded requests. Orders have no request record to filter by." : "No requests are recorded."))
@@ -99,8 +114,16 @@ function showMore(view, t, state, name, left) {
     .child(div().text_color(t.muted).child(`Show ${MORE} more (${left} left)`));
 }
 
-export function accordion(view, t, projects, state) {
-  if (state.filter === "request") return requestList(view, t, projects, state);
+const nextAndTime = (t, item, at) =>
+  h_flex().flex_none().gap(6)
+    .when(Boolean(item), (el) => el.child(div().text_color(t.accent).child(item.action)))
+    .child(div().text_color(t.muted).child(when(at)));
+
+export function accordion(view, t, projects, state, items, onItem) {
+  if (state.filter === "request") return requestList(view, t, projects, state, items, onItem);
+  const single = projects.length === 1;
+  const itemOf = ({ project, order }) =>
+    items.find((i) => i.kind === "order" && i.repo === project.repo && i.id === order.order);
   const station = state.filter;
   const limit = Object.fromEntries(SETTLED.map((name) => [name, state.more[name] ?? MORE]));
   const groups = workGroups(projects, { station, limit });
@@ -116,34 +139,40 @@ export function accordion(view, t, projects, state) {
     .children(groups.map(({ group, entries, left }) => {
       const open = state.groups[group] ?? OPEN_AT_START.includes(group);
       return v_flex().flex_none().gap(2)
-        .child(view
-          .row(t, `studio-group-${group}`, `${open ? "Hide" : "Show"} ${group}, ${entries.length + left}`, false, (_e, cx) =>
-            view.change({ groups: { ...state.groups, [group]: !open } }, cx))
-          .child(div().font_semibold().text_color(t.muted).child(`${open ? "▾" : "▸"} ${group} · ${entries.length + left}`)))
+        .child(heading(view, t, `studio-group-${group}`, group, entries.length + left, open, (_e, cx) =>
+          view.change({ groups: { ...state.groups, [group]: !open } }, cx)))
         .when(open, (el) => el
           .when(!entries.length, (body) => body.child(note(t, "Nothing here.")))
-          .children(entries.map((entry) => orderRow(view, t, entry, state, live)))
+          .children(entries.map((entry) => orderRow(view, t, entry, state, live, single, itemOf(entry), onItem)))
           // A count of hidden orders belongs only to the two settled groups.
           .when(left > 0, (body) => body.child(showMore(view, t, state, group, left))));
     }));
 }
 
-function orderRow(view, t, { key, project, order }, state, live) {
+function orderRow(view, t, { key, project, order }, state, live, single, item, onItem) {
   const open = Boolean(state.open[key]);
   const id = `${project.repo} ${order.order}`;
   const title = order.title || order.slug;
   const station = currentStation(order);
   const at = station ? STATION_TEXT[station][0] : "";
+  // With one project in view its name says nothing.
+  const about = single ? explain(order) : [project.label, at].filter(Boolean).join(" · ");
   const header = view
     .row(t, `studio-order-${id}`, `${title}, ${open ? "hide" : "show"} details`, false, (_e, cx) =>
       view.change({ open: { ...state.open, [key]: !open } }, cx))
     .child(div().flex_none().text_color(t.muted).child(open ? "▾" : "▸"))
     .child(v_flex().flex_1().min_w(0)
       .child(div().truncate().child(title))
-      .child(div().truncate().text_color(t.muted).child([project.label, at].filter(Boolean).join(" · "))));
+      .child(h_flex().gap(8)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(about))
+        .child(nextAndTime(t, item, order.updatedAt))));
   return v_flex().flex_none()
     .child(header)
-    .when(open, (el) => el.child(details(view, t, project, order, id, live)));
+    .when(open, (el) => el
+      .when(Boolean(item), (body) => body.child(h_flex().pl(12).child(view
+        .row(t, `studio-act-${id}`, `${item.action}: ${title}`, false, (_e, cx) => onItem(item, cx))
+        .child(div().text_color(t.accent).child(`${item.action}…`)))))
+      .child(details(view, t, project, order, id, live)));
 }
 
 function details(view, t, project, order, id, live) {

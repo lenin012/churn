@@ -1,10 +1,12 @@
 import { View, div } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import { checking, exec, panes, props, run, setShared, settings, shared, spaces, theme, watchFolder, window } from "herdr";
-import { bar, menu, showTerminals, welcome } from "./native.js";
+import { readProjects } from "./actions.js";
+import { actionPanel, openItem, overview } from "./attention-view.js";
+import { attentionOf, badgeOf } from "./attention.js";
+import { bar, menu, OPEN, showTerminals, SUMMARY, SUMMARY_AGE, welcome } from "./native.js";
 import { callChurn, joinProjects, readState, suggestProject } from "./project.js";
-import { accordion, stationRow } from "./work-view.js";
-import { groupOf } from "./work.js";
+import { accordion, heading, stationRow } from "./work-view.js";
 
 const PRINT_STATE = 'printf %s "${CHURN_STATE_DIR:-$HOME/.local/state/churn}"';
 const VIEW = "churn.studio.view";
@@ -26,9 +28,15 @@ function age(since) {
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
 }
 
-function projectState(project) {
+// Writes only a new count or a newer time, as each write redraws every mod.
+function writeSummary(needs, at) {
+  const last = shared(SUMMARY);
+  if (last?.needs !== needs || at - last.at >= SUMMARY_AGE / 2) setShared(SUMMARY, { needs, at });
+}
+
+function projectState(project, items) {
   if (!project.registered) return ["Not registered", "muted"];
-  const needs = project.orders.filter((o) => groupOf(o, project.orders) === "Needs you").length;
+  const needs = badgeOf(items, project.repo);
   if (needs) return [`Needs you · ${needs}`, "blocked"];
   const active = project.running + project.requests.filter((r) => r.state === "running").length;
   return active ? [`${active} active`, "working"] : ["Quiet", "muted"];
@@ -53,9 +61,13 @@ export default class ChurnStudio extends View {
     this.panelWidth = undefined;
     this.logs = new Map();
     this.summaries = new Set();
+    this.action = null;
+    this.flash = "";
+    this.switcher = false;
     if (checking()) return;
     // `mod.open churn-studio` gives no role: it is the menu.
     if (!props()?.role || props().role === "menu") this.focus.focus();
+    if (props()?.role === "bar") this.watchSummary(cx);
     if (props()?.role !== "factory") return;
 
     this.sent = shared("churn.sent");
@@ -74,10 +86,33 @@ export default class ChurnStudio extends View {
       const counting = this.counting();
       const running = this.projects?.some((p) => p.running > 0);
       const minGap = this.stale ? 2_500 : counting ? 5_000 : 12_000;
+      // Under `SUMMARY_AGE`, so that the bar does not read while this copy does.
       const due = counting || this.stale || !this.watching ||
-        (running && age >= (visible ? 30_000 : 60_000)) || Date.now() - this.factoriesReadAt >= 60_000;
+        (running && age >= (visible ? 30_000 : 60_000)) || age >= SUMMARY_AGE - 10_000;
       if (due && age >= minGap) this.refresh(cx, false);
     });
+  }
+
+  // A hidden factory panel may not be mounted: then the bar counts for itself.
+  watchSummary(cx) {
+    const read = (cx) => {
+      const now = Date.now();
+      if (this.loading || window()?.visible === false || now - this.readAt < SUMMARY_AGE) return;
+      if (now - (shared(SUMMARY)?.at ?? 0) <= SUMMARY_AGE) return;
+      this.loading = true;
+      this.readAt = now;
+      cx.spawn(async (cx) => {
+        try {
+          writeSummary(badgeOf(attentionOf(await readProjects(exec), Date.now())), Date.now());
+        } catch {
+          // The factory view says why a read fails.
+        }
+        this.loading = false;
+        cx.notify();
+      });
+    };
+    cx.timer.every(5000, read);
+    read(cx);
   }
 
   watch(cx) {
@@ -106,7 +141,7 @@ export default class ChurnStudio extends View {
     this.loading = true;
     this.stale = false;
     this.readAt = Date.now();
-    const names = includeFactories || !this.data.factories || Date.now() - this.factoriesReadAt >= 60_000
+    const names = includeFactories || !this.data.factories || Date.now() - this.factoriesReadAt >= SUMMARY_AGE - 10_000
       ? Object.keys(READS)
       : ["roster", "requests"];
     if (names.includes("factories")) this.factoriesReadAt = Date.now();
@@ -129,12 +164,15 @@ export default class ChurnStudio extends View {
         }
       }));
       this.loading = false;
-      if (!Object.keys(this.errors).length) this.dataAt = Date.now();
-      if (!changed) return;
-      const { factories, roster, requests } = this.data;
-      this.projects = factories && roster ? joinProjects(factories, roster, requests) : null;
-      this.state = readState(this.projects, Object.values(this.errors)[0]);
-      cx.notify();
+      const current = !Object.keys(this.errors).length;
+      if (current) this.dataAt = Date.now();
+      if (changed) {
+        const { factories, roster, requests } = this.data;
+        this.projects = factories && roster ? joinProjects(factories, roster, requests) : null;
+        this.state = readState(this.projects, Object.values(this.errors)[0]);
+        cx.notify();
+      }
+      if (current && this.projects) writeSummary(badgeOf(attentionOf(this.projects, Date.now())), this.dataAt);
     });
   }
 
@@ -162,7 +200,8 @@ export default class ChurnStudio extends View {
     }
     const t = theme();
     const view = viewState();
-    const card = welcome(t);
+    // Studio works without a factory, which is all the card says.
+    const card = this.state === "loading" || this.projects?.some((p) => p.registered) ? null : welcome(t);
     const root = v_flex()
       .id("churn-studio-factory")
       .size_full()
@@ -182,21 +221,72 @@ export default class ChurnStudio extends View {
       return root.child(v_flex().flex_none().min_h("100%").justify_center().items_center()
         .child(v_flex().w_full().max_w(520).gap(10)
           .when(Boolean(card), (el) => el.child(card))
-          .child(this.notice(t))
+          .child(h_flex().flex_none().gap(8).items_center()
+            .child(div().flex_1().min_w(0).child(this.notice(t)))
+            .child(this.refreshButton(t)))
           .child(this.workspaceList(t, view))));
     }
 
     const scope = view.project === null || view.project === ALL
       ? this.projects
       : this.projects.filter((project) => project.repo === view.project);
-    return root
+    const items = attentionOf(this.projects, Date.now());
+    const needsYou = Boolean(shared(OPEN));
+    const gone = view.project !== null && view.project !== ALL && !scope.length;
+    const body = root
       .gap(10)
+      .child(this.header(t, view, items, needsYou))
       .when(Boolean(card), (el) => el.child(card))
-      .child(this.notice(t))
-      .child(this.projectList(t, view))
+      .when(this.state !== "ready", (el) => el.child(this.notice(t)))
+      .when(Boolean(this.flash), (el) => el.child(div().flex_none().px(8).whitespace_normal().child(this.flash)));
+    if (this.action) return body.child(actionPanel(this, t));
+    if (needsYou) return body.child(overview(this, t, items));
+    return body
+      .when(this.switcher, (el) => el.child(this.projectList(t, view, items)))
+      .when(gone, (el) => el.child(div().flex_none().px(8).whitespace_normal().text_color(t.blocked)
+        .child(`The selected project is no longer listed: ${view.project}`)))
       .child(stationRow(this, t, scope, view))
-      .child(accordion(this, t, scope, view))
+      .child(accordion(this, t, scope, view, items, (item, cx) => openItem(this, item, cx)))
       .child(this.workspaceList(t, view));
+  }
+
+  // One line: the project switcher, what needs the owner, and Refresh.
+  header(t, view, items, needsYou) {
+    const project = this.projects.find((p) => p.repo === view.project);
+    const count = badgeOf(items);
+    const title = project?.label ?? "All projects";
+    return h_flex()
+      .flex_none()
+      .gap(4)
+      .items_center()
+      .child(this.row(t, "studio-switcher", `Project: ${title}, ${this.switcher ? "hide" : "show"} the list`, false, (_e, cx) => {
+        this.switcher = !this.switcher;
+        this.action = null;
+        setShared(OPEN, false);
+        cx.notify();
+      })
+        .flex_1()
+        .min_w(0)
+        .tooltip(project?.repo ?? "Every factory project")
+        .child(div().flex_none().font_semibold().child(`${this.switcher ? "▾" : "▸"} ${title}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(project?.repo ?? "")))
+      .child(this.row(t, "studio-needs-you", `Needs you, ${count}`, needsYou, (_e, cx) => {
+        this.action = null;
+        this.switcher = false;
+        setShared(OPEN, !needsYou);
+        cx.notify();
+      })
+        .flex_none()
+        .child(div().text_color(count ? t.blocked : t.muted).child(`Needs you ${count}`)))
+      .child(this.refreshButton(t));
+  }
+
+  refreshButton(t) {
+    const read = this.dataAt ? `Last read ${age(this.dataAt)}` : "Not read yet";
+    return this.row(t, "studio-refresh", `Refresh factory data. ${read}`, false, (_e, cx) => this.refresh(cx, true))
+      .flex_none()
+      .tooltip(`Refresh factory data. ${read}.`)
+      .child("↻");
   }
 
   notice(t) {
@@ -209,15 +299,9 @@ export default class ChurnStudio extends View {
       empty: "No repository has a factory yet. Run `churn onboard <repository>` in a terminal.",
       ready: "",
     }[this.state];
-    return h_flex()
-      .flex_none()
-      .gap(8)
-      .items_center()
-      .child(div().flex_1().min_w(0).whitespace_normal()
-        .text_color(this.state === "stale" || this.state === "unavailable" ? t.blocked : t.muted).child(text))
-      .child(this.row(t, "studio-refresh", "Refresh factory data", false, (_e, cx) => this.refresh(cx, true))
-        .flex_none()
-        .child("Refresh"));
+    return div().flex_none().px(8).whitespace_normal()
+      .text_color(this.state === "stale" || this.state === "unavailable" ? t.blocked : t.muted)
+      .child(text);
   }
 
   row(t, id, label, on, action) {
@@ -241,19 +325,20 @@ export default class ChurnStudio extends View {
     return v_flex()
       .flex_none()
       .gap(2)
-      .child(this.row(t, `studio-section-${id}`, `${closed ? "Show" : "Hide"} ${title}`, false, (_e, cx) => {
+      .child(heading(this, t, `studio-section-${id}`, title, rows.length, !closed, (_e, cx) => {
         changeView({ closed: { ...view.closed, [id]: !closed } });
         cx.notify();
-      }).child(div().font_semibold().text_color(t.muted).child(`${closed ? "▸" : "▾"} ${title}`)))
+      }))
       .when(!closed, (el) => el.children(rows));
   }
 
-  projectList(t, view) {
+  projectList(t, view, items) {
     const space = spaces().find((s) => s.active);
     const tabs = new Set(space?.tabs.map((tab) => tab.id));
     const cwd = panes().find((pane) => pane.terminal && tabs.has(pane.tab))?.cwd;
     const suggested = view.project === null ? suggestProject(space, this.projects, cwd) : null;
     const select = (project) => (_e, cx) => {
+      this.switcher = false;
       changeView({ project });
       cx.notify();
     };
@@ -268,19 +353,14 @@ export default class ChurnStudio extends View {
       this.row(t, "studio-project-all", "All projects", view.project === ALL, select(ALL))
         .child(lines("All projects", "", "", "muted")),
       ...this.projects.map((project) => {
-        const [state, tone] = projectState(project);
+        const [state, tone] = projectState(project, items);
         const note = project === suggested ? `Suggested · ${state}` : state;
         return this.row(t, `studio-project-${project.repo}`, `${project.label}, ${note}`, view.project === project.repo, select(project.repo))
           .tooltip(project.repo)
           .child(lines(project.label, project.repo, note, tone));
       }),
     ];
-    const gone = view.project !== null && view.project !== ALL && !this.projects.some((p) => p.repo === view.project);
-    if (gone) {
-      rows.unshift(div().px(8).whitespace_normal().text_color(t.blocked)
-        .child(`The selected project is no longer listed: ${view.project}`));
-    }
-    return this.section(t, view, "projects", "Factory projects", rows);
+    return v_flex().flex_none().gap(2).children(rows);
   }
 
   workspaceList(t, view) {

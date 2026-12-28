@@ -19,6 +19,11 @@ import {
 
 const NARROW = 760;
 const WELCOMED = "churn.studio.welcomed";
+// Whether the factory view shows what needs the owner.
+export const OPEN = "churn.studio.open";
+// `{needs, at}`: the count, and when it was read.
+export const SUMMARY = "churn.studio.summary";
+export const SUMMARY_AGE = 60_000;
 const icon = (name) => `mods/workspace-chrome/${name}.svg`;
 
 function findNode(node, id) {
@@ -116,6 +121,8 @@ export function bar(view, t = theme()) {
   const status = { loading: "Loading", unavailable: "Unavailable" }[state];
   const machine = name ?? "This computer";
   const machineLabel = status ? `${machine} · ${status}` : machine;
+  const needs = shared(SUMMARY)?.needs;
+  const needsLabel = needs === undefined ? "Needs you" : `Needs you ${needs}`;
 
   return h_flex()
     .id("churn-studio-bar")
@@ -171,6 +178,17 @@ export function bar(view, t = theme()) {
       action: openFolder,
     }))
     .child(div().flex_1())
+    .child(control(t, {
+      id: "studio-bar-needs-you",
+      label: needsLabel,
+      tip: `${needsLabel}: show what waits for you in the factory`,
+      on: Boolean(needs),
+      action: (_e, cx) => {
+        run("layout.show", { id: "factory" });
+        setShared(OPEN, true);
+        cx.notify();
+      },
+    }))
     .child(control(t, {
       id: "studio-machine",
       label: machineLabel,

@@ -112,6 +112,21 @@ recorded work there, settled ones too. Orders record no request station, so that
 filter lists the curator's requests. With no project, the welcome and the notice
 are centred in the factory panel. A copy with no `role` (`mod.open`) is the menu.
 
+## Owner actions
+
+- The factory header is one line: the project switcher (the list closes after a
+  choice), "Needs you N" and Refresh, with the last read in its tooltip. New Work
+  goes there too. The welcome shows only while no project is registered.
+- `churn.studio.open` says whether the factory view shows what needs the owner;
+  the bar sets it. `churn.studio.summary` is `{ needs, at }`; the bar reads Churn
+  itself only when that is older than 60 s.
+- `actions.js` reads again and compares before every write. A request's revision
+  comes from the same `driver-floor` read as the text the owner sees.
+- The roster does not give the merge policy. A mergeable order needs the owner
+  only when `ownerAction.kind` is `merge`.
+- Merge, Release and Hand in take a second click on the panel. Approve only shows
+  its command until it can be launched.
+
 ## Rules
 
 - A mod copy starts the first time it shows and stays alive while its block is in

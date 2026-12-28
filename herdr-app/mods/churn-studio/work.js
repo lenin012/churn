@@ -22,6 +22,8 @@ export const isBlocked = (order) => order.state === "blocked" && !order.hold && 
 export const isReady = (order) =>
   order.state === "open" && Boolean(order.mergeable) && !order.hold && !order.merge && !order.foreman && !order.queued &&
   !awaitsFix(order);
+// The roster does not give the merge policy, so a ready order waits for the owner only when Churn says so.
+export const awaitsOwnerMerge = (order) => isReady(order) && order.ownerAction?.kind === "merge";
 // A hold that waits for a cancelled order never ends by itself. `orders` are those of the held order's repository.
 export const isUnsatisfied = (order, orders) =>
   Boolean(order.hold?.until) && !isSettled(order) &&
@@ -86,7 +88,7 @@ export function groupOf(order, orders = []) {
   if (order.state === "merged") return "Completed";
   if (order.state === "cancelled") return "Cancelled";
   if (order.hold) return isUnsatisfied(order, orders) ? "Needs you" : "Waiting";
-  if (isBlocked(order) || isReady(order)) return "Needs you";
+  if (isBlocked(order) || awaitsOwnerMerge(order)) return "Needs you";
   if (running(order) || order.foreman || order.merge) return "In progress";
   return "Waiting";
 }

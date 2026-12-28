@@ -40,7 +40,9 @@ const projects = () => [
       order("a/late", { state: "merged", unreadReply: true }),
       order("a/old-reply", { state: "merged", unreadReply: true, updatedAt: ago(25 * 3600) }),
       order("a/patch", { state: "merged", homePatch: {} }),
-      order("a/ready", { mergeable: true }),
+      order("a/ready", { mergeable: true, ownerAction: { kind: "merge" } }),
+      // Mergeable alone may merge by itself.
+      order("a/mergeable", { mergeable: true }),
       order("a/reply", { state: "blocked", reason: "Which port?" }),
     ],
     [request("asked", "asked"), request("failed", "failed", { reason: "no draft" })],

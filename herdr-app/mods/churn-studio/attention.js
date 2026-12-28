@@ -1,5 +1,5 @@
 // What waits for the owner, as one list: the badges and the actions both come from it. No Herdr imports.
-import { isBlocked, isReady, isUnsatisfied } from "./work.js";
+import { awaitsOwnerMerge, isBlocked, isUnsatisfied } from "./work.js";
 
 const DAY = 24 * 60 * 60_000;
 // The curator hands an owner's order without assumptions in itself, so it gets this long first.
@@ -21,7 +21,7 @@ function blocked({ order }) {
 }
 
 function ready({ order }) {
-  if (!isReady(order)) return null;
+  if (!awaitsOwnerMerge(order)) return null;
   return { action: "Merge", why: "The order is ready to merge.", next: "Read the diff, then merge the order." };
 }
 
@@ -45,7 +45,7 @@ function request({ request }, now) {
   const draft = request.entries?.findLast((entry) => entry.kind === "order" || entry.kind === "feature");
   const handsItselfIn = request.origin === "owner" && draft?.kind === "order" && !draft.order.assumptions?.length;
   if (handsItselfIn && now - Date.parse(request.updatedAt) < HAND_IN_GRACE) return null;
-  return { action: "Hand in", why: "A draft waits for you.", next: "Read the draft, then hand it in or ask for a change." };
+  return { action: "Hand in", why: "A draft waits for you.", next: "Read the draft, then hand it in." };
 }
 
 function release({ order, orders }) {
