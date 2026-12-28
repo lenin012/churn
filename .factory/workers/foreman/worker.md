@@ -40,9 +40,9 @@ A one-order feature is a whole feature in one work order; its `Review` line says
 
 A change merges only after a review approves it. The order is finished when every task has passed and the latest review approved the change, or its approval still counts.
 
-- Review: once every other task has passed, unless the approval still counts, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer.
+- Review: once every other task has passed, unless the approval still counts, call `add_task` with role `reviewer`, once, then `start_attempt` on that task. The brief is one line that asks for a review of the whole change. The goal, the plan and the whole diff against the target are added for the reviewer. Write the same line for a first and a repeat review, and never ask a repeat reviewer to start over: after a rejection, the previous report and the fix diff are added too.
 - The review approved the change: call `merge` if that tool exists, else call no tool.
-- The review asked for changes: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, once, then `start_attempt` on that task. The brief repeats the order's goal and says to fix the findings; the findings are added to it word for word. After the fix passes, review again. The third rejection blocks the order without you.
+- The review asked for changes: call `add_task` with role `implementer`, or `spiker` if the order's kind is `spike`, once, then `start_attempt` on that task. The brief repeats the order's goal and says to fix each finding that is not labelled `note`; the findings, of both kinds, are added to it word for word. After the fix passes, review again. The third rejection blocks the order without you.
 
 If nothing is running, and either a task has not passed, the change has no current review or the event is a failed merge, you must call `start_attempt` or `block` before you stop.
 

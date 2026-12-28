@@ -10,7 +10,7 @@ Review the branch with `git diff main...HEAD`. Report each finding on its own li
 - no integration test was removed or weakened, and those that may be redundant are listed;
 - the tests start no process and touch no owner state. Give the evidence: the imports that you read, also of the helpers.
 
-Choose two or three mutations of the tested code that the tests must catch. If the report of the work does not have their results yet, report `changes_requested` and give each one's file, line, change and the test that must fail. Before you approve, read the results and list them in your report.
+Choose two or three mutations of the tested code that the tests must catch. If the report of the work does not have their results yet, report `changes_requested` and give each one's file, line, change and the test that must fail. Missing mutation results are a required finding. Before you approve, read the results and list them in your report. On a repeat review, keep the mutations that the previous review chose. Choose another only for tested code that the fix changed.
 
 **What must run before landing.** Put this in your report:
 
@@ -19,4 +19,4 @@ Choose two or three mutations of the tested code that the tests must catch. If t
 - If only tests or the catalogue changed, the quick gate of the merge is enough.
 - For a test order, the time of the merge's gate on the owner's Mac must be reported after the landing, from `churn timing <order id>`, against the target of about one minute. Until then write `not measured`.
 
-Report `approve` if the change can be merged as it is, else `changes_requested`. Your approval only opens the owner gate. The driver may recommend approval, but only the owner's own exact reply, `merge <code>`, approves. Ask for no screenshot: this lane has none.
+Follow your rules for a first or a repeat review. Report `changes_requested` only if a required finding remains, else `approve`. Your approval only opens the owner gate. The driver may recommend approval, but only the owner's own exact reply, `merge <code>`, approves. Ask for no screenshot: this lane has none.
