@@ -353,13 +353,13 @@ export async function spawnPi(
     cwd,
     env: { ...piEnvironment(), ...env },
     stdio: ["ignore", file, "pipe"],
-    timeout: limitMs,
-    killSignal: "SIGKILL",
   });
   closeSync(file);
   let stderr = "";
   child.stderr!.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-  const [code, signal] = await once(child, "close");
+  // Not the `timeout` of `spawn`, which keeps its timer, and so this process, when the command cannot be started.
+  const limit = setTimeout(() => child.kill("SIGKILL"), limitMs);
+  const [code, signal] = await once(child, "close").finally(() => clearTimeout(limit));
   if (signal) throw new Error(`pi was ended by ${signal}; a run has ${limitMs / 60_000} minutes`);
 
   const answers = readFileSync(output, "utf8")

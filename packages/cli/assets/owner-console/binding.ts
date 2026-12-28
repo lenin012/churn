@@ -75,7 +75,7 @@ export function fingerprint(binding: Omit<Binding, "fingerprint">, path = proces
   file(join(binding.config, "config.yaml"));
   file(binding.churn);
   const found = firstChurn(path);
-  add("churn on PATH", () => found!);
+  add("churn on PATH", () => found ?? "\0missing");
   if (found !== undefined) file(found);
   add("checkout", () => realpathSync(binding.repo));
   if (binding.factoryFile !== undefined) file(binding.factoryFile);

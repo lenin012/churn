@@ -1,6 +1,7 @@
 // pi runs on the sign-in of the factory's account. A stand-in pi takes the place of the model.
 import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, HOME, makeRepo, repo, root, TEST_LIMIT_MS } from "./env.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -19,7 +20,7 @@ import {
 import type { ForemanContext } from "../src/foreman.ts";
 import { runLead } from "../src/lead-pi.ts";
 import { leadRun } from "../src/lead-run.ts";
-import { agentDir, piAccess, piSignIn, runPi } from "../src/pi.ts";
+import { agentDir, piAccess, piSignIn, runPi, spawnPi } from "../src/pi.ts";
 import { wakeRun } from "../src/wake.ts";
 import { withoutPi } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
@@ -142,6 +143,30 @@ test("every role sees only the sign-in of the account", { timeout: TEST_LIMIT_MS
     db.close();
   }
   assert.equal(dirs.size, 2);
+});
+
+test("a pi that cannot be started fails the run, and nothing keeps the process alive", () => {
+  const url = (specifier: string) => JSON.stringify(import.meta.resolve(specifier));
+  const context = { state: paths().root, slug: "missing", merge: false };
+  const script = `
+    const { runPi } = await import(${url("../src/pi.ts")});
+    const { statePaths } = await import(${url("@churn/journal")});
+    const run = runPi(${JSON.stringify(role)}, ${JSON.stringify(context)}, statePaths(process.env, "t"), "prompt", {
+      command: ${JSON.stringify(join(root, "no-such-pi"))},
+    });
+    await run.catch((error) => console.log(error.message));
+  `;
+  // Well under the limit of a run, which a timer that was left would wait out.
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /ENOENT/);
+});
+
+test("a pi past its limit is killed", { timeout: TEST_LIMIT_MS }, async () => {
+  const run = spawnPi(["-e", "setInterval(() => {}, 1_000)"], {
+    cwd: join(root, "limit-cwd"), runs: join(root, "limit-runs"), env: {}, limitMs: 500, command: process.execPath,
+  });
+  await assert.rejects(run, /^Error: pi was ended by SIGKILL; a run has /);
 });
 
 test("an account's MCP servers change nothing for pi", { timeout: TEST_LIMIT_MS }, async () => {

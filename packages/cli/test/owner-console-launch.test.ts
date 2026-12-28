@@ -305,6 +305,19 @@ test("a changed churn on PATH or a changed shim changes the fingerprint", { time
   assert.notEqual(fingerprint(binding, env.PATH), binding.fingerprint);
 });
 
+test("with no churn on PATH the fingerprint holds, and changes with one that appears or with the shim", () => {
+  const { binding } = bound(personal);
+  const empty = mkdtempSync(join(root, "bin-"));
+  const without = fingerprint(binding, empty);
+  assert.equal(fingerprint(binding, empty), without);
+  const elsewhere = mkdtempSync(join(root, "bin-"));
+  writeFileSync(join(elsewhere, "churn"), "#!/bin/sh\n");
+  chmodSync(join(elsewhere, "churn"), 0o755);
+  assert.notEqual(fingerprint(binding, `${elsewhere}${delimiter}${empty}`), without);
+  appendFileSync(binding.churn, "# changed\n");
+  assert.notEqual(fingerprint(binding, empty), without);
+});
+
 test("--continue takes only sessions of this checkout", { timeout: TEST_LIMIT_MS }, async () => {
   configure("personal");
   const { sessions } = await open(repo);
