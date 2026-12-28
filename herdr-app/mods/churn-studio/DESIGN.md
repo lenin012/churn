@@ -86,6 +86,8 @@ The mode comes from the `hidden` flags: `sheet` hidden is Factory; otherwise
 `factory` hidden is Terminal, else Split. The Sidebar toggle is separate. New
 terminal and Open folder show `sheet` first, so the new terminal is seen. Selecting a workspace keeps the view: in
 Factory the panel follows it and the terminals stay folded.
+Picking a project in the switcher selects its open workspace, or opens one in its folder if it has none, so the
+terminals are always those of the project shown.
 
 ## Shared keys
 

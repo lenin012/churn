@@ -101,6 +101,13 @@ export function suggestProject(space, projects, cwd) {
   return null;
 }
 
+// The open workspace of a project: the selected one if it is of that project, else the first. `folderOf` gives the
+// folder of a workspace.
+export function spaceOf(repo, spaces, projects, folderOf) {
+  const open = spaces.filter((space) => suggestProject(space, projects, folderOf(space))?.repo === repo);
+  return open.find((space) => space.active) ?? open[0] ?? null;
+}
+
 // What the panel shows once a workspace is selected: its registered project, or else its folder. `top`: the top folder
 // of the Git repository it is in, or null.
 export function followed(project, space, folder, top) {

@@ -5,7 +5,9 @@ import { panes, run, setShared, shared, spaces, theme } from "herdr";
 import * as C from "./controls.js";
 import { ask, closeSelf } from "./host.js";
 import { OPEN, SUMMARY, SWITCHER } from "./native.js";
-import { suggestProject } from "./project.js";
+import { openTerminal } from "./onboard.js";
+import { spaceOf, suggestProject } from "./project.js";
+import { place } from "./side-menus.js";
 import { badge, icon, MONO, pill, popover, press, text } from "./ui.js";
 
 const ALL = "all";
@@ -45,7 +47,12 @@ function pick(view, repo) {
   if (!repo) return;
   run("layout.show", { id: "factory" });
   setShared(OPEN, false);
-  view.changeView({ project: repo });
+  // The terminals go to the project too: to its open workspace, or to a new one in its folder.
+  const projects = shared(SUMMARY)?.projects ?? [];
+  const space = spaceOf(repo, spaces(), projects, (s) => place(s, panes()));
+  view.changeView(space ? { project: repo, space: space.id } : { project: repo });
+  if (space && !space.active) run("space.select", { id: space.id });
+  if (!space && projects.some((p) => p.repo === repo)) openTerminal(run, repo);
   ask({ type: "project", repo });
   closeSelf();
 }

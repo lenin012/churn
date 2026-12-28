@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  isOld, STALE_AFTER, callChurn, checkOrder, checkTarget, followed, joinProjects, lockTarget, outsideOf, readState, suggestProject,
+  isOld, STALE_AFTER, callChurn, checkOrder, checkTarget, followed, joinProjects, lockTarget, outsideOf, readState, spaceOf, suggestProject,
 } from "./project.js";
 
 const factories = [
@@ -128,4 +128,19 @@ test("a folder with no factory shows until another project is picked or it is on
   assert.equal(outsideOf(view, [{ repo: "/work/site", registered: true }]), null);
   assert.equal(outsideOf({ ...view, project: "all" }, []), null);
   assert.equal(outsideOf({ project: "/work/app" }, []), null);
+});
+
+test("a picked project finds its open workspace, the selected one first", () => {
+  const list = [{ repo: "/work/app", name: "app" }, { repo: "/work/site", name: "site" }];
+  const spaces = [
+    { id: "a", folder: "/home", machine: null },
+    { id: "b", folder: "/work/app", machine: null },
+    { id: "c", folder: "/home", machine: null, active: true },
+    { id: "d", folder: "/work/app", machine: "server" },
+  ];
+  const cwd = { c: "/work/app/src" };
+  assert.equal(spaceOf("/work/app", spaces, list, (s) => cwd[s.id] ?? s.folder).id, "c");
+  assert.equal(spaceOf("/work/app", spaces, list, (s) => s.folder).id, "b");
+  assert.equal(spaceOf("/work/site", spaces, list, (s) => s.folder), null);
+  assert.equal(spaceOf("all", spaces, list, (s) => s.folder), null);
 });
