@@ -3954,12 +3954,13 @@ export function grantOperations(db: Db, grantId: string) {
 export function landedFacts(db: Db, orderId: string) {
   const row = db
     .prepare(
-      `SELECT orders.state, merged_commit AS "commit", landed_home_commit AS home, request_orders.request_id AS requestId
+      `SELECT orders.state, merged_commit AS "commit", landed_home_commit AS home, lane,
+         request_orders.request_id AS requestId
        FROM orders LEFT JOIN request_orders USING (order_id) WHERE orders.order_id = ?`,
     )
     .get(orderId);
   return row && ({ ...row } as unknown as {
-    state: Order["state"]; commit: string | null; home: string | null; requestId: string | null;
+    state: Order["state"]; commit: string | null; home: string | null; lane: string | null; requestId: string | null;
   });
 }
 

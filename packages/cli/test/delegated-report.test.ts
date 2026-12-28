@@ -13,7 +13,7 @@ import {
 } from "../src/db.ts";
 import { resolveIntent } from "../src/delegated-blockers.ts";
 import { handInDelegated } from "../src/delegated-hand-in.ts";
-import { delegatedReport, followUpId } from "../src/delegated-report.ts";
+import { checksOfLandings, delegatedReport, followUpId } from "../src/delegated-report.ts";
 import { currentAuthority } from "../src/delegated-spend.ts";
 import { type GrantInput, issueGrant } from "../src/delegation.ts";
 import type { OrderDraft } from "../src/draft.ts";
@@ -179,4 +179,38 @@ test("a finished worker with no merge is not landed, and cancelled and stalled d
 
   made.db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(made.orderId);
   assert.equal(made.report(later).result, "cancelled");
+});
+
+const lane = (id: string, check: string, runFiles = "") => `    ${id}:
+      goal: Change ${id}.
+      checks:
+        ${check}: { run: "true"${runFiles} }
+      blueprint:
+        worker: foreman
+        start: { to: ${id}-work }
+        stages:
+          ${id}-work: { worker: implementer, prompt: Do it., x-churn: { checks: [${check}] }, to: end }
+`;
+
+test("a named lane needs a proof of each of its additions, and none of a sibling's", async () => {
+  // Handed in before the factory declares lanes, and given one afterwards.
+  const { db, orderId } = await setUp();
+  const lanes = lane("docs", "links", ', runFiles: { run: "true", files: "**/*.test.ts" }') + lane("hotfix", "smoke");
+  const factory = readFileSync(join(repo, ".factory/factory.yaml"), "utf8").trimEnd();
+  const landed = commitOnMain(".factory/factory.yaml", factory.replace("\nblueprint:\n", () => `\n  lanes:\n${lanes}blueprint:\n`));
+  db.prepare("UPDATE orders SET lane = 'docs' WHERE order_id = ?").run(orderId);
+  prove(db, orderId, landed);
+  setMerged(db, orderId, landed);
+
+  const checksOf = await checksOfLandings(authority.repo, [{ commit: landed, home: null }]);
+  const judged = () => delegatedReport(db, authority.repo, new Date(), checksOf).grants[0]!.work[0]!.criteria![0];
+  assert.deepEqual(judged(), {
+    criterion: "o1", status: "unverified", reason: "check links has no passed proof on the landed commit",
+  });
+
+  db.prepare(
+    `INSERT INTO proofs (order_id, name, commit_sha, task_id, attempt_id, command, exit_code, passed, timed_out, log_path,
+       output_sha256, ran_at) VALUES (?, 'links', ?, 'task', 'attempt', 'true', 0, 1, 0, '/merge/links.log', 'h', ?)`,
+  ).run(orderId, landed, new Date().toISOString());
+  assert.deepEqual(judged(), { criterion: "o1", status: "verified" });
 });

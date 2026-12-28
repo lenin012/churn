@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
-import { LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
+import { declaredChecks, LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
-import { changedChecks, type Check, checksAt, firstFile, logName, runCheck } from "./checks.ts";
+import { changedChecks, type Check, definitionAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
   addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
   homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
@@ -147,7 +147,7 @@ async function prove(
     const wanted = known([
       ...(full || !required.length ? declared : []),
       ...required,
-      ...(by === "foreman" ? failedChecks(db, order.orderId) : []),
+      ...(by === "foreman" ? failedChecks(db, order.orderId).filter((name) => !ofALane(definition, name)) : []),
     ]);
     // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
@@ -183,6 +183,13 @@ async function prove(
     logPath: join(mergeLogs(paths, order, head), logName(name, file === undefined ? undefined : [file])),
   }));
 }
+
+/**
+ * Whether the name is another lane's `<lane>:<name>`, which the gate of a changed declaration can have recorded as
+ * failed. It is no check of the order.
+ */
+const ofALane = ({ checks, lanes = {} }: FactoryDefinition, name: string) =>
+  !Object.hasOwn(checks, name) && Object.keys(lanes).some((id) => name.startsWith(`${id}:`));
 
 /** The first file of `head` that proves a new or changed `runFiles`. */
 function fileToProve(check: Check, worktree: string, head: string): string {
@@ -228,9 +235,24 @@ async function runAndRecord(
 }
 
 /**
- * The gate for a commit that changes the declared checks (ADR 0062): every check as the commit declares it, those that
- * it removes as the target declares them, and one file for each new or changed `runFiles`. No earlier proof counts.
- * Returns those that failed.
+ * What `proveChanged` compares for an order of `lane`: the order's own checks under their plain names, and of the other
+ * lanes' additions only those that changed. A lane that `after` lacks keeps only the factory-wide checks there, so that
+ * its additions run as removed ones.
+ */
+function gateChecks(lane: string | null, before: FactoryDefinition, after: FactoryDefinition, changed: string[]) {
+  const of = (definition: FactoryDefinition) => {
+    const { [lane ?? ""]: own, ...lanes } = definition.lanes ?? {};
+    const others = Object.entries(declaredChecks({ ...definition, lanes }))
+      .filter(([name]) => !Object.hasOwn(definition.checks, name) && changed.includes(name));
+    return { ...(own?.checks ?? definition.checks), ...Object.fromEntries(others) };
+  };
+  return { before: of(before), after: of(after) };
+}
+
+/**
+ * The gate for a commit that changes the declared checks (ADR 0062): every check of `after` as the commit declares it,
+ * those that it removes as the target declares them, and one file for each new or changed `runFiles`. No earlier proof
+ * counts. Returns those that failed.
  */
 async function proveChanged(
   db: Db,
@@ -352,10 +374,12 @@ async function land(
     // is read.
     let declared: Parameters<typeof proveChanged>[3] | undefined;
     if (!feature && factory.homeCommit === null) {
-      const before = await checksAt(order.repo, pinned);
-      const after = await checksAt(order.repo, head);
-      const changed = changedChecks(before, after);
-      if (changed.length) declared = { before, after, changed };
+      const before = await definitionAt(order.repo, pinned);
+      const after = await definitionAt(order.repo, head);
+      // Also in the commit that is landed onto, whatever the checkout holds.
+      landingDefinition(order, before);
+      const changed = changedChecks(declaredChecks(before), declaredChecks(after));
+      if (changed.length) declared = { ...gateChecks(order.lane, before, after, changed), changed };
       if (declared && by === "foreman") {
         const why = `changes the declared checks ${changed.join(", ")}; only the owner merges it`;
         throw ownerMerge(why, order, target, []);

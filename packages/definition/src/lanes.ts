@@ -1,5 +1,5 @@
 // Named blueprints beside the implicit one (ADR 0081).
-import type { FactoryDefinition, Lane, Role } from "@churn/contracts";
+import type { CheckSpec, FactoryDefinition, Lane, Role } from "@churn/contracts";
 import { toChecks } from "./benchmarks.ts";
 import { buildBlueprint } from "./blueprint.ts";
 import type { Report } from "./roles.ts";
@@ -74,6 +74,16 @@ export function resolveLane(definition: FactoryDefinition, requested?: string): 
 
 // These work beside the blueprint, so no stage names them.
 const always: Role["kind"][] = ["foreman", "curator", "lead", "driver"];
+
+/** Every check of the definition: the factory-wide ones, then each lane's additions as `<lane>:<name>`. */
+export function declaredChecks({ checks, lanes = {} }: FactoryDefinition): Record<string, CheckSpec> {
+  const additions = Object.entries(lanes).flatMap(([id, lane]) =>
+    Object.entries(lane.checks)
+      .filter(([name]) => !Object.hasOwn(checks, name))
+      .map(([name, spec]) => [`${id}:${name}`, spec] as const),
+  );
+  return { ...checks, ...Object.fromEntries(additions) };
+}
 
 /** The definition as work in `lane` sees it; `null` is the implicit blueprint. */
 export function laneDefinition(definition: FactoryDefinition, lane: string | null): FactoryDefinition {

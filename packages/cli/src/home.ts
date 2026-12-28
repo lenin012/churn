@@ -8,8 +8,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition, ProjectHome, UserConfig } from "@churn/contracts";
 import {
-  approveHomeCommit, checkAccount, commitSource, directorySource, factoryAccount, factoryId, factoryIdProblem,
-  homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
+  approveHomeCommit, checkAccount, commitSource, declaredChecks, directorySource, factoryAccount, factoryId,
+  factoryIdProblem, homeSource, loadDefinition, loadUserConfig, registerHome, relinkFactory, type Source,
 } from "@churn/definition";
 import { statePaths, type StatePaths } from "@churn/journal";
 import { changedChecks, type Check, firstFile, logName, runCheck } from "./checks.ts";
@@ -387,7 +387,7 @@ function showDiff(dir: string, from: string, to: string): void {
 }
 
 function showChanged(before: FactoryDefinition, after: FactoryDefinition): string[] {
-  const changed = changedChecks(before.checks, after.checks);
+  const changed = changedChecks(declaredChecks(before), declaredChecks(after));
   console.log(changed.length
     ? `\nchanged checks: ${changed.join(", ")}. Every check runs before the approval, with your rights`
     : "\nno check changed: no command runs");
@@ -594,7 +594,8 @@ async function approveUnderTurn(
       target = await commitPatch(home, approved, commit, (sha) => (made = sha));
     }
     if (changed.length) {
-      const failed = await prove({ config, repo, paths, head, account: after.account }, before.checks, after.checks);
+      const failed = await prove(
+        { config, repo, paths, head, account: after.account }, declaredChecks(before), declaredChecks(after));
       if (failed.length) throw new Error(`failed: ${failed.join("; ")}`);
     }
     const moved = [

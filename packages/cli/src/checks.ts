@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import type { CheckSpec } from "@churn/contracts";
+import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
 import { commitSource, directorySource, loadDefinition } from "@churn/definition";
 import { writeFileAtomic } from "@churn/journal";
 import { alive, type Db, fileProof, findPass, recordPass } from "./db.ts";
@@ -104,7 +104,7 @@ export async function pickFiles(
 }
 
 /** The checks that `commit` declares, in their order. */
-export async function checksAt(repo: string, commit: string): Promise<Record<string, CheckSpec>> {
+export async function definitionAt(repo: string, commit: string): Promise<FactoryDefinition> {
   const loaded = await loadDefinition(commitSource(repo, commit));
   if (!loaded.ok) {
     const errors = loaded.problems
@@ -112,7 +112,7 @@ export async function checksAt(repo: string, commit: string): Promise<Record<str
       .map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
     throw new Error(`invalid factory definition at ${commit.slice(0, 7)}: ${errors.join("\n")}`);
   }
-  return loaded.definition.checks;
+  return loaded.definition;
 }
 
 /** The checks that differ between two declarations: added, removed, different in a field, or moved among the others. */

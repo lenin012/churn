@@ -1,7 +1,8 @@
 // What the owner is told of delegated work, and what of a landed commit is proved (ADRs 0078 to 0080). Only reads.
 import { execFileSync } from "node:child_process";
-import type { CheckSpec } from "@churn/contracts";
-import { checksAt, eligibleFiles } from "./checks.ts";
+import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
+import { laneDefinition } from "@churn/definition";
+import { definitionAt, eligibleFiles } from "./checks.ts";
 import {
   countRetries, type Db, fileProof, grantOperations, grantRows, grantWork, hasPassingProof, isLanding, landedFacts,
   latestReview, milestoneRows, oneOrderFeature, operationById, packetRows, readSnapshot, requestEntries, requiredChecks,
@@ -13,25 +14,29 @@ import type { Criterion, Grant } from "./delegation.ts";
 import { loadFactory } from "./start.ts";
 import { currentState } from "./supervision-state.ts";
 
-/** The checks that were declared for a landed commit, or nothing when they cannot be read. */
-export type ChecksOf = (commit: string, home: string | null) => Record<string, CheckSpec> | undefined;
+/** The checks that were declared for a lane at a landed commit, or nothing when they cannot be read. */
+export type ChecksOf = (commit: string, home: string | null, lane: string | null) => Record<string, CheckSpec> | undefined;
 
 /** Reads them before the report, which cannot wait for them. */
 export async function checksOfLandings(
   repo: string,
   landings: { commit: string; home: string | null }[],
 ): Promise<ChecksOf> {
-  const found = new Map<string, Record<string, CheckSpec>>();
+  const found = new Map<string, FactoryDefinition>();
   for (const { commit, home } of landings) {
     try {
       found.set(`${commit}:${home}`, home === null
-        ? await checksAt(repo, commit)
-        : (await loadFactory(repo, home, { wt: false })).definition.checks);
+        ? await definitionAt(repo, commit)
+        : (await loadFactory(repo, home, { wt: false })).definition);
     } catch {
       // What is not read proves nothing.
     }
   }
-  return (commit, home) => found.get(`${commit}:${home}`);
+  return (commit, home, lane) => {
+    const definition = found.get(`${commit}:${home}`);
+    if (!definition || (lane !== null && !Object.hasOwn(definition.lanes ?? {}, lane))) return;
+    return laneDefinition(definition, lane).checks;
+  };
 }
 
 export interface Judged {
@@ -61,10 +66,10 @@ type Gap = string | { unknown: string };
  * that commit, and one of them must have taken each file: by its `runFiles` glob, or in a run of that file alone.
  */
 function unproved(db: Db, repo: string, orderId: string, files: string[], checksOf: ChecksOf): Gap | undefined {
-  const { commit, home } = landedFacts(db, orderId)!;
-  const declared = checksOf(commit!, home);
+  const { commit, home, lane } = landedFacts(db, orderId)!;
+  const declared = checksOf(commit!, home, lane);
   if (!declared) return { unknown: "the checks of the landed commit cannot be read" };
-  const full = home !== null || isLanding(db, orderId) || Boolean(oneOrderFeature(db, orderId)) ||
+  const full = home !== null || lane !== null || isLanding(db, orderId) || Boolean(oneOrderFeature(db, orderId)) ||
     Object.values(declared).some((check) => check.workerDefault === false || check.runFiles);
   const named = requiredChecks(db, orderId);
   const required = [...new Set([...(full ? Object.keys(declared) : []), ...named])]
