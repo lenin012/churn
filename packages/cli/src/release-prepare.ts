@@ -62,7 +62,8 @@ function candidateEnvironment(scratch: string): NodeJS.ProcessEnv {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CHURN_|HC_)/.test(name))),
     CHURN_STATE_DIR: join(scratch, "state"),
     CHURN_CONFIG_DIR: join(scratch, "config"),
-    HC_SESSION: `churn-release-${randomBytes(4).toString("hex")}`,
+    // Short, because hc refuses a session whose socket path exceeds the system's limit of about 100 bytes.
+    HC_SESSION: `cr-${randomBytes(4).toString("hex")}`,
     PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
   };
 }
