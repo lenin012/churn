@@ -10,9 +10,8 @@ x-churn:
       - Read
       - Grep
       - Glob
-      - "Bash(git diff *)"
-      - "Bash(git status *)"
-      - "Bash(git log *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false ls-files -- *)"
       - "Bash(ls *)"
 ---
 You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Write the code and the tests for new behavior.

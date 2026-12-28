@@ -269,6 +269,21 @@ test("the rendered starter is a valid stackless factory", async () => {
   }
   assert.match(files[".factory/rules.md"]!, /Never add factory files to the code/);
 
+  // The starter's roles read Git as this repository's own roles of the same name do.
+  const source = fileURLToPath(new URL("../../../..", import.meta.url));
+  const live = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
+  assert.ok(live.ok, JSON.stringify(live.problems));
+  const gitReads = (roles: typeof definition.roles, name: string) => {
+    const { access, unlisted, allow } = roles[name]!.permissions;
+    return { access, unlisted, rules: allow.filter((rule) => rule.startsWith("Bash(git ")) };
+  };
+  for (const name of ["implementer", "planner", "reviewer", "tester-fixer"]) {
+    const starter = gitReads(definition.roles, name);
+    assert.ok(starter.rules.length > 0, name);
+    assert.deepEqual(starter, gitReads(live.definition.roles, name), name);
+  }
+  assert.doesNotMatch(readFileSync(join(source, "docs/plan/BACKLOG.md"), "utf8"), /allow list refuses harmless read-only commands/);
+
   assert.equal(definition.start, "plan");
   assert.deepEqual(
     Object.values(definition.stages).map((stage) => [

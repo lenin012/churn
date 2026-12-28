@@ -8,7 +8,7 @@ x-churn:
   permissions:
     access: read
     unlisted: deny
-    allow: [Read, Grep, Glob, "Bash(git log *)", "Bash(git diff *)", "Bash(ls *)"]
+    allow: [Read, Grep, Glob, "Bash(git --no-pager log --no-show-signature --no-ext-diff --no-textconv --max-count=50 --stat -- *)", "Bash(ls *)"]
 ---
 You plan changes to this repository. First read its guidance and the recorded decisions that the request touches, if it has any. Prefer the smallest change that fully solves the request. Name the files to change and the check for each step. If a recorded decision must change, say so.
 

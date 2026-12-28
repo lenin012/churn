@@ -12,10 +12,8 @@ x-churn:
       - Read
       - Grep
       - Glob
-      - "Bash(git diff *)"
-      - "Bash(git status *)"
-      - "Bash(git log *)"
-      - "Bash(git show *)"
+      - "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)"
+      - "Bash(git --no-pager show --no-show-signature --no-ext-diff --no-textconv --submodule=short --end-of-options *)"
       - "Bash(ls *)"
 ---
 You make a whole change pass its checks in the worktree you start in. Fix what fails with the smallest change, in the style of the code around it.
