@@ -57,9 +57,11 @@ function permissions(request: LaunchRequest, runDir: string, brief: string, conf
     allow: [
       ...role.permissions.allow,
       // ADR 0033 and ADR 0045: the only `churn` commands a worker may run, `churn rm` for write roles. The CLI refuses the others.
-      // A review runs no check. An implementer runs only the bare command, so that it can name no check and no test file.
+      // A review runs no check. An implementer runs only the bare command, so that it can name no check and no test file,
+      // unless its factory's layered checks give it "unit".
       ...(role.kind === "review" ? [] : ["Bash(churn check)"]),
       ...(role.kind === "review" || role.kind === "implement" ? [] : ["Bash(churn check *)"]),
+      ...(request.namesUnitFiles ? ["Bash(churn check unit)", "Bash(churn check unit *)"] : []),
       ...(write ? ["Bash(churn rm *)"] : []),
       ...(write ? [`Edit(${rulePath(realpathSync(request.worktree))}/**)`] : []),
       `Read(${rulePath(brief)})`,

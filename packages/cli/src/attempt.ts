@@ -12,8 +12,9 @@ import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { passOrRun, pickFiles, readSelections } from "./checks.ts";
 import {
-  attemptOrder, completeHomePatch, type Db, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock, openDb,
-  orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn, settleNotStarted, workOf,
+  attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, lock,
+  openDb, orderOfAttempt, orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn,
+  settleNotStarted, workOf,
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -24,6 +25,7 @@ import { confirmedRejection, settleRejection } from "./rejection.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
+import { takeTurn } from "./test-line.ts";
 
 // For the agent to finish writing its transcript, or to show that it is not done after all.
 // Only tests set the override.
@@ -311,10 +313,31 @@ async function prove(db: Db, record: AttemptRecord, runDir: string, subject?: st
       }
       const logDir = join(runDir, "checks");
       const files = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
-      const of = { worktree: record.worktree, runDir, tree, logDir, env, files, onStart };
-      for (const result of await passOrRun(db, record.id, check, of)) {
-        recordProof(db, record.id, { commit: head, ...result });
-        passed.push(result.passed);
+      const hasPass = (name: string, command: string) =>
+        !check.evidence && findPass(db, record.id, name, tree, command) !== undefined;
+      const runs = files
+        ? files.some((file) => !hasPass(fileProof(check.name, file), check.runFiles!.run))
+        : !hasPass(check.name, check.run);
+      // A verifier's end has only the typecheck here, so it never waits.
+      const turn = record.layered && check.level === "full" && runs
+        ? await takeTurn(db, pathsOfRun(runDir), { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo })
+        : undefined;
+      try {
+        const of = {
+          worktree: record.worktree, runDir, tree, logDir, env, files,
+          onStart: turn
+            ? async (group: number) => {
+                await turn.onStart(group);
+                onStart(group);
+              }
+            : onStart,
+        };
+        for (const result of await passOrRun(db, record.id, check, of)) {
+          recordProof(db, record.id, { commit: head, ...result });
+          passed.push(result.passed);
+        }
+      } finally {
+        await turn?.release();
       }
     }
   } finally {

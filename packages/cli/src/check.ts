@@ -39,18 +39,32 @@ export async function check(name?: string, files: string[] = []): Promise<void> 
     }
     const selections = readSelections(runDir);
     for (const [i, check] of checks.entries()) {
-      // Before the tree, which may change during the wait, and before the check's time limit starts.
-      if (record.testLine && check.name !== "typecheck") {
+      const wait = async () => {
         turn ??= await takeTurn(db, paths, { orderId: orderOfAttempt(db, record.id).orderId, repo: record.repo });
+      };
+      const look = async () => {
+        const tree = filesTree(record.worktree, runDir);
+        const picked = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
+        return { tree, picked };
+      };
+      // Before the tree, which may change during the wait, and before the check's time limit starts.
+      if (!record.layered && record.testLine && check.name !== "typecheck") await wait();
+      let { tree, picked } = await look();
+      // With layered checks only a `full` check waits, and not one without a file to run.
+      if (record.layered && check.level === "full" && (!picked || picked.length)) {
+        await wait();
+        ({ tree, picked } = await look());
       }
-      const tree = filesTree(record.worktree, runDir);
       // By tree, so that a run on other files leaves the log of a recorded pass.
       const logDir = join(runDir, "checks", tree.slice(0, 7));
-      const picked = check.runFiles && (await pickFiles(check, record, tree, selections.get(check.name) ?? []));
       const results = await passOrRun(db, record.id, check, {
         worktree: record.worktree, runDir, tree, logDir, env, files: picked, quiet: true,
         onStart: turn?.onStart,
       });
+      if (record.layered) {
+        await turn?.release();
+        turn = undefined;
+      }
       // The files of one run share its verdict and log.
       const [ran, ...others] = results.filter((result) => result.ran);
       if (ran) {

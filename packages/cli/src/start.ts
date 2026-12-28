@@ -60,6 +60,8 @@ export interface AttemptRecord {
   review?: { outcomes: Record<string, string>; change: string };
   /** Only of a verifier: `churn check` runs what is not the typecheck in the test line, and its end proves only that. */
   testLine?: true;
+  /** Only with `layeredChecks` enabled: only a check of level `full` takes a turn in the test line. */
+  layered?: true;
   /** The commit of the project home that the attempt's factory was read at; null without a home. */
   homeCommit?: string | null;
   /** The factory's merge target. A record of the earlier code has neither field. */
@@ -338,12 +340,15 @@ export async function launchAttempt(
       if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" of this task is no longer declared`);
       return { name, ...definition.checks[name]! };
     });
-    // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test.
-    const run = role.kind === "implement" ? declared.filter((check) => check.name === "typecheck") : declared;
+    // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test. With
+    // layered checks it also proves the files of "unit".
+    const layered = definition.layeredChecks?.enabled || undefined;
+    const run = role.kind !== "implement" ? declared : declared.filter((check) =>
+      check.name === "typecheck" || (layered && check.name === "unit" && check.runFiles));
     const own = ownChecks(factory.shared, definition);
     const checks = withEvidence(run, own, { db, paths, order: current, definition });
     // With no check left, the attempt would pass with no proof.
-    if (declared.length && !checks.length) {
+    if (role.kind === "implement" && declared.length && !checks.some((check) => check.name === "typecheck")) {
       const names = declared.map((check) => check.name).join(", ");
       throw new Error(`an implementer runs only the check "typecheck", and this task has none of that name, only: ${names}`);
     }
@@ -424,6 +429,7 @@ export async function launchAttempt(
       churnPath: paths.churn,
       account,
       home: factory.home,
+      namesUnitFiles: (role.kind === "implement" && checks.some((check) => check.name === "unit")) || undefined,
     });
     const record: AttemptRecord = {
       id,
@@ -452,6 +458,7 @@ export async function launchAttempt(
       startedAt,
       review,
       testLine: role.kind === "verify" || undefined,
+      layered,
       homeCommit: factory.homeCommit,
       target: definition.merge.target,
     };
