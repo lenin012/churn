@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { UserConfig } from "@churn/contracts";
-import { readClaudeUsage } from "../src/index.ts";
+import { readClaudeUsage } from "../../src/index.ts";
 
 const limit = (kind: string, percent: unknown = 17, extra: object = {}) => ({ kind, percent, resets_at: "2027-01-01T14:00:00+00:00", ...extra });
 const scoped = (name: unknown, percent = 30) => limit("weekly_scoped", percent, { scope: { model: { display_name: name } } });

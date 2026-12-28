@@ -4,8 +4,8 @@ import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { commitSource, directorySource, loadDefinition } from "../src/index.ts";
-import { exampleRepo } from "./helpers.ts";
+import { commitSource, directorySource, loadDefinition } from "../../src/index.ts";
+import { exampleRepo } from "../helpers.ts";
 
 async function repository(t: test.TestContext): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), "churn-definition-"));

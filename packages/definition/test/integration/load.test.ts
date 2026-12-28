@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { diffDefinitions, directorySource, laneDefinition, LaneError, loadDefinition, resolveLane } from "../src/index.ts";
-import { definitionOf, exampleFiles, exampleRepo, load, replace, type Files } from "./helpers.ts";
+import { diffDefinitions, directorySource, laneDefinition, LaneError, loadDefinition, resolveLane } from "../../src/index.ts";
+import { definitionOf, exampleFiles, exampleRepo, load, replace, type Files } from "../helpers.ts";
 
 const example = await exampleFiles();
 const factory = ".factory/factory.yaml";
@@ -40,7 +40,7 @@ test("the PLAN section 3 example loads with no problems", async () => {
 });
 
 test("this repository's definition declares the curator", async () => {
-  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
   const curator = result.definition.roles.curator!;
@@ -60,7 +60,7 @@ test("this repository's definition declares the curator", async () => {
 });
 
 test("this repository's definition declares the lead", async () => {
-  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
   const lead = result.definition.roles.lead!;
@@ -72,7 +72,7 @@ test("this repository's definition declares the lead", async () => {
 });
 
 test("this repository's definition declares the spiker", async () => {
-  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../..", import.meta.url))));
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
   const { roles, stages } = result.definition;
@@ -572,7 +572,7 @@ test("a lane's goal, stage and check are in the hash and the diff", async () => 
 });
 
 test("a factory without lanes has no lanes key", async () => {
-  const assets = directorySource(fileURLToPath(new URL("../../cli/assets", import.meta.url)));
+  const assets = directorySource(fileURLToPath(new URL("../../../cli/assets", import.meta.url)));
   const starter = Object.fromEntries(
     await Promise.all(
       (await assets.list("starter-factory")).map(async (path) => [

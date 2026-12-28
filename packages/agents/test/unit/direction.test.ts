@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, readDirection } from "../src/index.ts";
+import { createClaudeCodeAdapter, readDirection } from "../../src/index.ts";
 
-const sample = fileURLToPath(new URL("./fixtures/session.jsonl", import.meta.url));
+const sample = fileURLToPath(new URL("../fixtures/session.jsonl", import.meta.url));
 const { direction } = createClaudeCodeAdapter({});
 
 function transcript(text: string): string {

@@ -6,8 +6,8 @@ import test from "node:test";
 import type { UserConfig } from "@churn/contracts";
 import {
   checkAccount, declareSide, factoryAccount, factoryId, factoryIdProblem, loadUserConfig, registerFactory,
-} from "../src/index.ts";
-import { exampleRepo } from "./helpers.ts";
+} from "../../src/index.ts";
+import { exampleRepo } from "../helpers.ts";
 
 async function temporary(t: test.TestContext): Promise<string> {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "churn-config-")));

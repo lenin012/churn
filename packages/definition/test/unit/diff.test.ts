@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diffDefinitions } from "../src/index.ts";
-import { definitionOf, exampleFiles } from "./helpers.ts";
+import { diffDefinitions } from "../../src/index.ts";
+import { definitionOf, exampleFiles } from "../helpers.ts";
 
 test("diff names what was added, changed and removed", async () => {
   const before = await definitionOf(await exampleFiles());
