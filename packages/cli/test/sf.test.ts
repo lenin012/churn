@@ -9,6 +9,7 @@ import {
   terminals, until, worker,
 } from "./env.ts";
 import { writeShim } from "../src/start.ts";
+import { drained } from "./wait-state.ts";
 
 const factory = `schemaVersion: "0.2.0"
 name: test
@@ -129,7 +130,7 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
 
   // Killing the terminal ends the agent too, although it has its own process group.
   await hc.kill(terminal);
-  await until(() => processes(runDir).length === 0, "the agent to end");
+  await drained(runDir);
 });
 
 test("another project's live terminal of the same name gives the attempt a suffixed name", async () => {
@@ -407,7 +408,7 @@ setInterval(() => {}, 1000);
   assert.equal((await finished(address)).labels["churn.result"], "over_minutes");
   const result = json(runDir, "attempt-result.json");
   assert.deepEqual([result.result, result.signal], ["over_minutes", "SIGKILL"]);
-  await until(() => processes(runDir).length === 0, "the agent and its child to end");
+  await drained(runDir);
 });
 
 test("an unknown role, a forbidden account, and an untrusted checkout start nothing", async () => {
