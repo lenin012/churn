@@ -1,4 +1,4 @@
-// The real git in throwaway repositories. The other tools are stubs, and `./env.ts` is left out: it runs the real hc.
+// The real git in throwaway repositories. The other tools are stubs, and `../env.ts` is left out: it runs the real hc.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { onboardPreflight } from "../src/onboard-preflight.ts";
+import { onboardPreflight } from "../../src/onboard-preflight.ts";
 
 const inherited = { ...process.env };
 const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();

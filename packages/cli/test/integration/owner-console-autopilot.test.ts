@@ -1,16 +1,16 @@
 // The owner's grants in `/churn`, with the real CLI.
-import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS } from "./env.ts";
+import { CHURN_CONFIG_DIR, CHURN_STATE_DIR, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
-import { consoleClient, type Exec } from "../assets/owner-console/client.ts";
-import { createRequest, linkWork, openDb } from "../src/db.ts";
-import { writeShim } from "../src/start.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+import { attach, type Context, type Pi, type Provider } from "../../assets/owner-console/attach.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
+import { consoleClient, type Exec } from "../../assets/owner-console/client.ts";
+import { createRequest, linkWork, openDb } from "../../src/db.ts";
+import { writeShim } from "../../src/start.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 

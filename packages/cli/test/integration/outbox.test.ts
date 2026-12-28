@@ -9,9 +9,9 @@ import {
   addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
   setNotStarted, setPreTurn, settleEvent, settleLost, settleNotStarted, settleUnbegun,
-} from "../src/db.ts";
-import { git, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn } from "./env.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { git, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn } from "../env.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 makeRepo(foremanFactory());
 

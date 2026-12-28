@@ -1,19 +1,19 @@
 // The owner console's writes, with the real CLI and a stand-in for the curator's pi.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
-} from "./env.ts";
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { attach, type Context, type Pi, type Provider } from "../assets/owner-console/attach.ts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
-import { consoleClient, type Exec, type Outcome } from "../assets/owner-console/client.ts";
-import { alive, createRequest, openDb, requestRows, setRunner } from "../src/db.ts";
-import { writeShim } from "../src/start.ts";
-import { foremanFactory } from "./foreman-factory.ts";
-import { requestEnded, waking } from "./wait-state.ts";
+import { attach, type Context, type Pi, type Provider } from "../../assets/owner-console/attach.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
+import { consoleClient, type Exec, type Outcome } from "../../assets/owner-console/client.ts";
+import { alive, createRequest, openDb, requestRows, setRunner } from "../../src/db.ts";
+import { writeShim } from "../../src/start.ts";
+import { foremanFactory } from "../foreman-factory.ts";
+import { requestEnded, waking } from "../wait-state.ts";
 
 makeRepo({
   ...foremanFactory(),

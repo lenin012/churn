@@ -9,10 +9,10 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { attach, type Context, type Pi } from "../assets/owner-console/attach.ts";
-import { type Binding, fingerprint } from "../assets/owner-console/binding.ts";
-import type { Exec } from "../assets/owner-console/client.ts";
-import { apply, type Edit, plan, preview } from "../assets/owner-console/direct-edit.ts";
+import { attach, type Context, type Pi } from "../../assets/owner-console/attach.ts";
+import { type Binding, fingerprint } from "../../assets/owner-console/binding.ts";
+import type { Exec } from "../../assets/owner-console/client.ts";
+import { apply, type Edit, plan, preview } from "../../assets/owner-console/direct-edit.ts";
 
 const exec: Exec["exec"] = (command, args, { cwd, timeout }) =>
   new Promise((resolve) => {

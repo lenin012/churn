@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
-import { clear, report, withoutToken } from "../src/osc7577.ts";
+import { clear, report, withoutToken } from "../../src/osc7577.ts";
 
 const TOKEN = "dummy-token-replace-me";
 const TIME = 1795543200;

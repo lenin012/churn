@@ -1,4 +1,4 @@
-// The real git in throwaway repositories. The other tools are stubs, and `./env.ts` is left out: it runs the real hc.
+// The real git in throwaway repositories. The other tools are stubs, and `../env.ts` is left out: it runs the real hc.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
@@ -10,9 +10,9 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { loadUserConfig } from "@churn/definition";
 import { statePaths } from "@churn/journal";
-import { createOrder, openDb } from "../src/db.ts";
-import { adaptationGoal, renderStarter } from "../src/onboard-starter.ts";
-import { inspect } from "../src/onboard.ts";
+import { createOrder, openDb } from "../../src/db.ts";
+import { adaptationGoal, renderStarter } from "../../src/onboard-starter.ts";
+import { inspect } from "../../src/onboard.ts";
 
 const inherited = { ...process.env };
 const git = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -104,7 +104,7 @@ function addOrder(project: string | undefined, factory: string, repo: string) {
   db.close();
 }
 
-const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const MAIN = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const AUTHOR = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com" };
 // A hand-in starts a detached lead or wake, which would outlive its test and run a pi found beside Node, ahead of the
 // stub. This preload, which they inherit, ends them before they do anything.

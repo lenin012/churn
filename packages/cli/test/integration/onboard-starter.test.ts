@@ -7,8 +7,8 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
-import { runCheck } from "../src/checks.ts";
-import { adaptationGoal, renderStarter, type StarterMetadata } from "../src/onboard-starter.ts";
+import { runCheck } from "../../src/checks.ts";
+import { adaptationGoal, renderStarter, type StarterMetadata } from "../../src/onboard-starter.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-starter-")));
 for (const name of Object.keys(process.env)) if (/^(GIT_|HC_|SF_|XDG_)/.test(name)) delete process.env[name];
@@ -142,7 +142,7 @@ const IDLE = `if (["lead-run", "wake-run"].includes(process.argv[2])) process.ex
 const onboard = (repo: string, side = ["--side", "work"]) =>
   spawnSync(
     process.execPath,
-    [fileURLToPath(new URL("../src/main.ts", import.meta.url)), "onboard", repo, ...side, "--yes"],
+    [fileURLToPath(new URL("../../src/main.ts", import.meta.url)), "onboard", repo, ...side, "--yes"],
     {
       encoding: "utf8",
       env: {

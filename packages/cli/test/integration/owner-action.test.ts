@@ -1,5 +1,5 @@
 // The step that a blocked order leaves the owner (ADR 0055), with stub workers in real hc terminals and no model.
-import { finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker } from "./env.ts";
+import { finished, git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, started, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,9 +8,9 @@ import { test } from "node:test";
 import { wtDriver } from "@churn/wt";
 import {
   addMerge, blockOrder, createOrder, createRequest, type Db, once, openDb, recordMergeFailure,
-} from "../src/db.ts";
-import { mergeRun } from "../src/merge.ts";
-import { foremanFactory } from "./foreman-factory.ts";
+} from "../../src/db.ts";
+import { mergeRun } from "../../src/merge.ts";
+import { foremanFactory } from "../foreman-factory.ts";
 
 const files = foremanFactory();
 const factoryFile = ".factory/factory.yaml";
