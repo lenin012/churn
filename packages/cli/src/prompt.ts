@@ -1,5 +1,6 @@
 import type { FactoryDefinition } from "@churn/contracts";
 import { type Event, type MergeFailure, orderHistory, REJECTIONS } from "./db.ts";
+import { ownerGate } from "./owner-gate.ts";
 
 const OLD_SUMMARY_LINES = 3;
 
@@ -22,6 +23,7 @@ export function eventPrompt(
         ? `Task ${task.n}: ${task.role}, ${task.state}, retired by ${task.retired.by} at ${task.retired.at}: ` +
           `${task.retired.reason}\n  It counts as settled: this is no reason to run it again or to block the order.`
         : `Task ${task.n}: ${task.role}, ${task.state}, attempts left: ${Math.max(0, attempts - task.used)}`,
+      ...(task.stage ? [`  Stage: ${task.stage}`] : []),
       "  Brief:",
       indented(task.brief),
       ...task.attempts.flatMap((a) => [
@@ -55,7 +57,8 @@ interface NamedLane {
 }
 
 /** The foreman's instructions speak of the top-level blueprint, so a named lane's route is told with each event. */
-function laneSection({ id, goal, definition: { start, stages, checks, roles } }: NamedLane): string {
+function laneSection({ id, goal, definition }: NamedLane): string {
+  const { start, stages, checks, roles } = definition;
   const list = (names: string[]) => names.join(", ") || "none";
   return [
     `Lane: ${id}`,
@@ -70,13 +73,21 @@ function laneSection({ id, goal, definition: { start, stages, checks, roles } }:
     `  Landing needs these checks: ${list(Object.keys(checks))}`,
     "Work starts at the entry stage. Where your instructions name a planner, implementer, reviewer or tester-fixer, use " +
       "this lane's worker of that kind, and skip a kind that the lane lacks.",
+    "Where the lane's route and the ordinary route of the roles differ, the lane's route wins. Where stages share a role, " +
+      "give add_task the `stage`.",
+    ...(ownerGate(definition)
+      ? ["The factory opens the owner gate itself when the review approves, and lands the order after the owner's " +
+        "approval. Never ask for that merge yourself."]
+      : []),
   ].join("\n");
 }
 
 const oneReview = (verifier: string) =>
   `this feature is one work order: it gets one review of the whole change, then one ${verifier} task, and no second review`;
 
-function reviewLine({ reviews, rejections, tasks, approvalCounts, landing, verifier }: ReturnType<typeof orderHistory>): string {
+function reviewLine(
+  { reviews, rejections, tasks, approvalCounts, ungated, landing, verifier }: ReturnType<typeof orderHistory>,
+): string {
   // The first task of a landing order is its tester-fixer's.
   if (landing) return `none needed: the slices were reviewed, and only the ${tasks[0]!.role} works on this landing order`;
   const latest = reviews.at(-1);
@@ -89,6 +100,10 @@ function reviewLine({ reviews, rejections, tasks, approvalCounts, landing, verif
   const verdict =
     latest.outcome === "approve" ? "approved" : `asked for changes, ${rejections} of ${REJECTIONS}`;
   const later = tasks.filter((task) => task.n > latest.task);
+  if (latest.outcome === "approve" && ungated) {
+    return `the latest one ${verdict}, but it does not count, because ${ungated}: ` +
+      "the change needs a new review once every task has passed";
+  }
   if (!later.length) return `the latest one ${verdict}`;
   const counts = approvalCounts && later.every((task) => task.state === "passed" || task.retired);
   return `the latest one ${verdict}; tasks were added after it${counts ? ", and it still counts" : ""}`;
@@ -99,6 +114,10 @@ function describe(
   { eventId, kind, payload }: Event,
   checks: (list: { name: string; passed: boolean }[]) => string,
 ): string {
+  if (kind === "input" && payload.answer !== undefined) {
+    return `the owner answered "${payload.answer}" at the owner gate, which leads to stage "${payload.to}". ` +
+      `The owner's directions:\n${payload.directions}`;
+  }
   if (kind === "input") {
     return eventId === history.firstInput
       ? "a new work order. Its goal is above."
@@ -110,7 +129,7 @@ function describe(
       failure.cause === "conflict"
         ? `the branch conflicts with the target in ${failure.files.join(", ")}`
         : failure.cause === "review"
-          ? "the change needs a new review"
+          ? `the change needs a new review${failure.why ? `, because ${failure.why}` : ""}`
           : `the checks ${failure.checks.map((check) => check.name).join(", ")} failed on the commit rebased onto the target`;
     return `the merge failed: ${why}. Nothing was merged. No task is left to run, so fixing it needs a new task.`;
   }

@@ -248,7 +248,7 @@ git -C "$REPO" tag before-factory
    ```sh
    churn curate new --repo "$REPO" --text-file <file>
    ```
-   Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`. A factory with lanes never hands in a draft by itself: Hand in takes the lane that the draft proposes, or the one that you give with `--lane <id>`.
+   Add `--external` for text that you did not write, such as text that a model wrote or changed. Every draft of it waits for your **Hand in**. `churn curate list --json` shows the curator's questions and drafts. Answer with `churn curate answer <request id> --text-file <file>`, and hand in a waiting draft with `churn curate hand-in <request id>`. A factory with lanes never hands in a draft by itself: Hand in takes the lane that the draft proposes, or the one that you give with `--lane <id>`. For the lanes of this repository's factory, see [Ask for a lane](#ask-for-a-lane).
 
    Or run `churn driver "$REPO"`, a Claude Code session in the main checkout that does these steps with you: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
 
@@ -539,6 +539,19 @@ Other commands:
 A review sends findings back at most twice. The third request for changes since your last word blocks the order for you.
 
 `churn driver "$REPO"` starts a Claude Code session that also hands in your requests, watches the floor and brings you its questions: see [Drive a factory from Claude Code](../README.md#drive-a-factory-from-claude-code).
+
+### Ask for a lane
+
+A lane is a route of its own that a factory declares. This repository's factory declares two. The starter declares none.
+
+- `studio-layout` changes how Studio looks. You look at each changed screen before it lands.
+- `architecture` assesses an area or a question, and fixes what fits.
+
+To ask, write rough words in a file and run `churn curate new --repo "$REPO" --text-file <file>`. Add `--external` for text that you did not write. The curator recommends a lane, with its reason. Nothing starts until you run `churn curate hand-in <request id>`. Add `--lane <id>` to choose another lane.
+
+**The owner look.** A `studio-layout` order whose visual review approved is blocked with `reply`. Its reason, in `churn roster --json` and under **Needs you**, lists the path of each screenshot and its mockup. Compare them, write your reply in a file, and run `churn say <order id> --text-file <file>`. The first line is `merge <code>` or `revise <code>`, copied from the reason. `revise` needs your directions on the lines below. Any other reply is refused, and `churn merge` does not skip the look. A changed screen gets a new code.
+
+**The architecture report.** It lands as `docs/architecture/<order slug>.md`. It holds request text for each larger improvement. Nothing submits these requests: hand in each one yourself.
 
 ## 9. The subscription's allowance
 

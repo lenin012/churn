@@ -75,6 +75,142 @@ x-churn:
             done
           }
           run
+  # An order in a lane follows that lane's blueprint, not the one below (ADR 0081).
+  lanes:
+    architecture:
+      goal: >-
+        Assess a named area or question of the architecture, report ranked findings, and fix those that fit. Not for an
+        ordinary fix or feature whose change is already known.
+      blueprint:
+        worker: foreman
+        start:
+          to: assess
+        stages:
+          assess:
+            worker: architect
+            inputs: The request, with the area or the question.
+            outputs: Ranked findings, each with a file and line, expected gain, cost and verdict.
+            prompt:
+              file: stages/architecture-assess.md
+            to: plan
+
+          plan:
+            worker: planner
+            inputs: The findings.
+            outputs: A numbered plan for the findings to fix now.
+            prompt:
+              file: stages/architecture-plan.md
+            to: implement
+
+          implement:
+            worker: implementer
+            inputs: The findings, the plan, and any failed check or review findings.
+            outputs: A short summary of what changed and why.
+            prompt:
+              file: stages/architecture-implement.md
+            x-churn:
+              checks: [typecheck]
+            to: review
+
+          review:
+            worker: reviewer
+            inputs: The findings, the plan and the implementer's summary.
+            outputs: Findings, each with a file and line.
+            prompt:
+              file: stages/architecture-review.md
+            to:
+              - stage: implement
+                when: The reviewer asked for changes.
+                x-churn:
+                  outcomes: [changes_requested]
+              - stage: merge
+                when: The reviewer approved the change.
+                x-churn:
+                  outcomes: [approve]
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into main and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
+
+    studio-layout:
+      goal: >-
+        Change the layouts, mods or themes of `herdr-app`, the look of Churn Studio. The owner looks at each changed
+        screen before it lands. Not for other code.
+      checks:
+        design:
+          run: 'export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"; node --test herdr-app/test/studio-ui.test.js && node herdr-app/test/check-layout.mjs'
+          timeoutMinutes: 5
+      blueprint:
+        worker: foreman
+        start:
+          to: plan
+        stages:
+          plan:
+            worker: planner
+            inputs: The request.
+            outputs: A numbered plan, with one screens block that maps each changed screen to its mockup.
+            prompt:
+              file: stages/layout-plan.md
+            to: implement
+
+          implement:
+            worker: implementer
+            inputs: The plan, and any failed check, review findings or directions of the owner.
+            outputs: A short summary of what changed and why.
+            prompt:
+              file: stages/layout-implement.md
+            x-churn:
+              checks: [typecheck]
+            to:
+              - stage: render
+                when: After any implementation. Render, then review.
+                x-churn:
+                  outcomes: [done]
+
+          render:
+            worker: layout-renderer
+            inputs: The plan, and the evidence directory.
+            outputs: The captured screens, and any that are blank or wrong.
+            prompt:
+              file: stages/layout-render.md
+            x-churn:
+              checks: [design]
+            to:
+              - stage: review
+                when: The screens were captured. After a landing that failed on stale evidence, render, then review.
+                x-churn:
+                  outcomes: [done]
+
+          review:
+            worker: reviewer
+            inputs: The plan, the screenshots and their mockups, and the diff.
+            outputs: Findings, each with a screen and a region.
+            prompt:
+              file: stages/layout-review.md
+            gates:
+              owner-look:
+                when: The visual review approved every screen.
+                prompt: Compare each screenshot with its mockup. Land this change?
+                outputs: "'merge' to land it, or 'revise' with what to change."
+                x-churn: { openOn: [approve], answers: [merge, revise] }
+            to:
+              - stage: implement
+                when: >-
+                  The review asked for changes, or the owner answered 'revise'. Then render, then review.
+                x-churn: { outcomes: [changes_requested, revise] }
+              - stage: merge
+                when: The owner answered 'merge'.
+                x-churn: { outcomes: [merge] }
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into main and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
 
 blueprint:
   worker: foreman

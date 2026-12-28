@@ -10,13 +10,33 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
 import { commitSource, directorySource, loadDefinition } from "@churn/definition";
-import { writeFileAtomic } from "@churn/journal";
-import { alive, type Db, fileProof, findPass, recordPass } from "./db.ts";
+import { type StatePaths, writeFileAtomic } from "@churn/journal";
+import { alive, type Db, fileProof, findPass, newestPassedRun, type Order, recordPass } from "./db.ts";
 import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
 
 const STOP_POLL_MS = 50;
 
-export type Check = CheckSpec & { name: string };
+/** `evidence` is not a field of `.factory/`: only the factory sets it, on a lane's own additions. */
+export type Check = CheckSpec & { name: string; evidence?: { dir: string; plan?: string } };
+
+/** The names of the checks that a lane's view of a definition adds to the factory-wide ones. */
+export const ownChecks = (shared: string[], { checks }: { checks: Record<string, CheckSpec> }): string[] =>
+  Object.keys(checks).filter((name) => !shared.includes(name));
+
+export const evidenceDir = (paths: StatePaths, { slug }: Order) => join(paths.order(slug), "evidence");
+
+/** Tells those of the checks that are `own` where their order's evidence and newest plan are (ADR 0083). */
+export function withEvidence(
+  checks: Check[],
+  own: string[],
+  { db, paths, order, definition }: { db: Db; paths: StatePaths; order: Order; definition: FactoryDefinition },
+): Check[] {
+  if (!checks.some((check) => own.includes(check.name))) return checks;
+  const spec = Object.values(definition.roles).filter((role) => role.kind === "spec").map((role) => role.name);
+  const run = newestPassedRun(db, order.orderId, spec);
+  const evidence = { dir: evidenceDir(paths, order), ...(run && { plan: join(run.runDir, "attempt-result.json") }) };
+  return checks.map((check) => (own.includes(check.name) ? { ...check, evidence } : check));
+}
 
 /** The git tree that a commit of the worktree would have now. The real index is not touched. */
 export function filesTree(worktree: string, runDir: string): string {
@@ -179,7 +199,8 @@ export async function passOrRun(
   const command = files ? check.runFiles!.run : check.run;
   const found = [...new Set(files ?? [undefined])].map((file) => {
     const name = file === undefined ? check.name : fileProof(check.name, file);
-    return { file, name, earlier: findPass(db, attemptId, name, tree, command) };
+    // Evidence lies outside the tree, so an earlier pass says nothing about it now.
+    return { file, name, earlier: check.evidence ? undefined : findPass(db, attemptId, name, tree, command) };
   });
   const missing = found.filter(({ earlier }) => !earlier);
   let run: (Awaited<ReturnType<typeof runCheck>> & { logPath: string; ranAt: string }) | undefined;
@@ -234,7 +255,9 @@ export async function runCheck(
   const log = openSync(logPath, "w", 0o600);
   if (header) writeSync(log, header);
   // `env` is the wrapper's environment, never the agent's.
-  const { CHURN_WORKER: _, ...unmarked } = env;
+  // No check sees the evidence that this process was told of, only its own.
+  const { CHURN_WORKER: _, CHURN_EVIDENCE: __, CHURN_PLAN: ___, ...unmarked } = env;
+  const { dir, plan } = check.evidence ?? {};
   // A signal ends `churn check` and `churn merge` here, with the check. A process that already listens for one, as the wrapper
   // of an attempt does once its agent has exited, has its own answer to it and goes on. It listens before the spawn, as
   // a command without a gate begins at once.
@@ -252,7 +275,7 @@ export async function runCheck(
   const child = spawn("sh", args, {
     cwd: worktree,
     // What the check runs is no act of the owner's.
-    env: { ...unmarked, CHURN_CHECK: "1" },
+    env: { ...unmarked, CHURN_CHECK: "1", ...(dir && { CHURN_EVIDENCE: dir }), ...(plan && { CHURN_PLAN: plan }) },
     stdio: ["ignore", "pipe", "pipe", ...(onStart ? ["pipe" as const] : [])],
     detached: true,
   });

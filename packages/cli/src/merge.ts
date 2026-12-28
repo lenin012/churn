@@ -7,9 +7,12 @@ import { declaredChecks, LaneError, laneDefinition, loadUserConfig } from "@chur
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
-import { changedChecks, type Check, definitionAt, firstFile, logName, runCheck } from "./checks.ts";
 import {
-  addMerge, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasPassingProof,
+  changedChecks, type Check, definitionAt, firstFile, logName, ownChecks, runCheck, withEvidence,
+} from "./checks.ts";
+import {
+  addMerge, approvedOwnerGate, blockOrder, type Db, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
+  hasOwnerGateRecord, hasPassingProof,
   homePatchOf, isLanding, latestReview, lock, type Merger, type MergeFailure, mergeRefusal, newestAttempt, oneOrderFeature, openDb, type Order, orderById,
   type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, setLanding, setMerged, setMergeChecking,
   transaction, workOf,
@@ -18,6 +21,7 @@ import { landingRefusal } from "./delegated-hand-in.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
+import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
 import { sourceFor } from "./project-home.ts";
 import { changeId, reviewRole } from "./review.ts";
 import { type Factory, loadFactory } from "./start.ts";
@@ -77,7 +81,7 @@ export function refuseRemovedLane(db: Db, orderId: string, by: Merger, { message
 }
 
 /** A handoff to the owner's merge, after they have read what it would land on `target`. */
-function ownerMerge(message: string, { orderId, repo, branch }: Order, target: string, protectedPaths: string[]) {
+export function ownerMerge(message: string, { orderId, repo, branch }: Order, target: string, protectedPaths: string[]) {
   const diff = `git -C ${quoted(repo)} diff ${quoted(`${target}...${branch}`)}`;
   return new OwnerStepError(message, {
     action: { kind: "merge", protectedPaths },
@@ -108,7 +112,8 @@ export async function merge(orderId: string): Promise<void> {
       }
     }
     const review = Boolean(reviewRole(definition));
-    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review });
+    const gate = hasOwnerGate(order, definition);
+    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review, gate });
     if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
   } finally {
@@ -165,12 +170,16 @@ async function prove(
     // In the declared order, because an install check must run first. One no longer declared stays, to be refused.
     required = [...new Set([...declared.filter((name) => wanted.includes(name)), ...wanted])];
   }
+  // A lane's own check reads evidence outside the commit, so only its run in this merge counts.
+  const own = ownChecks(factory.shared, definition);
+  const ran = new Map<string, boolean>();
   // A worker runs only a part of such a factory's checks, so its proofs do not count.
   const proved = (name: string, file?: string) => {
     const home = homeCommit === null
       ? undefined
       : { commit: homeCommit, command: file === undefined ? definition.checks[name]!.run : definition.checks[name]!.runFiles!.run };
     const proof = file === undefined ? name : fileProof(name, file);
+    if (own.includes(name)) return ran.get(proof) ?? false;
     return hasPassingProof(db, order.orderId, proof, head, full ? "merge" : undefined, home);
   };
   // Before any command runs. A `runFiles` that the order was not made under is proved on one file, as a changed one is.
@@ -187,8 +196,9 @@ async function prove(
     if (file !== undefined && !proved(name)) continue;
     if (proved(name, file)) continue;
     if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
-    const check = { name, ...definition.checks[name]! };
-    await runAndRecord(db, paths, order, check, { worktree, head, file, homeCommit, onStart });
+    const [check] = withEvidence([{ name, ...definition.checks[name]! }], own, { db, paths, order, definition });
+    const { passed } = await runAndRecord(db, paths, order, check!, { worktree, head, file, homeCommit, onStart });
+    ran.set(file === undefined ? name : fileProof(name, file), passed);
   }
   const failed = runs.filter(({ name, file }) => !proved(name, file) && (file === undefined || proved(name)));
   return failed.map(({ name, file }) => ({
@@ -259,7 +269,10 @@ function gateChecks(lane: string | null, before: FactoryDefinition, after: Facto
       .filter(([name]) => !Object.hasOwn(definition.checks, name) && changed.includes(name));
     return { ...(own?.checks ?? definition.checks), ...Object.fromEntries(others) };
   };
-  return { before: of(before), after: of(after) };
+  // The order's own lane's additions, which alone are told of its evidence.
+  const added = (definition: FactoryDefinition) =>
+    ownChecks(Object.keys(definition.checks), definition.lanes?.[lane ?? ""] ?? definition);
+  return { before: of(before), after: of(after), own: [...added(before), ...added(after)] };
 }
 
 /**
@@ -271,18 +284,28 @@ async function proveChanged(
   db: Db,
   paths: StatePaths,
   order: Order,
-  { before, after, changed }: {
+  { before, after, changed, own }: {
     before: Record<string, CheckSpec>;
     after: Record<string, CheckSpec>;
     changed: string[];
+    own: string[];
   },
-  { worktree, head, onStart }: { worktree: string; head: string; onStart: OnStart },
+  { definition, worktree, head, onStart }: {
+    definition: FactoryDefinition;
+    worktree: string;
+    head: string;
+    onStart: OnStart;
+  },
 ) {
   const removed = Object.keys(before).filter((name) => !Object.hasOwn(after, name));
-  const checks: Check[] = [
-    ...Object.entries(after).map(([name, spec]) => ({ name, ...spec })),
-    ...removed.map((name) => ({ name, ...before[name]! })),
-  ];
+  const checks = withEvidence(
+    [
+      ...Object.entries(after).map(([name, spec]) => ({ name, ...spec })),
+      ...removed.map((name) => ({ name, ...before[name]! })),
+    ],
+    own,
+    { db, paths, order, definition },
+  );
   const gone = requiredChecks(db, order.orderId).find((name) => !checks.some((check) => check.name === name));
   if (gone !== undefined) throw new Error(`check "${gone}" is no longer declared`);
   // Before any command runs.
@@ -335,6 +358,20 @@ async function land(
   refuseUnreviewedSlice();
   const worktree = await wtDriver.find(order.repo, order.branch);
   if (!worktree) throw new Error(`no worktree for ${order.branch}`);
+  /** Why what would land on `target` is not what the owner approved at the order's owner gate, if it has one. */
+  const unapproved = (target: string): string | undefined => {
+    if (!hasOwnerGate(order, definition) && !hasOwnerGateRecord(db, order.orderId)) return undefined;
+    const approved = approvedOwnerGate(db, order.orderId);
+    if (!approved) return "the owner gate has no approval of the latest review";
+    if (approved.change !== changeId(worktree.path, target)) return "the change is not the one approved at the owner gate";
+    try {
+      const { digest } = readEvidence(join(paths.order(order.slug), "evidence"), worktree.path);
+      if (digest === approved.digest) return undefined;
+      return "the evidence or a mockup is not what was approved at the owner gate";
+    } catch (error) {
+      return `the evidence approved at the owner gate cannot be read: ${(error as Error).message}`;
+    }
+  };
   // With a side, before the rebase moves the branch, and also for a feature branch, which runs no check.
   const assertWorktree = ({ config, assertAccount }: typeof first) => {
     if (config.side !== undefined) assertAccount(worktree.path);
@@ -399,6 +436,8 @@ async function land(
       }
     }
     // On every try, and before the checks: what lands is what was approved.
+    const ungated = unapproved(pinned);
+    if (ungated) return { failure: { cause: "review", why: ungated } };
     // A one-order feature needs no approval of the exact change: `mergeRefusal` wants its review and what followed.
     if (reviewRole(definition) && !isLanding(db, order.orderId) && !oneOrderFeature(db, order.orderId)) {
       const review = latestReview(db, order.orderId);
@@ -410,7 +449,7 @@ async function land(
       const at = { worktree: worktree.path, head, onStart };
       if (declared) factory.assertAccount(worktree.path);
       const checks = declared
-        ? await proveChanged(db, paths, order, declared, at)
+        ? await proveChanged(db, paths, order, declared, { ...at, definition })
         : await prove(db, paths, order, by, { ...at, factory, targetName: target });
       if (checks.length) return { failure: { cause: "check", commit: head, checks } };
       // Otherwise the checks may have run on something other than the commit.
@@ -427,6 +466,9 @@ async function land(
       const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, config, definition));
       if (refusal) throw ownerMerge(`${refusal}; only the owner merges it`, order, target, []);
     }
+    // The evidence lies outside the commit, and may have changed while the checks ran.
+    const changedSince = unapproved(pinned);
+    if (changedSince) return { failure: { cause: "review", why: changedSince } };
     // Recorded first, so that a merge killed after the fast-forward knows that the commit landed.
     if (feature) setLanding(db, order.orderId, head);
 
@@ -484,7 +526,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       const changed = mergeRefusal(db, orderId, by);
       if (changed) return log(`not merged: ${changed}`);
       const definition = landingDefinition(order, current);
-      const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)));
+      const gate = hasOwnerGate(order, definition);
+      const refusal = mergeRefusal(db, orderId, by, Boolean(reviewRole(definition)), { gate });
       if (refusal) return log(`not merged: ${refusal}`);
       const landed = await land(db, paths, order, by, turn?.onStart);
       if ("failure" in landed) {
@@ -493,7 +536,7 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
           failure.cause === "conflict"
             ? `conflict with ${feature?.target ?? definition.merge.target} in ${failure.files.join(", ")}`
             : failure.cause === "review"
-              ? "the change needs a new review"
+              ? `the change needs a new review${failure.why ? `: ${failure.why}` : ""}`
               : `${failure.checks.map((check) => check.name).join(", ")} failed on ${failure.commit.slice(0, 7)}`;
         const foreman = foremanOrder(db, newestAttempt(db, orderId));
         if (!foreman) throw new Error(what);

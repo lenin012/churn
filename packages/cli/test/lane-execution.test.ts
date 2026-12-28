@@ -12,7 +12,7 @@ import { start } from "../src/start.ts";
 import { pathsForNew } from "../src/state.ts";
 import { fakeModel } from "./fake.ts";
 import { foremanFactory } from "./foreman-factory.ts";
-import { waking } from "./wait-state.ts";
+import { pending, waking } from "./wait-state.ts";
 
 makeRepo({ "README.md": "code\n" });
 
@@ -84,12 +84,38 @@ function commitFiles(dir: string, files: Record<string, string>) {
   return git(dir, "rev-parse", "HEAD");
 }
 
+/** Two stages that share the role `writer`, each with its own prompt and check. */
+const twice = (draft: string) => `    twice:
+      goal: Write and then revise.
+      checks:
+        outline: { run: "echo outline" }
+        spelling: { run: "echo spelling" }
+      blueprint:
+        worker: foreman
+        start: { to: draft }
+        stages:
+          draft:
+            worker: writer
+            prompt: ${draft}
+            inputs: The goal.
+            outputs: A draft.
+            x-churn: { checks: [outline] }
+            to: revise
+          revise:
+            worker: writer
+            prompt: Revise the words.
+            x-churn: { checks: [spelling] }
+            to: end
+`;
+
 const home = join(root, "home");
 mkdirSync(home);
 git(home, "init", "-q", "-b", "main");
-const old = commitFiles(home, factory(docs + hotfix + reviewed));
+const old = commitFiles(home, factory(docs + hotfix + reviewed + twice("Draft the words.")));
 /** The approved home that no longer has the lanes `docs` and `reviewed`. */
 const newer = commitFiles(home, factory(hotfix));
+/** A later approved home, whose draft stage says something else. */
+const edited = commitFiles(home, factory(docs + hotfix + reviewed + twice("Draft other words.")));
 
 const signIn = join(root, "sign-in");
 mkdirSync(signIn);
@@ -130,6 +156,8 @@ const blocked = (slug: string) =>
     () => rows("SELECT state FROM orders WHERE slug = ?", slug)[0]!.state === "blocked" && !waking(`t/${slug}`),
     `${slug} to block`,
   );
+/** An order whose tasks have all passed, in a route without a review, stays open. */
+const rested = (slug: string) => until(() => !pending(`t/${slug}`) && !waking(`t/${slug}`), `${slug} to rest`);
 /** What each tool call about the order answered. */
 const answers = (slug: string) =>
   rows(
@@ -269,6 +297,85 @@ test("a queued start and its retry keep the lane and the pinned home", options, 
     ]);
   }
   assert.match(model.prompts.queued![1]!, /^Lane: docs$/m);
+});
+
+/** The `add_task` parameters that the foreman of the order was offered. */
+const addTaskParameters = (slug: string) =>
+  model.bodies
+    .map((body) => JSON.parse(body))
+    .find((body) => JSON.stringify(body.messages).includes(`Work order t/${slug}:`))!
+    .tools.find((tool: any) => tool.function.name === "add_task").function.parameters.properties;
+
+const briefsOf = (slug: string) =>
+  rows("SELECT run_dir FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`).map((row) => ({
+    runDir: row.run_dir as string,
+    brief: readFileSync(join(row.run_dir, "brief.md"), "utf8"),
+  }));
+
+const task = (report: string) => `# Write\n\nstub:\nsay ${report}\\nOUTCOME: done\n`;
+
+test("stages that share a role give their workers their own pinned instructions and checks", options, async () => {
+  register(old);
+  let asked = 0;
+  model.scripts.chain = () => {
+    asked++;
+    if (asked === 1) {
+      return [
+        ["add_task", { role: "writer", brief: "b" }],
+        ["add_task", { role: "fixer", brief: "b" }],
+        ["add_task", { role: "writer", stage: "repair", brief: "b" }],
+        ["add_task", { role: "writer", stage: "revise", brief: "b" }],
+        ["add_task", { role: "writer", stage: "draft", brief: task("First report.") }],
+        ["add_task", { role: "writer", stage: "revise", brief: task("Second report.") }],
+        ["start_attempt", { task: 1 }],
+      ];
+    }
+    return asked === 2 ? [["start_attempt", { task: 2 }]] : [];
+  };
+  order("chain", "twice");
+  register(edited);
+  assert.equal(churn(["wake", "t/chain"]).status, 0);
+  await until(() => asked >= 3, "the end of the second stage");
+  await rested("chain");
+
+  assert.deepEqual(answers("chain").slice(0, 6), [
+    "refused: name the stage of this writer task; its stages are: draft, revise",
+    'refused: "fixer" is not a role that may have a task in lane "twice"; the roles are: writer',
+    'refused: "repair" is not a stage of the writer in lane "twice"; its stages are: draft, revise',
+    'refused: the first task of lane "twice" is at its entry stage "draft"',
+    "added task 1 for the writer",
+    "added task 2 for the writer",
+  ]);
+  assert.deepEqual(rows("SELECT stage, checks FROM tasks WHERE order_id = 't/chain' ORDER BY n"), [
+    { stage: "draft", checks: '["outline"]' },
+    { stage: "revise", checks: '["spelling"]' },
+  ]);
+  assert.ok("stage" in addTaskParameters("chain"));
+  assert.match(model.prompts.chain![1]!, /^ {2}Stage: draft$/m);
+
+  const [first, second] = briefsOf("chain");
+  assert.ok(first!.brief.includes("## Stage: draft\n\nDraft the words.\n\nInputs: The goal.\n\nOutputs: A draft."), first!.brief);
+  assert.doesNotMatch(first!.brief, /Revise the words|Draft other words|## Reports of earlier stages/);
+  assert.ok(second!.brief.includes("## Stage: revise\n\nRevise the words."), second!.brief);
+  assert.doesNotMatch(second!.brief, /## Stage: draft|Draft the words/);
+  const path = join(first!.runDir, "attempt-result.json");
+  assert.ok(second!.brief.includes(`## Reports of earlier stages\n\n### draft\n\nFull result: ${path}\n\nFirst report.`), second!.brief);
+});
+
+test("an order without a lane has no stage", options, async () => {
+  register(old);
+  let asked = 0;
+  model.scripts.plain = () =>
+    ++asked === 1 ? [["add_task", { role: "planner", brief: task("Planned.") }], ["start_attempt", { task: 1 }]] : [];
+  order("plain");
+  assert.equal(churn(["wake", "t/plain"]).status, 0);
+  await until(() => asked >= 2, "the end of the plan");
+  await rested("plain");
+
+  assert.equal(answers("plain")[0], "added task 1 for the planner");
+  assert.deepEqual(rows("SELECT stage FROM tasks WHERE order_id = 't/plain'"), [{ stage: null }]);
+  assert.ok(!("stage" in addTaskParameters("plain")));
+  assert.doesNotMatch(briefsOf("plain")[0]!.brief, /## Stage|## Reports of earlier stages/);
 });
 
 test("an unreviewed order whose lane was removed does not stand still", options, async () => {

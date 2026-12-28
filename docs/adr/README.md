@@ -86,6 +86,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | blueprint | The stages that a work order passes through and the role of each, as `.factory/` declares them. |
 | stage | One step of the blueprint: a role, what it produces and its checks. |
 | lane | A named blueprint of `x-churn.lanes`, with its goal and the checks it adds (ADR 0081). |
+| owner gate | A blueprint gate at which an order waits for the owner's exact reply before it lands (ADR 0083). "Gate" alone means the checks of a merge. |
 | runner | A declared place where commands run: `.factory/runners/<name>.yaml`. |
 | machine | A computer. A runner names one; `local` is the owner's own. |
 | feature | A handed-in draft of more than one slice, which land together. |
@@ -195,3 +196,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0080](0080-bound-delegated-spending.md) | A monetary ceiling reserves the worst case before each paid launch | proposed |
 | [0081](0081-one-factory-can-declare-lanes.md) | One factory can declare lanes | proposed |
 | [0082](0082-installations-run-owner-selected-releases.md) | An installation runs the Churn release that its owner selects | proposed |
+| [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |

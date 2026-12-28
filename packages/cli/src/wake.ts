@@ -4,29 +4,33 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { HcDriver, HcTerminal } from "@churn/contracts";
+import type { FactoryDefinition, HcDriver, HcTerminal } from "@churn/contracts";
 import { LaneError } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths } from "@churn/journal";
+import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
+import { evidenceDir, ownChecks } from "./checks.ts";
 import {
-  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, type Event, failRun, HELD,
-  heldForLead, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
+  addForemanRun, addMerge, blockIfIdle, blockOrder, blockRejected, claimTask, type Db, endedReview, type Event, failRun,
+  HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
   removeForemanRun,
-  repairStep, setNotStarted, setStarter, setTerminal, settleUnlessHeld, unstartedAttempt, waitsFor, wasDecided,
+  repairStep, reviewReport, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports, unstartedAttempt,
+  waitsFor, wasDecided,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued } from "./detach.ts";
 import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { landingDefinition, OwnerStepError, refuseRemovedLane } from "./merge.ts";
+import { landingDefinition, OwnerStepError, ownerMerge, refuseRemovedLane } from "./merge.ts";
+import { gateCode, gateReason, hasOwnerGate, ownerGate, readEvidence } from "./owner-gate.ts";
 import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
-import { reviewRole, verifyRole } from "./review.ts";
+import { changeId, reviewRole, verifyRole } from "./review.ts";
 import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName, testForemanPi } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
@@ -51,6 +55,11 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     }),
   );
   const { attempts, workers } = definition.limits;
+  const stages = order.lane === null ? undefined : Object.fromEntries(
+    Object.values(definition.stages)
+      .filter((stage) => stage.action === "work")
+      .map(({ name, role, checks }) => [name, { role, checks }]),
+  );
   // An order that returns a patch is only planned and implemented, and nothing of it is reviewed or merged.
   const patch = homePatchOf(db, order.orderId);
   if (patch) {
@@ -58,6 +67,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
       if (kind !== "spec" && kind !== "implement") delete roles[name];
     }
     for (const role of Object.values(roles)) role.checks = [];
+    for (const stage of Object.values(stages ?? {})) stage.checks = [];
   }
   const context = {
     state: paths.root,
@@ -67,14 +77,17 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     wakePid: process.pid,
     lane: order.lane,
     roles,
+    stages,
+    start: stages && definition.start,
     attempts,
     workers,
     merge: !patch && definition.merge.policy === "auto",
     review: patch ? undefined : reviewRole(definition),
     verify: patch ? undefined : verifyRole(definition),
+    gate: !patch && hasOwnerGate(order, definition),
     allowance: await startAllowances(factory, order.repo, paths.top, Object.keys(roles)),
   };
-  const prompt = eventPrompt(orderHistory(db, order.orderId), event, {
+  const prompt = eventPrompt(orderHistory(db, order.orderId, { gate: context.gate }), event, {
     roles: Object.keys(roles),
     attempts,
     review: Boolean(context.review),
@@ -94,6 +107,43 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
 const failedCheck = (what: string, logPath: string, maxChars: number) =>
   `## ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
 
+/**
+ * If the event ended a review whose outcome opens the lane's owner gate, blocks the order at it and settles the event.
+ * The code decides this, and no model. Without readable evidence the order is blocked and no gate is opened. Returns why
+ * it blocked.
+ */
+async function openGate(db: Db, paths: StatePaths, { orderId, slug, repo, branch, lane, homeCommit }: Order, eventId: string) {
+  const review = lane === null ? undefined : endedReview(db, orderId, eventId);
+  if (!review || homePatchOf(db, orderId)) return undefined;
+  try {
+    // What lands is governed by the current definition, and the work by the pinned one: either may declare the gate.
+    const current = await loadFactory(repo, undefined, { lane }).catch((error) => {
+      if (!(error instanceof LaneError)) throw error;
+      return undefined;
+    });
+    const definition = current && ownerGate(current.definition)
+      ? current.definition
+      : (await loadFactory(repo, homeCommit, { lane })).definition;
+    const gate = ownerGate(definition);
+    if (!gate || !definition.stages[gate.stage]!.gate!.openOn.includes(review.outcome)) return undefined;
+    const worktree = await wtDriver.find(repo, branch);
+    if (!worktree) throw new Error(`no worktree for ${branch}`);
+    const change = changeId(worktree.path, (current?.definition ?? definition).merge.target);
+    const { items, digest } = readEvidence(join(paths.order(slug), "evidence"), worktree.path);
+    const code = gateCode({ order: orderId, attempt: review.attemptId, change, digest });
+    const reason = gateReason({ ...gate, items, order: orderId, code });
+    openOwnerGate(db, {
+      attemptId: review.attemptId, orderId, change, digest, code, answers: gate.answers, reason, eventId,
+    });
+    return reason;
+  } catch (error) {
+    const reason = `owner gate: ${(error as Error).message}`;
+    blockOrder(db, orderId, reason, repairStep(orderId, "what the owner gate reads"));
+    settleEvent(db, eventId);
+    return reason;
+  }
+}
+
 /** Whether the event ended a landing order's work with every task passed or retired, which leaves nothing to decide. */
 const landingDone = (db: Db, orderId: string, { kind, payload }: Event) =>
   kind === "attempt_ended" &&
@@ -108,6 +158,38 @@ async function freeName(hc: HcDriver, order: string, role: string, state: string
   for (const deadline = Date.now() + CLOSING_MS; Date.now() < deadline; await sleep(100)) {
     if (!(await hc.list({})).some(closing)) return;
   }
+}
+
+/**
+ * The task's stage as the order's pinned lane declares it, and what the other stages reported. `held` are the reports
+ * that the brief has elsewhere. `evidence` is the order's evidence directory, if its lane has a use for one.
+ */
+function stageSections(
+  db: Db,
+  orderId: string,
+  { stages }: FactoryDefinition,
+  name: string,
+  held: string[],
+  evidence?: string,
+) {
+  const { prompt, inputs, outputs } = stages[name]!;
+  const reports = stageReports(db, orderId);
+  const earlier = Object.keys(stages).flatMap((other) => {
+    const report = other === name ? undefined : reports.get(other);
+    if (!report) return [];
+    const path = `Full result: ${resolve(report.runDir, "attempt-result.json")}`;
+    return [[`### ${other}`, path, ...(held.includes(report.summary) ? [] : [report.summary.trim()])].join("\n\n")];
+  });
+  return [
+    [
+      `## Stage: ${name}`,
+      prompt.trim(),
+      ...(inputs ? [`Inputs: ${inputs}`] : []),
+      ...(outputs ? [`Outputs: ${outputs}`] : []),
+      ...(evidence ? [`Evidence directory: ${evidence}`] : []),
+    ].join("\n\n"),
+    ...(earlier.length ? [["## Reports of earlier stages", ...earlier].join("\n\n")] : []),
+  ];
 }
 
 /** Starts the worker of the attempt that the event claimed, unless it has been started. */
@@ -132,14 +214,26 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const mergeChecks = merge?.cause === "check" ? merge.checks : [];
     // Shared by every log excerpt of the brief.
     const logChars = Math.floor(LOG_CHARS / (attempt.failedChecks.length + mergeChecks.length));
+    const whole = oneOrderFeature(db, order.orderId);
+    // The reviewer that reads the fix judges it anew.
+    // The tester-fixer of a one-order feature has the whole review in its own section.
+    const findings = role !== reviewRole(factory.definition) && !whole ? attempt.findings : undefined;
+    const directions = role === reviewRole(factory.definition) ? undefined : ownerDirections(db, order.orderId);
+    const review = whole && factory.definition.roles[role]?.kind === "verify"
+      ? reviewReport(db, order.orderId)?.summary
+      : findings;
+    const evidence = ownChecks(factory.shared, factory.definition).length || hasOwnerGate(order, factory.definition)
+      ? evidenceDir(paths, order)
+      : undefined;
     const brief = [
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
-      // The reviewer that reads the fix judges it anew.
-      // The tester-fixer of a one-order feature has the whole review in its own section.
-      ...(attempt.findings && role !== reviewRole(factory.definition) && !oneOrderFeature(db, order.orderId)
-        ? [`## The review asked for changes. Its findings:\n\n${attempt.findings}`]
-        : []),
+      ...(attempt.stage === null
+        ? []
+        : stageSections(db, order.orderId, factory.definition, attempt.stage, review ? [review] : [], evidence)),
+      // The reviewer judges the revision anew.
+      ...(directions ? [`## The owner's directions\n\n${directions}`] : []),
+      ...(findings ? [`## The review asked for changes. Its findings:\n\n${findings}`] : []),
       ...attempt.failedChecks.map((check) =>
         failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath, logChars),
       ),
@@ -274,13 +368,16 @@ export async function wakeRun(orderId: string): Promise<void> {
     const idleReason = () => `foreman took no action: ${said}`;
     // A definition that no longer loads leaves the rule of a factory without a review. The foreman of an order whose lane
     // was removed still works by the pinned one.
-    const hasReview = () =>
+    const approvals = () =>
       loadFactory(repo, undefined, { lane })
         .catch((error) => {
           if (!(error instanceof LaneError)) throw error;
           return loadFactory(repo, homeCommit, { lane });
         })
-        .then(({ definition }) => Boolean(reviewRole(definition)), () => false);
+        .then(
+          ({ definition }) => ({ review: Boolean(reviewRole(definition)), gate: hasOwnerGate({ lane }, definition) }),
+          () => ({ review: false, gate: false }),
+        );
     // An order that was never handed to the foreman is worked by hand: a queued start is all that an automatic wake does
     // for it. The owner's `churn wake` handles its events.
     const manual = process.env.CHURN_AUTO_WAKE === "1" && !orderHistory(db, orderId).firstInput;
@@ -288,9 +385,11 @@ export async function wakeRun(orderId: string): Promise<void> {
       const order = orderById(db, orderId);
       const ended = order.state === "merged" || order.state === "cancelled";
       const landing = !ended && landingDone(db, orderId, event);
+      // The owner's affirmative answer at the owner gate leaves only the merge.
+      const approved = !ended && event.kind === "input" && event.payload.affirmative === true;
       // A merged or cancelled order has nothing left to decide.
-      if (!ended && !landing && !wasDecided(db, event.eventId)) {
-        const rejected = blockRejected(db, orderId, event.eventId);
+      if (!ended && !landing && !approved && !wasDecided(db, event.eventId)) {
+        const rejected = blockRejected(db, orderId, event.eventId) ?? await openGate(db, paths, order, event.eventId);
         if (rejected) {
           log(rejected);
           continue;
@@ -310,14 +409,20 @@ export async function wakeRun(orderId: string): Promise<void> {
       }
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
-      if (landing || mergeDecided(db, event.eventId)) {
+      if (landing || approved || mergeDecided(db, event.eventId)) {
         const { definition } = await loadFactory(order.repo);
-        // Under a manual policy the owner merges a landing order.
-        if (!landing || definition.merge.policy === "auto") {
+        const manualMerge = definition.merge.policy !== "auto";
+        if (approved && manualMerge) {
+          const why = "merge: you approved it at its owner gate, and the merge policy is manual; only you merge it";
+          blockOrder(db, orderId, why, ownerMerge(why, order, definition.merge.target, []).step);
+          log(why);
+        } else if (!landing || !manualMerge) {
+          // Under a manual policy the owner merges a landing order.
           let refusal: string | undefined;
           try {
-            const review = Boolean(reviewRole(landingDefinition(order, definition)));
-            refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), { review });
+            const routed = landingDefinition(order, definition);
+            const options = { review: Boolean(reviewRole(routed)), gate: hasOwnerGate(order, routed) };
+            refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), options);
           } catch (error) {
             if (!(error instanceof OwnerStepError)) throw error;
             // The event is settled as usual: only the owner's step goes on from here.
@@ -328,14 +433,14 @@ export async function wakeRun(orderId: string): Promise<void> {
           if (refusal?.startsWith(HELD)) break;
         }
       }
-      const review = await hasReview();
-      const settled = settleUnlessHeld(db, orderId, event.eventId, idleReason(), review);
+      const needed = await approvals();
+      const settled = settleUnlessHeld(db, orderId, event.eventId, idleReason(), needed);
       if (settled.held) break;
       if (settled.blocked) log(idleReason());
     }
     // For a wake that found no event.
-    const review = await hasReview();
-    if (!manual && blockIfIdle(db, orderId, idleReason(), review)) log(idleReason());
+    const { review, gate } = await approvals();
+    if (!manual && blockIfIdle(db, orderId, idleReason(), review, gate)) log(idleReason());
     // Whatever blocked it during this wake, the orders that wait for it need the lead.
     if (state === "open" && orderById(db, orderId).state === "blocked") await askLeadAgain(db, paths, repo);
     // Here and not in the wrapper, which runs in the worktree. A failed order keeps it for the retry.

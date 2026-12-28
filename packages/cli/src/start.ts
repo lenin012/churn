@@ -14,7 +14,7 @@ import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertAdmitted } from "./admission.ts";
-import type { Check } from "./checks.ts";
+import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, openDbToResolve, orderOfAttempt, orderPin,reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
@@ -171,6 +171,8 @@ export interface Factory {
   homeCommit: string | null;
   /** The real path of the project home, if there is one. */
   home?: string;
+  /** The names of the factory-wide checks, which a lane's view does not tell apart from its additions. */
+  shared: string[];
   assertAccount: (dir: string) => void;
 }
 
@@ -200,7 +202,8 @@ export async function loadFactory(
     if (problem) throw new Error(problem.message);
   };
   assertAccount(repo);
-  return { definition, hash, config, homeCommit, home: homeOf(config, repo)?.path, assertAccount };
+  const shared = Object.keys(loaded.definition.checks);
+  return { definition, hash, config, homeCommit, home: homeOf(config, repo)?.path, shared, assertAccount };
 }
 
 /** The adapter of the role, after checking that its agent may work in the repository. */
@@ -327,7 +330,8 @@ export async function launchAttempt(
   try {
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
     const reviewing = role.name === reviewRole(definition);
-    const { orderId, goal } = orderOfAttempt(db, id);
+    const current = orderOfAttempt(db, id);
+    const { orderId, goal } = current;
     const patch = homePatchOf(db, orderId);
     // A review runs no check, and an order that returns a patch has its validation for a proof.
     const declared = (role.kind === "review" || patch ? [] : attempt.checks).map((name): Check => {
@@ -335,7 +339,9 @@ export async function launchAttempt(
       return { name, ...definition.checks[name]! };
     });
     // An implementer proves only the typecheck, known by its name: no other field says that a check runs no test.
-    const checks = role.kind === "implement" ? declared.filter((check) => check.name === "typecheck") : declared;
+    const run = role.kind === "implement" ? declared.filter((check) => check.name === "typecheck") : declared;
+    const own = ownChecks(factory.shared, definition);
+    const checks = withEvidence(run, own, { db, paths, order: current, definition });
     // With no check left, the attempt would pass with no proof.
     if (declared.length && !checks.length) {
       const names = declared.map((check) => check.name).join(", ");

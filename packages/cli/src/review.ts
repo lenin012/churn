@@ -34,7 +34,9 @@ export function reviewRole({ roles, stages }: FactoryDefinition): string | undef
   return Object.values(stages).find(
     (stage) =>
       roles[stage.role]?.kind === "review" &&
-      verdicts.every((verdict) => stage.to.some((edge) => edge.outcomes.includes(verdict))),
+      // A verdict that opens the stage's gate has no edge of its own.
+      verdicts.every((verdict) =>
+        stage.gate?.openOn.includes(verdict) || stage.to.some((edge) => edge.outcomes.includes(verdict))),
   )?.role;
 }
 

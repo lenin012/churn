@@ -9,6 +9,7 @@ import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { FeatureDraft } from "./draft.ts";
+import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
 
@@ -494,6 +495,21 @@ export const migrations = [
   // The lane of an order and of a handed-in request (ADR 0081). NULL is the implicit route; an order's never changes.
   `ALTER TABLE orders ADD COLUMN lane TEXT;
    ALTER TABLE requests ADD COLUMN lane TEXT;`,
+  // The lane's stage that a task works at. NULL without a lane, and for a direct start.
+  `ALTER TABLE tasks ADD COLUMN stage TEXT;`,
+  // Each time an order waited at its owner gate, and the owner's answer (ADR 0083).
+  `CREATE TABLE owner_gates (
+     attempt_id TEXT PRIMARY KEY,
+     order_id TEXT NOT NULL REFERENCES orders,
+     change TEXT NOT NULL,
+     digest TEXT NOT NULL,
+     code TEXT NOT NULL,
+     answers TEXT NOT NULL,
+     answer TEXT,
+     directions TEXT,
+     opened_at TEXT NOT NULL,
+     answered_at TEXT
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1206,14 +1222,34 @@ export function latestReview(db: Db, orderId: string): { attemptId: string; outc
 
 /** The report of the order's newest passed attempt by one of these roles. */
 export function newestPassedReport(db: Db, orderId: string, roles: string[]): string | undefined {
+  return newestPassedRun(db, orderId, roles)?.summary;
+}
+
+/** The newest run of a passed task of one of these roles, with what it reported. */
+export function newestPassedRun(db: Db, orderId: string, roles: string[]) {
   const row = db
     .prepare(
-      `SELECT summary FROM attempts JOIN tasks USING (task_id, order_id)
+      `SELECT summary, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
        WHERE order_id = ? AND role IN (SELECT value FROM json_each(?)) AND tasks.state = 'passed'
        AND result = 'reported' AND outcome = 'done' ORDER BY attempts.rowid DESC LIMIT 1`,
     )
     .get(orderId, JSON.stringify(roles));
-  return (row?.summary as string | null) ?? undefined;
+  return row && { summary: (row.summary as string | null) ?? undefined, runDir: row.run_dir as string };
+}
+
+/** By stage, the newest report of a passed task, and the run that wrote it. */
+export function stageReports(db: Db, orderId: string): Map<string, { summary: string; runDir: string }> {
+  const rows = db
+    .prepare(
+      `SELECT stage, summary, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
+       WHERE order_id = ? AND stage IS NOT NULL AND tasks.state = 'passed' AND result = 'reported'
+       ORDER BY attempts.rowid`,
+    )
+    .all(orderId);
+  return new Map(rows.map((row) => [
+    row.stage as string,
+    { summary: (row.summary as string | null) ?? "", runDir: row.run_dir as string },
+  ]));
 }
 
 export function orderOfAttempt(db: Db, attemptId: string): Order {
@@ -1448,7 +1484,11 @@ export function hasRecords(db: Db, repo: string): boolean {
   return db.prepare(sql).get(repo, repo) !== undefined;
 }
 
-function insertInput(db: Db, orderId: string, payload: { text: string; direct?: boolean; delegated?: string }): string {
+function insertInput(
+  db: Db,
+  orderId: string,
+  payload: { text: string; direct?: boolean; delegated?: string } & Partial<GateInput>,
+): string {
   const eventId = `input:${randomUUID()}`;
   db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
     eventId, orderId, JSON.stringify(payload), now());
@@ -1897,8 +1937,10 @@ export function endLeadRun(
 /** What the owner adds to a work order. It reopens a blocked one, but not one that waits for the owner's merge. */
 export function addInput(db: Db, orderId: string, text: string): string {
   return transaction(db, () => {
-    const { repo, state } = orderById(db, orderId);
+    const { state } = orderById(db, orderId);
     if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    const answered = answerOwnerGate(db, orderId, text);
+    if (answered) return reopenWithInput(db, orderId, text, answered);
     const row = db.prepare("SELECT order_id, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId)!;
     if (ownerStep(row)?.action.kind === "merge") {
       throw new Error(`work order ${orderId} waits for your merge, and a reply is no approval: run \`churn merge ${orderId}\``);
@@ -1907,13 +1949,128 @@ export function addInput(db: Db, orderId: string, text: string): string {
   });
 }
 
+/** The order's newest owner gate, if it has no answer yet. */
+export function pendingOwnerGate(db: Db, orderId: string):
+  { attemptId: string; code: string; answers: GateAnswer[] } | undefined {
+  const row = db
+    .prepare("SELECT attempt_id, code, answers, answered_at FROM owner_gates WHERE order_id = ? ORDER BY rowid DESC LIMIT 1")
+    .get(orderId);
+  if (!row || row.answered_at !== null) return undefined;
+  return { attemptId: row.attempt_id as string, code: row.code as string, answers: JSON.parse(row.answers as string) };
+}
+
+/**
+ * Stores the reply as the answer of the pending owner gate, and returns what the input's event carries. While a gate is
+ * pending, anything but a valid answer is refused, as is an older code of the order at any time. Call inside a
+ * transaction.
+ */
+function answerOwnerGate(db: Db, orderId: string, text: string): GateInput | undefined {
+  const pending = pendingOwnerGate(db, orderId);
+  const words = text.split("\n", 1)[0]!.trim().split(/\s+/);
+  const older = db.prepare("SELECT code FROM owner_gates WHERE order_id = ?").all(orderId)
+    .some(({ code }) => code !== pending?.code && words.includes(code as string));
+  const given = pending && !older ? parseAnswer(text, pending) : undefined;
+  if (!given) {
+    if (pending) {
+      throw new Error(`work order ${orderId} waits at its owner gate, and nothing was recorded. ${replyLines(orderId, pending)}`);
+    }
+    if (older) throw new Error(`that code of work order ${orderId} is no longer current, and nothing was recorded`);
+    return undefined;
+  }
+  const { answer, directions } = given;
+  db.prepare("UPDATE owner_gates SET answer = ?, directions = ?, answered_at = ? WHERE attempt_id = ?")
+    .run(answer, directions, now(), pending!.attemptId);
+  const { to, affirmative } = pending!.answers.find((found) => found.answer === answer)!;
+  return { answer, directions, to, affirmative };
+}
+
+/** What the input event of an owner gate's answer carries beside its text. */
+export type GateInput = { answer: string; directions: string; to: string; affirmative: boolean };
+
+/** The owner gate that the latest review opened, once it has an answer. */
+function answeredGate(db: Db, orderId: string):
+  { change: string; digest: string; directions: string; affirmative: boolean } | undefined {
+  const review = latestReview(db, orderId);
+  const row = review && db
+    .prepare("SELECT change, digest, answer, answers, directions FROM owner_gates WHERE attempt_id = ? AND answer IS NOT NULL")
+    .get(review.attemptId);
+  if (!row) return undefined;
+  const affirmative = (JSON.parse(row.answers as string) as GateAnswer[])
+    .some(({ answer, affirmative }) => affirmative && answer === row.answer);
+  return { change: row.change as string, digest: row.digest as string, directions: row.directions as string, affirmative };
+}
+
+/** What the owner approved at the latest review's gate. */
+export function approvedOwnerGate(db: Db, orderId: string): { change: string; digest: string } | undefined {
+  const gate = answeredGate(db, orderId);
+  return gate?.affirmative ? gate : undefined;
+}
+
+/** The directions of the revision that the owner asked for, until the next review. */
+export function ownerDirections(db: Db, orderId: string): string | undefined {
+  const gate = answeredGate(db, orderId);
+  return gate && !gate.affirmative ? gate.directions : undefined;
+}
+
+export function hasOwnerGateRecord(db: Db, orderId: string): boolean {
+  return db.prepare("SELECT 1 FROM owner_gates WHERE order_id = ?").get(orderId) !== undefined;
+}
+
+/** The review attempt that this event ended. */
+export function endedReview(db: Db, orderId: string, eventId: string):
+  { attemptId: string; outcome: string } | undefined {
+  const row = db
+    .prepare(
+      `SELECT attempt_id, outcome FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ?
+       AND reviewed_change IS NOT NULL`,
+    )
+    .get(orderId, eventId);
+  return row && { attemptId: row.attempt_id as string, outcome: row.outcome as string };
+}
+
+/** Records that the order waits at its owner gate, blocks it with the reason, and settles the event that led there. */
+export function openOwnerGate(
+  db: Db,
+  { attemptId, orderId, change, digest, code, answers, reason, eventId }: {
+    attemptId: string; orderId: string; change: string; digest: string; code: string; answers: GateAnswer[];
+    reason: string; eventId: string;
+  },
+) {
+  transaction(db, () => {
+    db.prepare(
+      `INSERT INTO owner_gates (attempt_id, order_id, change, digest, code, answers, opened_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(attemptId, orderId, change, digest, code, JSON.stringify(answers), now());
+    block(db, orderId, reason, replyStep(orderId));
+    settleEvent(db, eventId);
+  });
+}
+
+/**
+ * Why the order's owner gate does not let it merge. An order that never waited at one is refused only when the caller
+ * says that it needs one.
+ */
+function ownerGateRefusal(db: Db, orderId: string, needed: boolean): string | undefined {
+  if (!needed && !hasOwnerGateRecord(db, orderId)) return undefined;
+  if (!approvedOwnerGate(db, orderId)) return "the owner gate has no approval of the latest review";
+  const review = latestReview(db, orderId);
+  // The one that opened the gate is the review, so whatever came after it was not what the owner saw.
+  const later = db
+    .prepare(
+      `SELECT 1 FROM attempts WHERE order_id = ? AND result != 'not_started'
+       AND rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?)`,
+    )
+    .get(orderId, review!.attemptId);
+  return later && "a task ran after the owner gate opened";
+}
+
 /** Reopens the order if it is blocked, and gives it the owner's input. Call inside a transaction. */
-function reopenWithInput(db: Db, orderId: string, text: string): string {
+function reopenWithInput(db: Db, orderId: string, text: string, gate?: GateInput): string {
   const { repo, state } = orderById(db, orderId);
   db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
     .run(now(), orderId);
   if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
-  return insertInput(db, orderId, { text });
+  return insertInput(db, orderId, { text, ...gate });
 }
 
 /**
@@ -1925,6 +2082,9 @@ export function reopenDelegated(db: Db, orderId: string, text: string, grantId: 
     const row = db.prepare("SELECT order_id, repo, state, reason, owner_action FROM orders WHERE order_id = ?").get(orderId);
     if (row?.state !== "blocked" || ownerStep(row)?.action.kind === "merge") {
       throw new Error(`work order ${orderId} is not one that a grant reopens`);
+    }
+    if (pendingOwnerGate(db, orderId)) {
+      throw new Error(`work order ${orderId} waits at its owner gate, which only your reply answers`);
     }
     db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
       .run(now(), orderId);
@@ -2324,8 +2484,8 @@ export type Merger = "owner" | "foreman";
 export type MergeFailure =
   | { cause: "conflict"; files: string[] }
   | { cause: "check"; commit: string; checks: { name: string; logPath: string }[] }
-  // The change is not the one that the latest review approved.
-  | { cause: "review" };
+  // The change is not the one that the latest review approved, or `why` says what differs from the owner's approval.
+  | { cause: "review"; why?: string };
 
 /** The order's newest merge that failed a check, however many events came after it. */
 export function newestCheckFailure(db: Db, orderId: string): MergeFailure | undefined {
@@ -2463,9 +2623,16 @@ function reviewRefusal(db: Db, orderId: string): string | undefined {
 
 /**
  * Why the order may not be merged, or nothing if it may. `review` says that the factory has a review stage; a caller
- * without the definition leaves it out, and the merge itself refuses.
+ * without the definition leaves it out, and the merge itself refuses. `gate` says that the order's lane has an owner
+ * gate; an order that waited at one needs its approval either way.
  */
-export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false): string | undefined {
+export function mergeRefusal(
+  db: Db,
+  orderId: string,
+  by: Merger,
+  review = false,
+  { gate = false } = {},
+): string | undefined {
   const { state } = orderById(db, orderId);
   if (homePatchOf(db, orderId)) return "the work order returns a patch of the project home, which only you apply";
   // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
@@ -2479,6 +2646,8 @@ export function mergeRefusal(db: Db, orderId: string, by: Merger, review = false
   if (task) return `task ${task.n} is ${task.state}`;
   const unapproved = review ? reviewRefusal(db, orderId) : undefined;
   if (unapproved) return unapproved;
+  const ungated = ownerGateRefusal(db, orderId, gate);
+  if (ungated) return ungated;
   // Last, so that it defers only a merge that would otherwise happen.
   if (ownerHold(db, orderId)) return `${heldRefusal(orderId)}${by === "foreman" ? ". Stop now." : ""}`;
   return undefined;
@@ -2529,12 +2698,12 @@ export function addMerge(
   orderId: string,
   by: Merger,
   start: () => number | undefined,
-  { leftover = false, review = false } = {},
+  { leftover = false, review = false, gate = false } = {},
 ): string | undefined {
   // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
   // callers at once wait for each other in the same way.
   return transaction(db, () => {
-    const refusal = mergeRefusal(db, orderId, by, review);
+    const refusal = mergeRefusal(db, orderId, by, review, { gate });
     if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
     const pid = start();
     if (pid === undefined) throw new Error("the merge process did not start");
@@ -2779,12 +2948,14 @@ export function failRun(db: Db, orderId: string, eventId: string, reason: string
 
 /**
  * An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. With
- * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049).
+ * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049), and
+ * with `gate`, of a lane with an owner gate, one for want of the owner's (ADR 0083).
  */
-export function blockIfIdle(db: Db, orderId: string, reason: string, review = false): boolean {
+export function blockIfIdle(db: Db, orderId: string, reason: string, review = false, gate = false): boolean {
   return transaction(db, () => {
     if (ownerHold(db, orderId)) return false;
-    const unapproved = review && reviewRefusal(db, orderId) !== undefined;
+    const unapproved = (review && reviewRefusal(db, orderId) !== undefined) ||
+      ownerGateRefusal(db, orderId, gate) !== undefined;
     const idle = db
       .prepare(
         `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
@@ -2810,25 +2981,29 @@ export function settleUnlessHeld(
   orderId: string,
   eventId: string,
   reason: string,
-  review: boolean,
+  { review, gate }: { review: boolean; gate: boolean },
 ): { held: true } | { held: false; blocked: boolean } {
   return transaction(db, () => {
     if (ownerHold(db, orderId)) return { held: true };
     settleEvent(db, eventId);
-    return { held: false, blocked: blockIfIdle(db, orderId, reason, review) };
+    return { held: false, blocked: blockIfIdle(db, orderId, reason, review, gate) };
   });
 }
 
 /** Adds a waiting task and returns its number. */
-export function addTask(db: Db, orderId: string, task: { role: string; brief: string; checks: string[] }): number {
+export function addTask(
+  db: Db,
+  orderId: string,
+  task: { role: string; brief: string; checks: string[]; stage?: string },
+): number {
   return transaction(db, () => {
     refuseCancelled(db, orderId);
     const n = Number(db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM tasks WHERE order_id = ?").get(orderId)!.n);
     const at = now();
     db.prepare(
-      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
-    ).run(`${orderId}#${n}`, orderId, n, task.role, task.brief, JSON.stringify(task.checks), at, at);
+      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, stage, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)`,
+    ).run(`${orderId}#${n}`, orderId, n, task.role, task.brief, JSON.stringify(task.checks), task.stage ?? null, at, at);
     return n;
   });
 }
@@ -2841,7 +3016,7 @@ export function addTask(db: Db, orderId: string, task: { role: string; brief: st
 export function addReviewedTask(
   db: Db,
   orderId: string,
-  task: { role: string; brief: string; checks: string[] },
+  task: { role: string; brief: string; checks: string[]; stage?: string },
   { reviewRole, verifyRole, eventId }: { reviewRole: string; verifyRole?: string; eventId: string },
 ): { n: number; role: string; added: boolean } | { refused: string } {
   return transaction(db, () => {
@@ -2910,7 +3085,8 @@ export function addReviewedTask(
     const asksAgain = db
       .prepare(
         `SELECT 1 FROM events WHERE event_id = ?
-         AND (${isOwnerInput} OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
+         AND (${isOwnerInput} AND json_extract(payload, '$.answer') IS NULL
+           OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
       )
       .get(eventId);
     if (covered && !asksAgain) {
@@ -3159,7 +3335,7 @@ export function runningFactories(db: Db): string[] {
 export function unstartedAttempt(db: Db, eventId: string) {
   const row = db
     .prepare(
-      `SELECT attempt_id, attempts.order_id, n, role, brief, checks, note, run_dir, started_at, attempts.task_id
+      `SELECT attempt_id, attempts.order_id, n, role, stage, brief, checks, note, run_dir, started_at, attempts.task_id
        FROM attempts JOIN tasks USING (task_id)
        WHERE event_id = ? AND terminal IS NULL AND result = 'running'`,
     )
@@ -3190,6 +3366,7 @@ export function unstartedAttempt(db: Db, eventId: string) {
     findings: review?.outcome === "changes_requested" ? (review.summary as string) : undefined,
     attemptId: row.attempt_id as string,
     role: row.role as string,
+    stage: row.stage as string | null,
     brief: row.brief as string,
     checks: JSON.parse(row.checks as string) as string[],
     note: row.note as string | null,
@@ -3204,7 +3381,7 @@ export function setStarter(db: Db, attemptId: string) {
 }
 
 /** What the foreman is told about a work order. */
-export function orderHistory(db: Db, orderId: string) {
+export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
   return transaction(db, () => {
     const first = db
       .prepare("SELECT event_id, payload FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
@@ -3222,13 +3399,14 @@ export function orderHistory(db: Db, orderId: string) {
       direct: Boolean(first && JSON.parse(first.payload as string).direct),
       tasks: db
         .prepare(
-          `SELECT task_id, n, role, state, brief, retired_by, retired_at, retired_reason FROM tasks
+          `SELECT task_id, n, role, stage, state, brief, retired_by, retired_at, retired_reason FROM tasks
            WHERE order_id = ? ORDER BY n`,
         )
         .all(orderId)
         .map((task) => ({
           n: task.n as number,
           role: task.role as string,
+          stage: task.stage as string | null,
           state: task.state as string,
           retired: task.retired_at === null
             ? null
@@ -3247,6 +3425,7 @@ export function orderHistory(db: Db, orderId: string) {
       newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
       ...reviewState(db, orderId),
       approvalCounts: !reviewRefusal(db, orderId),
+      ungated: ownerGateRefusal(db, orderId, gate),
       landing: isLanding(db, orderId),
       verifier: oneOrderFeature(db, orderId)?.verifier,
       commit,
@@ -3398,6 +3577,7 @@ export const recordTables: [table: string, where: string][] = [
     "home_patches"]
     .map((table): [string, string] => [table, isMoved("order_id")]),
   ["gate_runs", isMoved("order_id")],
+  ["owner_gates", isMoved("order_id")],
   ["requests", isMoved("request_id")],
   ["request_entries", isMoved("request_id")],
   ["features", isMoved("request_id")],

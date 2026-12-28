@@ -1,12 +1,36 @@
 #!/bin/sh
 # Takes every screenshot of Churn Studio in a Herdr of its own, after docs/screenshots/ of Herdr Power Tools
 # (https://github.com/stefanoginella/herdr-powertools). Usage: sh herdr-app/test/shots.sh <output folder>
+# With `--plan <plan> <evidence dir>` it takes only the plan's screens and records them (herdr-app/DESIGN.md).
 set -eu
 
-[ $# -eq 1 ] || { echo "usage: sh $0 <output folder>" >&2; exit 2; }
-mkdir -p "$1"
-out="$(cd "$1" && pwd)"
+usage() { echo "usage: sh $0 <output folder> | sh $0 --plan <plan> <evidence dir>" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
+# The screens to take; empty takes all.
+wanted=
+evidence=
+if [ "${1:-}" = --plan ]; then
+  [ $# -eq 3 ] || usage
+  root="$(cd "$here/../.." && pwd)"
+  plan="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+  mapping="$(cd "$root" && node "$here/check-layout.mjs" screens "$plan")"
+  shots="$(sed -n 's/^ *shoot \([a-z0-9-]*\)$/\1/p' "$here/shots.sh")"
+  for name in $(printf '%s\n' "$mapping" | sed 's/ *=.*//'); do
+    printf '%s\n' "$shots" | grep -qx -- "$name" ||
+      { echo "shots: cannot take screen $name; it can take: $(echo $shots)" >&2; exit 1; }
+    wanted="$wanted $name"
+  done
+  # The manifest names the committed tree of herdr-app.
+  changed="$(git -C "$root" status --porcelain --untracked-files=normal -- herdr-app)"
+  [ -z "$changed" ] || { printf 'shots: commit the changes under herdr-app first:\n%s\n' "$changed" >&2; exit 1; }
+  mkdir -p "$3"
+  evidence="$(cd "$3" && pwd)"
+  rm -f "$evidence/manifest.json"
+else
+  [ $# -eq 1 ] || usage
+  mkdir -p "$1"
+  out="$(cd "$1" && pwd)"
+fi
 app="$(command -v herdr-app)"
 hc="$(command -v hc)"
 
@@ -66,6 +90,8 @@ trap 'exit 130' INT TERM
 
 mkdir -p "$HOME/code/website" "$HOME/code/churn" "$HOME/code/docs-site" "$HERDR_APP_HOME/mods" "$CHURN_STATE_DIR" \
   "$CHURN_CONFIG_DIR" "$TMPDIR"
+# A planned run keeps its screens here until all of them are taken.
+if [ -n "$evidence" ]; then out="$tmp/shots"; mkdir "$out"; fi
 printf 'PROMPT="%%F{4}%%~%%f main\n$ "\nHISTFILE=/dev/null\n' >"$HOME/.zshrc"
 
 cat >"$HOME/shell.txt" <<'EOF'
@@ -179,10 +205,20 @@ ask() {
 
 close_overlay() { cmd overlay.close || true; sleep 1; }
 
+# want <name>...: whether any of these shots is taken.
+want() {
+  [ -n "$wanted" ] || return 0
+  for shot in "$@"; do
+    case "$wanted " in *" $shot "*) return 0 ;; esac
+  done
+  return 1
+}
+
 # shoot <name>
 shoot() {
+  want "$1" || return 0
   sleep 1
-  if "$app" shot "$out/$1.png" >/dev/null && "$app" status | grep -q '"errors": \[\]'; then
+  if "$app" shot "$out/$1.png" >/dev/null && [ -s "$out/$1.png" ] && "$app" status | grep -q '"errors": \[\]'; then
     echo "ok      $1.png"
   else
     echo "FAILED  $1.png"
@@ -202,118 +238,162 @@ docs_space=$made_space
 space churn shell.txt
 churn=$made_space
 
-fresh normal both
-shoot both
+if want both; then
+  fresh normal both
+  shoot both
+fi
 
-fresh normal factory
-shoot factory-overview
-shoot work-list
+if want factory-overview work-list; then
+  fresh normal factory
+  shoot factory-overview
+  shoot work-list
+fi
 
-fresh normal factory "\"churn.studio.view\":{\"space\":\"$at\",\"project\":\"all\",\"closed\":{},\"filter\":null,\"groups\":{},\"open\":{},\"more\":{},\"sort\":\"oldest\",\"listSort\":\"newest\"},\"churn.studio.open\":true"
-shoot needs-you
+if want needs-you; then
+  fresh normal factory "\"churn.studio.view\":{\"space\":\"$at\",\"project\":\"all\",\"closed\":{},\"filter\":null,\"groups\":{},\"open\":{},\"more\":{},\"sort\":\"oldest\",\"listSort\":\"newest\"},\"churn.studio.open\":true"
+  shoot needs-you
+fi
 
-fresh normal factory "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
-shoot order-expanded
+if want order-expanded; then
+  fresh normal factory "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
+  shoot order-expanded
+fi
 
-fresh normal factory "$(view '"test"')"
-shoot pipeline-test-selected
+if want pipeline-test-selected; then
+  fresh normal factory "$(view '"test"')"
+  shoot pipeline-test-selected
+fi
 
-text='Jobs disappear when a send fails. Requeue them with a backoff, and bury a job after five tries.'
-fresh normal both "$(view),\"churn.studio.drafts\":{\"/tmp/demo/churn\":{\"repo\":\"/tmp/demo/churn\",\"kind\":\"request\",\"title\":\"\",\"text\":\"$text\",\"origin\":\"owner\",\"attested\":{\"text\":\"$text\",\"title\":\"\"},\"pasted\":false,\"foreign\":false,\"submit\":{\"state\":\"editing\"}}}"
-poke "\"churn.studio.new\":$(now)"
-sleep 2
-shoot new-work
-close_overlay
+if want new-work project-switcher menu-and-commands action-form action-merge sidebar-menu; then
+  text='Jobs disappear when a send fails. Requeue them with a backoff, and bury a job after five tries.'
+  fresh normal both "$(view),\"churn.studio.drafts\":{\"/tmp/demo/churn\":{\"repo\":\"/tmp/demo/churn\",\"kind\":\"request\",\"title\":\"\",\"text\":\"$text\",\"origin\":\"owner\",\"attested\":{\"text\":\"$text\",\"title\":\"\"},\"pasted\":false,\"foreign\":false,\"submit\":{\"state\":\"editing\"}}}"
+  poke "\"churn.studio.new\":$(now)"
+  sleep 2
+  shoot new-work
+  close_overlay
 
-ask projects
-shoot project-switcher
-close_overlay
+  ask projects
+  shoot project-switcher
+  close_overlay
 
-ask guide
-shoot menu-and-commands
-close_overlay
+  ask guide
+  shoot menu-and-commands
+  close_overlay
 
-ask action '"id":"churn/rate-limit","action":"Reply"'
-shoot action-form
-close_overlay
+  ask action '"id":"churn/rate-limit","action":"Reply"'
+  shoot action-form
+  close_overlay
 
-ask action '"id":"churn/owner-paths","action":"Merge"'
-shoot action-merge
-close_overlay
+  ask action '"id":"churn/owner-paths","action":"Merge"'
+  shoot action-merge
+  close_overlay
 
-ask side-menu "\"space\":\"$churn\""
-shoot sidebar-menu
-close_overlay
+  ask side-menu "\"space\":\"$churn\""
+  shoot sidebar-menu
+  close_overlay
+fi
 
 # The terminals: a split beside the shell, and a second tab. A terminal keeps the lines as it first wrapped them,
-# so the panes are made at the width they are shot at.
-select_space "$website"
-fresh normal terminals
-cmd pane.split "{\"direction\":\"right\",\"argv\":$(showing driver.txt)}"
-cmd pane.rename '{"name":"build-box"}'
-cmd pane.split "{\"direction\":\"down\",\"argv\":$(showing logs.txt)}"
-cmd pane.rename '{"name":"Logs"}'
-cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
-sleep 2
-shoot tabs-terminals-only
-ask tab-menu
-shoot tabs-menu
-close_overlay
+# so the panes are made at the width they are shot at. `not-onboarded` shows them too.
+if want tabs-terminals-only tabs-menu not-onboarded; then
+  select_space "$website"
+  fresh normal terminals
+  cmd pane.split "{\"direction\":\"right\",\"argv\":$(showing driver.txt)}"
+  cmd pane.rename '{"name":"build-box"}'
+  cmd pane.split "{\"direction\":\"down\",\"argv\":$(showing logs.txt)}"
+  cmd pane.rename '{"name":"Logs"}'
+  cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
+  sleep 2
+  shoot tabs-terminals-only
+  ask tab-menu
+  shoot tabs-menu
+  close_overlay
+fi
 
+# Later shots show this tab too.
 select_space "$churn"
 cmd tab.new "{\"name\":\"Driver\",\"argv\":$(showing driver.txt),\"focus\":false}"
-fresh normal both
-shoot work-list-both
+if want work-list-both; then
+  fresh normal both
+  shoot work-list-both
+fi
 
 select_space "$docs_space"
 cmd tab.rename "{\"name\":\"Onboard · docs-site\"}"
-fresh onboarding both "$(view null '' "\"$docs\""),\"churn.studio.onboard\":{\"repo\":\"$docs\",\"at\":$(now)}"
-poke "\"churn.studio.ask\":{\"type\":\"project\",\"repo\":\"$docs\",\"at\":$(now)}"
-sleep 3
-shoot onboarding
+if want onboarding; then
+  fresh onboarding both "$(view null '' "\"$docs\""),\"churn.studio.onboard\":{\"repo\":\"$docs\",\"at\":$(now)}"
+  poke "\"churn.studio.ask\":{\"type\":\"project\",\"repo\":\"$docs\",\"at\":$(now)}"
+  sleep 3
+  shoot onboarding
+fi
 
 # A workspace whose repository is not onboarded: the panel follows it from a view that names none.
-select_space "$website"
-fresh normal both '"churn.studio.view":{"project":null},"churn.studio.open":false'
-shoot not-onboarded
+if want not-onboarded; then
+  select_space "$website"
+  fresh normal both '"churn.studio.view":{"project":null},"churn.studio.open":false'
+  shoot not-onboarded
+fi
 select_space "$churn"
 
 all=$(view null '' '"all"')
-fresh missing both "$all"
-shoot empty-not-installed
-fresh empty both "$all"
-shoot empty-no-projects
-fresh quiet both "$(view null '' '"all"' | sed 's/"churn.studio.open":false/"churn.studio.open":true/')"
-shoot empty-nothing-needs-you
-fresh broken both "$all"
-shoot empty-unreadable
-fresh quiet both
-echo broken >"$CHURN_STATE_DIR/stand-in"
-sleep 66
-shoot empty-stale
+if want empty-not-installed; then
+  fresh missing both "$all"
+  shoot empty-not-installed
+fi
+if want empty-no-projects; then
+  fresh empty both "$all"
+  shoot empty-no-projects
+fi
+if want empty-nothing-needs-you; then
+  fresh quiet both "$(view null '' '"all"' | sed 's/"churn.studio.open":false/"churn.studio.open":true/')"
+  shoot empty-nothing-needs-you
+fi
+if want empty-unreadable; then
+  fresh broken both "$all"
+  shoot empty-unreadable
+fi
+if want empty-stale; then
+  fresh quiet both
+  echo broken >"$CHURN_STATE_DIR/stand-in"
+  sleep 66
+  shoot empty-stale
+fi
 
 # Other window sizes need a new window.
-stop
-start 900 820
-fresh normal both
-shoot narrow-900
+if want narrow-900; then
+  stop
+  start 900 820
+  fresh normal both
+  shoot narrow-900
+fi
 
-stop
-start 3440 1330
-fresh normal both "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
-shoot wide
-size="$(sips -g pixelWidth -g pixelHeight "$out/wide.png" | awk '/pixel/ { printf "%s ", $2 }')"
-echo "        wide.png is ${size}pixels"
+if want wide; then
+  stop
+  start 3440 1330
+  fresh normal both "$(view null '"/tmp/demo/churn\nchurn/rate-limit":true')"
+  shoot wide
+  size="$(sips -g pixelWidth -g pixelHeight "$out/wide.png" | awk '/pixel/ { printf "%s ", $2 }')"
+  echo "        wide.png is ${size}pixels"
+fi
 
-stop
-start 1280 820
-for id in $spaces_made; do cmd space.close "{\"id\":\"$id\",\"confirmed\":true}"; done
-spaces_made=
-fresh normal both
-shoot empty-no-terminals
-fresh empty both "$all"
-shoot first-run
-fresh missing both "$all"
-shoot first-run-no-churn
+if want empty-no-terminals first-run first-run-no-churn; then
+  stop
+  start 1280 820
+  for id in $spaces_made; do cmd space.close "{\"id\":\"$id\",\"confirmed\":true}"; done
+  spaces_made=
+  fresh normal both
+  shoot empty-no-terminals
+  fresh empty both "$all"
+  shoot first-run
+  fresh missing both "$all"
+  shoot first-run-no-churn
+fi
+
+# The old evidence is replaced only by a whole new set.
+if [ -n "$evidence" ] && [ $failed -eq 0 ]; then
+  for name in $shots; do rm -f "$evidence/$name.png"; done
+  cp "$out"/*.png "$evidence/"
+  (cd "$root" && node "$here/check-layout.mjs" record "$plan" "$evidence")
+fi
 
 exit $failed

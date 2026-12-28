@@ -2,7 +2,8 @@
 import { mkdirSync } from "node:fs";
 import { lastRunDir, statePaths } from "@churn/journal";
 import {
-  addReviewedTask, addTask, blockOrder, claimTask, mergeRefusal, openDb, recordDecision, replyStep, type StartAllowance,
+  addReviewedTask, addTask, blockOrder, claimTask, mergeRefusal, openDb, orderHistory, recordDecision, replyStep,
+  type StartAllowance,
 } from "./db.ts";
 
 /** What the tools of one run act on. */
@@ -16,12 +17,17 @@ export interface ForemanContext {
   lane?: string | null;
   /** The roles that may have a task. */
   roles: Record<string, { minutes: number; checks: string[] }>;
+  /** In a named lane, its work stages by name, and where its work starts. */
+  stages?: Record<string, { role: string; checks: string[] }>;
+  start?: string;
   attempts: number;
   workers: number;
   /** Whether the factory's merge policy lets the foreman merge. */
   merge: boolean;
   /** The role of the factory's review stage, if it has one, so that a merge needs an approval. */
   review?: string;
+  /** Whether the order's lane has an owner gate, so that a merge needs the owner's approval too. */
+  gate?: boolean;
   /** The role of the factory's verify stage, the tester-fixer's, if it has one. */
   verify?: string;
   /** By role, the verdict on the Claude allowance of each worker role, as it was when the run began. */
@@ -80,15 +86,36 @@ export default function foreman(pi: Pi) {
       {
         role: { ...text, description: `one of: ${Object.keys(context.roles).join(", ")}` },
         brief: { ...text, description: "All that the worker is told. Start with a short Markdown heading naming the task, then give the instructions." },
+        ...(context.stages && {
+          stage: {
+            ...text,
+            description: `the lane's stage that the task works at, needed where stages share a role; one of: ${Object.keys(context.stages).join(", ")}`,
+          },
+        }),
       },
       ["role", "brief"],
     ),
-    ({ role, brief }) => {
+    ({ role, brief, stage: named }) => {
       if (!Object.hasOwn(context.roles, role)) {
         const where = context.lane ? ` in lane "${context.lane}"` : "";
         return `refused: "${role}" is not a role that may have a task${where}; the roles are: ${Object.keys(context.roles).join(", ")}`;
       }
-      const task = { role, brief, checks: context.roles[role]!.checks };
+      let task: { role: string; brief: string; checks: string[]; stage?: string } =
+        { role, brief, checks: context.roles[role]!.checks };
+      if (context.stages) {
+        const own = Object.keys(context.stages).filter((name) => context.stages![name]!.role === role);
+        const stage: string | undefined = named ?? (own.length === 1 ? own[0] : undefined);
+        if (stage === undefined || !own.includes(stage)) {
+          const why = named === undefined
+            ? `name the stage of this ${role} task`
+            : `"${named}" is not a stage of the ${role} in lane "${context.lane}"`;
+          return `refused: ${why}; its stages are: ${own.join(", ") || "none"}`;
+        }
+        if (stage !== context.start && !orderHistory(db, context.order).tasks.length) {
+          return `refused: the first task of lane "${context.lane}" is at its entry stage "${context.start}"`;
+        }
+        task = { ...task, stage, checks: context.stages[stage]!.checks };
+      }
       if (!context.review) return `added task ${addTask(db, context.order, task)} for the ${role}`;
       const result = addReviewedTask(db, context.order, task, {
         reviewRole: context.review,
@@ -138,7 +165,7 @@ export default function foreman(pi: Pi) {
 
   if (context.merge) {
     tool("merge", "Merge the finished work order into the target branch.", schema({}, []), () => {
-      const refused = mergeRefusal(db, context.order, "foreman", Boolean(context.review));
+      const refused = mergeRefusal(db, context.order, "foreman", Boolean(context.review), { gate: context.gate });
       return refused ? `refused: ${refused}` : "the merge starts when you stop";
     });
   }

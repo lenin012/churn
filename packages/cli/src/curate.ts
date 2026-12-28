@@ -17,6 +17,7 @@ import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
 import type { FeatureDraft, OrderDraft, Questions } from "./draft.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
+import { hasOwnerGate } from "./owner-gate.ts";
 import { canonical, sourceFor } from "./project-home.ts";
 import { slugOf } from "./order.ts";
 import { reviewRole, verifyRole } from "./review.ts";
@@ -427,7 +428,9 @@ export async function handInDraft(
     const routed = laneDefinition(definition, chosen);
     const reviewer = reviewRole(routed);
     const verifier = reviewer ? verifyRole(routed) : undefined;
-    const stage = Object.values(routed.stages).find((stage) => stage.role === verifier);
+    // With an owner gate each slice is shown to the owner and lands on its own (ADR 0083).
+    const gated = hasOwnerGate({ lane: chosen ?? null }, routed);
+    const stage = gated ? undefined : Object.values(routed.stages).find((stage) => stage.role === verifier);
     const feature = stage
       ? (entries: RequestRow["entries"]) => featureOfDraft(requestId, entries, { role: stage.role, checks: stage.checks })
       : undefined;

@@ -79,6 +79,9 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "foreman_merges", { pid, order_id: order, asked_at: at, doing: "waiting" });
   addMerge(db, order, pid);
   insert(db, "gate_runs", { order_id: order, name: "test", commit_sha: "c", started_at: at, ended_at: at });
+  insert(db, "owner_gates", {
+    attempt_id: attempt, order_id: order, change: "c", digest: "d", code: "0", answers: "[]", opened_at: at,
+  });
   insert(db, "foreman_runs", { order_id: order, pid, asked_at: at });
   insert(db, "test_line", { repo, order_id: order, pid });
   addRequest(db, repo, `${name}-request`);

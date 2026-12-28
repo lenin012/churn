@@ -581,8 +581,7 @@ test("a factory without lanes has no lanes key", async () => {
       ]),
     ),
   );
-  const repository = directorySource(fileURLToPath(new URL("../../..", import.meta.url)));
-  for (const result of [await load(example), await loadDefinition(repository), await load(starter)]) {
+  for (const result of [await load(example), await load(starter)]) {
     assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
     assert.equal(Object.hasOwn(result.definition, "lanes"), false);
   }
