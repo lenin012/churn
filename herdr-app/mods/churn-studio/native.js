@@ -46,7 +46,7 @@ export function openSwitcher(view) {
 export function openMenu(view, guide = false) {
   const zoom = view.zoom();
   openOverlay({
-    mod: "churn-studio", kind: "popup", frame: "none", width: 692, height: 700,
+    mod: "churn-studio", kind: "popup", frame: "none", width: 692, height: 760,
     at: { x: Math.max(0, ((view.width ?? 1280) - 700) * zoom), y: 45 * zoom }, props: { role: "menu", guide },
   });
 }

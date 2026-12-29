@@ -32,6 +32,8 @@ const stationOf = (item) => (item.kind === "request" ? "request" : currentStatio
 const WIDE = 860;
 // Narrower than this, as in a window of 900 px: compact rows, stacked counts and no list controls.
 export const NARROW = 500;
+// Narrower than this, the header of a project has no path, and the words of its cost figure are short.
+const PATH = 700;
 // Narrower than this, the stations take two rows.
 const TWO_ROWS = 560;
 // The content of a wider panel stays in the middle.
@@ -379,10 +381,10 @@ export function header(view, t, project, label) {
       .child(h_flex().flex_none().h(22).px(8).gap(6).rounded(6).items_center().bg(t.raised).border(1).border_color(t.border)
         .child(icon("git-branch", 12, t.muted))
         .child(text(branch, 12, t.muted).font_family(MONO).font_semibold()))
-      .when(!narrow, (row) => row
+      .when(widthOf(view) >= PATH, (row) => row
         .child(text(project.repo, 12, t.muted).font_family(MONO).flex_shrink(1).min_w(0).truncate())))
     .child(div().flex_1())
-    .when(Boolean(project?.registered), (el) => el.child(costsFigure(view, t, project, narrow)))
+    .when(Boolean(project?.registered), (el) => el.child(costsFigure(view, t, project, widthOf(view) < PATH)))
     .when(!narrow, (el) => el.child(press("refresh", "Refresh factory data", (_e, cx) => view.refresh(cx, true)).gap(6)
       .child(text(view.dataAt ? `Updated ${Math.max(0, Math.floor((Date.now() - view.dataAt) / 1000))} s ago` : "Reading…", 12, t.muted))))
     .child(C.icon(t, "factory-both", path("panel-right"), "Terminals and factory", () => {

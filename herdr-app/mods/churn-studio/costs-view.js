@@ -46,10 +46,10 @@ export function loadCosts(view, cx, repo, days, again = false) {
 }
 
 // The one figure of the overview, over the last day. It opens the page.
-export function costsFigure(view, t, project, narrow) {
+export function costsFigure(view, t, project, short) {
   const costs = view.reports.get(keyOf(project.repo, 1))?.costs;
   const figure = costs && costs.perLanding !== null ? usd(costs.perLanding) : null;
-  const words = figure ? (narrow ? "an order" : "a landed order, last day") : "Costs";
+  const words = figure ? (short ? "a landed order" : "a landed order, last day") : "Costs";
   return press("costs-open", figure ? `Costs: ${figure} for each landed order in the last day` : "Costs", (_e, cx) => {
     openCosts();
     cx.notify();

@@ -145,6 +145,7 @@ The factory panel picks its form from its own width; the constants are in `facto
 | Panel | What changes |
 |---|---|
 | under 500 (`NARROW`, a 900 px window) | rows without station or time, stacked counts, no filter controls (a typed filter does not apply), no path or "Updated" in the header |
+| under 700 (`PATH`) | no path in the header of a project, and short words in its cost figure |
 | under 520 | an opened order puts its buttons under the reason and its stations in two rows of three |
 | under 560 (`TWO_ROWS`) | the stations are two rows of three |
 | from 860 (`WIDE`) | full tables with a header; station cards list two ids |

@@ -12,7 +12,7 @@ export function guide(repo) {
     ["churn roster --json", "Settles finished work first, so it can start waiting work"],
     [`churn driver ${path}`, "Starts a Claude Code session"],
     [`churn console ${path}`, "Starts the Pi owner console; opening it calls no model"],
-    [`churn report --repo ${path}`, "Costs and output as text; the Costs page in Studio draws the costs"],
+    [`churn report --repo ${path}`, "Costs as text. Studio has a Costs page"],
     [`churn onboard ${path}`, "Acts, after it asks"],
     [`churn home approve ${path}`, "Acts, after it asks"],
   ].map(([command, label]) => ({ command, label }));
