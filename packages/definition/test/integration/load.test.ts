@@ -143,6 +143,29 @@ test("this repository's Claude Code roles cache for five minutes, except the two
   for (const role of pi) assert.equal(Object.hasOwn(role, "promptCacheTtl"), false, role.name);
 });
 
+test("this repository's Claude Code roles declare their effort, and its Pi roles have none", async () => {
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  const result = await loadDefinition(directorySource(root));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const roles = Object.values(result.definition.roles);
+  const claude = roles.filter((role) => role.harness.type === "claude-code");
+  assert.deepEqual(Object.fromEntries(claude.map((role) => [role.name, role.harness])), {
+    architect: { type: "claude-code", model: "opus", effort: "high" },
+    implementer: { type: "claude-code", model: "sonnet", effort: "medium" },
+    integration: { type: "claude-code", model: "sonnet", effort: "medium" },
+    "layout-renderer": { type: "claude-code", model: "sonnet", effort: "medium" },
+    planner: { type: "claude-code", model: "opus", effort: "high" },
+    reviewer: { type: "claude-code", model: "opus", effort: "medium" },
+    "rules-tester": { type: "claude-code", model: "opus", effort: "medium" },
+    spiker: { type: "claude-code", model: "sonnet", effort: "medium" },
+    "tester-fixer": { type: "claude-code", model: "opus", effort: "medium" },
+  });
+  const pi = roles.filter((role) => role.harness.type === "pi");
+  assert.deepEqual(pi.map((role) => role.name).sort(), ["curator", "foreman", "lead"]);
+  for (const role of pi) assert.equal(Object.hasOwn(role.harness, "effort"), false, role.name);
+});
+
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]
