@@ -14,12 +14,15 @@ import {
   setUsage, shownSummary, type StopCause, unfinished, type Usage,
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
+import {
+  type BlockCause, hasStarted, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
+  type OwnerAction, type OwnerStep, ownerStep, type Provenance, repairStep, replyStep, waitsFor, withStep,
+} from "./db/orders.ts";
 import { addAttemptOutbox, addOutbox } from "./db/outbox.ts";
 import { fileProof } from "./db/proofs.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
-import type { FirstPassEvidence } from "./landing-first-pass.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { type Finding, findingLines } from "./review-findings.ts";
@@ -40,6 +43,15 @@ export {
 export {
   failedChecks, fileProof, findPass, hasPassingProof, type Proof, recordGateRun, recordPass, recordProof, requiredChecks,
 } from "./db/proofs.ts";
+export {
+  type BlockCause, hasOrder, hasRecords, mergedCommit, type Order, orderById, orderFiles, orderOfAttempt, orderPin,
+  orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance, repairStep, replyStep, unfinishedOrders,
+  waitsFor,
+} from "./db/orders.ts";
+export {
+  type DefaultLanding, defaultLanding, firstPassEvidence, type RestoredMetric, setDefaultLanding, setRestoredLanding,
+  setRestoredMetric, setRestoredUsage, usageToRestore,
+} from "./db/metrics.ts";
 
 /** Inserts the attempt, and its order and task if they are new. */
 export function claimAttempt(
@@ -321,11 +333,6 @@ export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?
   });
 }
 
-export function orderOfAttempt(db: Db, attemptId: string): Order {
-  const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
-  return orderById(db, row.order_id as string);
-}
-
 /**
  * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
  * is left out: the next wake of its order starts it.
@@ -358,123 +365,6 @@ export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
     end(db, attemptId, false);
     return true;
   });
-}
-
-/**
- * An ended attempt with tokens of which nothing about the model was read (ADR 0104). One with calls but no model used
- * several models, so it is not one.
- */
-const isLegacy = `ended_at IS NOT NULL AND input_tokens IS NOT NULL AND model IS NULL AND model_source IS NULL
-  AND model_calls IS NULL AND model_parts IS NULL AND tokens_lower_bound IS NULL
-  AND cache_creation_5m_tokens IS NULL AND cache_creation_1h_tokens IS NULL`;
-
-/**
- * The repository's ended attempts with tokens that lack a model or a harness. `laterRunDirs` are those of the later
- * attempts of the order in the same session, whose launches wrote on in the same transcript.
- */
-export function usageToRestore(db: Db, repo: string) {
-  const later = db.prepare(
-    `SELECT later.run_dir AS runDir FROM attempts this JOIN attempts later ON later.order_id = this.order_id
-       AND later.session_id = this.session_id AND later.rowid > this.rowid
-     WHERE this.attempt_id = ? ORDER BY later.rowid`,
-  );
-  return transaction(db, () =>
-    db
-      .prepare(
-        `SELECT attempt_id AS attemptId, run_dir AS runDir, harness, attempts.home_commit AS homeCommit,
-           input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
-           cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, (${isLegacy}) AS legacy
-         FROM attempts JOIN orders USING (order_id)
-         WHERE repo = ? AND ended_at IS NOT NULL AND input_tokens IS NOT NULL AND (harness IS NULL OR (${isLegacy}))
-         ORDER BY attempts.rowid`,
-      )
-      .all(repo)
-      .map((row) => ({
-        ...(row as unknown as {
-          attemptId: string; runDir: string; harness: string | null; homeCommit: string | null; inputTokens: number;
-          cacheReadTokens: number; cacheCreationTokens: number; outputTokens: number;
-        }),
-        legacy: Boolean(row.legacy),
-        laterRunDirs: later.all(row.attemptId!).map((next) => next.runDir as string),
-      })),
-  );
-}
-
-/**
- * Fills what an earlier attempt lacks, and never a token total. The harness is written only where there is none, and the
- * model only while the attempt is still legacy. Says which of the two it wrote.
- */
-export function setRestoredUsage(
-  db: Db,
-  attemptId: string,
-  { harness, model }: {
-    harness?: string;
-    model?: {
-      id: string;
-      source: "restored" | "inferred";
-      calls?: number;
-      cacheLifetimes?: { fiveMinutes: number; oneHour: number };
-    };
-  },
-) {
-  return transaction(db, () => ({
-    harness: harness !== undefined &&
-      db.prepare("UPDATE attempts SET harness = ? WHERE attempt_id = ? AND harness IS NULL").run(harness, attemptId)
-        .changes > 0,
-    model: model !== undefined &&
-      db
-        .prepare(
-          `UPDATE attempts SET model = ?, model_source = ?, model_calls = ?, cache_creation_5m_tokens = ?,
-             cache_creation_1h_tokens = ? WHERE attempt_id = ? AND ${isLegacy}`,
-        )
-        .run(model.id, model.source, model.calls ?? null, model.cacheLifetimes?.fiveMinutes ?? null,
-          model.cacheLifetimes?.oneHour ?? null, attemptId).changes > 0,
-  }));
-}
-
-/**
- * Records when the merged commit of an order was committed, if the order is merged at it, has no observed merge and is
- * no home patch. A time already restored stays. Says whether it wrote.
- */
-export function setRestoredLanding(
-  db: Db,
-  orderId: string,
-  { commit, target, committedAt }: { commit: string; target: string; committedAt: string },
-): boolean {
-  return db.prepare(
-    `INSERT INTO restored_landings (order_id, commit_sha, target, committed_at, restored_at)
-     SELECT order_id, merged_commit, ?, ?, ? FROM orders
-     WHERE order_id = ? AND state = 'merged' AND merged_commit = ?
-       AND NOT EXISTS (SELECT 1 FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = orders.order_id)
-       AND NOT EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id)
-     ON CONFLICT DO NOTHING`,
-  ).run(target, committedAt, now(), orderId, commit).changes > 0;
-}
-
-/** A metric of a landing as `churn restore-landings` found it. `base` and `target` are what Git was asked about. */
-export type RestoredMetric = {
-  commit: string;
-  metric: "changed_lines" | "first_pass";
-  value: number;
-  source: "attempt_ranges" | "trailers" | "group_records";
-  base: string | null;
-  target: string | null;
-};
-
-/** Writes nothing over an observed or an earlier restored value; says whether it wrote. */
-export function setRestoredMetric(db: Db, orderId: string, restored: RestoredMetric): boolean {
-  const { commit, metric, value, source, base, target } = restored;
-  return db.prepare(
-    `INSERT INTO restored_landing_metrics
-       (order_id, commit_sha, metric, value, source, base_commit, target, restored_at)
-     SELECT order_id, merged_commit, ?, ?, ?, ?, ?, ? FROM orders
-     WHERE order_id = ? AND state = 'merged' AND merged_commit = ?
-       AND NOT EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id)
-       AND NOT EXISTS (SELECT 1 FROM default_landings observed WHERE observed.order_id = orders.order_id
-         AND observed.commit_sha = orders.merged_commit
-         AND CASE ? WHEN 'changed_lines' THEN observed.changed_lines ELSE observed.first_pass END IS NOT NULL)
-     ON CONFLICT DO NOTHING`,
-  ).run(metric, value, source, base, target, now(), orderId, commit, metric).changes > 0;
 }
 
 /** Everything the roster shows, newest work order first. */
@@ -563,21 +453,6 @@ export function rosterRows(db: Db) {
   );
 }
 
-/** What the owner can do about a blocked or held order. No block gives `release`: the roster does, for a hold. */
-export type OwnerAction = { kind: "merge"; protectedPaths: string[] } | { kind: "reply" | "release" | "fix" };
-
-/** `next` is the instruction that the roster shows after the reason. */
-export interface OwnerStep {
-  action: OwnerAction;
-  next?: string;
-}
-
-/** Why the factory blocked an order, where it is one of these. No text decides it. */
-export type BlockCause = "foreman_run" | "not_started" | "grant";
-
-/** An input event that the owner wrote. One that the factory added under a grant is not their word (ADR 0079). */
-const isOwnerInput = "kind = 'input' AND json_extract(payload, '$.delegated') IS NULL";
-
 /** The step of a merge that stopped for a reason to be fixed, for whoever asked for it. */
 export function fixStep(orderId: string, by: Merger): OwnerStep {
   const next =
@@ -586,91 +461,6 @@ export function fixStep(orderId: string, by: Merger): OwnerStep {
       : `Fix what stopped the merge, or describe how in a file, then run \`churn say ${orderId} --text-file <file>\``;
   return { action: { kind: "fix" }, next };
 }
-
-/** The step of a block that waits for the owner's answer or direction. */
-export function replyStep(orderId: string): OwnerStep {
-  return {
-    action: { kind: "reply" },
-    next: `Put your answer or direction in a file, then run \`churn say ${orderId} --text-file <file>\``,
-  };
-}
-
-/** The step of a block for a fault that the owner must repair. `what` names what to repair. */
-export function repairStep(orderId: string, what: string): OwnerStep {
-  return {
-    action: { kind: "fix" },
-    next: `Repair ${what}. To resume, say what you did in a file, then run \`churn say ${orderId} --text-file <file>\``,
-  };
-}
-
-/** A diagnostic may end its own sentence, and a multiline one keeps the step apart. */
-function withStep(reason: string, next: string): string {
-  const text = reason.trimEnd();
-  if (text.includes("\n")) return `${text}\n\n${next}`;
-  return `${text}${/[.!?]$/.test(text) ? "" : "."} ${next}`;
-}
-
-/** The reasons that the earlier code, which stored no step, gave when only the owner could merge. */
-const OWNER_ONLY =
-  /^merge: (?:changes protected paths (.+)|no check proved it: its tasks name none and the factory declares none); only the owner merges it$/;
-
-/** The step of a row of `orders`: none unless it is blocked, and the reason is read only when no step is stored. */
-function ownerStep(row: Record<string, SQLOutputValue>): OwnerStep | undefined {
-  if (row.state !== "blocked") return undefined;
-  if (row.owner_action) return JSON.parse(row.owner_action as string);
-  const legacy = OWNER_ONLY.exec((row.reason as string | null) ?? "");
-  if (!legacy) return { action: { kind: "reply" } };
-  return {
-    action: { kind: "merge", protectedPaths: legacy[1]?.split(", ") ?? [] },
-    next: `\`churn merge ${row.order_id}\``,
-  };
-}
-
-export interface Order {
-  orderId: string;
-  repo: string;
-  slug: string;
-  title: string;
-  goal: string;
-  branch: string;
-  state: "open" | "blocked" | "merged" | "cancelled";
-  reason: string | null;
-  /** The commit of the project home that its work reads the factory at; null without a home. */
-  homeCommit: string | null;
-  /** Null for the implicit route. */
-  lane: string | null;
-}
-
-export function orderById(db: Db, orderId: string): Order {
-  const row = db
-    .prepare(
-      `SELECT order_id AS orderId, repo, slug, title, goal, branch, state, reason, home_commit AS homeCommit, lane
-       FROM orders WHERE order_id = ?`,
-    )
-    .get(orderId);
-  if (!row) throw new Error(`no work order ${orderId}`);
-  return { ...row } as unknown as Order;
-}
-
-/** The pin and lane of the repository's work order of this slug; undefined if there is none. */
-export function orderPin(db: Db, repo: string, slug: string): { homeCommit: string | null; lane: string | null } | undefined {
-  // `*`, because a database that is read as it is may not have the columns yet, and then holds no pin and no lane.
-  const row = db.prepare("SELECT * FROM orders WHERE repo = ? AND slug = ?").get(repo, slug);
-  return row && { homeCommit: (row.home_commit ?? null) as string | null, lane: (row.lane ?? null) as string | null };
-}
-
-export function hasOrder(db: Db, orderId: string): boolean {
-  return db.prepare("SELECT 1 FROM orders WHERE order_id = ?").get(orderId) !== undefined;
-}
-
-/** Whether any work order or request is of this repository. */
-export function hasRecords(db: Db, repo: string): boolean {
-  const sql = "SELECT 1 FROM orders WHERE repo = ? UNION ALL SELECT 1 FROM requests WHERE repo = ?";
-  return db.prepare(sql).get(repo, repo) !== undefined;
-}
-
-/** How an order came to be, kept in its first input. A missing value means unknown, and is never inferred. */
-export type Provenance = "owner_hand_in" | "automatic_hand_in" | "grant_hand_in" | "owner_order";
 
 function insertInput(
   db: Db,
@@ -739,12 +529,6 @@ function insertOrder(db: Db, order: NewOrder) {
 
 export function createOrder(db: Db, order: NewOrder) {
   return transaction(db, () => insertOrder(db, { ...order, provenance: "owner_order" }));
-}
-
-/** The files that a work order's draft named. */
-export function orderFiles(db: Db, orderId: string): string[] {
-  const row = db.prepare("SELECT files FROM orders WHERE order_id = ?").get(orderId);
-  return JSON.parse((row?.files as string | null) ?? "[]");
 }
 
 /** A work order to make from a draft. `after` holds the ids, within the draft, of those it waits for. */
@@ -857,69 +641,6 @@ export function setLanding(db: Db, orderId: string, commit: string) {
   if (!changes) throw new Error(`work order ${orderId} is not a slice of a feature`);
 }
 
-/** A proved and authorized commit that a merge is about to put on the default branch. */
-export type DefaultLanding = {
-  attemptId: string;
-  target: string;
-  commit: string;
-  homeCommit: string | null;
-  changedLines: number | null;
-  firstPass: boolean | null;
-};
-
-export function setDefaultLanding(db: Db, orderId: string, landing: DefaultLanding) {
-  const { attemptId, target, commit, homeCommit, changedLines, firstPass } = landing;
-  db.prepare(
-    `INSERT OR REPLACE INTO default_landings
-       (order_id, attempt_id, target, commit_sha, home_commit, changed_lines, first_pass)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(orderId, attemptId, target, commit, homeCommit, changedLines, firstPass === null ? null : Number(firstPass));
-}
-
-/** What `firstPassOf` reads of the order and, if it lands a feature, of that feature's slices. */
-export function firstPassEvidence(db: Db, orderId: string): FirstPassEvidence {
-  const slices = db.prepare(
-    `SELECT order_id FROM feature_slices
-     WHERE feature_id = (SELECT request_id FROM features WHERE landing_order_id = ?)`,
-  ).all(orderId);
-  const ids = JSON.stringify([orderId, ...slices.map((row) => row.order_id as string)]);
-  const all = <T>(sql: string) => db.prepare(sql).all(ids).map((row) => ({ ...row }) as unknown as T);
-  const ofGroup = "(SELECT value FROM json_each(?))";
-  return {
-    attempts: all<FirstPassEvidence["attempts"][number]>(
-      `SELECT attempt_id AS attemptId, task_id AS taskId, result, outcome, started_at AS startedAt,
-         ended_at AS endedAt
-       FROM attempts WHERE order_id IN ${ofGroup} ORDER BY rowid`,
-    ),
-    started: new Set(all<{ id: string }>(
-      `SELECT json_extract(data, '$.id') AS id FROM outbox
-       WHERE name = 'attempt.started' AND json_extract(data, '$.orderId') IN ${ofGroup}`,
-    ).map(({ id }) => id)),
-    changes: all<FirstPassEvidence["changes"][number]>(
-      `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
-       WHERE name = 'order.blocked' AND json_extract(data, '$.id') IN ${ofGroup}`,
-    ),
-    events: all<FirstPassEvidence["events"][number]>(
-      `SELECT kind FROM events WHERE kind = 'merge_failed' AND order_id IN ${ofGroup}`,
-    ),
-    ownerGates: all<FirstPassEvidence["ownerGates"][number]>(
-      `SELECT order_id AS orderId, opened_at AS openedAt FROM owner_gates WHERE order_id IN ${ofGroup}`,
-    ),
-  };
-}
-
-export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefined {
-  const row = db.prepare("SELECT * FROM default_landings WHERE order_id = ?").get(orderId);
-  return row && {
-    attemptId: row.attempt_id as string,
-    target: row.target as string,
-    commit: row.commit_sha as string,
-    homeCommit: row.home_commit as string | null,
-    changedLines: row.changed_lines as number | null,
-    firstPass: row.first_pass === null ? null : Boolean(row.first_pass),
-  };
-}
-
 /**
  * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
  * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
@@ -1010,17 +731,6 @@ export function handIn(
   });
 }
 
-/** The open and blocked orders of a repository's lane. */
-export function ordersInLane(db: Db, repo: string, lane: string): { order: string; title: string; state: string }[] {
-  return db
-    .prepare(
-      `SELECT order_id AS "order", title, state FROM orders
-       WHERE repo = ? AND lane = ? AND state IN ('open', 'blocked') ORDER BY rowid`,
-    )
-    .all(repo, lane)
-    .map((row) => ({ ...row }) as { order: string; title: string; state: string });
-}
-
 /** Stores a newer draft of a request that still waits, which changes its revision. */
 export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
   transaction(db, () => {
@@ -1034,25 +744,6 @@ export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
   });
 }
 
-/** The work orders that this one still waits for: those it depends on that have not merged. */
-export function waitsFor(
-  db: Db,
-  orderId: string,
-): { order: string; slug: string; title: string; state: Order["state"]; reason: string | null }[] {
-  return db
-    .prepare(
-      `SELECT orders.order_id AS "order", slug, title, state, order_dependencies.reason FROM order_dependencies
-       JOIN orders ON orders.order_id = order_dependencies.depends_on
-       WHERE order_dependencies.order_id = ? AND state != 'merged' ORDER BY order_dependencies.rowid`,
-    )
-    .all(orderId)
-    .map((row) => ({ ...row }) as { order: string; slug: string; title: string; state: Order["state"]; reason: string | null });
-}
-
-/** Whether the order in the row of `orders` has a dependency that has not merged. */
-const isWaiting = `EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
-  WHERE order_dependencies.order_id = orders.order_id AND dependency.state != 'merged')`;
-const isUnfinished = `state IN ('open', 'blocked')`;
 /** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
 const isEffective = `h.released_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM orders target WHERE target.order_id = h.until AND target.state = 'merged')`;
@@ -1061,8 +752,6 @@ const isHeld = `EXISTS (SELECT 1 FROM holds h WHERE h.order_id = orders.order_id
 /** Starts the refusal of what the owner's hold of an order does not allow. */
 export const HELD = "the owner holds the work order";
 const heldRefusal = (orderId: string) => `${HELD}: run \`churn release ${orderId}\` to lift the hold`;
-/** Whether the order in the row of `orders` has started. */
-const hasStarted = `EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = orders.order_id AND result != 'not_started')`;
 
 /** What the lead is told about a repository's unfinished work orders, oldest first. */
 export function queueDigest(db: Db, repo: string) {
@@ -2283,11 +1972,6 @@ export function foremanRun(db: Db, orderId: string): { askedAt: string } | undef
 export function taskRows(db: Db, orderId: string): { role: string; state: string }[] {
   return db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId)
     .map((row) => ({ ...row }) as { role: string; state: string });
-}
-
-/** The commit that the merged order landed, or null if it landed none. */
-export function mergedCommit(db: Db, orderId: string): string | null {
-  return db.prepare("SELECT merged_commit FROM orders WHERE order_id = ?").get(orderId)!.merged_commit as string | null;
 }
 
 /** Opts the repository in at `tip` if it is not, and keeps its interval. */
@@ -3680,14 +3364,6 @@ export function useConfirmation(db: Db, confirmationId: string, at: Date): void 
   db.prepare("UPDATE confirmations SET used_at = ? WHERE confirmation_id = ?").run(at.toISOString(), confirmationId);
 }
 
-export function orderRevision(db: Db, orderId: string): string | undefined {
-  const row = db.prepare("SELECT state, reason, updated_at FROM orders WHERE order_id = ?").get(orderId);
-  if (!row) return;
-  const event = db.prepare("SELECT event_id FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId);
-  const seen = JSON.stringify([orderId, row.state, row.reason, row.updated_at, event?.event_id ?? null]);
-  return createHash("sha256").update(seen).digest("hex");
-}
-
 /** The work order or request that an operation names, or nothing for one that does not exist yet. */
 export function targetOf(db: Db, id: string): { repo: string; revision?: string; requestId?: string } | undefined {
   const order = db.prepare("SELECT repo FROM orders WHERE order_id = ?").get(id);
@@ -4147,14 +3823,6 @@ export function runningRefusal(db: Db, repo: string): string | undefined {
       .find((row) => alive(row.runner_pid as number));
     return request && `the curator is running on request ${request.request_id}`;
   });
-}
-
-/** The repository's open and blocked orders, each with its pin of a project home. */
-export function unfinishedOrders(db: Db, repo: string): { orderId: string; pin: string | null }[] {
-  return db
-    .prepare("SELECT order_id, home_commit FROM orders WHERE repo = ? AND state IN ('open', 'blocked') ORDER BY rowid")
-    .all(repo)
-    .map((row) => ({ orderId: row.order_id as string, pin: row.home_commit as string | null }));
 }
 
 /** `moveRefusal`, and also a blocked order: one from before a project home could not continue with one. */
