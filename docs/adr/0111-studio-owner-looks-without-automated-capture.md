@@ -24,7 +24,7 @@ The change is made in three phases:
 
 1. **Preparation.** The layout check asks for no evidence in a factory that has a layout review prompt and no render prompt, and the tests cover both routes.
 2. **Cutover.** A lane-definition order that the owner hands in and merges, with no Studio order under way. It removes the `render` stage and `layout-render.md` together, keeps `layout-review.md`, names `design` on `implement`, rewrites the review and gate prompts, and keeps the `layout-renderer` role file. Before that merge, the owner must run `churn full-check <commit>`, because an ordinary merge would not run the lane test.
-3. **Cleanup.** A later order deletes the layout check's temporary branch and its capture and evidence modes, the rest of the capture harness and the renderer role, and updates "The owner look" in `docs/ONBOARDING.md` and the capture sections of `herdr-app/DESIGN.md`. The tests then require the route without a render and the absence of the role.
+3. **Cleanup.** A later order deletes the layout check's temporary branch and its capture and evidence modes, the rest of the capture harness and the renderer role, and updates "The owner look" in `docs/ONBOARDING.md` and the capture sections of `herdr-app/DESIGN.md`. The tests then require the route without a render and the absence of the role. Carried out by the work order `remove-the-studio-capture-harness-and-re`.
 
 ## Consequences
 
