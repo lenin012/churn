@@ -1,12 +1,10 @@
 // A lane's own checks are told of their order's evidence, and no other check is (ADR 0083). Then the lane
-// `studio-layout`, with and without its render, and a stand-in for its capture. The real hc, wt and git, a fake model,
-// and stub workers.
+// `studio-layout` and its owner gate. The real hc, wt and git, a fake model, and stub workers.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, git, hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, started,
   TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -41,20 +39,11 @@ assert.deepEqual(live.problems, []);
 assert.ok(live.ok);
 const design = live.definition.lanes!["studio-layout"]!.checks.design!.run;
 
-const stages = ["plan", "implement", "render", "review"];
+const stages = ["plan", "implement", "review"];
 
-/**
- * The lane `studio-layout`, with or without its render. It is not read from `.factory/`: both routes must run on either
- * side of the edit that takes the render out of this repository's lane.
- */
-function studioLane(render: boolean): string {
+/** The lane `studio-layout`, with stub prompts. */
+function studioLane(): string {
   const prompt = (stage: string) => `{ file: stages/layout-${stage}.md }`;
-  const rendering = `          render:
-            worker: layout-renderer
-            prompt: ${prompt("render")}
-            x-churn: { checks: [design] }
-            to: review
-`;
   return `    studio-layout:
       goal: Change the look of Studio.
       checks:
@@ -70,9 +59,9 @@ function studioLane(render: boolean): string {
           implement:
             worker: implementer
             prompt: ${prompt("implement")}
-            x-churn: { checks: [typecheck, unit${render ? "" : ", design"}] }
-            to: ${render ? "render" : "review"}
-${render ? rendering : ""}          review:
+            x-churn: { checks: [typecheck, unit, design] }
+            to: review
+          review:
             worker: reviewer
             prompt: ${prompt("review")}
             gates:
@@ -98,7 +87,7 @@ ${render ? rendering : ""}          review:
 
 /**
  * The factory-wide `fixed`, `typecheck` and `unit`; `design`, which needs evidence, and `late` of `ui`; `smoke` of the
- * sibling `other`; and `studio-layout` with its render.
+ * sibling `other`; and `studio-layout`.
  */
 function factory(smoke = "smoke"): Record<string, string> {
   const lanes = `  lanes:
@@ -128,13 +117,12 @@ function factory(smoke = "smoke"): Record<string, string> {
   const yaml = files[".factory/factory.yaml"]!
     .replace(/fixed: \{ run: .*\}/, () => fixed)
     .replace("checks: [fixed]", "checks: [fixed, typecheck, unit]")
-    .replace("\nblueprint:\n", () => `\n${lanes}${studioLane(true)}blueprint:\n`);
+    .replace("\nblueprint:\n", () => `\n${lanes}${studioLane()}blueprint:\n`);
   return {
     ...files,
     ".factory/factory.yaml": yaml,
     ...Object.fromEntries(stages.map((stage) => [`.factory/stages/layout-${stage}.md`, `Do the ${stage} stage.\n`])),
     ".factory/workers/writer/worker.md": worker("custom"),
-    ".factory/workers/layout-renderer/worker.md": worker("custom"),
     ".factory/workers/reviewer/worker.md": worker("review"),
   };
 }
@@ -143,7 +131,6 @@ makeRepo({
   ...factory(),
   "herdr-app/test/check-layout.mjs": real("herdr-app/test/check-layout.mjs"),
   "herdr-app/test/studio-ui.test.js": 'require("node:test").test("the views", () => {});\n',
-  "mockups/home.png": "a mockup\n",
   "src/a.ts": "export const answer = 42;\n",
 });
 
@@ -298,18 +285,15 @@ test("a sibling lane's changed check sees neither variable", options, async () =
   ]);
 });
 
-/** The exact route of `studio-layout`: with a `render` stage, or without one. */
+/** The exact route of `studio-layout`. */
 function assertStudioRoute({ start, stages }: Lane) {
-  const render = "render" in stages;
   assert.equal(start, "plan");
   assert.deepEqual(
     Object.values(stages).map(({ name, role, checks, to }) =>
       [name, role, checks, to.map((edge) => [edge.to, edge.outcomes])]),
     [
       ["plan", "planner", [], [["implement", ["done"]]]],
-      ["implement", "implementer", render ? ["typecheck", "unit"] : ["typecheck", "unit", "design"],
-        [[render ? "render" : "review", ["done"]]]],
-      ...(render ? [["render", "layout-renderer", ["design"], [["review", ["done"]]]]] : []),
+      ["implement", "implementer", ["typecheck", "unit", "design"], [["review", ["done"]]]],
       ["review", "reviewer", [], [["implement", ["changes_requested", "revise"]], ["merge", ["merge"]]]],
       ["merge", "foreman", [], [["end", ["done"]]]],
     ],
@@ -318,17 +302,18 @@ function assertStudioRoute({ start, stages }: Lane) {
   assert.deepEqual([name, openOn, answers], ["owner-look", ["approve"], ["merge", "revise"]]);
 }
 
-test("this repository declares its lanes beside its own blueprint", () => {
+test("this repository declares its lanes beside its own blueprint", async () => {
   const { lanes, stages, checks } = live.definition;
   assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "integration", "studio-layout", "rules-testing"]);
   const lane = lanes!["studio-layout"]!;
   assertStudioRoute(lane);
-  // The layout check tells the route by these two prompts.
-  const prompt = (stage: string) => existsSync(join(source, `.factory/stages/layout-${stage}.md`));
-  assert.ok(prompt("review"));
-  assert.equal(prompt("render"), "render" in lane.stages);
   assert.deepEqual(Object.keys(lane.checks), [...Object.keys(checks), "design"]);
   assert.deepEqual(Object.keys(stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
+  // The flow tests below run the fixture's lane, so it must have the same route.
+  const loaded = await loadDefinition({ ...directorySource(repo), defaultBranch: undefined });
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  assertStudioRoute(loaded.definition.lanes!["studio-layout"]!);
 });
 
 const draft: OrderDraft = {
@@ -350,35 +335,19 @@ const rows = (sql: string, ...values: string[]) =>
   using((db) => db.prepare(sql).all(...values).map((row) => ({ ...row }) as Record<string, any>));
 const codes = (slug: string) =>
   rows("SELECT code FROM owner_gates WHERE order_id = ? ORDER BY rowid", `t/${slug}`).map((row) => row.code as string);
-const attemptsOf = (slug: string) =>
-  rows("SELECT attempt_id, run_dir FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`);
-const rolesOf = (slug: string) => attemptsOf(slug).map((attempt) => (attempt.attempt_id as string).split("/")[1]);
+const rolesOf = (slug: string) =>
+  rows("SELECT attempt_id FROM attempts WHERE order_id = ? ORDER BY rowid", `t/${slug}`)
+    .map((attempt) => (attempt.attempt_id as string).split("/")[1]);
 const gate = (slug: string, count: number) =>
   until(() => codes(slug).length === count && !waking(`t/${slug}`), `owner gate ${count} of ${slug}`);
 
-const screenshot = (slug: string) => join(evidence(slug), "home.png");
-const png = (body: string) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(body)]);
-
-/** In place of `shots.sh`: writes the planned screen, and records it as the capture does. */
-function capture(slug: string, shot: number) {
-  const worktree = `${repo}.churn-${slug}`;
-  const plan = join(attemptsOf(slug)[0]!.run_dir, "attempt-result.json");
-  mkdirSync(evidence(slug), { recursive: true });
-  writeFileSync(screenshot(slug), png(`shot ${shot}`));
-  execFileSync(process.execPath, [join(worktree, "herdr-app/test/check-layout.mjs"), "record", plan, evidence(slug)], {
-    cwd: worktree, stdio: "pipe",
-  });
-}
-
 /**
- * The foreman takes the lane's route; the reviewer gives these verdicts in turn. With `rerender`, a failed merge gets a
- * new render, after which the foreman does nothing until the owner says something. Without `render`, the review follows
- * the implementation.
+ * The foreman takes the lane's route; the reviewer gives these verdicts in turn. With `rework`, a failed merge gets an
+ * implementation that changes nothing, after which the foreman does nothing until the owner says something.
  */
-function script(slug: string, verdicts: string[], { rerender = false, render = true } = {}) {
+function script(slug: string, verdicts: string[], { rework = false } = {}) {
   let failed = false;
   let tasks = 0;
-  let shots = 0;
   const start = (role: string, lines: string): [string, object][] => [
     ["add_task", { role, brief: `# ${role}\n\nstub:\n${lines}\n` }],
     ["start_attempt", { task: ++tasks }],
@@ -388,19 +357,15 @@ function script(slug: string, verdicts: string[], { rerender = false, render = t
   const review = () => start("reviewer", `say Seen.\\nOUTCOME: ${verdicts.shift()}`);
   model.scripts[slug] = (prompt) => {
     if (prompt.includes("a new work order")) {
-      return start("planner", "say The plan.\\n```screens\\nhome = mockups/home.png\\n```\\nOUTCOME: done");
+      return start("planner", "say The plan.\\nOUTCOME: done");
     }
     if (prompt.includes('the owner answered "revise"')) return implement();
     if (prompt.includes("(planner) ended.") || prompt.includes("(reviewer) ended.")) return implement();
-    if (!render) return prompt.includes("(implementer) ended.") ? review() : [];
-    const remerge = rerender && prompt.includes("the merge failed:");
-    failed ||= remerge;
-    if (prompt.includes("(implementer) ended.") || remerge) {
-      capture(slug, ++shots);
-      return start("layout-renderer", "say Captured.\\nOUTCOME: done");
+    if (rework && prompt.includes("the merge failed:")) {
+      failed = true;
+      return start("implementer", "say Nothing to change.\\nOUTCOME: done");
     }
-    if (failed ? prompt.includes("the owner says:") : prompt.includes("(layout-renderer) ended.")) return review();
-    return [];
+    return prompt.includes(failed ? "the owner says:" : "(implementer) ended.") ? review() : [];
   };
 }
 
@@ -410,9 +375,9 @@ function say(slug: string, text: string) {
   return churn(["say", `t/${slug}`, "--text-file", file]);
 }
 
-test("a render after a landing on stale evidence needs a new review and a new look", options, async () => {
-  const slug = "stale";
-  script(slug, ["approve", "approve"], { rerender: true });
+test("an attempt after a failed landing needs a new review and a new look", options, async () => {
+  const slug = "failed-landing";
+  script(slug, ["approve", "approve"], { rework: true });
   order(slug, "studio-layout");
   assert.equal(churn(["wake", `t/${slug}`]).status, 0);
   await gate(slug, 1);
@@ -420,21 +385,20 @@ test("a render after a landing on stale evidence needs a new review and a new lo
   // Without the wake that would go on by itself.
   using((db) => settleEvent(db, addInput(db, `t/${slug}`, `merge ${old}`)));
 
-  writeFileSync(join(repo, "herdr-app/elsewhere.txt"), "moved\n");
-  git(repo, "add", "herdr-app/elsewhere.txt");
-  git(repo, "commit", "-q", "-m", "another change of herdr-app");
+  writeFileSync(failingFixed, "");
   assert.equal(await merge(slug), "blocked");
   const [failure] = rows("SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed'", `t/${slug}`);
-  assert.deepEqual(JSON.parse(failure!.payload).checks.map((check: { name: string }) => check.name), ["design"]);
+  assert.deepEqual(JSON.parse(failure!.payload).checks.map((check: { name: string }) => check.name), ["fixed"]);
 
-  // The render committed nothing, and the foreman did nothing after it.
-  assert.deepEqual(rolesOf(slug), ["planner", "implementer", "layout-renderer", "reviewer", "layout-renderer"]);
-  const [render] = rows("SELECT base_commit, head_commit FROM attempts WHERE order_id = ? ORDER BY rowid DESC", `t/${slug}`);
-  assert.equal(render!.head_commit, render!.base_commit);
+  // The second implementation committed nothing, and the foreman did nothing after it.
+  assert.deepEqual(rolesOf(slug), ["planner", "implementer", "reviewer", "implementer"]);
+  const [again] = rows("SELECT base_commit, head_commit FROM attempts WHERE order_id = ? ORDER BY rowid DESC", `t/${slug}`);
+  assert.equal(again!.head_commit, again!.base_commit);
   assert.match(rows("SELECT reason FROM orders WHERE slug = ?", slug)[0]!.reason, /^foreman took no action/);
   assert.match(model.prompts[slug]!.at(-1)!, /^Review: the latest one approved, but it does not count, .* needs a new review/m);
   assert.equal(codes(slug).length, 1);
 
+  rmSync(failingFixed);
   assert.equal(say(slug, "Go on.").status, 0);
   await gate(slug, 2);
   assert.equal(rolesOf(slug).at(-1), "reviewer");
@@ -457,11 +421,17 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
   assert.deepEqual(rows("SELECT slug, lane FROM orders WHERE order_id = ?", `t/${slug}`), [{ slug, lane: "studio-layout" }]);
 
   await gate(slug, 1);
-  const round = ["implementer", "layout-renderer", "reviewer"];
+  const round = ["implementer", "reviewer"];
+  const manifest = join(evidence(slug), "manifest.json");
   assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round]);
   assert.equal(orderState(`t/${slug}`), "blocked");
+  assert.equal(existsSync(manifest), false);
 
   const [old] = codes(slug);
+  const reason = rows("SELECT reason FROM orders WHERE slug = ?", slug)[0]!.reason as string;
+  for (const part of ["No evidence was recorded.", `\n  merge ${old}\n`, `\n  revise ${old} `]) {
+    assert.ok(reason.includes(part), `${part} in:\n${reason}`);
+  }
   assert.equal(say(slug, `revise ${old}\nMove it left.`).status, 0);
   await gate(slug, 2);
   assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round, ...round]);
@@ -476,12 +446,6 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
 
   // Without the wake that would go on by itself.
   using((db) => settleEvent(db, addInput(db, `t/${slug}`, `merge ${code}`)));
-  const shot = readFileSync(screenshot(slug));
-  rmSync(screenshot(slug));
-  assert.equal(await merge(slug), "blocked");
-  assert.equal(git(repo, "rev-parse", "main"), target);
-  writeFileSync(screenshot(slug), shot);
-
   writeFileSync(failingFixed, "");
   assert.equal(await merge(slug), "blocked");
   assert.equal(git(repo, "rev-parse", "main"), target);
@@ -495,60 +459,4 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
     rows("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, landed),
     ["design", "fixed", "typecheck", "unit"].map((name) => ({ name, passed: 1 })),
   );
-});
-
-// Last: it takes the render out of the lane on `main`.
-test("without a render, the owner looks after the review, and only an approved change lands", options, async () => {
-  const file = join(repo, ".factory/factory.yaml");
-  const before = readFileSync(file, "utf8");
-  const after = before.replace(studioLane(true), () => studioLane(false));
-  assert.notEqual(after, before);
-  writeFileSync(file, after);
-  git(repo, "rm", "-q", ".factory/stages/layout-render.md");
-  git(repo, "commit", "-q", "-am", "no render");
-  const loaded = await loadDefinition({ ...directorySource(repo), defaultBranch: undefined });
-  assert.deepEqual(loaded.problems, []);
-  assert.ok(loaded.ok);
-  assertStudioRoute(loaded.definition.lanes!["studio-layout"]!);
-
-  const slug = "renderless";
-  const manifest = join(evidence(slug), "manifest.json");
-  script(slug, ["approve", "approve"], { render: false });
-  order(slug, "studio-layout");
-  assert.equal(churn(["wake", `t/${slug}`]).status, 0);
-  await gate(slug, 1);
-  const round = ["implementer", "reviewer"];
-  assert.deepEqual(rolesOf(slug), ["planner", ...round]);
-  assert.equal(existsSync(manifest), false);
-  const [old] = codes(slug);
-  const reason = rows("SELECT reason FROM orders WHERE slug = ?", slug)[0]!.reason as string;
-  for (const part of ["No evidence was recorded.", `\n  merge ${old}\n`, `\n  revise ${old} `]) {
-    assert.ok(reason.includes(part), `${part} in:\n${reason}`);
-  }
-
-  assert.equal(say(slug, `revise ${old}\nMove it left.`).status, 0);
-  await gate(slug, 2);
-  assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round]);
-  const code = codes(slug)[1]!;
-  assert.notEqual(code, old);
-  const target = git(repo, "rev-parse", "main");
-  assert.equal(say(slug, `merge ${old}`).status, 1);
-  assert.equal(git(repo, "rev-parse", "main"), target);
-
-  // Without the wake that would go on by itself.
-  using((db) => settleEvent(db, addInput(db, `t/${slug}`, `merge ${code}`)));
-  writeFileSync(failingFixed, "");
-  assert.equal(await merge(slug), "blocked");
-  assert.equal(git(repo, "rev-parse", "main"), target);
-  rmSync(failingFixed);
-
-  assert.equal(await merge(slug), "merged");
-  const landed = git(repo, "rev-parse", "main");
-  assert.notEqual(landed, target);
-  assert.deepEqual(
-    rows("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, landed),
-    ["design", "fixed", "typecheck", "unit"].map((name) => ({ name, passed: 1 })),
-  );
-  assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round]);
-  assert.equal(existsSync(manifest), false);
 });
