@@ -291,6 +291,23 @@ Read the rest of the log first. If the command needs a variable, add its name to
 
 **After an upgrade of Churn,** run `churn update` first if you have a runtime release, because an older runtime refuses the new key. Then declare the names, and land that change with your own `churn merge`, or with `churn home approve` for a project home.
 
+### ADR numbers
+
+Orders that run at the same time tend to number their ADRs alike. A factory can have Hand in give each order its own numbers ([ADR 0098](adr/0098-reserve-adr-numbers-at-hand-in.md), proposed). In `factory.yaml`:
+
+```yaml
+x-churn:
+  adrNumbering:
+    directory: docs/adr
+    filenamePattern: '^(\d{4})-.+\.md$'
+```
+
+`directory` is a path from the repository root. `filenamePattern` is a regular expression for an ADR's file name, with one capture group, the number.
+
+An order whose draft needs ADRs then gets one number for each, above those on the default branch and those already given. Its planner's and implementer's briefs name the numbers. A cancelled order's numbers are not given again. Without the key, nothing is reserved.
+
+**To turn it on,** run `churn update` first if you have a runtime release, because an older runtime refuses the key. Then land the key with your own `churn merge`, or with `churn home approve` for a project home. Churn's own factory does not declare it yet: the owner turns it on in a separate change after the next `churn update`.
+
 ### Layered checks
 
 A factory can leave its slow checks out of ordinary merges ([ADR 0084](adr/0084-layered-checks.md), proposed). With `x-churn.layeredChecks.enabled: true`, each check declares a `level`: `station`, `merge` or `full`. The starter declares the switch as `false`, and then every merge runs every check.

@@ -1,12 +1,15 @@
 // Handing a curator's draft in, and what `churn say` does with the order that comes of it.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { FeatureDraft } from "../../src/draft.ts";
+import type { FeatureDraft, OrderDraft } from "../../src/draft.ts";
 import {
   answer, answered, asking, blocked, blockedOrder, clean, draft, ended, handedIn, handIn, listed, newestOrder, orderCount,
   prompts, proposing, rows, say, slice, sliced, submit, wakes, woken,
 } from "../curate-env.ts";
-import { churn } from "../env.ts";
+import { churn, cli, finished, git, repo, root, started, worker } from "../env.ts";
 
 const { need } = draft;
 const facts = (orderId: string) => {
@@ -209,4 +212,184 @@ test("two says with no key add two events, and an empty key is refused", async (
   assert.match(empty.stderr, /^usage:/);
   assert.equal(inputs(made.order, "empty"), 0);
   await blocked(made.slug);
+});
+
+// The ADR numbers that Hand in reserves (ADR 0098). The last tests change the shared factory, so they stay last.
+
+const writingAdrs = (title: string, needs_adr: string | string[] | null): OrderDraft =>
+  ({ ...draft, title, decisions: { follows: [], needs_adr } });
+const drafted = async (script: object) => {
+  const id = submit(script);
+  assert.equal((await ended(id)).state, "drafted");
+  return id;
+};
+const reservations = () => rows("SELECT 1 FROM adr_numbers").length;
+const numbersOf = (orderId: string) =>
+  rows("SELECT number FROM adr_numbers WHERE order_id = ? ORDER BY number", orderId).map(({ number }) => number);
+
+/** The brief of a worker that is started on the order, once it has ended. */
+async function briefOf(role: string, slug: string) {
+  const { terminal, runDir } = started(role, slug, "say OUTCOME: done");
+  const brief = readFileSync(join(runDir, "brief.md"), "utf8");
+  await finished(terminal);
+  await blocked(slug);
+  return brief;
+}
+
+test("a factory that has not opted in reserves no number", async () => {
+  const id = await drafted(proposing(writingAdrs("Keep a store", "A store.")));
+  const [made] = handIn(id);
+  await blocked(made!.slug);
+  assert.equal(reservations(), 0);
+  assert.ok(!(await briefOf("planner", made!.slug)).includes("## ADR numbers"));
+});
+
+const handingIn = (id: string) =>
+  new Promise<{ order: string; slug: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "curate", "hand-in", id], { cwd: repo, env: process.env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (data) => (stdout += data));
+    child.stderr.on("data", (data) => (stderr += data));
+    child.on("close", (code) => (code === 0 ? resolve(JSON.parse(stdout).orders[0]) : reject(new Error(stderr))));
+  });
+
+const numberingFactory = `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-churn:
+  id: t
+  account: personal
+  merge:
+    target: main
+  limits:
+    attempts: 2
+  adrNumbering:
+    directory: notes/decisions
+    filenamePattern: '^D(\\d+)_.+\\.txt$'
+  checks:
+    typecheck: { run: "true" }
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: planner
+      prompt: Plan.
+      to: work
+    work:
+      worker: implementer
+      prompt: Do the work.
+      x-churn: { checks: [typecheck] }
+      to: review
+    review:
+      worker: reviewer
+      prompt: Review.
+      to:
+        - stage: work
+          when: Changes.
+          x-churn: { outcomes: [changes_requested] }
+        - stage: end
+          when: Approved.
+          x-churn: { outcomes: [approve] }
+    finish:
+      worker: tester-fixer
+      prompt: Verify.
+      x-churn: { checks: [typecheck] }
+      to: end
+`;
+
+test("two hand-ins at once get different numbers, which their briefs name, and none is given again", async () => {
+  const files = {
+    ".factory/factory.yaml": numberingFactory,
+    ".factory/workers/planner/worker.md": worker("spec"),
+    ".factory/workers/implementer/worker.md": worker("implement"),
+    ".factory/workers/reviewer/worker.md": worker("review"),
+    ".factory/workers/tester-fixer/worker.md": worker("verify"),
+    "notes/decisions/D0007_a.txt": "seven\n",
+    "notes/decisions/index.txt": "unrelated\n",
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), text);
+  }
+  git(repo, "add", ".factory", "notes");
+  git(repo, "commit", "-q", "-m", "number the ADRs");
+  writeFileSync(join(repo, "notes/decisions/D0050_b.txt"), "not committed\n");
+
+  const decisions = ["The first decision.", "The second decision."];
+  const ids = [
+    await drafted(proposing(writingAdrs("Decide the first", decisions[0]!))),
+    await drafted(proposing(writingAdrs("Decide the second", decisions[1]!))),
+  ];
+  const made = await Promise.all(ids.map(handingIn));
+  assert.deepEqual(made.flatMap(({ order }) => numbersOf(order)).sort(), [8, 9]);
+
+  for (const [index, { order, slug }] of made.entries()) {
+    await blocked(slug);
+    const [number] = numbersOf(order);
+    for (const role of ["planner", "implementer"]) {
+      const brief = await briefOf(role, slug);
+      const section = brief.slice(brief.indexOf("## ADR numbers"));
+      assert.ok(section.startsWith("## ADR numbers"), brief);
+      assert.ok(section.includes(`- ${number}: ${decisions[index]}`), section);
+      assert.ok(!section.includes(decisions[1 - index]!), section);
+    }
+  }
+
+  const cancelled = churn(["cancel", made[0]!.order]);
+  assert.equal(cancelled.status, 0, cancelled.stderr);
+  const id = await drafted(proposing(writingAdrs("Decide two more", ["A third.", "A fourth."])));
+  const [third] = handIn(id);
+  assert.deepEqual(numbersOf(third!.order), [10, 11]);
+  await blocked(third!.slug);
+
+  const count = reservations();
+  assert.deepEqual(handIn(id), []);
+  assert.equal(reservations(), count);
+});
+
+const guessed = [{ field: "title", kind: "internal" as const, text: "The title names it." }];
+const feature = (title: string, needs_adr: string[], slices: FeatureDraft["slices"]) => ({
+  calls: [["propose_feature", {
+    ...sliced, title, assumptions: guessed, decisions: { follows: [], needs_adr }, slices,
+  } satisfies FeatureDraft]],
+});
+
+test("a one-order feature gets all its numbers, and each slice of a split one its own", async () => {
+  const whole = await drafted(feature("Build as one", ["E.", "F."], [
+    { ...slice("s1"), needs_adr: "E." }, { ...slice("s2"), needs_adr: "F." },
+  ]));
+  const [one, ...others] = handIn(whole);
+  assert.deepEqual(others, []);
+  assert.deepEqual(numbersOf(one!.order), [12, 13]);
+  await blocked(one!.slug);
+
+  const split = await drafted(feature("Build in slices", ["G.", "H."], [
+    { ...slice("s1"), kind: "spike", needs_adr: "G." }, { ...slice("s2"), needs_adr: ["H."] }, slice("s3"),
+  ]));
+  const orders = handIn(split);
+  assert.deepEqual(orders.map(({ order }) => numbersOf(order)), [[14], [15], [], []]);
+  for (const { slug } of orders.slice(0, 3)) await blocked(slug);
+});
+
+test("an order that needs no ADR, or that no draft made, gets no number", async () => {
+  const count = reservations();
+  const id = await drafted(proposing(writingAdrs("Decide nothing", null)));
+  const [made] = handIn(id);
+  await blocked(made!.slug);
+  const goal = join(root, "goal.md");
+  writeFileSync(goal, "Do it directly.\n");
+  const direct = churn(["order", "--title", "Direct work", "--goal-file", goal, "--direct"]);
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(reservations(), count);
 });

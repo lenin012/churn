@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { adrNumbersSection } from "../../src/adr-numbers.ts";
 import {
   adrNumbersOf, cancelOrder, createRequest, type Db, type DraftOrder, handIn, openDb, setMerged, transaction,
 } from "../../src/db.ts";
@@ -28,6 +29,21 @@ const give = (db: Db, adrs: string[], made = factory(), repo = "/repo") =>
 const numbers = (db: Db, orderId: string) => adrNumbersOf(db, orderId).map((adr) => adr.number);
 const rows = (db: Db) => db.prepare("SELECT COUNT(*) AS n FROM adr_numbers").get()!.n;
 const never = () => assert.fail("the default branch must not be read");
+
+test("the brief section names each number, decision, directory and pattern, and is empty for none", () => {
+  const where = { directory: "notes/decisions", filenamePattern: "^D(\\d+)_" };
+  const section = adrNumbersSection([
+    { number: 8, decision: "A store.", ...where },
+    { number: 9, decision: "A\ncache.", ...where },
+  ]);
+  for (const text of [
+    "## ADR numbers", "- 8: A store.\n- 9: A cache.\n", "`notes/decisions`", "`^D(\\d+)_`", "leading zeros",
+    "Use only these numbers for new ADRs. Take another only if a check reports a duplicate, and then as that check says.",
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  assert.equal(adrNumbersSection([]), "");
+});
 
 test("numbers start above the highest, without filling gaps, one for each description", () => {
   const db = newDb();

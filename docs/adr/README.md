@@ -4,7 +4,7 @@ An ADR records one decision that is costly to reverse, the constraint that force
 
 ## Convention
 
-- File name: `NNNN-short-title.md`. Numbers are four digits, increase by one, and are never reused.
+- File name: `NNNN-short-title.md`. Numbers are four digits, increase by one, and are never reused. A project with `adrNumbering` can have gaps: cancelled work keeps the numbers it was given ([ADR 0098](0098-reserve-adr-numbers-at-hand-in.md)).
 - Copy `0000-adr-template.md`. Keep one decision per file and about one screen of text.
 - Status is one of `proposed`, `accepted`, `superseded by NNNN`, `rejected`.
 - Write an ADR when a change adds a dependency, moves a boundary between packages, changes a file format or stored shape, changes who may approve or merge, or drops something an ADR promises.
@@ -84,6 +84,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | monetary ceiling | A grant's optional limit on the money that its paid launches may cost (ADR 0080). |
 | reservation | The worst-case cost of one paid launch, held against a monetary ceiling until its usage is known (ADR 0080). |
 | milestone | A point in delegated work that is reported to the owner. |
+| ADR reservation | An ADR number that Hand in gives one work order and never gives again (ADR 0098). |
 | Autopilot | The owner console's delegated work. Its modes are Read-only, where the assistant changes nothing in the factory; Assisted, where the owner confirms each delegated operation; and Autopilot, where the operations that a live grant allows need no confirmation. |
 | project | One registered code repository with its factory: what the owner picks and sees. It is not a workspace or a machine. |
 | repository | A Git repository alone. The code repository holds the product; a project home holds a factory. |
@@ -219,3 +220,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0095](0095-limit-check-environments-and-order-worktree-hooks.md) | A check gets a short environment, and Churn's Git runs no hooks in order worktrees | proposed |
 | [0096](0096-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
 | [0097](0097-opt-in-to-curator-defaults.md) | The owner may opt a request in to the curator's defaults | proposed |
+| [0098](0098-reserve-adr-numbers-at-hand-in.md) | Hand in reserves a work order's ADR numbers | proposed |

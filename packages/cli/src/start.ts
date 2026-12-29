@@ -13,10 +13,11 @@ import { checkAccount, factoryId, laneDefinition, loadDefinition, loadUserConfig
 import { createHcDriver } from "@churn/hc";
 import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
+import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
-  allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
+  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
   oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
   workOf,
 } from "./db.ts";
@@ -443,6 +444,8 @@ export async function launchAttempt(
       section += workSoFar({ worktree: worktree.path, target, plan: reportOf(orderId, "spec") });
     }
     if (session.why) console.error(`attempt ${id} ${session.why}`);
+    // Every retry and step gets it again, from what Hand in stored.
+    if (role.kind === "spec" || role.kind === "implement") section += adrNumbersSection(adrNumbersOf(db, orderId));
     const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
 
     const named = role.kind === "implement"
