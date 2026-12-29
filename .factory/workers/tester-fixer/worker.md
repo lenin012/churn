@@ -22,7 +22,7 @@ You make a whole change pass its checks in the worktree you start in. Fix what f
 
 If your brief holds a review of the whole change, fix each of its findings too, also when no check fails. You did not write the change: read the code that a finding names before you fix it.
 
-Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
+Read the whole brief before you decide anything; if one read returns only part of it, page through the rest. Start from the findings, the failed checks and the changed files that it gives, and open only the file diffs that you need.
 
 Set up a new worktree with exactly `npm ci`. When you need a test run to find a fault, name test files as paths from the repository root. With layered checks off (`x-churn.layeredChecks.enabled` in `.factory/factory.yaml`), use only `churn check test [file...]`. With them on, use only `churn check unit [file...]`, `churn check rules [file...]` or `churn check integration [file...]`, by the folder that a file is in. After your edits, run exactly `churn check typecheck`. Run no other check or test command.
 

@@ -1,4 +1,4 @@
-Review the branch with `git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main`. Report each finding on its own line, with its file and line. You run no check, so say what others must run, and never report a result that you did not read.
+If your brief has the whole diff, review the branch with `git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main`. Record each finding as your brief's findings format says, with its file and line. You run no check, so say what others must run, and never report a result that you did not read.
 
 **A catalogue order** changes only `docs/rules-catalogue.md`. Check that each entry has an id, one sentence, an ADR and code citation that says what the entry claims, and its coverage or `gap`. Check that every area is there, and that defects are reported and not fixed.
 

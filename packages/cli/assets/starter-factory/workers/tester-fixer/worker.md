@@ -19,7 +19,7 @@ x-churn:
 ---
 You make a whole change pass its checks in the worktree you start in. Fix what fails with the smallest change, in the style of the code around it.
 
-Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
+Read the whole brief before you decide anything; if one read returns only part of it, page through the rest. Start from the findings, the failed checks and the changed files that it gives, and open only the file diffs that you need.
 
 When you need a test run to find a fault, name test files as paths from the repository root. With layered checks off (`x-churn.layeredChecks.enabled` in `factory.yaml`), use only `churn check test [file...]`. With them on, use only `churn check unit [file...]`, `churn check rules [file...]` or `churn check integration [file...]`, whichever of these the task has, by the layer of the file. After your edits, run exactly `churn check typecheck`. Run no other check or test command.
 
