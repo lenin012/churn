@@ -1,6 +1,7 @@
 // The rules orders-46 to orders-57 and orders-59 of docs/rules-catalogue.md. orders-58, and the driver's part of orders-57,
 // are proved in packages/agents/test/rules and packages/wt/test/rules.
 import { foreman as decides, factoryYaml } from "./landing-16-30-fixtures.ts";
+import { granted } from "./orders-31-45-fixtures.ts";
 import { type Laned, noted, noting, says, type Step, usesTool, watch } from "./orders-46-59-fixtures.ts";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
@@ -18,6 +19,8 @@ const {
 const { check } = await import("../../src/check.ts");
 const { runCheck } = await import("../../src/checks.ts");
 const { curateAnswer, curateDiscard, curateHandIn, handInDraft } = await import("../../src/curate.ts");
+const { handInDelegated } = await import("../../src/delegated-hand-in.ts");
+const { confirmAction } = await import("../../src/delegation.ts");
 const { wakeDetached, wakeQueued } = await import("../../src/detach.ts");
 const { default: foremanTools } = await import("../../src/foreman.ts");
 const { cancel } = await import("../../src/order.ts");
@@ -75,7 +78,7 @@ const withoutLanes = (l: Laned) => {
 };
 const withCurator = (l: Laned) => l.declare("workers/curator/worker.md",
   "---\ndescription: The curator.\nharness: { type: pi, model: fake/fake }\n---\nDraft it.\n");
-const revisionOf = (l: Laned, requestId: string) =>
+const revisionOf = (l: Pick<Laned, "db">,requestId: string) =>
   requestRevision(requestRows(l.db).find((row) => row.requestId === requestId)!);
 
 /** An order that `churn start` made, which nobody handed to the foreman. Its first task has passed. */
@@ -257,13 +260,17 @@ test("orders-48 the tools of a foreman whose wake has ended refuse every call an
 const MARKS = ["CHURN_WORKER", "CHURN_ATTEMPT", "CHURN_CHECK_ENV"];
 const variables = {
   WANTED: "wanted", UNNAMED: "unnamed", ACCOUNT_TOKEN: "account", ROLE_TOKEN: "role", DROPPED: "dropped", PRIVATE_KEY: "private",
+  // In place of the login of whoever runs the tests, which must neither decide a result nor be printed.
+  ANTHROPIC_API_KEY: "synthetic",
 };
 
-/** A check that names every variable, the marks too, in a factory whose worker and account have secrets. */
+/** A check that names every variable but one, in a factory whose worker and account have secrets. */
 function withSecrets(t: TestContext) {
+  const earlier = Object.fromEntries(Object.entries(process.env).filter(([name]) => Object.hasOwn(variables, name)));
   Object.assign(process.env, variables);
   t.after(() => {
     for (const name of [...Object.keys(variables), ...MARKS]) delete process.env[name];
+    Object.assign(process.env, earlier);
   });
   const inheritEnv = ["WANTED", "ACCOUNT_TOKEN", "ROLE_TOKEN", "DROPPED", "PRIVATE_KEY", "ANTHROPIC_API_KEY", "ABSENT"];
   const l = noting(t, { checks: { typecheck: { inheritEnv } } });
@@ -277,9 +284,8 @@ function withSecrets(t: TestContext) {
 }
 
 /** Of a check's environment, the variables of these tests and the marks. */
-const shown = (env: Record<string, string>) => Object.fromEntries(
-  Object.entries(env).filter(([name]) => Object.hasOwn(variables, name) || name.startsWith("CHURN_") || name.startsWith("ANTHROPIC_")),
-);
+const shown = (env: Record<string, string>) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => Object.hasOwn(variables, name) || name.startsWith("CHURN_")));
 
 // The catalogue's defect of this rule stays open, and nothing here says that the code conforms to both ADRs:
 // "**D-08 (orders-49).** `docs/adr/0022-launch-sets-the-login-and-marks-the-worker.md:37` says that checks also run with
@@ -373,38 +379,46 @@ test("orders-50 an attempt whose agent had not begun is not lost, and is not cha
 });
 
 /** The `Hand in:` lines that the foreman is shown for the newest event. */
-function handInLines(l: Laned, orderId: string) {
-  const prompt = eventPrompt(orderHistory(l.db, orderId), nextEvent(l.db, orderId)!, { roles: [], attempts: 2 });
-  return prompt.split("\n").filter((line) => line.startsWith("Hand in:"));
-}
-const handedInAt = (l: Laned, requestId: string) =>
+const handInLines = ({ db }: Pick<Laned, "db">, orderId: string) =>
+  eventPrompt(orderHistory(db, orderId), nextEvent(db, orderId)!, { roles: [], attempts: 2 })
+    .split("\n").filter((line) => line.startsWith("Hand in:"));
+const handedInAt = (l: Pick<Laned, "all">, requestId: string) =>
   l.all("SELECT updated_at FROM requests WHERE request_id = ?", requestId)[0]!.updated_at;
 
-test("orders-51 every prompt says who handed the order in, and calls an unrecorded actor unknown", async (t) => {
-  const actors = [
-    ["owner_hand_in", "explicit, by the owner,"],
-    ["grant_hand_in", "by the factory under the owner's grant, not by the owner,"],
-    [undefined, undefined],
-  ] as const;
-  for (const [by, actor] of actors) {
-    for (const origin of ["owner", "external"] as const) {
-      for (const lane of ["docs", undefined]) {
-        const l = noting(t);
-        if (!lane) withoutLanes(l);
-        const requestId = l.request("A request.", origin);
-        finishRequest(l.db, requestId, { kind: "order", order: orderDraft(lane ? inLane : {}) });
-        const [made] = await handInDraft(l.paths, l.db, requestId, { by, wake: () => {} });
-        const at = handedInAt(l, requestId);
-        const how = actor ? `${actor} at ${at}` : `done at ${at}, actor unknown (not recorded)`;
-        const line = `Hand in: ${how}; request origin: ${origin}; lane: ${lane ?? "default route"}`;
-        assert.deepEqual(handInLines(l, made!.orderId), [line]);
-        // The prompt of a later event says the same.
-        l.settleAll(made!.orderId);
-        addInput(l.db, made!.orderId, "I handed this in myself.");
-        assert.deepEqual(handInLines(l, made!.orderId), [line]);
-      }
+/** The foreman is told this of the request's order, also at a later event. */
+function assertTold(l: Pick<Laned, "db" | "all" | "settleAll">, requestId: string, how: (at: unknown) => string, rest: string) {
+  const [{ order_id: orderId }] = l.all("SELECT order_id FROM request_orders WHERE request_id = ?", requestId) as [any];
+  const line = `Hand in: ${how(handedInAt(l, requestId))}; request origin: ${rest}`;
+  assert.deepEqual(handInLines(l, orderId), [line]);
+  l.settleAll(orderId);
+  addInput(l.db, orderId, "I handed this in myself.");
+  assert.deepEqual(handInLines(l, orderId), [line]);
+}
+const byOwner = (at: unknown) => `explicit, by the owner, at ${at}`;
+
+test("orders-51 every prompt says that the owner handed the order in, and calls an unrecorded actor unknown", async (t) => {
+  for (const origin of ["owner", "external"] as const) {
+    for (const [lane, recorded] of [["docs", true], ["docs", false], [undefined, true], [undefined, false]] as const) {
+      const l = noting(t);
+      if (!lane) withoutLanes(l);
+      const requestId = l.request("A request.", origin);
+      finishRequest(l.db, requestId, { kind: "order", order: orderDraft(lane ? inLane : {}) });
+      await (recorded ? curateHandIn(requestId) : handInDraft(l.paths, l.db, requestId, { wake: () => {} }));
+      assertTold(l, requestId, recorded ? byOwner : (at) => `done at ${at}, actor unknown (not recorded)`,
+        `${origin}; lane: ${lane ?? "default route"}`);
     }
   }
+});
+
+test("orders-51 a delegated Hand in is the grant's, or the owner's if they confirmed it", async (t) => {
+  const l = await granted(t);
+  const [under, confirmed] = [l.drafted(), l.drafted()];
+  await l.handIn(under);
+  assertTold(l, under, (at) => `by the factory under the owner's grant, not by the owner, at ${at}`, "external; lane: default route");
+  const revision = revisionOf(l, confirmed)!;
+  const { confirmationId } = confirmAction(l.db, l.authority, { action: "hand_in", target: confirmed, revision, input: null });
+  await handInDelegated({ ...l, wake: () => {} }, { id: "yes", confirmationId, actor: "assistant" }, { requestId: confirmed, revision });
+  assertTold(l, confirmed, byOwner, "external; lane: default route");
 });
 
 test("orders-51 a clean draft of the owner's own request that hands itself in is said to have", async (t) => {
