@@ -1,0 +1,571 @@
+// The rules retries-01 to retries-12 of docs/rules-catalogue.md: how often work and merges are tried again, and what a
+// review allows.
+import { forSeeds, piRuns, printed, project } from "./project.ts";
+import { failures, type FileChange, fixer, records, reviewer, station, worktree } from "./retries-01-12-fixtures.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  addInput, addReviewedTask, addTask, blockOrder, blockRejected, finishAttempt, holdOrder, latestReview, mergeRefusal,
+  orderById, recordMergeFailure, recordResult, releaseOrder, reopenDelegated, retireTask, setNotStarted, settleLost,
+  settleRejected, settleStopped,
+} from "../../src/db.ts";
+import { changeId } from "../../src/review.ts";
+
+type Records = ReturnType<typeof records>;
+
+const at = () => new Date().toISOString();
+const pick = <T>(random: (n: number) => number, from: readonly T[]): T => from[random(from.length)]!;
+const refusal = (asked: ReturnType<Records["ask"]>) => ("refused" in asked ? asked.refused : assert.fail(JSON.stringify(asked)));
+const added = (asked: ReturnType<Records["ask"]>) => {
+  assert.ok("n" in asked && asked.added, JSON.stringify(asked));
+  return asked.n;
+};
+/** The request was met before, by task `n`. */
+const isTask = (asked: ReturnType<Records["ask"]>, n: number) => {
+  assert.ok("n" in asked, JSON.stringify(asked));
+  assert.deepEqual([asked.n, asked.added], [n, false]);
+};
+
+test("retries-01: a task gets its charged attempts, however many uncharged ones lie between them", (t) => {
+  const { db, order, start, started } = project(t);
+  const report = (id: string, result: string, outcome?: string) => {
+    recordResult(db, id, { result, outcome, changedLines: 1, endedAt: at() });
+    finishAttempt(db, id, false);
+  };
+  const charged: ((id: string) => unknown)[] = [
+    (id) => report(id, "reported", "failed"),
+    (id) => report(id, "no_report"),
+    (id) => report(id, "over_minutes"),
+    (id) => report(id, "over_diff", "done"),
+    (id) => assert.equal(settleLost(db, id), true),
+  ];
+  const uncharged: ((id: string, orderId: string) => unknown)[] = [
+    (id) => assert.equal(setNotStarted(db, id, "no terminal"), true),
+    (id, orderId) => {
+      holdOrder(db, orderId, "owner");
+      assert.equal(settleStopped(db, id), true);
+      releaseOrder(db, orderId);
+    },
+    ...(["no_report", "over_minutes", "lost"] as const).map((result) => (id: string) =>
+      assert.ok(settleRejected(db, id, { result, endedAt: at(), rejection: { window: "session", resetsAt: at() } }))),
+  ];
+  let free = 0;
+  forSeeds(40, (random, seed) => {
+    const { orderId } = order(`s${seed}`);
+    addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+    const attempts = 1 + random(3);
+    // The owner's input gives no attempt back.
+    const next = () => addInput(db, orderId, "Go on.");
+    for (let used = 0; used < attempts; ) {
+      const id = started(orderId, next(), { attempts, fromQueue: true });
+      if (random(2)) {
+        pick(random, charged)(id);
+        used++;
+      } else {
+        pick(random, uncharged)(id, orderId);
+        free++;
+      }
+    }
+    for (const fromQueue of [true, false]) {
+      assert.deepEqual(start(orderId, next(), { attempts, fromQueue }), { refused: "task 1 has no attempts left" });
+    }
+  });
+  assert.ok(free > 20, `${free} uncharged`);
+});
+
+test("retries-01: a queued start takes the limit from `limits.attempts` of the factory", async (t) => {
+  const { db, orderId, eventId, all, start, settleAll, wake } = station(t);
+  addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+  const running = () => all("SELECT attempt_id FROM attempts WHERE result = 'running'").map((row) => row.attempt_id as string);
+  /** Queues the task, as if any number of attempts were allowed, and wakes the order. */
+  const queued = async (event: string) => {
+    holdOrder(db, orderId, "owner");
+    assert.deepEqual(start(orderId, event, { attempts: 99 }), { queued: true });
+    releaseOrder(db, orderId);
+    settleAll(orderId);
+    await wake();
+  };
+  let event = eventId;
+  // The factory allows two charged ones, and the first of these is not charged.
+  for (const isCharged of [false, true, true]) {
+    await queued(event);
+    const [id, ...more] = running();
+    assert.ok(id && !more.length, printed.join("\n"));
+    if (isCharged) settleLost(db, id);
+    else setNotStarted(db, id, "no terminal");
+    event = addInput(db, orderId, "Go on.");
+  }
+  await queued(event);
+  assert.deepEqual(running(), []);
+  const { state, reason } = orderById(db, orderId);
+  assert.deepEqual([state, reason], ["blocked", "task 1 has no attempts left"]);
+});
+
+test("retries-02: failed merges are taken up to the cap, which only the owner's input gives again", (t) => {
+  const { db, order, all, settleAll } = project(t);
+  let refused = 0;
+  let resets = 0;
+  forSeeds(60, (random, seed) => {
+    const { orderId } = order(`s${seed}`);
+    const cap = 1 + random(3);
+    const failed = () => all("SELECT 1 FROM events WHERE order_id = ? AND kind = 'merge_failed'", orderId).length;
+    let used = 0;
+    for (let i = 0; i < 14; i++) {
+      const what = random(6);
+      if (what === 0) {
+        addInput(db, orderId, "Go on.");
+        if (used >= cap) resets++;
+        used = 0;
+      } else if (what === 1) {
+        // The word of a grant is not the owner's.
+        settleAll(orderId);
+        blockOrder(db, orderId, "stuck");
+        assert.ok(reopenDelegated(db, orderId, "Go on.", "grant"));
+      } else {
+        blockOrder(db, orderId, "stuck");
+        const before = failed();
+        const taken = recordMergeFailure(db, orderId, pick(random, Object.values(failures)), cap);
+        assert.equal(taken, used < cap);
+        assert.equal(failed(), before + Number(taken));
+        assert.equal(orderById(db, orderId).state, taken ? "open" : "blocked");
+        if (taken) used++;
+        else refused++;
+      }
+    }
+  });
+  assert.ok(refused > 20 && resets > 10, `${refused} refused, ${resets} resets`);
+});
+
+const findings = "a.ts:1 says `mine`, not \"theirs\".\n\n```ts\nconst x = $HOME;\n```\n\n## b.ts\n  - $& and $1\tstay  as they are\n    * so does `~~~~`";
+
+test("retries-03: every third rejection since the owner's last input blocks with its findings, and no other review does", (t) => {
+  const { db, orderId, run, review, delegated } = records(t);
+  let blocks = 0;
+  forSeeds(12, (random, seed) => {
+    addInput(db, orderId, "Go on.");
+    let rejections = 0;
+    for (let i = 0; i < 12; i++) {
+      const what = random(8);
+      const summary = `${findings} ${seed}.${i}`;
+      if (what === 0) {
+        addInput(db, orderId, "Go on.");
+        rejections = 0;
+      } else if (what === 1) {
+        delegated();
+      } else if (what === 2) {
+        assert.equal(blockRejected(db, orderId, review("approve", summary)), undefined);
+      } else if (what === 3) {
+        // One that did not complete is no rejection.
+        const ended = run(reviewer, { outcome: "changes_requested", passed: false });
+        assert.equal(blockRejected(db, orderId, ended), undefined);
+        db.prepare("UPDATE tasks SET state = 'passed'").run();
+      } else {
+        const reason = blockRejected(db, orderId, review("changes_requested", summary));
+        const order = orderById(db, orderId);
+        if (++rejections < 3) {
+          assert.deepEqual([reason, order.state], [undefined, "open"]);
+          continue;
+        }
+        assert.ok(reason?.endsWith(`\n\n${summary}`), reason);
+        assert.deepEqual([order.state, order.reason], ["blocked", reason]);
+        blocks++;
+        addInput(db, orderId, "Go on.");
+        rejections = 0;
+      }
+    }
+  });
+  assert.ok(blocks > 5, `${blocks} blocks`);
+});
+
+test("retries-03: the wake after the third rejection blocks the order and asks no model", async (t) => {
+  const { db, orderId, review, settleAll, unsettled, wake } = station(t);
+  for (const n of [1, 2]) review("changes_requested", `${n}`);
+  settleAll(orderId);
+  review("changes_requested", findings);
+  await wake();
+  const { state, reason } = orderById(db, orderId);
+  assert.equal(state, "blocked");
+  assert.ok(reason!.endsWith(`\n\n${findings}`), reason!);
+  assert.deepEqual([unsettled(orderId), piRuns.length], [[], 0]);
+});
+
+test("retries-04: the first review of a one-order feature whose findings do not fit one task blocks it at once", async (t) => {
+  const { db, orderId, worker, wake, unsettled } = station(t, "whole");
+  await worker("implementer", "OUTCOME: done");
+  await worker(reviewer, `${findings}\nOUTCOME: too_large`);
+  assert.equal(latestReview(db, orderId)!.outcome, "too_large");
+  assert.equal(orderById(db, orderId).state, "open");
+
+  await wake();
+  const { state, reason } = orderById(db, orderId);
+  assert.equal(state, "blocked");
+  assert.match(reason!, /^the review says that its findings do not fit one task\./);
+  assert.ok(reason!.endsWith(`\n\n${findings}`), reason!);
+  assert.deepEqual([unsettled(orderId), piRuns.length], [[], 0]);
+});
+
+test("retries-04: a review of a one-order feature whose findings fit one task does not block it", (t) => {
+  const { db, orderId, review } = records(t, "whole");
+  assert.equal(blockRejected(db, orderId, review("changes_requested")), undefined);
+  assert.equal(orderById(db, orderId).state, "open");
+});
+
+for (const outcome of ["approve", "changes_requested"]) {
+  test(`retries-05: a review that reports ${outcome} of a one-order feature goes to one tester-fixer, and to no review`, (t) => {
+    const { db, orderId, eventId, run, review, ask, mergeFails } = records(t, "whole");
+    const merge = () => mergeRefusal(db, orderId, "owner", true);
+    assert.match(refusal(ask(fixer, eventId)), /works after the review/);
+    const done = run("implementer");
+    assert.equal(merge(), "the change has no review");
+    added(ask(reviewer, done));
+    const reviewed = review(outcome);
+    assert.equal(merge(), "the tester-fixer has not passed since the review");
+
+    assert.match(refusal(ask(reviewer, reviewed)), /gets one review/);
+    assert.match(refusal(ask("implementer", reviewed)), /only the tester-fixer works/);
+    const n = added(ask(fixer, reviewed));
+    isTask(ask(fixer, reviewed), n);
+    const fixed = run(fixer);
+    assert.equal(merge(), undefined);
+    assert.match(refusal(ask(fixer, fixed)), /needs a failed merge or the owner's word/);
+    assert.match(refusal(ask(reviewer, fixed)), /gets one review/);
+
+    const failed = mergeFails(failures.check);
+    assert.match(refusal(ask(reviewer, failed)), /gets one review/);
+    added(ask(fixer, failed));
+    run(fixer);
+    // The owner may ask for another reading.
+    added(ask(reviewer, addInput(db, orderId, "Review it again.")));
+  });
+
+  test(`retries-05: the tester-fixer of a one-order feature gets the report of a review that says ${outcome}`, async (t) => {
+    const { worker } = station(t, "whole");
+    await worker("implementer", "OUTCOME: done");
+    await worker(reviewer, `${findings}\nOUTCOME: ${outcome}`);
+    const { brief } = await worker(fixer, "OUTCOME: failed");
+    assert.ok(brief.includes(`\n${findings}\n`), brief);
+    assert.match(brief, outcome === "approve" ? /The reviewer approved the change\./ : /The reviewer found faults\./);
+  });
+}
+
+test("retries-05: a one-order feature sent back at the merge stop gets one tester-fixer task and no review", (t) => {
+  const { db, orderId, run, review, ask } = records(t, "whole");
+  run("implementer");
+  review("approve");
+  run(fixer);
+  assert.equal(mergeRefusal(db, orderId, "owner", true), undefined);
+  blockOrder(db, orderId, "only the owner merges it", { action: { kind: "merge", protectedPaths: [] } });
+  const back = addInput(db, orderId, "Rename it.");
+  assert.match(mergeRefusal(db, orderId, "owner", true)!, /no task has revised it/);
+  assert.match(refusal(ask(reviewer, back)), /gets one review/);
+  assert.match(refusal(ask("implementer", back)), /only the tester-fixer works/);
+  const n = added(ask(fixer, back));
+  isTask(ask(fixer, back), n);
+
+  const fixed = run(fixer);
+  assert.equal(mergeRefusal(db, orderId, "owner", true), undefined);
+  for (const role of [fixer, reviewer]) refusal(ask(role, fixed));
+});
+
+const verdicts: [kind: "standalone" | "whole", outcome: string, completes: boolean][] = [
+  ["standalone", "approve", true],
+  ["standalone", "changes_requested", true],
+  ["standalone", "too_large", false],
+  ["whole", "approve", true],
+  ["whole", "changes_requested", true],
+  ["whole", "too_large", true],
+  ["standalone", "needs_input", false],
+  ["standalone", "failed", false],
+  ["standalone", "done", false],
+];
+for (const [kind, outcome, completes] of verdicts) {
+  test(`retries-06: a review of a ${kind} order that reports ${outcome} ${completes ? "completes" : "does not complete"}`, async (t) => {
+    const { db, orderId, all, worker } = station(t, kind);
+    await worker("implementer", "OUTCOME: done");
+    const head = worktree.head;
+    const { id } = await worker(reviewer, `Read.\nOUTCOME: ${outcome}`);
+    assert.deepEqual(
+      latestReview(db, orderId),
+      completes ? { attemptId: id, outcome, change: changeId(worktree.path, "main") } : undefined,
+    );
+    assert.equal(all("SELECT state FROM tasks WHERE role = ?", reviewer)[0]!.state, completes ? "passed" : "failed");
+    // It commits nothing itself.
+    assert.equal(worktree.head, head);
+  });
+}
+
+test("retries-06: a review that ends without a report does not complete", async (t) => {
+  const { db, orderId, worker } = station(t);
+  await worker("implementer", "OUTCOME: done");
+  await worker(reviewer, undefined);
+  assert.equal(latestReview(db, orderId), undefined);
+});
+
+const disturbances: [what: string, disturb: () => void, why: RegExp][] = [
+  ["a tracked file changed", () => worktree.modified.push("a.txt"), /the worktree has uncommitted changes/],
+  ["a file was added", () => worktree.untracked.push("new.txt"), /the worktree has uncommitted changes/],
+  ["a commit was made", () => (worktree.head = "e".repeat(40)), /HEAD moved during the review/],
+];
+for (const [what, disturb, why] of disturbances) {
+  for (const outcome of ["approve", "changes_requested"]) {
+    test(`retries-06: a review that reports ${outcome} does not complete if ${what} meanwhile`, async (t) => {
+      const { db, orderId, all, worker } = station(t);
+      await worker("implementer", "OUTCOME: done");
+      const { id, code } = await worker(reviewer, `Read.\nOUTCOME: ${outcome}`, { during: disturb });
+      assert.equal(latestReview(db, orderId), undefined);
+      assert.equal(code, 1);
+      assert.equal(all("SELECT state FROM tasks WHERE role = ?", reviewer)[0]!.state, "failed");
+      const { payload } = all("SELECT payload FROM events WHERE event_id = ?", `ended:${id}`)[0]!;
+      assert.match(JSON.parse(payload as string).error, why);
+    });
+  }
+}
+
+/** A change of one to three files, of which one may be binary. */
+function someChange(random: (n: number) => number): FileChange[] {
+  const line = () => pick(random, ["x", "  x", "-- x", "++ y", "", "@@ z", "diff --git a/b b/b", "é"]);
+  const lines = (least: number) => Array.from({ length: least + random(3) }, line);
+  return Array.from({ length: 1 + random(3) }, (_, i) => ({
+    path: `f${i}.txt`,
+    mode: "100644",
+    blobs: [`a${random(1000)}`, `b${random(1000)}`],
+    binary: i > 0 && random(4) === 0,
+    hunks: Array.from({ length: 1 + random(2) }, (_, h) => ({ at: 1 + h * 50, neighbor: "n", removed: lines(0), added: lines(2) })),
+    unended: random(4) === 0,
+  }));
+}
+
+/** The same change after main moved: other lines around it, so other positions, and other blobs of its text files. */
+const rebased = (random: (n: number) => number, change: FileChange[]): FileChange[] =>
+  change.map((file) => (file.binary ? file : {
+    ...file,
+    blobs: [`c${random(1000)}`, `d${random(1000)}`],
+    hunks: file.hunks.map((hunk) => ({ ...hunk, at: hunk.at + 1 + random(40), neighbor: `moved ${random(9)}` })),
+  }));
+
+/** Each edits the first file, which is text. */
+const edits: Record<string, (file: FileChange) => void> = {
+  "whitespace at the end of a line": ({ hunks }) => (hunks[0]!.added[0] += " "),
+  "whitespace at the start of a line": ({ hunks }) => (hunks[0]!.added[0] = `\t${hunks[0]!.added[0]}`),
+  "a CR": ({ hunks }) => (hunks[0]!.added[0] += "\r"),
+  "one more line": ({ hunks }) => hunks[0]!.added.push("x"),
+  "one line less": ({ hunks }) => hunks[0]!.added.pop(),
+  "one more removed line": ({ hunks }) => hunks[0]!.removed.push("x"),
+  "the newline at the end": (file) => (file.unended = !file.unended),
+  "the mode": (file) => (file.mode = "100755"),
+  "the path": (file) => (file.path = "renamed.txt"),
+};
+
+test("retries-07: the identity that is approved stays through a clean rebase, and changes with any edit", () => {
+  const id = (change: FileChange[]) => {
+    worktree.change = change;
+    return changeId("/worktree", "main");
+  };
+  forSeeds(60, (random) => {
+    const change = someChange(random);
+    const approved = id(change);
+    assert.notEqual(approved, "");
+    const moved = rebased(random, change);
+    assert.equal(id(moved), approved);
+    for (const [what, edit] of Object.entries(edits)) {
+      const edited = structuredClone(moved);
+      edit(edited[0]!);
+      assert.notEqual(id(edited), approved, what);
+    }
+    assert.notEqual(id([...moved, { ...moved[0]!, path: "more.txt" }]), approved, "one more file");
+    const binary: FileChange = { path: "b.bin", mode: "100644", blobs: ["1", "2"], binary: true, hunks: [] };
+    assert.notEqual(id([...moved, { ...binary, blobs: ["1", "3"] }]), id([...moved, binary]), "other binary contents");
+  });
+});
+
+test("retries-08: a review is added exactly when there is a task and every task has passed or is retired", (t) => {
+  const { db, order } = project(t);
+  let allowed = 0;
+  let refused = 0;
+  forSeeds(120, (random, seed) => {
+    const { orderId, eventId } = order(`s${seed}`);
+    const tasks = Array.from({ length: random(4) }, () => pick(random, ["passed", "passed", "passed", "retired", "waiting", "running", "failed"]));
+    for (const state of tasks) {
+      const n = addTask(db, orderId, { role: "implementer", brief: "b", checks: [] });
+      db.prepare("UPDATE tasks SET state = ?, retired_at = ? WHERE order_id = ? AND n = ?")
+        .run(state === "retired" ? "failed" : state, state === "retired" ? "now" : null, orderId, n);
+    }
+    const may = tasks.length > 0 && tasks.every((state) => state === "passed" || state === "retired");
+    const asked = addReviewedTask(db, orderId, { role: reviewer, brief: "b", checks: [] }, { reviewRole: reviewer, eventId });
+    assert.equal("n" in asked, may, `[${tasks}]: ${JSON.stringify(asked)}`);
+    if (may) allowed++;
+    else refused++;
+  });
+  assert.ok(allowed > 20 && refused > 20, `${allowed} allowed, ${refused} refused`);
+});
+
+test("retries-08: a failed task holds up the review until the owner retires it", (t) => {
+  const { db, orderId, run, ask } = records(t);
+  run("implementer", { passed: false });
+  const done = run("implementer");
+  assert.match(refusal(ask(reviewer, done)), /^task 1 is failed/);
+  const { event } = retireTask(db, orderId, 1, { by: "owner", reason: "superseded", reviewRoles: [reviewer] });
+  added(ask(reviewer, event!));
+});
+
+const again: [what: string, ask: (made: Records) => string, repeats: boolean][] = [
+  ["the end of that review", ({ all }) => all("SELECT event_id FROM events ORDER BY rowid DESC LIMIT 1")[0]!.event_id as string, false],
+  ["a merge that failed a check", ({ mergeFails }) => mergeFails(failures.check), false],
+  ["a merge that met a conflict", ({ mergeFails }) => mergeFails(failures.conflict), false],
+  ["the word of a grant", ({ delegated }) => delegated(), false],
+  ["an answer at the owner gate", ({ db, orderId }) => {
+    const eventId = addInput(db, orderId, "merge");
+    db.prepare("UPDATE events SET payload = json_set(payload, '$.answer', 'merge') WHERE event_id = ?").run(eventId);
+    return eventId;
+  }, false],
+  ["the owner's input", ({ db, orderId }) => addInput(db, orderId, "Review it again."), true],
+  ["a merge that found the approval stale", ({ mergeFails }) => mergeFails(failures.review), true],
+];
+for (const [what, event, repeats] of again) {
+  test(`retries-08: ${what} ${repeats ? "repeats" : "does not repeat"} a review that read the newest task`, (t) => {
+    const made = records(t);
+    const { run, review, ask } = made;
+    run("implementer");
+    review("approve");
+    const eventId = event(made);
+    if (repeats) {
+      const n = added(ask(reviewer, eventId));
+      isTask(ask(reviewer, eventId), n);
+    } else {
+      assert.match(refusal(ask(reviewer, eventId)), /already read the newest task/);
+      // A task that it did not read needs no such event.
+      run("implementer");
+      added(ask(reviewer, eventId));
+    }
+  });
+}
+
+test("retries-09: a review that asks for changes leads to one fix task, whichever role is asked for and however it ends", (t) => {
+  const { run, review, ask, eventId } = records(t);
+  run("implementer");
+  const first = review("changes_requested");
+  const fix = added(ask("implementer", first));
+  for (const role of ["implementer", "planner"]) isTask(ask(role, first), fix);
+  run("implementer", { passed: false });
+  isTask(ask("implementer", first), fix);
+
+  // Another review has a fix of its own, and the first one keeps its own.
+  const second = review("changes_requested");
+  const other = added(ask("planner", second));
+  assert.ok(other > fix);
+  isTask(ask("implementer", second), other);
+  isTask(ask("implementer", first), fix);
+  // The limit is that of a rejection's event.
+  assert.notEqual(added(ask("implementer", eventId)), added(ask("implementer", eventId)));
+});
+
+test("retries-09: an owner who sends the change back gets one fix task for it", (t) => {
+  const { db, orderId, run, review, ask } = records(t);
+  run("implementer");
+  review("approve");
+  blockOrder(db, orderId, "only the owner merges it", { action: { kind: "merge", protectedPaths: [] } });
+  const back = addInput(db, orderId, "Rename it.");
+  const fix = added(ask("implementer", back));
+  for (const role of ["implementer", "planner"]) isTask(ask(role, back), fix);
+  run("implementer");
+  isTask(ask("implementer", back), fix);
+});
+
+test("retries-10: a tester-fixer joins a standalone order only for a check that the newest merge failed", (t) => {
+  const { db, orderId, eventId, run, review, ask, mergeFails } = records(t);
+  const no = (event: string) => assert.match(refusal(ask(fixer, event)), /only fixes a check that the newest merge failed/);
+  no(eventId);
+  no(run("implementer"));
+  no(review("changes_requested"));
+  no(review("approve"));
+  no(addInput(db, orderId, "Fix it."));
+  no(mergeFails(failures.conflict));
+  no(mergeFails(failures.review));
+
+  const failed = mergeFails(failures.check);
+  const n = added(ask(fixer, failed));
+  isTask(ask(fixer, failed), n);
+  // An event that is not of the failure, or not the owner's word on it, starts no other one.
+  no(run(fixer));
+  added(ask(fixer, addInput(db, orderId, "Try again.")));
+  run(fixer);
+
+  const conflict = mergeFails(failures.conflict);
+  no(conflict);
+  no(failed);
+  no(addInput(db, orderId, "Try again."));
+});
+
+test("retries-10: a change that the owner sends back after a failed check gets no tester-fixer", (t) => {
+  const { db, orderId, run, ask, mergeFails } = records(t);
+  run("implementer");
+  mergeFails(failures.check);
+  blockOrder(db, orderId, "only the owner merges it", { action: { kind: "merge", protectedPaths: [] } });
+  assert.match(refusal(ask(fixer, addInput(db, orderId, "Rename it."))), /only fixes a check/);
+});
+
+test("retries-11: only the tester-fixer works on the order that lands a feature, whatever the event", (t) => {
+  const { db, orderId, eventId, run, ask, mergeFails, delegated } = records(t, "landing");
+  const others = (event: string) => {
+    for (const role of ["implementer", "planner", reviewer]) {
+      assert.equal(refusal(ask(role, event)), "only the tester-fixer works on the order that lands a feature");
+    }
+  };
+  others(eventId);
+  const n = added(ask(fixer, eventId));
+  isTask(ask(fixer, eventId), n);
+  others(run(fixer));
+  others(mergeFails(failures.check));
+  others(delegated());
+  others(addInput(db, orderId, "Go on."));
+});
+
+const landingEvents: [what: string, event: (made: Records) => string, more: boolean][] = [
+  ["the end of its task", ({ run }) => run(fixer), false],
+  ["the word of a grant", ({ delegated }) => delegated(), false],
+  ...Object.entries(failures).map(([cause, failure]): [string, (made: Records) => string, boolean] =>
+    [`a merge that failed with the cause ${cause}`, ({ mergeFails }) => mergeFails(failure), true]),
+  ["the owner's input", ({ db, orderId }) => addInput(db, orderId, "Go on."), true],
+  ["the owner who sends it back", ({ db, orderId }) => {
+    blockOrder(db, orderId, "only the owner merges it", { action: { kind: "merge", protectedPaths: [] } });
+    return addInput(db, orderId, "Rename it.");
+  }, true],
+];
+for (const [what, event, more] of landingEvents) {
+  test(`retries-11: ${what} gives a landing order ${more ? "another" : "no other"} tester-fixer task`, (t) => {
+    const made = records(t, "landing");
+    made.run(fixer);
+    const asked = made.ask(fixer, event(made));
+    if (more) added(asked);
+    else assert.match(refusal(asked), /needs a failed merge or the owner's word/);
+  });
+}
+
+test("retries-12: each fix of a standalone order, and its retry, reads the findings of its own review word for word", async (t) => {
+  const { worker } = station(t);
+  await worker("implementer", "OUTCOME: done");
+  for (const round of [1, 2]) {
+    const own = `${findings}\nround ${round}`;
+    await worker(reviewer, `${own}\nOUTCOME: changes_requested`);
+    const first = await worker("implementer", "OUTCOME: failed");
+    const retry = await worker("implementer", "OUTCOME: done", { retry: 1 + 2 * round });
+    for (const { brief } of [first, retry]) {
+      assert.ok(brief.includes(`Its findings:\n\n${own}\n`), brief);
+      assert.ok(!brief.includes(`round ${3 - round}`), brief);
+    }
+  }
+  // An approval leaves no findings to fix.
+  await worker(reviewer, `${findings}\nOUTCOME: approve`);
+  const { brief } = await worker("implementer", "OUTCOME: done");
+  assert.doesNotMatch(brief, /Its findings/);
+});
+
+test("retries-12: the tester-fixer of a one-order feature, and its retry, reads the findings word for word", async (t) => {
+  const { worker } = station(t, "whole");
+  await worker("implementer", "OUTCOME: done");
+  await worker(reviewer, `${findings}\nOUTCOME: changes_requested`);
+  for (const retry of [undefined, 3]) {
+    const { brief } = await worker(fixer, "OUTCOME: failed", { retry });
+    assert.ok(brief.includes(`\n${findings}\n`), brief);
+  }
+});
