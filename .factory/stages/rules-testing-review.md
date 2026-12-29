@@ -2,9 +2,11 @@ Review the branch with `git --no-pager -c core.fsmonitor=false diff --cached --n
 
 **A catalogue order** changes only `docs/rules-catalogue.md`. Check that each entry has an id, one sentence, an ADR and code citation that says what the entry claims, and its coverage or `gap`. Check that every area is there, and that defects are reported and not fixed.
 
-**A test order.** Check that:
+**A test order.** A test order names one area, and may name a range in it by its first and last entry ids. It covers exactly the entries of that range, in catalogue order and with both ends included; without a range, it covers the whole area. For example, in the Landing area, `landing-01` through `landing-15` covers only that range. If either end is not in the named area, or the ends are reversed, the order stops with `needs_input`, with no guess and no broader scope. Check that:
 
-- the request names one area and refers to the approved catalogue on `main` (`git --no-pager show --no-textconv main:docs/rules-catalogue.md`), the catalogue is unchanged, and every entry of the area maps to a test that would fail if the rule broke;
+- the request names one area and refers to the approved catalogue on `main` (`git --no-pager show --no-textconv main:docs/rules-catalogue.md`), and the catalogue is unchanged;
+- the report maps every covered entry, and no other, to a passing pure test that would fail if the rule broke, and each new test name starts with the entry's id;
+- for a range order, each new test and helper is in a file that holds only that range, and the diff edits, renames or deletes no file under `packages/*/test/` already on `main`; an unchanged passing test still counts;
 - generators are small, deterministic and seeded, a failure prints its seed, and no dependency was added;
 - each `src/` change is an extraction that keeps behavior;
 - no integration test was removed or weakened, and those that may be redundant are listed;

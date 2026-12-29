@@ -339,7 +339,11 @@ x-churn:
     rules-testing:
       goal: >-
         Write the catalogue of the factory's rules, or test catalogued rules with pure tests. One order does one of the
-        two: the catalogue lands first, then one order for each area. The owner approves each order before it lands. Not
+        two: the catalogue lands first, then the test orders. A test order names one area, and may name a range in it by
+        its first and last entry ids. It covers exactly the entries of that range, in catalogue order and with both ends
+        included; without a range, it covers the whole area. For example, in the Landing area, `landing-01` through
+        `landing-15` covers only that range. If either end is not in the named area, or the ends are reversed, the order
+        stops with `needs_input`, with no guess and no broader scope. The owner approves each order before it lands. Not
         for a fix, a feature or an integration test.
       blueprint:
         worker: foreman
@@ -349,7 +353,7 @@ x-churn:
           work:
             worker: rules-tester
             inputs: The request, and any failed check, review findings or directions of the owner.
-            outputs: The catalogue's areas and gaps, or each catalogue entry with its passing test, and any defects found.
+            outputs: The catalogue's areas and gaps, or each covered entry with its passing test, and any defects found.
             prompt:
               file: stages/rules-testing-work.md
             x-churn:
