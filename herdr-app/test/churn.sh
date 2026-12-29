@@ -36,6 +36,15 @@ allowance_held="$(cat <<EOF
   "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]}
 EOF
 )"
+# `timing <id>`: one order's, from test/timing.json. `timing-slow` and `timing-broken` change only it.
+if [ "$1" = timing ] && [ "$mode" != missing ] && [ "$mode" != broken ]; then
+  case "$mode" in
+    timing-slow) sleep 8 ;;
+    timing-broken) echo "stand-in: no timing" >&2; exit 1 ;;
+  esac
+  cat "$dir/timing.json"
+  exit
+fi
 # `report`: the fixtures of test/report. `costs-slow`, `costs-old`, `costs-empty` and `costs-partial` change only it.
 if [ "$1" = report ] && [ "$mode" != missing ] && [ "$mode" != broken ]; then
   # report --repo <repo> --days <n> --json

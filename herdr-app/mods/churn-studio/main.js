@@ -16,7 +16,7 @@ import { isOnboarding } from "./onboard.js";
 import { approveRepository, chooseRepository, onboardPanel, openOnboarding } from "./onboard-view.js";
 import { callChurn, followed, isOld, joinProjects, outsideOf, readState, suggestProject } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
-import { costsPage, loadCosts } from "./costs-view.js";
+import { costsPage, loadCosts, loadTiming } from "./costs-view.js";
 import { CONTENT, header as factoryHeader, NARROW, overviewBody } from "./factory-view.js";
 import { paneHead } from "./pane-view.js";
 import { initSideMenu, place, sideMenu } from "./side-menus.js";
@@ -108,6 +108,8 @@ export default class ChurnStudio extends View {
     this.action = null;
     // The cost reports read, by period and project, and whether the Costs page lists every order.
     this.reports = new Map();
+    // Why each opened order cost what it did.
+    this.timings = new Map();
     this.allCostOrders = false;
     this.flash = null;
     this.onboard = null;
@@ -201,8 +203,10 @@ export default class ChurnStudio extends View {
     }
   }
 
-  // The report behind the Costs page, or behind the overview's figure.
+  // The report behind the Costs page, or behind the overview's figure, and the timing of the order that is open.
   readCosts(cx) {
+    const open = shared(COSTS)?.open;
+    if (open) loadTiming(this, cx, open);
     const project = this.costsProject(viewState());
     if (project && window()?.visible !== false) loadCosts(this, cx, project.repo, shared(COSTS)?.days ?? 1);
   }

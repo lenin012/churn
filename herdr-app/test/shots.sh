@@ -426,7 +426,23 @@ costs_at costs-wide 1774 1000
 costs_at costs-7-days-wide 2102 1100 7
 costs_at costs-7-days-narrow 532 1380 7
 costs_at costs-order-open 1280 1380 1 '"churn/retries-count"'
-costs_at costs-order-open-wide 2102 1100 1 '"churn/retries-count"'
+costs_at costs-order-open-wide 2102 1380 1 '"churn/retries-count"'
+# A narrow page is taller than a screen before its list starts, so this copy draws the list alone.
+if want costs-order-open-narrow; then
+  sed 's/return \[headline, kinds, roles, models, waste, list\];/return [list];/' "$here/../mods/churn-studio/costs-view.js" \
+    >"$HERDR_APP_HOME/mods/churn-studio/costs-view.js"
+costs_at costs-order-open-narrow 532 1380 1 '"churn/retries-count"'
+  cp "$here/../mods/churn-studio/costs-view.js" "$HERDR_APP_HOME/mods/churn-studio/costs-view.js"
+fi
+# The two states of an opened order's cost, taken while the answer is not there.
+for state in slow broken; do
+  if want "costs-order-$state"; then
+    stop
+    start 1280 1380
+    fresh "timing-$state" factory "$(costs 1 '"churn/retries-count"')"
+    shoot "costs-order-$state"
+  fi
+done
 
 if want empty-no-terminals first-run first-run-no-churn; then
   stop

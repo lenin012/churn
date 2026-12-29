@@ -1,0 +1,47 @@
+{
+ "timings": [
+  {
+   "id": "churn/retries-count",
+   "kind": "order",
+   "title": "Count the runs of a check",
+   "state": "merged",
+   "floorMinutes": 142,
+   "handoffMinutes": 11.5,
+   "gateMinutes": 6.4,
+   "changedLines": 412,
+   "roles": {
+    "planner": {
+     "runs": 1,
+     "minutes": 4.2,
+     "wrongLifetimeRuns": 0
+    },
+    "implementer": {
+     "runs": 4,
+     "minutes": 38,
+     "wrongLifetimeRuns": 0
+    },
+    "reviewer": {
+     "runs": 3,
+     "minutes": 9.5,
+     "wrongLifetimeRuns": 0
+    },
+    "tester-fixer": {
+     "runs": 2,
+     "minutes": 26,
+     "wrongLifetimeRuns": 0
+    }
+   },
+   "lifetime": {
+    "runs": 18,
+    "listPriceUsd": 29.82,
+    "listPriceUsdByKind": {
+     "input": 1.79,
+     "cacheRead": 4.47,
+     "cacheCreation": 17.3,
+     "output": 6.26
+    },
+    "unpricedRuns": 1
+   }
+  }
+ ]
+}

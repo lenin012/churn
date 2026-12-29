@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { modelName, percent, plural, readCosts, orderLabel, reworkLine, roleName, usd } from "./costs.js";
+import { duration, modelName, percent, plural, readCosts, readTiming, orderLabel, reworkLine, roleName, usd } from "./costs.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../test/report/${name}.json`, import.meta.url), "utf8"));
 
@@ -95,4 +95,40 @@ test("the 7-day fixture has orders of each kind of name", () => {
   const names = readCosts(fixture("7"), fixture("14")).orders.map((o) => orderLabel({ orders: [] }, o).name);
   assert.ok(names.includes("Feature 89520d71"));
   assert.ok(names.includes("Add a read only production report"));
+});
+
+const timing = () => JSON.parse(readFileSync(new URL("../../test/timing.json", import.meta.url), "utf8"));
+
+test("a length of time reads in the units that fit it", () => {
+  assert.deepEqual([0, 0.5, 9, 42.4, 142, 4560].map(duration), ["0 min", "0.5 min", "9 min", "42 min", "2 h 22 min", "3 d 4 h"]);
+});
+
+test("an order's cost has its kinds, its roles and its cost for each changed line", () => {
+  const cost = readTiming(timing());
+  assert.equal(usd(cost.total), "$29.82");
+  assert.deepEqual(cost.kinds.map((k) => percent(k.share)), ["58%", "21%", "15%", "6%"]);
+  assert.equal(usd(cost.perLine), "$0.07");
+  assert.deepEqual(cost.roles.map((r) => [r.name, r.runs, r.cost]),
+    [["Planner", 1, null], ["Implementer", 4, null], ["Reviewer", 3, null], ["Tester-fixer", 2, null]]);
+  assert.equal(cost.otherRuns, 8);
+  assert.equal(cost.unpriced, 1);
+});
+
+test("an order with no known or no changed lines has no cost for each line", () => {
+  for (const changedLines of [null, 0]) {
+    const answer = timing();
+    answer.timings[0].changedLines = changedLines;
+    assert.equal(readTiming(answer).perLine, null);
+  }
+});
+
+test("a role's dollars show once the data carries them", () => {
+  const answer = timing();
+  answer.timings[0].roles.planner.listPriceUsd = 1.5;
+  assert.equal(readTiming(answer).roles[0].cost, 1.5);
+});
+
+test("an answer with no timing is refused, and a tiny amount is not nothing", () => {
+  assert.throws(() => readTiming({ timings: [] }));
+  assert.equal(usd(0.001), "<$0.01");
 });

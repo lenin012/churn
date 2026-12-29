@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, setShared, shared, terminals, theme } from "herdr";
 import * as C from "./controls.js";
-import { beforeName, counted, orderLabel, percent, periodName, PERIODS, plural, readCosts, reworkLine, usd } from "./costs.js";
+import { beforeName, counted, duration, orderLabel, percent, periodName, PERIODS, plural, readCosts, readTiming, reworkLine, usd } from "./costs.js";
 import { COSTS, OPEN } from "./native.js";
 import { callChurn } from "./project.js";
 import { badge, card, COLUMNS, emptyState, icon, path, pill, press, text, tint } from "./ui.js";
@@ -42,6 +42,22 @@ export function loadCosts(view, cx, repo, days, again = false) {
       view.reports.set(key, { costs: readCosts(report, doubled), at: Date.now() });
     } catch {
       view.reports.set(key, { failed: true, at: Date.now() });
+    }
+    cx.notify();
+  });
+  cx.notify();
+}
+
+// Why one order cost what it did. An answer is kept while the view lives, as a finished order does not change.
+export function loadTiming(view, cx, id) {
+  if (view.timings.has(id)) return;
+  view.timings.set(id, {});
+  cx.spawn(async (cx) => {
+    try {
+      const { stdout } = await callChurn(exec, ["timing", id, "--json"], { timeout: 9000 });
+      view.timings.set(id, { cost: readTiming(JSON.parse(stdout)) });
+    } catch {
+      view.timings.set(id, { failed: true });
     }
     cx.notify();
   });
@@ -145,12 +161,17 @@ function headline(t, costs, days, narrow) {
 
 const kindColors = (t) => ({ cacheCreation: t.accent, output: t.working, cacheRead: t.done, input: t.muted });
 
+const swatch = (color) => div().flex_none().size(10).rounded(3).bg(color);
+
+// One bar split by kind of token.
+const kindBar = (t, parts, height) =>
+  h_flex().flex_none().w_full().h(height).gap(2).rounded(6).overflow_hidden()
+    .children(parts.filter((k) => k.value > 0)
+      .map((k) => div().h_full().flex_basis(0).flex_grow(k.share).min_w(4).bg(kindColors(t)[k.key])));
+
 function kinds(t, costs, narrow) {
   const colors = kindColors(t);
-  const swatch = (color) => div().flex_none().size(10).rounded(3).bg(color);
-  const bar = h_flex().flex_none().w_full().h(20).gap(2).rounded(6).overflow_hidden()
-    .children(costs.kinds.filter((k) => k.value > 0)
-      .map((k) => div().h_full().flex_basis(0).flex_grow(k.share).min_w(4).bg(colors[k.key])));
+  const bar = kindBar(t, costs.kinds, 20);
   const legend = narrow
     ? v_flex().flex_none().gap(10).children(costs.kinds.map((k) => h_flex().gap(8).items_center()
       .child(swatch(colors[k.key]))
@@ -246,10 +267,87 @@ function waste(t, costs) {
       .gap(10));
 }
 
+const orderPanel = (t) => div().flex().flex_col().flex_none().mx(14).mt(14).p(14).gap(12).rounded(9).border(1)
+  .border_color(t.border).bg(t.canvas);
+
+// The top of an opened order: why it cost what it did. `width`: that of the list.
+function orderCost(view, t, id, width) {
+  const entry = view.timings.get(id);
+  if (entry?.failed) {
+    return div().flex_none().px(14).pt(14).whitespace_normal().text_size(12.5).text_color(t.muted)
+      .child("The cost detail of this order could not be read.");
+  }
+  const narrow = width < TABLE;
+  const cost = entry?.cost;
+  if (!cost) {
+    return orderPanel(t)
+      .child(h_flex().gap(8).items_center()
+        .child(icon("loader", 14, t.working))
+        .child(text("Reading what this order cost…", 12.5, t.muted)))
+      .child(block(t, "100%", 10))
+      .child(block(t, "60%", 34))
+      .child(block(t, "40%", 60));
+  }
+  const small = (label, value) => v_flex().flex_none().gap(2)
+    .child(text(label, 11.5, t.muted).font_medium())
+    .child(text(value, 15).font_bold());
+  const stats = h_flex().flex_none().gap(narrow ? 18 : 28).items_start().flex_wrap()
+    .child(small("Time on floor", duration(cost.floorMinutes)))
+    .child(small("Changed lines", cost.changedLines === null ? "Not known" : counted(cost.changedLines)))
+    .when(cost.perLine !== null, (el) => el.child(small("Cost per line", usd(cost.perLine))))
+    .child(small("Runs", counted(cost.runs)));
+  const total = h_flex().flex_none().gap(8).items_center()
+    .child(text(cost.total === null ? "No price" : usd(cost.total), 22).font_bold())
+    .child(text("for this order", 12, t.muted));
+  const colors = kindColors(t);
+  const amount = (k) => text(usd(k.value), 13).font_bold();
+  const share = (k) => text(percent(k.share), 12, t.muted);
+  const legend = narrow
+    ? v_flex().flex_none().gap(6).children(cost.kinds.map((k) => h_flex().gap(8).items_center()
+      .child(swatch(colors[k.key]))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(k.label))
+      .child(amount(k))
+      .child(right(36, share(k)))))
+    : h_flex().flex_none().gap(12).children(cost.kinds.map((k) => v_flex().flex_1().min_w(0).gap(2)
+      .child(h_flex().gap(6).items_center()
+        .child(swatch(colors[k.key]))
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(k.label)))
+      .child(h_flex().gap(6).items_center().child(amount(k)).child(share(k)))));
+  const priced = cost.roles.some((role) => role.cost !== null);
+  // More than one run is work that came back, so it stands out by its weight.
+  const roleRow = (role) => h_flex().flex_none().h(24).gap(12).items_center()
+    .child(div().flex_none().w(112).truncate().text_size(12.5).font_medium().child(role.name))
+    .child(right(56, role.runs > 1
+      ? text(plural(role.runs, "run"), 13).font_bold()
+      : text(plural(role.runs, "run"), 12.5, t.muted)))
+    .child(right(84, text(duration(role.minutes), 12.5, t.muted)))
+    .when(priced, (el) => el.child(right(64, text(role.cost === null ? "" : usd(role.cost), 12.5).font_semibold())));
+  const note = (words) => div().flex_none().whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted)
+    .child(words);
+  const notes = [
+    cost.otherRuns > 0 && `${plural(cost.otherRuns, "more run")} had no role of the order, such as the curator or foreman.`,
+    cost.unpriced > 0 && `${counted(cost.unpriced)} of ${plural(cost.runs, "run")} ${cost.unpriced === 1 ? "has" : "have"} no price.`,
+  ].filter(Boolean);
+  const top = narrow
+    ? v_flex().flex_none().gap(10).child(total).child(stats)
+    : h_flex().flex_none().gap(16).items_center().child(total).child(div().flex_1()).child(stats);
+  return orderPanel(t)
+    .child(top)
+    .child(kindBar(t, cost.kinds, 10))
+    .child(legend)
+    .child(v_flex().flex_none().pt(8).border_t(1).border_color(t.border).children(cost.roles.map(roleRow)))
+    .when(notes.length > 0, (el) => el.child(v_flex().flex_none().gap(2).children(notes.map(note))));
+}
+
 // Opens the order under its row, as the work list does, or closes it.
-function toggleOrder(cx, id) {
+function toggleOrder(view, cx, id) {
   const { days, open } = shared(COSTS);
   setShared(COSTS, { days, open: open === id ? null : id });
+  if (open !== id) {
+    // Opening again asks again after a failure.
+    if (view.timings.get(id)?.failed) view.timings.delete(id);
+    loadTiming(view, cx, id);
+  }
   cx.notify();
 }
 
@@ -270,7 +368,7 @@ function orders(view, t, project, costs, width, cx) {
     // Only an order of the roster can be shown, so only its row takes a press.
     const line = order
       ? press(`cost-order-${settled.id}`, `${name}, ${state}, ${price}, ${open ? "hide" : "show"} details`,
-        (_e, cx) => toggleOrder(cx, settled.id))
+        (_e, cx) => toggleOrder(view, cx, settled.id))
         .hover((s) => s.bg(open ? t.selected : t.hover))
       : h_flex();
     const title = div().min_w(0).truncate().text_size(13).font_medium().child(name);
@@ -289,7 +387,9 @@ function orders(view, t, project, costs, width, cx) {
       .child(div().flex_none().w(14)
         .when(Boolean(order), (el) => el.child(icon(open ? "chevron-down" : "chevron-right", 14, t.muted))));
     return v_flex().flex_none().border_t(1).border_color(t.border).child(line)
-      .when(open, (el) => el.child(details(view, t, project, order, `${project.repo} ${order.order}`, live, null, cx, listWidth)));
+      .when(open, (el) => el
+        .child(orderCost(view, t, settled.id, listWidth))
+        .child(details(view, t, project, order, `${project.repo} ${order.order}`, live, null, cx, listWidth).border_t(0)));
   });
   const left = costs.orders.length - shown.length;
   return card(t).flex().flex_col().flex_none().overflow_hidden()
