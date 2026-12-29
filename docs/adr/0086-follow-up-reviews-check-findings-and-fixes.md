@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-28
 - Supersedes: nothing. It adds to [0049](0049-a-review-approves-each-change.md) what a reviewer reads, and how a first and a repeat review are done.
+- Superseded in part by [0114](0114-store-typed-review-findings.md) (proposed): that Churn parses no label and accepts every report.
 - Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed) and [0096](0096-count-recorded-review-finding-kinds.md) (proposed).
 
 ## Context

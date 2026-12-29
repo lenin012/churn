@@ -12,6 +12,7 @@ import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from
 import type { FirstPassEvidence } from "./landing-first-pass.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
+import { type Finding, findingLines, reviewText } from "./review-findings.ts";
 import { TOO_LARGE } from "./review.ts";
 import { waitMessage } from "./wait-message.ts";
 
@@ -735,6 +736,8 @@ export const migrations = [
   `ALTER TABLE home_patches ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1));
    ALTER TABLE home_patches ADD COLUMN proposed_path TEXT;
    ALTER TABLE home_patches ADD COLUMN tree TEXT;`,
+  // The finding records of a review, as JSON (ADR 0114). NULL is a report without records: no backfill.
+  `ALTER TABLE attempts ADD COLUMN findings TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1252,6 +1255,7 @@ export function recordResult(
     result: string;
     outcome?: string;
     summary?: string;
+    findings?: Finding[];
     changedLines: number;
     endedAt: string;
     usage?: Usage;
@@ -1261,9 +1265,11 @@ export function recordResult(
   return transaction(db, () => {
     if (isDropped(db, attemptId)) return false;
     db.prepare(
-      `UPDATE attempts SET result = ?, outcome = ?, summary = ?, changed_lines = ?, ended_at = ?, end_reason = ?
+      `UPDATE attempts SET result = ?, outcome = ?, summary = ?, findings = ?, changed_lines = ?, ended_at = ?,
+         end_reason = ?
        WHERE attempt_id = ?`,
-    ).run(result.result, result.outcome ?? null, result.summary ?? null, result.changedLines, result.endedAt,
+    ).run(result.result, result.outcome ?? null, result.summary ?? null,
+      result.findings ? JSON.stringify(result.findings) : null, result.changedLines, result.endedAt,
       result.endReason ?? null, attemptId);
     setUsage(db, attemptId, result.usage);
     return true;
@@ -1478,6 +1484,14 @@ export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?
   });
 }
 
+const findingsOf = (stored: unknown): Finding[] | null => (stored === null ? null : JSON.parse(stored as string));
+
+/** A stored summary as it is shown: with the lines of its finding records, if it has any (ADR 0114). */
+function shownSummary({ summary, findings }: Record<string, unknown>): string | null {
+  const found = findingsOf(findings);
+  return found ? reviewText((summary ?? "") as string, found) : (summary as string | null);
+}
+
 /** The newest completed review of the order. */
 export function latestReview(db: Db, orderId: string): { attemptId: string; outcome: string; change: string } | undefined {
   const row = db
@@ -1510,14 +1524,14 @@ export function newestPassedRun(db: Db, orderId: string, roles: string[]) {
 export function stageReports(db: Db, orderId: string): Map<string, { summary: string; runDir: string }> {
   const rows = db
     .prepare(
-      `SELECT stage, summary, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
+      `SELECT stage, summary, findings, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
        WHERE order_id = ? AND stage IS NOT NULL AND tasks.state = 'passed' AND result = 'reported'
        ORDER BY attempts.rowid`,
     )
     .all(orderId);
   return new Map(rows.map((row) => [
     row.stage as string,
-    { summary: (row.summary as string | null) ?? "", runDir: row.run_dir as string },
+    { summary: shownSummary(row) ?? "", runDir: row.run_dir as string },
   ]));
 }
 
@@ -1690,8 +1704,8 @@ export function rosterRows(db: Db) {
   );
   const tasks = db.prepare("SELECT task_id, n, role, brief, state, checks FROM tasks WHERE order_id = ? ORDER BY n");
   const attempts = db.prepare(
-    `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, changed_lines, minutes, started_at, ended_at,
-       head_commit
+    `SELECT attempt_id, terminal, result, stopped_by, outcome, summary, findings, changed_lines, minutes, started_at,
+       ended_at, head_commit
      FROM attempts WHERE task_id = ? ORDER BY rowid`,
   );
   const proofs = db.prepare(
@@ -1745,7 +1759,9 @@ export function rosterRows(db: Db) {
         foreman: foremanRun(db, order.order_id as string) ?? null,
         feature: landingOf(db, order.order_id as string) ?? null,
         tasks: tasks.all(order.order_id!).map((task) => {
-          const own = attempts.all(task.task_id!);
+          const own: Record<string, SQLOutputValue>[] = attempts.all(task.task_id!).map(({ findings, ...attempt }) => (
+            { ...attempt, summary: shownSummary({ summary: attempt.summary, findings }) }
+          ));
           const head = own.findLast((attempt) => attempt.head_commit)?.head_commit;
           const names: string[] = JSON.parse(task.checks as string);
           const current = head ? proofs.all(order.order_id!, head) : [];
@@ -4227,7 +4243,7 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
   return transaction(db, () => {
     const review = db
       .prepare(
-        `SELECT summary, outcome FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ?
+        `SELECT summary, findings, outcome FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ?
          AND reviewed_change IS NOT NULL AND outcome != 'approve'`,
       )
       .get(orderId, eventId);
@@ -4236,7 +4252,7 @@ export function blockRejected(db: Db, orderId: string, eventId: string): string 
     const why = tooLarge
       ? "the review says that its findings do not fit one task. Its findings"
       : `the review asked for changes ${REJECTIONS} times. Its latest findings`;
-    const reason = `${why}:\n\n${review.summary}`;
+    const reason = `${why}:\n\n${shownSummary(review)}`;
     block(db, orderId, reason, replyStep(orderId));
     settleEvent(db, eventId);
     return reason;
@@ -4453,13 +4469,13 @@ export function unstartedAttempt(db: Db, eventId: string) {
   // The last review before this task, so that a retry after a later review still gets what the task is to fix.
   const review = db
     .prepare(
-      `SELECT outcome, summary, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
+      `SELECT outcome, summary, findings, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
        WHERE order_id = ? AND reviewed_change IS NOT NULL AND n < ? ORDER BY attempts.rowid DESC LIMIT 1`,
     )
     .get(row.order_id!, row.n!);
   const asked = review?.outcome === "changes_requested" ? review : undefined;
   return {
-    findings: asked?.summary as string | undefined,
+    findings: (asked && shownSummary(asked)) as string | undefined,
     findingsRunDir: asked?.run_dir as string | undefined,
     attemptId: row.attempt_id as string,
     role: row.role as string,
@@ -4495,8 +4511,8 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
       .get(orderId);
     const attempts = db
       .prepare(
-        `SELECT attempt_id, task_id, result, outcome, summary, head_commit, ${isCharged} AS charged FROM attempts
-         WHERE order_id = ? ORDER BY rowid`,
+        `SELECT attempt_id, task_id, result, outcome, summary, findings, head_commit, ${isCharged} AS charged
+         FROM attempts WHERE order_id = ? ORDER BY rowid`,
       )
       .all(orderId);
     const commit = attempts.findLast((attempt) => attempt.head_commit)?.head_commit as string | undefined;
@@ -4529,7 +4545,7 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
               attemptId: a.attempt_id as string,
               result: a.result as string,
               outcome: a.outcome as string | null,
-              summary: a.summary as string | null,
+              summary: shownSummary(a),
             })),
         })),
       newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
@@ -5211,11 +5227,13 @@ export function blockFacts(db: Db, orderId: string) {
     reason: (row?.reason ?? null) as string | null,
     attempts: db
       .prepare(
-        `SELECT attempt_id AS attempt, result, outcome, summary FROM attempts WHERE order_id = ?
+        `SELECT attempt_id AS attempt, result, outcome, summary, findings FROM attempts WHERE order_id = ?
          ORDER BY rowid DESC LIMIT 5`,
       )
       .all(orderId)
-      .map((attempt) => ({ ...attempt }) as { attempt: string; result: string; outcome: string | null; summary: string | null }),
+      .map(({ findings, ...attempt }) =>
+        ({ ...attempt, summary: shownSummary({ summary: attempt.summary, findings }) }) as
+          { attempt: string; result: string; outcome: string | null; summary: string | null }),
     failedChecks: db
       .prepare(
         `SELECT name, log_path AS log FROM proofs WHERE order_id = ? AND NOT passed
@@ -5782,7 +5800,8 @@ export function timingRecords(db: Db) {
 /**
  * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
  * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
- * except the summaries of the reviews that did not approve, from which the report counts finding kinds (ADR 0096).
+ * except the summaries and finding records of the reviews that did not approve, from which the report counts finding
+ * kinds (ADR 0096).
  */
 export function reportRecords(db: Db, repo: string) {
   const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
@@ -5796,11 +5815,15 @@ export function reportRecords(db: Db, repo: string) {
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
       piRuns: records.piRuns.filter((run) => run.repo === repo),
-      reviewReports: all<{ orderId: string; endedAt: string; summary: string | null }>(
-        `SELECT order_id AS orderId, ended_at AS endedAt, summary FROM attempts
+      // With records, only their lines: a kind that the prose repeats is not counted twice.
+      reviewReports: all<{ orderId: string; endedAt: string; summary: string | null; findings: string | null }>(
+        `SELECT order_id AS orderId, ended_at AS endedAt, summary, findings FROM attempts
          WHERE result = 'reported' AND outcome IN ('changes_requested', '${TOO_LARGE}') AND order_id IN ${ofRepo}
          ORDER BY rowid`,
-      ),
+      ).map(({ findings, ...report }) => {
+        const found = findingsOf(findings);
+        return found ? { ...report, summary: findingLines(found).join("\n") } : report;
+      }),
       changes: all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
         `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
          WHERE name IN ('order.blocked', 'order.reopened', 'order.merged') AND json_extract(data, '$.id') IN ${ofRepo}
@@ -5917,17 +5940,34 @@ function endingRefusal(
 
 /** What the newest completed review of the order said, and the commit that it read. */
 export function reviewReport(db: Db, orderId: string):
-  | { outcome: string; summary: string; commit: string | null; runDir: string }
+  | { outcome: string; summary: string; findings: Finding[] | null; commit: string | null; runDir: string }
   | undefined {
   const review = latestReview(db, orderId);
   if (!review) return undefined;
   const row = db
-    .prepare("SELECT summary, base_commit AS commitId, run_dir FROM attempts WHERE attempt_id = ?")
+    .prepare("SELECT summary, findings, base_commit AS commitId, run_dir FROM attempts WHERE attempt_id = ?")
     .get(review.attemptId)!;
   return {
     outcome: review.outcome,
     summary: (row.summary as string | null) ?? "",
+    findings: findingsOf(row.findings),
     commit: row.commitId as string | null,
     runDir: row.run_dir as string,
   };
+}
+
+/**
+ * The findings that the next review of the order must answer to: none where its newest review has no records, else the
+ * last record of each id of all its reviews, so that an id is not used again after it was fixed.
+ */
+export function earlierFindings(db: Db, orderId: string): Finding[] {
+  if (!reviewReport(db, orderId)?.findings) return [];
+  // Every record, also those that are fixed: their ids stay taken.
+  const rows = db
+    .prepare(
+      `SELECT findings FROM attempts WHERE order_id = ? AND reviewed_change IS NOT NULL AND findings IS NOT NULL
+       ORDER BY rowid`,
+    )
+    .all(orderId);
+  return [...new Map(rows.flatMap((row) => findingsOf(row.findings)!).map((finding) => [finding.id, finding])).values()];
 }

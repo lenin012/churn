@@ -247,6 +247,14 @@ for (const [slug, task, minute, outcome, summary] of [
 ] as const) {
   attempt(db, slug, minute - 1, null, { role: "reviewer", task, k: task, to: minute, outcome, summary });
 }
+// One review with finding records, whose prose names the kind again.
+order(db, "kinds-e", { repo: "/kinds", lane: "e" });
+attempt(db, "kinds-e", 36, null, {
+  role: "reviewer", to: 37, outcome: "changes_requested", summary: "required [weakened-check] a.ts:1: x",
+});
+db.prepare("UPDATE attempts SET findings = ? WHERE attempt_id = 'kinds-e/reviewer/1'").run(JSON.stringify([
+  { id: "F1", file: "a.ts", startLine: 1, endLine: 1, kind: "weakened-check", required: true, text: "x", state: "open" },
+]));
 
 /** A blocked order whose latest block, if it has one, began at `minute`. */
 function stuck(slug: string, minute: number | null, f: { cause?: string; action?: string; updated?: number } = {}) {
@@ -561,12 +569,14 @@ test("required findings are counted by kind, in every review of the window that 
   const found = reportOf("/kinds", ms(0), ms(100));
   const counted = ({ rework }: typeof found.overall) =>
     [rework.requiredFindingsByKind, rework.reviewsWithoutRecordedKinds];
-  assert.deepEqual(counted(found.overall), [{ "missing-test": 2, "wrong-behavior": 1, "outside-plan": 1 }, 2]);
+  assert.deepEqual(counted(found.overall),
+    [{ "missing-test": 2, "wrong-behavior": 1, "outside-plan": 1, "weakened-check": 1 }, 2]);
   assert.deepEqual(found.lanes.map((lane) => [lane.lane, ...counted(lane)]), [
     ["a", { "missing-test": 2, "wrong-behavior": 1 }, 0],
     ["b", { "outside-plan": 1 }, 1],
     ["c", null, 1],
     ["d", {}, 0],
+    ["e", { "weakened-check": 1 }, 0],
   ]);
   assert.deepEqual(counted(full("/kinds", 21, 31)), [{ "missing-test": 1 }, 0]);
   const [, , , c, d] = reportText(found).split(/^(?=Lane )/m);

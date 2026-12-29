@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-28
 - Supersedes: nothing. It makes one exception to [0086](0086-follow-up-reviews-check-findings-and-fixes.md), which says that Churn parses no label.
+- Superseded in part by [0114](0114-store-typed-review-findings.md) (proposed): for a review with finding records, the kinds come from the records, which are stored. The counting rules stay.
 
 ## Context
 
