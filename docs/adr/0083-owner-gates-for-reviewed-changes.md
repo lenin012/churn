@@ -4,7 +4,7 @@
 - Date: 2026-12-28
 - Supersedes: nothing. It changes [0048](0048-named-tests-at-the-station-full-checks-at-merge.md), [0055](0055-blocked-orders-name-the-owner-action.md) and [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) only as said below.
 - Related: [0007](0007-checks-gates-transitions.md), [0028](0028-a-merge-lands-the-proved-commit.md), [0044](0044-a-key-makes-a-command-run-once.md), [0049](0049-a-review-approves-each-change.md), [0081](0081-one-factory-can-declare-lanes.md)
-- Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed).
+- Affected by [0091](0091-send-back-an-order-waiting-for-the-owners-merge.md) (proposed) and [0111](0111-studio-owner-looks-without-automated-capture.md) (proposed), for the lane `studio-layout` only.
 
 ## Context
 
