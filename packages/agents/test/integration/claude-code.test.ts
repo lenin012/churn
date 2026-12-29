@@ -122,7 +122,7 @@ test("gives each live role only its Git reads, in the spelling that starts no he
 });
 
 test("denies no plain Git command to a role that lists plain Git rules", async () => {
-  for (const name of ["integration", "layout-renderer", "spiker"]) {
+  for (const name of ["integration", "spiker"]) {
     const { permitted, deny } = await livePermissions(name);
     assert.ok(!deny.includes("Bash(git a*)") && !deny.includes("Bash(git *>*)"), name);
     assert.ok(permitted("git status"), name);

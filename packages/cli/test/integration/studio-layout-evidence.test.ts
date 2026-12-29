@@ -1,9 +1,9 @@
-// `herdr-app/test/check-layout.mjs` and `shots.sh --plan`, run as child processes in temporary repositories.
+// `herdr-app/test/check-layout.mjs`, run as a child process in temporary repositories.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -218,125 +218,4 @@ test("a copy with no main branch passes, and a new raw color in it still fails",
   const failed = run();
   assert.equal(failed.status, 1, failed.stdout);
   assert.ok(failed.stderr.includes(`${view}:2: raw color #abcdef`), failed.stderr);
-});
-
-const herdrApp = fileURLToPath(new URL("../../../../herdr-app", import.meta.url));
-// The stand-ins log their arguments and the variables that could name the caller's Herdr or factory.
-const logged = 'printf \'%s\\n\' "${0##*/} $*" >>"$STUB_LOG"\n';
-const stubs = {
-  "herdr-app": `#!/bin/sh
-${logged}env | grep -E '^(HOME|HERDR|HC|CHURN|XDG)' >>"$STUB_LOG"
-case "\${1:-}" in
-  --version) echo "herdr-app 0.0.0" ;;
-  status) echo '{"errors": []}' ;;
-  do) if [ "$2" = space.new ]; then echo '{"space": "s1"}'; fi ;;
-  shot)
-    case "\${STUB_SHOT:-png}" in
-      png) printf '\\211PNG\\r\\n\\032\\nshot' >"$2" ;;
-      empty) : >"$2" ;;
-    esac ;;
-esac
-`,
-  hc: `#!/bin/sh\n${logged}`,
-  sleep: `#!/bin/sh\n${logged}`,
-};
-
-/** A copy of herdr-app in a repository of its own, with stand-ins for the app, `hc` and `sleep`. */
-function capture(screens: string[]) {
-  const dir = join(root, `${++repos}`);
-  const repo = join(dir, "repo");
-  const bin = join(dir, "bin");
-  const owner = join(dir, "owner-sentinel");
-  const evidence = join(dir, "evidence");
-  const plan = join(dir, "plan.md");
-  const log = join(dir, "stub.log");
-  const write = (file: string, content: string | Buffer, mode?: number) => {
-    mkdirSync(dirname(join(dir, file)), { recursive: true });
-    writeFileSync(join(dir, file), content, { mode });
-  };
-  cpSync(herdrApp, join(repo, "herdr-app"), { recursive: true });
-  write("repo/mockups/01 Home.png", png("home mockup"));
-  write("plan.md", mapping(screens));
-  for (const [name, text] of Object.entries(stubs)) write(`bin/${name}`, text, 0o755);
-  for (const name of ["home", "app", "state", "config"]) write(`owner-sentinel/${name}/kept`, name);
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], {
-      encoding: "utf8", env, stdio: "pipe",
-    });
-  git("init", "-q", "-b", "main");
-  git("add", ".");
-  git("commit", "-q", "-m", "files");
-  const callers = {
-    ...env,
-    PATH: `${bin}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH}`,
-    STUB_LOG: log,
-    HOME: join(owner, "home"),
-    HERDR_APP_HOME: join(owner, "app"),
-    CHURN_STATE_DIR: join(owner, "state"),
-    CHURN_CONFIG_DIR: join(owner, "config"),
-    HC_SESSION: "owner-session",
-  };
-  const run = (extra: Record<string, string> = {}) =>
-    spawnSync("sh", [join(repo, "herdr-app/test/shots.sh"), "--plan", plan, evidence], {
-      cwd: repo, env: { ...callers, ...extra }, encoding: "utf8", timeout: 120_000,
-    });
-  const calls = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
-  return { repo, owner, evidence, plan, write, git, run, calls };
-}
-
-const home = "mockups/01 Home.png";
-
-test("a planned capture takes only its screens, away from the caller's Herdr and factory", () => {
-  const screens = [`factory-overview = ${home}`, `empty-nothing-needs-you = ${home}`];
-  const { repo, owner, evidence, plan, run, calls } = capture(screens);
-  const kept = () =>
-    (readdirSync(owner, { recursive: true }) as string[]).sort().map((path) =>
-      path.endsWith("kept") ? `${path}: ${readFileSync(join(owner, path), "utf8")}` : path);
-  const before = kept();
-  const result = run();
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readdirSync(evidence).sort(), ["empty-nothing-needs-you.png", "factory-overview.png", "manifest.json"]);
-  assert.deepEqual(calls().match(/^herdr-app shot .*\/[a-z0-9-]+\.png$/gm)?.map((line) => line.split("/").at(-1)),
-    ["factory-overview.png", "empty-nothing-needs-you.png"]);
-  assert.doesNotMatch(calls(), /^sleep 66$/m);
-  assert.match(calls(), /^HC_SESSION=churn-shots$/m);
-  assert.doesNotMatch(calls(), /owner-sentinel|owner-session/);
-  assert.deepEqual(kept(), before);
-  const checked = spawnSync(process.execPath, [script], {
-    cwd: repo, env: { ...env, CHURN_EVIDENCE: evidence, CHURN_PLAN: plan }, encoding: "utf8",
-  });
-  assert.equal(checked.status, 0, checked.stderr);
-});
-
-test("an unsupported screen or a missing mockup fails before the app starts", () => {
-  for (const [screen, problem] of [
-    [`no-such-screen = ${home}`, /cannot take screen no-such-screen; it can take: both factory-overview /],
-    ["both = mockups/none.png", /mockups\/none\.png does not exist/],
-  ] as const) {
-    const { run, calls } = capture([screen]);
-    const result = run();
-    assert.notEqual(result.status, 0, result.stdout);
-    assert.match(result.stderr, problem);
-    assert.equal(calls(), "");
-  }
-});
-
-test("a capture from a changed herdr-app is refused", () => {
-  const { run, calls, write } = capture([`both = ${home}`]);
-  write("repo/herdr-app/new.js", "// not committed\n");
-  const result = run();
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stderr, /commit the changes under herdr-app[\s\S]*herdr-app\/new\.js/);
-  assert.equal(calls(), "");
-});
-
-test("an app that writes no screenshot, or an empty one, leaves no manifest", () => {
-  const { evidence, run } = capture([`both = ${home}`]);
-  for (const shot of ["nothing", "empty"]) {
-    assert.equal(run().status, 0);
-    const result = run({ STUB_SHOT: shot });
-    assert.notEqual(result.status, 0, result.stdout);
-    assert.match(result.stdout, /FAILED {2}both\.png/);
-    assert.equal(existsSync(join(evidence, "manifest.json")), false);
-  }
 });

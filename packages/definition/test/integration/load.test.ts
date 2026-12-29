@@ -154,7 +154,6 @@ test("this repository's Claude Code roles declare their effort, and its Pi roles
     architect: { type: "claude-code", model: "opus", effort: "high" },
     implementer: { type: "claude-code", model: "sonnet", effort: "medium" },
     integration: { type: "claude-code", model: "sonnet", effort: "medium" },
-    "layout-renderer": { type: "claude-code", model: "sonnet", effort: "medium" },
     planner: { type: "claude-code", model: "opus", effort: "high" },
     reviewer: { type: "claude-code", model: "opus", effort: "medium" },
     "rules-tester": { type: "claude-code", model: "opus", effort: "medium" },
