@@ -35,7 +35,7 @@ npm test -w @churn/wt  # one package
 
 `npm run typecheck` and `npm test` run every package through Turborepo, one at a time. `npm test -w @churn/wt` runs the package's own script directly.
 
-A factory worker runs the typecheck and the tests only with `churn check` (ADR 0048). It runs `churn check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused.
+A factory worker runs the typecheck and the tests only with `churn check` (ADR 0048). It runs `churn check` and `npm ci` exactly as written: a prefix such as `PATH=...` or `cd ...` is refused. `churn check` finds the worktree root from any folder inside it, but `npm ci` must itself run at the root. A Claude Code worker's launch starts each Bash invocation there, whatever an earlier `cd` did; where that reset does not apply and you are in a subfolder, return to the root first, then run `npm ci` bare.
 
 The rules depend on `x-churn.layeredChecks.enabled` in `.factory/factory.yaml` ([ADR 0084](docs/adr/0084-layered-checks.md), proposed). In either mode a reviewer runs no check, and `churn check typecheck` and `churn check install` run those checks for a role that has them, such as the tester-fixer or the spiker.
 
