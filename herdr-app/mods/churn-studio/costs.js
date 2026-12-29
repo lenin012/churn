@@ -7,6 +7,7 @@ const KINDS = [["cacheCreation", "Cache creation"], ["output", "Output"], ["cach
 // Dollars with cents, and none from $1,000.
 export function usd(value) {
   const amount = Math.abs(value);
+  if (amount > 0 && amount < 0.005) return "<$0.01";
   const digits = amount < 999.995 ? amount.toFixed(2) : String(Math.round(amount)).replace(/\B(?=(\d{3})+$)/g, ",");
   return `$${digits}`;
 }
@@ -40,6 +41,10 @@ export function modelName(model) {
 }
 
 const shareOf = (part, whole) => (whole > 0 ? part / whole : 0);
+const kindsOf = (byKind, total) => KINDS.map(([key, label]) => {
+  const value = byKind?.[key] ?? 0;
+  return { key, label, value, share: shareOf(value, total) };
+});
 const bySpend = (a, b) => b.total - a.total;
 const pricedRuns = (part) => (part ? part.runs - part.unpricedRuns : 0);
 // The two reports are read at almost the same time, so a difference of nothing can come out as a hair below it.
@@ -103,10 +108,7 @@ export function readCosts(report, doubled) {
     // Whether there is any spend before this period to compare with.
     compared: beforePriced > 0,
     before: { perLanding: beforePerLanding, total: beforeTotal, landed: beforeLanded },
-    kinds: KINDS.map(([key, label]) => {
-      const value = now.listPriceUsdByKind?.[key] ?? 0;
-      return { key, label, value, share: shareOf(value, total) };
-    }),
+    kinds: kindsOf(now.listPriceUsdByKind, total),
     roles,
     models: models.map((m) => ({ ...m, share: shareOf(m.total, modelTotal) })),
     orders: report.usage.settledOrders.orders
@@ -122,6 +124,38 @@ export function readCosts(report, doubled) {
     wrongLifetime: wrong.length
       ? { runs: wrong.reduce((sum, r) => sum + r.wrongLifetimeRuns, 0), roles: wrong.filter((r) => r.wrongLifetimeRuns > 0).map((r) => r.name) }
       : null,
+  };
+}
+
+// Minutes as a length of time: "0.5 min", "42 min", "2 h 22 min", "3 d 4 h".
+export function duration(minutes) {
+  if (minutes < 10) return `${Math.round(minutes * 10) / 10} min`;
+  const whole = Math.round(minutes);
+  if (whole < 60) return `${whole} min`;
+  if (whole < 1440) return `${Math.floor(whole / 60)} h ${whole % 60} min`;
+  const hours = Math.round(whole / 60);
+  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+}
+
+// Why one order cost what it did, from `churn timing <id> --json`.
+export function readTiming(timing) {
+  const one = timing?.timings?.[0];
+  if (!one?.lifetime || !one.roles) throw new Error("the answer has no timing");
+  const { lifetime, changedLines } = one;
+  const total = lifetime.listPriceUsd;
+  const roles = Object.entries(one.roles).map(([role, part]) =>
+    ({ name: roleName(role), runs: part.runs, minutes: part.minutes, cost: part.listPriceUsd ?? null }));
+  return {
+    total,
+    kinds: kindsOf(lifetime.listPriceUsdByKind, total),
+    runs: lifetime.runs,
+    unpriced: lifetime.unpricedRuns,
+    floorMinutes: one.floorMinutes,
+    changedLines,
+    perLine: total !== null && changedLines > 0 ? total / changedLines : null,
+    roles,
+    // The whole life counts the curator's and foreman's runs too, which have no role row.
+    otherRuns: Math.max(0, lifetime.runs - roles.reduce((sum, role) => sum + role.runs, 0)),
   };
 }
 
