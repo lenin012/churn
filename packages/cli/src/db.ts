@@ -717,6 +717,19 @@ export const migrations = [
    );`,
   // Whether a landing's group went through at the first try (ADR 0112). NULL is unknown: no backfill.
   `ALTER TABLE default_landings ADD COLUMN first_pass INTEGER CHECK (first_pass IN (0, 1));`,
+  // What `churn restore-landings` found of a landing that observed none (ADR 0112), and from what. Apart from
+  // default_landings, as restored_landings is.
+  `CREATE TABLE restored_landing_metrics (
+     order_id TEXT NOT NULL REFERENCES orders,
+     commit_sha TEXT NOT NULL,
+     metric TEXT NOT NULL CHECK (metric IN ('changed_lines', 'first_pass')),
+     value INTEGER NOT NULL CHECK (metric != 'first_pass' OR value IN (0, 1)),
+     source TEXT NOT NULL CHECK (source IN ('attempt_ranges', 'trailers', 'group_records')),
+     base_commit TEXT,
+     target TEXT,
+     restored_at TEXT NOT NULL,
+     PRIMARY KEY (order_id, commit_sha, metric)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1628,6 +1641,32 @@ export function setRestoredLanding(
        AND NOT EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id)
      ON CONFLICT DO NOTHING`,
   ).run(target, committedAt, now(), orderId, commit).changes > 0;
+}
+
+/** A metric of a landing as `churn restore-landings` found it. `base` and `target` are what Git was asked about. */
+export type RestoredMetric = {
+  commit: string;
+  metric: "changed_lines" | "first_pass";
+  value: number;
+  source: "attempt_ranges" | "trailers" | "group_records";
+  base: string | null;
+  target: string | null;
+};
+
+/** Writes nothing over an observed or an earlier restored value; says whether it wrote. */
+export function setRestoredMetric(db: Db, orderId: string, restored: RestoredMetric): boolean {
+  const { commit, metric, value, source, base, target } = restored;
+  return db.prepare(
+    `INSERT INTO restored_landing_metrics
+       (order_id, commit_sha, metric, value, source, base_commit, target, restored_at)
+     SELECT order_id, merged_commit, ?, ?, ?, ?, ?, ? FROM orders
+     WHERE order_id = ? AND state = 'merged' AND merged_commit = ?
+       AND NOT EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id)
+       AND NOT EXISTS (SELECT 1 FROM default_landings observed WHERE observed.order_id = orders.order_id
+         AND observed.commit_sha = orders.merged_commit
+         AND CASE ? WHEN 'changed_lines' THEN observed.changed_lines ELSE observed.first_pass END IS NOT NULL)
+     ON CONFLICT DO NOTHING`,
+  ).run(metric, value, source, base, target, now(), orderId, commit, metric).changes > 0;
 }
 
 /** Everything the roster shows, newest work order first. */
@@ -4644,6 +4683,7 @@ export const recordTables: [table: string, where: string][] = [
   ["feature_slices", isMoved("order_id")],
   ["default_landings", isMoved("order_id")],
   ["restored_landings", isMoved("order_id")],
+  ["restored_landing_metrics", isMoved("order_id")],
   ["one_order_features", isMoved("order_id")],
   ["request_orders", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
@@ -5587,6 +5627,7 @@ export function timingRecords(db: Db) {
       featureTitle: string | null; landing: number; lane: string | null; blockCause: BlockCause | null;
       ownerActionKind: OwnerAction["kind"] | null; homePatch: number; requestId: string | null; handedInAt: string | null;
       landedLines: number | null; restoredLandedAt: string | null;
+      restoredLines: number | null; firstPass: 0 | 1 | null; restoredFirstPass: 0 | 1 | null;
     }>(
       `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
          updated_at AS updatedAt, merged_commit AS mergedCommit,
@@ -5602,7 +5643,13 @@ export function timingRecords(db: Db) {
          (SELECT changed_lines FROM default_landings WHERE default_landings.order_id = orders.order_id
             AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS landedLines,
          (SELECT committed_at FROM restored_landings restored WHERE restored.order_id = orders.order_id
-            AND restored.commit_sha = orders.merged_commit) AS restoredLandedAt
+            AND restored.commit_sha = orders.merged_commit) AS restoredLandedAt,
+         (SELECT value FROM restored_landing_metrics restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit AND metric = 'changed_lines') AS restoredLines,
+         (SELECT first_pass FROM default_landings WHERE default_landings.order_id = orders.order_id
+            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS firstPass,
+         (SELECT value FROM restored_landing_metrics restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit AND metric = 'first_pass') AS restoredFirstPass
        FROM orders
        LEFT JOIN features ON features.landing_order_id = orders.order_id
          OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)

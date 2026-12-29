@@ -98,6 +98,9 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "feature_slices", { order_id: order, feature_id: `${name}-request`, slice_id: "s1", landing_commit: "l" });
   insert(db, "default_landings", { order_id: order, attempt_id: attempt, target: "main", commit_sha: "c" });
   insert(db, "restored_landings", { order_id: order, commit_sha: "c", target: "main", committed_at: at, restored_at: at });
+  insert(db, "restored_landing_metrics", {
+    order_id: order, commit_sha: "c", metric: "changed_lines", value: 1, source: "trailers", restored_at: at,
+  });
   insert(db, "home_patches", { order_id: order, base_commit: "b", attempt_id: attempt, patch_path: `/old/${name}/home.patch`, ready_at: at });
   insert(db, "one_order_features", { order_id: order, request_id: `${name}-request`, reviewer: "r", verifier: "v" });
   insert(db, "request_orders", { order_id: order, request_id: `${name}-request` });

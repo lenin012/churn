@@ -1,12 +1,12 @@
 // `churn restore-landings` on a repository whose commit times the test sets.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addPiRun, createOrder, type Db, openDb, timingRecords } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb, setDefaultLanding, timingRecords } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
@@ -109,7 +109,9 @@ test("the committer time of each unobserved default landing is stored once, and 
   ];
   const before = kept();
 
-  assert.deepEqual(restored(), { repo, restoredLandingTimes: 2 });
+  // No commit has a trailer or an attempt, so no lines are known; first pass needs only the records.
+  const unknown = { restoredChangedLines: 0, unknownChangedLines: 5, unknownFirstPass: 0 };
+  assert.deepEqual(restored(), { repo, restoredLandingTimes: 2, restoredFirstPass: 5, ...unknown });
   assert.deepEqual(times(db), [
     { order_id: "t/land", commit_sha: second, target: "main", committed_at: "2026-01-03T10:30:45.000Z" },
     { order_id: "t/solo", commit_sha: first, target: "main", committed_at: "2026-01-02T10:30:45.000Z" },
@@ -120,7 +122,7 @@ test("the committer time of each unobserved default landing is stored once, and 
   assert.deepEqual([solo.mergedAt, solo.restoredLandedAt], [null, "2026-01-02T10:30:45.000Z"]);
 
   const written = rows(db, "SELECT * FROM restored_landings ORDER BY order_id");
-  assert.deepEqual(restored(), { repo, restoredLandingTimes: 0 });
+  assert.deepEqual(restored(), { repo, restoredLandingTimes: 0, restoredFirstPass: 0, ...unknown });
   assert.deepEqual(rows(db, "SELECT * FROM restored_landings ORDER BY order_id"), written);
   assert.match(run({}, ["extra"]).stderr, /usage:/);
   db.close();
@@ -179,12 +181,118 @@ test("an order that a killed move left in two databases counts once", () => {
   const copy = join(dirname(dirname(database)), "copy/churn.sqlite");
   mkdirSync(dirname(copy));
   copyFileSync(database, copy);
-  assert.deepEqual(restored(), { repo, restoredLandingTimes: 1 });
+  assert.deepEqual(restored(), {
+    repo, restoredLandingTimes: 1, restoredChangedLines: 0, unknownChangedLines: 1, restoredFirstPass: 1,
+    unknownFirstPass: 0,
+  });
   for (const path of [database, copy]) {
     const found = openDb(path);
     assert.equal(times(found).length, 1, path);
     found.close();
   }
+});
+
+test("changed lines and first pass are restored where the records and the history show them", () => {
+  const { repo, git, db, restored } = fixture("history");
+  const head = () => git(["rev-parse", "HEAD"]);
+  /** A commit of the file with the given lines, with the trailer of the attempt if one is named. */
+  const change = (file: string, lines: number, by?: string) => {
+    writeFileSync(join(repo, file), Array.from({ length: lines }, (_, i) => `${by} ${i}\n`).join(""));
+    git(["add", file]);
+    const [slug, n = 1] = by?.split("/") ?? [];
+    const trailer = by ? ["-m", `Work order ${slug}, attempt ${slug}/implementer/${n}.`] : [];
+    git(["commit", "-q", "-m", file, ...trailer]);
+    return head();
+  };
+  /** An attempt of the order that committed from `base` to `top`. */
+  const attempt = (slug: string, base: string, top: string, n = 1) => {
+    const id = `${slug}/implementer/${n}`;
+    db.prepare(
+      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, created_at, updated_at)
+       VALUES (?, ?, ?, 'implementer', '', 'passed', '[]', ?, ?)`,
+    ).run(`t/${slug}#${n}`, `t/${slug}`, n, created, created);
+    db.prepare(
+      `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, outcome, minutes, started_at,
+         ended_at, base_commit, head_commit) VALUES (?, ?, ?, 1, '/nowhere', 'reported', 'done', 1, ?, ?, ?, ?)`,
+    ).run(id, `t/${slug}`, `t/${slug}#${n}`, created, created, base, top);
+    db.prepare("INSERT INTO outbox (name, data, at) VALUES ('attempt.started', ?, ?)")
+      .run(JSON.stringify({ id, orderId: `t/${slug}` }), created);
+  };
+  change("start", 1);
+
+  // Trailers alone, over a retry that rewrites one file: the diff, not the sum of the commits.
+  change("one", 3, "retried");
+  order(db, repo, "retried", change("one", 2, "retried/2"));
+
+  change("two", 4, "part");
+  const sliced = change("three", 5, "whole");
+  order(db, repo, "part", sliced);
+  order(db, repo, "whole", sliced);
+  feature(db, repo, "sliced", ["part", "whole"]);
+
+  // The recorded ranges alone.
+  const below = head();
+  const middle = change("four", 6);
+  const ranged = change("five", 1);
+  order(db, repo, "ranged", ranged);
+  attempt("ranged", below, middle);
+  attempt("ranged", middle, ranged, 2);
+
+  // An attempt whose commit the history lacks.
+  const lost = change("six", 1, "lost");
+  order(db, repo, "lost", lost);
+  attempt("lost", ranged, "1".repeat(40), 2);
+
+  // A merge of the target into the branch, whose range would hold what the target had.
+  git(["checkout", "-q", "-b", "branch"]);
+  const own = change("seven", 1, "merged");
+  git(["checkout", "-q", "main"]);
+  change("eight", 1);
+  git(["checkout", "-q", "branch"]);
+  git(["merge", "-q", "--no-ff", "main", "-m", "merge", "-m", "Work order merged, attempt merged/implementer/2."]);
+  const mergeCommit = head();
+  git(["checkout", "-q", "main"]);
+  git(["merge", "-q", "--ff-only", "branch"]);
+  order(db, repo, "merged", mergeCommit);
+  attempt("merged", lost, own);
+  attempt("merged", own, mergeCommit, 2);
+
+  // A block that no owner gate explains may hide a failed merge.
+  const ungated = change("nine", 7, "ungated");
+  order(db, repo, "ungated", ungated);
+  db.prepare("INSERT INTO outbox (name, data, at) VALUES ('order.blocked', ?, ?)")
+    .run(JSON.stringify({ id: "t/ungated" }), created);
+
+  // Observed values stay, 0 and false too.
+  const observed = change("ten", 1, "observed");
+  order(db, repo, "observed", observed);
+  setDefaultLanding(db, "t/observed", {
+    attemptId: "a", target: "main", commit: observed, homeCommit: null, changedLines: 0, firstPass: false,
+  });
+
+  const counts = { unknownChangedLines: 2, unknownFirstPass: 1 };
+  assert.deepEqual(restored(), {
+    repo, restoredLandingTimes: 7, restoredChangedLines: 4, restoredFirstPass: 5, ...counts,
+  });
+  const found = () => rows(db, `SELECT order_id, metric, value, source FROM restored_landing_metrics
+    ORDER BY order_id, metric`);
+  const lines = (order_id: string, value: number, source = "trailers") =>
+    ({ order_id, metric: "changed_lines", value, source });
+  assert.deepEqual(found().filter((row) => row.metric === "changed_lines"), [
+    lines("t/ranged", 7, "attempt_ranges"), lines("t/retried", 2), lines("t/ungated", 7), lines("t/whole", 9),
+  ]);
+  assert.deepEqual(found().filter((row) => row.metric === "first_pass").map((row) => [row.order_id, row.value]), [
+    ["t/lost", 1], ["t/merged", 1], ["t/ranged", 1], ["t/retried", 1], ["t/whole", 1],
+  ]);
+
+  // Restored values stay too, a false one included, whatever the records say later.
+  db.exec("UPDATE restored_landing_metrics SET value = 0 WHERE order_id = 't/whole'");
+  db.exec(`INSERT INTO events (event_id, order_id, kind, payload, created_at)
+    VALUES ('late', 't/retried', 'merge_failed', '{}', '${created}')`);
+  const written = found();
+  assert.deepEqual(restored(), { repo, restoredLandingTimes: 0, restoredChangedLines: 0, restoredFirstPass: 0, ...counts });
+  assert.deepEqual(found(), written);
+  db.close();
 });
 
 test("a worker is refused, and so is a project whose default branch is not known", () => {

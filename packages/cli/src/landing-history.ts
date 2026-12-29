@@ -19,48 +19,96 @@ const linesOf = (numstat: string[]) => numstat.reduce((lines, row) => {
   return lines + (Number(added) || 0) + (Number(removed) || 0);
 }, 0);
 
-/** `changedLines` of each landing, with a few `git` processes for all of them together. */
+/** `changedLines` of each landing, by its commit trailers alone, as the readers count it. */
 export function changedLinesOf(repo: string, landings: Landing[]): (number | null)[] {
+  return countLandings(repo, landings, { trailersOnly: true }).map((counted) => counted?.lines ?? null);
+}
+
+/** The lines of a landing, the commit that they were counted from, and what showed that commit. */
+export interface Counted { lines: number; base: string; source: "attempt_ranges" | "trailers" }
+
+/**
+ * Counts each landing with a few `git` processes for all of them together. It starts from the ranges that the attempts
+ * recorded, or else from the trailers, and gives null where neither shows the target just before the landing.
+ */
+export function countLandings(
+  repo: string, landings: Landing[], { trailersOnly = false } = {},
+): (Counted | null)[] {
   const git = (args: string[], input = "") => execFileSync("git", ["-C", repo, ...args],
     { encoding: "utf8", input, maxBuffer: Infinity, stdio: ["pipe", "pipe", "ignore"] });
-  const history = new Map<string, { sha: string; parent: string | undefined; body: string }>();
+  type Entry = { sha: string; parent: string | undefined; merge: boolean; body: string };
+  const history = new Map<string, Entry>();
   const read = (commit: string) => {
     const [top, ...rest] = git(["log", "-z", "--first-parent", "--max-count=1000", "--format=%H %P%n%B", commit])
       .split("\0").filter(Boolean).map((text) => {
         const end = text.indexOf("\n");
-        const [sha, parent] = text.slice(0, end).split(" ");
-        return { sha: sha!, parent: parent || undefined, body: text.slice(end + 1) };
+        const [sha, parent, second] = text.slice(0, end).split(" ");
+        return { sha: sha!, parent: parent || undefined, merge: Boolean(second), body: text.slice(end + 1) };
       });
     for (const entry of [top!, ...rest]) history.set(entry.sha, entry);
     history.set(commit, top!);
     return top!;
   };
-  /** The commit and the one below the landing's own commits; null when the history does not show them. */
-  const pairOf = ({ commit, slugs, attempts }: Landing): [head: string, base: string] | null => {
-    try {
-      const landed = new Set<string>();
-      let entry = history.get(commit) ?? read(commit);
-      const head = entry.sha;
-      let base: string | undefined;
-      for (let n = 0; n < 1000; n++) {
-        const trailer = /^Work order (\S+), attempt (\S+)\.$/m.exec(entry.body);
-        if (!trailer || !slugs.has(trailer[1]!)) {
-          base = entry.sha;
-          break;
-        }
-        landed.add(trailer[2]!);
-        if (!entry.parent) break;
-        entry = history.get(entry.parent) ?? read(entry.parent);
+  const entryOf = (commit: string) => history.get(commit) ?? read(commit);
+  const trailerOf = (entry: Entry) => /^Work order (\S+), attempt (\S+)\.$/m.exec(entry.body);
+  /**
+   * The base of the chain of attempt ranges that ends at `top`, if the chain has every attempt that committed. Each link
+   * must be on the first-parent history of `top`: a rebase or a merge of the target leaves an older base in the chain.
+   */
+  const rangeBase = (top: Entry, slugs: Set<string>, committed: Attempts): string | null => {
+    const links = new Set<Attempts[number]>();
+    let base = top.sha;
+    for (;;) {
+      const link = committed.find((a) => a.headCommit === base && !links.has(a));
+      if (!link?.baseCommit) break;
+      links.add(link);
+      base = link.baseCommit;
+    }
+    if (!links.size || links.size < committed.length) return null;
+    const passed = new Set<string>();
+    let entry = top;
+    for (let n = 0; n < 1000 && entry.sha !== base; n++) {
+      const trailer = trailerOf(entry);
+      // Another order's commit in the range was on the target before this landing.
+      if (entry.merge || !entry.parent || (trailer && !slugs.has(trailer[1]!))) return null;
+      passed.add(entry.sha);
+      entry = entryOf(entry.parent);
+    }
+    return entry.sha === base && [...links].every((a) => passed.has(a.headCommit!)) ? base : null;
+  };
+  /** The commit below the landing's own commits, where each attempt that committed has a trailer on one of them. */
+  const trailerBase = (top: Entry, slugs: Set<string>, committed: Attempts): string | null => {
+    const landed = new Set<string>();
+    let entry = top;
+    let base: string | undefined;
+    for (let n = 0; n < 1000; n++) {
+      const trailer = trailerOf(entry);
+      if (!trailer || !slugs.has(trailer[1]!)) {
+        base = entry.sha;
+        break;
       }
+      if (entry.merge && !trailersOnly) return null;
+      landed.add(trailer[2]!);
+      if (!entry.parent) break;
+      entry = entryOf(entry.parent);
+    }
+    return base && landed.size && committed.every((a) => landed.has(a.attemptId)) ? base : null;
+  };
+  /** The commit, the one below the landing, and what showed it; null when the history does not show them. */
+  const rangeOf = ({ commit, slugs, attempts }: Landing) => {
+    try {
+      const top = entryOf(commit);
       const committed = attempts.filter((a) => a.headCommit && a.headCommit !== a.baseCommit);
-      if (!base || !landed.size || committed.some((a) => !landed.has(a.attemptId))) return null;
-      return [head, base];
+      const recorded = trailersOnly ? null : rangeBase(top, slugs, committed);
+      const base = recorded ?? trailerBase(top, slugs, committed);
+      const source: Counted["source"] = recorded ? "attempt_ranges" : "trailers";
+      return base ? { pair: [top.sha, base] as [head: string, base: string], source } : null;
     } catch {
       // The repository or the commit is gone.
       return null;
     }
   };
-  const one = ([head, base]: [string, string]) => {
+  const one =([head, base]: [string, string]) => {
     try {
       return linesOf(git(["diff", "--numstat", "--no-ext-diff", "--no-textconv", base, head, "--"]).split("\n"));
     } catch {
@@ -107,9 +155,13 @@ export function changedLinesOf(repo: string, landings: Landing[]): (number | nul
     }
   };
 
-  const pairs = landings.map(pairOf);
-  const found = pairs.filter((pair) => pair !== null);
+  const ranges = landings.map(rangeOf);
+  const found = ranges.flatMap((range) => (range ? [range.pair] : []));
   const counted = found.length > 1 ? together(found) : null;
   let next = 0;
-  return pairs.map((pair) => (pair === null ? null : counted ? counted[next++]! : one(pair)));
+  return ranges.map((range) => {
+    if (!range) return null;
+    const lines = counted ? counted[next++]! : one(range.pair);
+    return lines === null ? null : { lines, base: range.pair[1], source: range.source };
+  });
 }

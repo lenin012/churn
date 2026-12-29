@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import {
   addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setDefaultLanding, setMerged,
+  setRestoredMetric,
 } from "../../src/db.ts";
 import { requiredKinds } from "../../src/report.ts";
 
@@ -117,5 +118,44 @@ test("an order has landed lines only when it merged at the commit of its landing
   assert.equal(landed(), null);
   db.prepare("UPDATE orders SET merged_commit = 'c' WHERE order_id = ?").run(orderId);
   assert.equal(landed(), 12);
+  db.close();
+});
+
+test("a restored metric fills only what the landing at the merged commit did not observe", () => {
+  const db = openDb(join(root, "restored.sqlite"));
+  const make = (slug: string, homePatch = false) => createOrder(db, {
+    factory: "t", repo: "/repo", slug, title: slug, goal: "g", direct: true, definitionHash: "h",
+    homePatch, homeCommit: homePatch ? "home" : null,
+  }).orderId;
+  const restore = (orderId: string, metric: "changed_lines" | "first_pass", value: number, commit = "c") =>
+    setRestoredMetric(db, orderId, { commit, metric, value, source: "group_records", base: null, target: null });
+  const read = (orderId: string) => {
+    const order = reportRecords(db, "/repo").orders.find((found) => found.orderId === orderId)!;
+    return [order.landedLines, order.restoredLines, order.firstPass, order.restoredFirstPass];
+  };
+
+  const observed = make("observed");
+  setDefaultLanding(db, observed, {
+    attemptId: "a", target: "main", commit: "c", homeCommit: null, changedLines: 0, firstPass: null,
+  });
+  assert.equal(restore(observed, "first_pass", 0), false);
+  setMerged(db, observed, "c");
+  assert.equal(restore(observed, "first_pass", 0, "other"), false);
+  assert.equal(restore(observed, "changed_lines", 5), false);
+  assert.equal(restore(observed, "first_pass", 0), true);
+  assert.equal(restore(observed, "first_pass", 1), false);
+  assert.deepEqual(read(observed), [0, null, null, 0]);
+
+  const patch = make("patch", true);
+  setMerged(db, patch, "c");
+  assert.equal(restore(patch, "changed_lines", 5), false);
+
+  const bare = make("bare");
+  setMerged(db, bare, "c");
+  assert.equal(restore(bare, "changed_lines", 0), true);
+  assert.deepEqual(read(bare), [null, 0, null, null]);
+  // A value of another commit of the order is not read.
+  db.prepare("UPDATE orders SET merged_commit = 'd' WHERE order_id = ?").run(bare);
+  assert.deepEqual(read(bare), [null, null, null, null]);
   db.close();
 });
