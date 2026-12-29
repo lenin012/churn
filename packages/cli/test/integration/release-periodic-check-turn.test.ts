@@ -1,16 +1,19 @@
 // The declared checks of `churn update` and a periodic full run of one project take turns (ADR 0109).
-import { churn, cli, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, TEST_LIMIT_MS, until } from "../env.ts";
+import {
+  churn, cli, finished, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, started as startAttempt, TEST_LIMIT_MS, until,
+} from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { addPendingLanding, setLandingLanded } from "../../src/db.ts";
+import { addPendingLanding, createOrder, setLandingLanded } from "../../src/db.ts";
 import { waitingRun } from "../../src/release-check-turn.ts";
-import { mainOf, readSelection } from "../../src/release-state.ts";
-import { commitOnMain, mainHead, rows, withDb } from "../feature-landing-env.ts";
+import { mainOf, readSelection, releasesDir } from "../../src/release-state.ts";
+import { commitOnMain, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
 import { integrationLane, integrationWorker } from "../integration-lane.ts";
 import { sourceRepo } from "../release-env.ts";
 
@@ -25,11 +28,14 @@ const stubborn = (suite: string) => join(root, `stubborn-${suite}`);
 const script = join(root, "suite.sh");
 writeFileSync(script, `case "$(pwd)" in */copy) suite=periodic;; */releases/*/runtime) suite=update;; *) suite=merge;; esac
 last=$(cat ${root}/last 2>/dev/null)
-if test -n "$last" && test "\${last% *}" != "$suite" && kill -0 "\${last#* }" 2>/dev/null; then echo overlap >> ${ledger}; fi
-echo "$suite $$" > ${root}/last
+if test $suite != merge; then
+  if test -n "$last" && test "\${last% *}" != "$suite" && kill -0 "\${last#* }" 2>/dev/null; then echo overlap >> ${ledger}; fi
+  echo "$suite $$" > ${root}/last
+fi
 test ! -e ${root}/stubborn-$suite || trap '' TERM
 echo "start $suite $CHECK $(git rev-parse HEAD)" >> ${ledger}
 while test -e ${root}/gate-$suite; do sleep 0.1; done
+test $CHECK != integration || test ! -e ${root}/slow-$suite || sleep 60
 echo "end $suite $CHECK $(git rev-parse HEAD)" >> ${ledger}
 test ! -e ${root}/fail-$suite
 `);
@@ -81,11 +87,12 @@ const runLog = () => {
   const path = join(PROJECT_STATE_DIR, "full-checks", "run.log");
   return existsSync(path) ? readFileSync(path, "utf8") : "";
 };
-const newestRun = () => rows("SELECT state, pid, restarted FROM full_check_runs ORDER BY rowid DESC LIMIT 1")[0]!;
+const newestRun = () =>
+  rows("SELECT state, pid, restarted, failures FROM full_check_runs ORDER BY rowid DESC LIMIT 1")[0]!;
 
 /** A new commit of main, an empty ledger, and no gate. */
 function fresh(name: string) {
-  for (const suite of ["update", "periodic"]) {
+  for (const suite of ["update", "periodic", "merge"]) {
     rmSync(gate(suite), { force: true });
     rmSync(stubborn(suite), { force: true });
   }
@@ -259,4 +266,109 @@ test("the marker of a killed waiting run is ignored", limit, async () => {
   await took(holding, commit);
   assert.equal(churn(["reconcile"]).status, 0);
   await passed(1);
+});
+
+/** A work order whose only task has passed. Without its input it is worked by hand. */
+async function ready(slug: string) {
+  withDb((db) => {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "g", direct: true, definitionHash: "",
+    });
+    db.prepare("DELETE FROM events WHERE order_id = ?").run(orderId);
+  });
+  const { terminal } = startAttempt("implementer", slug, `write ${slug}-file yes\nsay Did it.\\nOUTCOME: done`);
+  await finished(terminal);
+}
+
+function merge(slug: string) {
+  const result = churn(["merge", `t/${slug}`]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+async function landed(slug: string) {
+  await until(() => !rows("SELECT * FROM merges").length, `the merge of ${slug}`);
+  assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
+}
+
+test("an order lands while the suites hold and wait for the check turn", limit, async () => {
+  const commit = fresh("landing");
+  writeFileSync(gate("periodic"), "");
+  startPeriodic("landing");
+  await until(() => started("periodic").length, "the periodic check");
+  const waiting = update();
+  await until(() => waiting.output.stdout.includes("waiting for the project's periodic full run"), "the update to wait");
+  assert.deepEqual(rows("SELECT * FROM test_line"), []);
+
+  await ready("landed");
+  merge("landed");
+  await landed("landed");
+  assert.deepEqual([newestRun().state, started("update")], ["running", []]);
+
+  rmSync(gate("periodic"));
+  await passed();
+  await took(waiting, commit);
+});
+
+test("an active merge still refuses an update before any check of it", limit, async () => {
+  const before = taken();
+  const commit = fresh("active-merge");
+  await ready("merging");
+  writeFileSync(gate("merge"), "");
+  merge("merging");
+  await until(() => started("merge").length, "the merge check");
+
+  const refused = churn(["update", "--commit", commit]);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /merge .* of project t is active/);
+  assert.deepEqual(started("update"), []);
+  assert.deepEqual(readdirSync(releasesDir(CHURN_STATE_DIR!)).filter((id) => id.startsWith(commit)), []);
+  assert.equal(taken(), before);
+
+  rmSync(gate("merge"));
+  await landed("merging");
+});
+
+/** The projects whose check turn has a holder that did not release it. */
+const holders = () =>
+  readdirSync(join(CHURN_STATE_DIR!, "check-turns"))
+    .filter((key) => existsSync(join(CHURN_STATE_DIR!, "check-turns", key, "holder.json")));
+
+test("waiting for the turn costs a check none of its time limit", limit, async () => {
+  const commit = fresh("long-wait");
+  writeFileSync(gate("update"), "");
+  const holding = update();
+  await until(() => started("update").length, "the update check");
+  // 3 seconds, from this commit on.
+  commitOnMain(".factory/factory.yaml", factory.replace("level: full }", "level: full, timeoutMinutes: 0.05 }").trimEnd());
+  startPeriodic("long-wait");
+  await until(() => runLog().includes(`(process ${holding.child.pid}) to end`), "the periodic run to wait");
+  await sleep(5_000);
+
+  rmSync(gate("update"));
+  await took(holding, commit);
+  await passed();
+});
+
+// With the time limit that the test above committed.
+test("a check at its time limit fails either suite once and frees the turn", limit, async () => {
+  const before = taken();
+  fresh("timeouts");
+  for (const suite of ["periodic", "update"]) writeFileSync(join(root, `slow-${suite}`), "");
+  const starts = (suite: string) => started(suite).filter((line) => line.startsWith(`start ${suite} integration `)).length;
+
+  startPeriodic("timeouts");
+  await until(() => newestRun().state !== "running", "the periodic run to end");
+  const failures = JSON.parse(newestRun().failures!) as { name: string; timedOut: boolean }[];
+  assert.deepEqual([newestRun().state, Number(newestRun().restarted)], ["failed", 0], runLog());
+  assert.deepEqual(failures.map(({ name, timedOut }) => [name, timedOut]), [["integration", true]]);
+  assert.equal(starts("periodic"), 1);
+  assert.deepEqual(holders(), []);
+
+  const stopped = update();
+  assert.equal((await stopped.closed)[0], 1, stopped.output.stdout);
+  assert.match(stopped.output.stderr, /check integration timed out/);
+  assert.ok(!stopped.output.stdout.includes("waiting for"), stopped.output.stdout);
+  assert.equal(starts("update"), 1);
+  assert.equal(taken(), before);
+  assert.deepEqual(holders(), []);
 });
