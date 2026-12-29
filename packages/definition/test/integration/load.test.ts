@@ -104,6 +104,17 @@ test("this repository's definition declares the spiker", async () => {
   assert.equal(roles.implementer!.permissions.unlisted, "deny");
 });
 
+test("this repository's definition opts only the planner and reviewer into five-minute caching", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const opted = Object.values(result.definition.roles).filter((r) => r.promptCacheTtl !== undefined);
+  assert.deepEqual(
+    opted.map((r) => [r.name, r.promptCacheTtl, r.harness.type]).sort(),
+    [["planner", "5m", "claude-code"], ["reviewer", "5m", "claude-code"]],
+  );
+});
+
 test("this repository's definition declares ADR numbering", async () => {
   const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);

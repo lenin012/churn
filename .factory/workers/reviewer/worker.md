@@ -4,6 +4,7 @@ workerRole: review
 harness:
   model: opus
 x-churn:
+  promptCacheTtl: 5m
   permissions:
     access: read
     unlisted: deny
