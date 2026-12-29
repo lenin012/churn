@@ -15,14 +15,19 @@ import {
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
 import {
-  type BlockCause, hasStarted, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
+  type DraftFeature, type DraftOrder, featureOf, isLanding, landingOf, oneOrderFeature,
+} from "./db/features.ts";
+import { heldForLead } from "./db/lead.ts";
+import { dropResume, HELD, heldRefusal, isHeld, ownerHold, queueResume } from "./db/owner-stops.ts";
+import {
+  type BlockCause, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
   type OwnerAction, type OwnerStep, ownerStep, type Provenance, repairStep, replyStep, waitsFor, withStep,
 } from "./db/orders.ts";
 import { addAttemptOutbox, addOutbox } from "./db/outbox.ts";
 import { fileProof } from "./db/proofs.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
-import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
+import type { LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { type Finding, findingLines } from "./review-findings.ts";
@@ -52,6 +57,14 @@ export {
   type DefaultLanding, defaultLanding, firstPassEvidence, type RestoredMetric, setDefaultLanding, setRestoredLanding,
   setRestoredMetric, setRestoredUsage, usageToRestore,
 } from "./db/metrics.ts";
+export {
+  adrNumbersOf, type DraftFeature, type DraftOrder, type FeatureBrief, featureOf, isLanding, landingOf, oneOrderFeature,
+  type ReservedAdr, setFeatureBase, setLanding, setOneOrderFeature,
+} from "./db/features.ts";
+export {
+  claimLeadRun, endLeadRun, heldForLead, leadRuns, passLeadRun, queueDigest, releasedOrders, setLeadWaits, unhandledOrders,
+} from "./db/lead.ts";
+export { HELD, holdOrder, ownerHold, releaseOrder } from "./db/owner-stops.ts";
 
 /** Inserts the attempt, and its order and task if they are new. */
 export function claimAttempt(
@@ -531,116 +544,6 @@ export function createOrder(db: Db, order: NewOrder) {
   return transaction(db, () => insertOrder(db, { ...order, provenance: "owner_order" }));
 }
 
-/** A work order to make from a draft. `after` holds the ids, within the draft, of those it waits for. */
-export interface DraftOrder {
-  id: string;
-  title: string;
-  slug: string;
-  goal: string;
-  after: string[];
-  kind: string;
-  need: string;
-  files: string[];
-  /** A description of each ADR that the order is to write. */
-  adrs?: string[];
-}
-
-/** An ADR number that Hand in gave a work order, and where the project wanted its file then. */
-export type ReservedAdr = { number: number; decision: string } & AdrNumbering;
-
-export function adrNumbersOf(db: Db, orderId: string): ReservedAdr[] {
-  return db
-    .prepare(
-      `SELECT number, decision, directory, filename_pattern AS filenamePattern FROM adr_numbers
-       WHERE order_id = ? ORDER BY number`,
-    )
-    .all(orderId)
-    .map((row) => ({ ...row }) as unknown as ReservedAdr);
-}
-
-/** What the completion of a feature needs from its draft. */
-export type FeatureBrief = Pick<FeatureDraft, "need" | "decisions" | "assumptions"> & {
-  slices: Pick<FeatureDraft["slices"][number], "id" | "title" | "change" | "outcome" | "proof" | "after">[];
-  /** The owner's decisions, as the slices' goals give them. */
-  settled: string[];
-};
-
-/** A feature to make from a draft, whose work orders are its slices. */
-export interface DraftFeature {
-  title: string;
-  target: string;
-  brief: FeatureBrief;
-  /** The work order that lands the feature, and the role, brief and checks of its first task. */
-  landing: { title: string; slug: string; goal: string; brief: string; role: string; checks: string[]; files: string[] };
-}
-
-/** The feature that the order lands, if any. */
-export function landingOf(db: Db, orderId: string) {
-  return transaction(db, () => {
-    const row = db
-      .prepare("SELECT request_id, title, target, base_commit, brief FROM features WHERE landing_order_id = ?")
-      .get(orderId);
-    return row && {
-      featureId: row.request_id as string,
-      title: row.title as string,
-      target: row.target as string,
-      base: row.base_commit as string | null,
-      brief: JSON.parse(row.brief as string) as FeatureBrief,
-      slices: db
-        .prepare(
-          `SELECT order_id, slice_id, state, landing_commit FROM feature_slices JOIN orders USING (order_id)
-           WHERE feature_id = ? ORDER BY feature_slices.rowid`,
-        )
-        .all(row.request_id!)
-        .map((slice) => ({
-          orderId: slice.order_id as string,
-          sliceId: slice.slice_id as string,
-          state: slice.state as Order["state"],
-          landingCommit: slice.landing_commit as string | null,
-        })),
-    };
-  });
-}
-
-/** Whether the order lands a feature. Its slices were reviewed, so it needs no review of its own. */
-export function isLanding(db: Db, orderId: string): boolean {
-  return Boolean(db.prepare("SELECT 1 FROM features WHERE landing_order_id = ?").get(orderId));
-}
-
-/** The feature that the order is a slice of, if any. */
-export function featureOf(db: Db, orderId: string) {
-  const row = db
-    .prepare(
-      `SELECT feature_id, target, base_commit, landing_commit,
-         EXISTS (SELECT 1 FROM feature_slices other JOIN orders USING (order_id)
-           WHERE other.feature_id = feature_slices.feature_id AND orders.state = 'merged') AS merged
-       FROM feature_slices JOIN features ON features.request_id = feature_id WHERE order_id = ?`,
-    )
-    .get(orderId);
-  return row && {
-    featureId: row.feature_id as string,
-    target: row.target as string,
-    base: row.base_commit as string | null,
-    landingCommit: row.landing_commit as string | null,
-    merged: Boolean(row.merged),
-  };
-}
-
-/** Sets the base commit of a feature that has none, and returns the one it then has. */
-export function setFeatureBase(db: Db, featureId: string, commit: string): string {
-  return transaction(db, () => {
-    db.prepare("UPDATE features SET base_commit = ? WHERE request_id = ? AND base_commit IS NULL").run(commit, featureId);
-    const row = db.prepare("SELECT base_commit FROM features WHERE request_id = ?").get(featureId);
-    if (!row) throw new Error(`no feature ${featureId}`);
-    return row.base_commit as string;
-  });
-}
-
-export function setLanding(db: Db, orderId: string, commit: string) {
-  const { changes } = db.prepare("UPDATE feature_slices SET landing_commit = ? WHERE order_id = ?").run(commit, orderId);
-  if (!changes) throw new Error(`work order ${orderId} is not a slice of a feature`);
-}
-
 /**
  * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
  * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
@@ -741,218 +644,6 @@ export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
     if (!changes) return;
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)").run(
       requestId, JSON.stringify({ order }), at);
-  });
-}
-
-/** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
-const isEffective = `h.released_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM orders target WHERE target.order_id = h.until AND target.state = 'merged')`;
-/** Whether the owner holds the order in the row of `orders`. */
-const isHeld = `EXISTS (SELECT 1 FROM holds h WHERE h.order_id = orders.order_id AND ${isEffective})`;
-/** Starts the refusal of what the owner's hold of an order does not allow. */
-export const HELD = "the owner holds the work order";
-const heldRefusal = (orderId: string) => `${HELD}: run \`churn release ${orderId}\` to lift the hold`;
-
-/** What the lead is told about a repository's unfinished work orders, oldest first. */
-export function queueDigest(db: Db, repo: string) {
-  return transaction(db, () =>
-    db
-      .prepare(
-        `SELECT order_id, title, state, goal, kind, need, files, ${hasStarted} AS started, owner_released FROM orders
-         WHERE repo = ? AND ${isUnfinished} ORDER BY created_at, rowid`,
-      )
-      .all(repo)
-      .map((row) => ({
-        id: row.order_id as string,
-        title: row.title as string,
-        state: row.state as Order["state"],
-        kind: row.kind as string | null,
-        need: (row.need as string | null) ?? (row.goal as string).trim().slice(0, 300),
-        files: JSON.parse((row.files as string | null) ?? "[]") as string[],
-        started: Boolean(row.started),
-        released: Boolean(row.owner_released),
-        waits: digestWaits(db, row.order_id as string),
-      })),
-  );
-}
-
-/** The order's waits, with the order that the owner holds it until. */
-function digestWaits(db: Db, orderId: string): { order: string; reason: string | null }[] {
-  const waits: { order: string; reason: string | null }[] = waitsFor(db, orderId).map(({ order, reason }) => ({ order, reason }));
-  const until = ownerHold(db, orderId)?.until;
-  if (until && !waits.some(({ order }) => order === until)) {
-    waits.push({ order: until, reason: "the owner holds it until that order merges" });
-  }
-  return waits;
-}
-
-/** Removes the lead's waits of a repository's unstarted work orders. Call inside a transaction. */
-function dropLeadWaits(db: Db, repo: string) {
-  // A wait whose dependency has merged holds nothing, and releasedOrders needs its row to recover a lost wake.
-  db.prepare(
-    `DELETE FROM order_dependencies WHERE reason IS NOT NULL
-     AND order_id IN (SELECT order_id FROM orders WHERE repo = ? AND ${isUnfinished} AND NOT ${hasStarted})
-     AND depends_on IN (SELECT order_id FROM orders WHERE state != 'merged')`,
-  ).run(repo);
-}
-
-/**
- * Replaces the lead's waits of a repository's unstarted work orders. An empty `waitsFor` lets the order start now. An
- * order that the owner released is left alone, and so are the waits between slices. A wait of an order outside a
- * feature on one of its slices is a wait on the order that lands the feature. A refusal changes nothing.
- */
-export function setLeadWaits(db: Db, repo: string, waits: { order: string; waitsFor: string[]; reason: string }[]) {
-  transaction(db, () => {
-    dropLeadWaits(db, repo);
-    const find = db.prepare(
-      `SELECT owner_released, ${hasStarted} AS started FROM orders WHERE order_id = ? AND repo = ? AND ${isUnfinished}`,
-    );
-    const insert = db.prepare(
-      "INSERT INTO order_dependencies (order_id, depends_on, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-    );
-    // A slice merges into its feature's branch, so only the landing gives an outside order what it waits for.
-    const landing = db.prepare(
-      `SELECT landing_order_id AS id FROM feature_slices JOIN features ON request_id = feature_id
-       WHERE order_id = ?1 AND landing_order_id != ?2
-       AND NOT EXISTS (SELECT 1 FROM feature_slices own WHERE own.order_id = ?2 AND own.feature_id = features.request_id)`,
-    );
-    for (const wait of waits) {
-      const order = find.get(wait.order, repo);
-      if (!order) throw new Error(`${wait.order} is not an unfinished work order of ${repo}`);
-      if (order.owner_released) continue;
-      if (order.started && wait.waitsFor.length) throw new Error(`${wait.order} has started and cannot be made to wait`);
-      for (const dependency of wait.waitsFor) {
-        if (!find.get(dependency, repo)) {
-          throw new Error(`${wait.order} cannot wait for ${dependency}, which is not an unfinished work order of ${repo}`);
-        }
-        insert.run(wait.order, (landing.get(dependency, wait.order)?.id as string | undefined) ?? dependency, wait.reason);
-      }
-    }
-    assertNoCycle(db, repo);
-  });
-}
-
-/** Throws if the unmerged waits of the repository, and those of its holds until a merge, make a cycle. */
-function assertNoCycle(db: Db, repo: string) {
-  // UNION drops a pair it has already seen, so this ends on a cycle too.
-  const cycle = db
-    .prepare(
-      `WITH RECURSIVE
-         edges (waiter, dependency) AS (
-           SELECT order_dependencies.order_id, depends_on FROM order_dependencies
-           JOIN orders ON orders.order_id = depends_on WHERE repo = ?1 AND state != 'merged'
-           UNION
-           SELECT holds.order_id, until FROM holds
-           JOIN orders ON orders.order_id = until WHERE repo = ?1 AND state != 'merged' AND released_at IS NULL
-         ),
-         reaches (waiter, dependency) AS (
-           SELECT waiter, dependency FROM edges
-           UNION
-           SELECT reaches.waiter, edges.dependency FROM reaches JOIN edges ON edges.waiter = reaches.dependency
-         )
-       SELECT waiter FROM reaches WHERE waiter = dependency LIMIT 1`,
-    )
-    .get(repo);
-  if (cycle) throw new Error(`the waits make a cycle through ${cycle.waiter}`);
-}
-
-/**
- * The open orders that waited for a merge or were held, that no longer are, and that have an event to handle. Without the
- * first part, a reconcile would also wake the orders that are already under way. A hold alone does not hand an order to
- * the foreman: its events count only with an input. Queued starts are woken from `queuedCandidates`.
- */
-export function releasedOrders(db: Db): { orderId: string; slug: string }[] {
-  const waited = `(orders.lead_wait_cancelled OR EXISTS (SELECT 1 FROM order_dependencies WHERE order_id = orders.order_id))`;
-  const wasHeld = `EXISTS (SELECT 1 FROM holds WHERE order_id = orders.order_id)`;
-  return db
-    .prepare(
-      `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open'
-       AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
-       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)
-       AND (${waited}
-         OR ${wasHeld} AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input'))`,
-    )
-    .all()
-    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
-}
-
-/** The open orders handed to the foreman that have an event to handle and wait for nothing. */
-export function unhandledOrders(db: Db): { orderId: string; slug: string }[] {
-  return db
-    .prepare(
-      // An order held for the lead is woken when the lead's run ends.
-      `SELECT order_id AS orderId, slug FROM orders WHERE state = 'open' AND lead_pid IS NULL AND NOT ${isWaiting}
-       AND NOT ${isHeld}
-       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND kind = 'input')
-       AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)`,
-    )
-    .all()
-    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
-}
-
-/** Whether the order waits for a run of the lead. */
-export function heldForLead(db: Db, orderId: string): boolean {
-  return Boolean(db.prepare("SELECT 1 FROM orders WHERE order_id = ? AND lead_pid IS NOT NULL").get(orderId));
-}
-
-/** Hands the orders that `from` holds to `to`. One that another run has taken or released meanwhile is left alone. */
-export function passLeadRun(db: Db, repo: string, from: number, to: number) {
-  db.prepare("UPDATE orders SET lead_pid = ? WHERE repo = ? AND lead_pid = ?").run(to, repo, from);
-}
-
-/** Whether the order in the row of `orders` has a wait that the lead gave and whose order has not merged. */
-const isWaitingForLead = `EXISTS (SELECT 1 FROM order_dependencies JOIN orders dependency ON dependency.order_id = depends_on
-  WHERE order_dependencies.order_id = orders.order_id AND order_dependencies.reason IS NOT NULL
-  AND dependency.state != 'merged')`;
-
-/**
- * Gives every held order of the repository to `pid`. Says whether there were any. With `again`, it also takes the
- * unstarted orders that the lead made wait: such an order cannot start now anyway, and the hold gets it woken if the
- * run frees it or is killed.
- */
-export function claimLeadRun(db: Db, repo: string, pid: number, { again = false } = {}): boolean {
-  const { changes } = db
-    .prepare(
-      `UPDATE orders SET lead_pid = ? WHERE repo = ?
-       AND (lead_pid IS NOT NULL OR ? AND ${isUnfinished} AND NOT ${hasStarted} AND ${isWaitingForLead})`,
-    )
-    .run(pid, repo, Number(again));
-  return Number(changes) > 0;
-}
-
-export function leadRuns(db: Db): { repo: string; pid: number }[] {
-  return db
-    .prepare("SELECT DISTINCT repo, lead_pid AS pid FROM orders WHERE lead_pid IS NOT NULL")
-    .all()
-    .map((row) => ({ repo: row.repo as string, pid: row.pid as number }));
-}
-
-/**
- * Releases the orders that `pid` holds, and returns those to wake for an event: none when it held none, so that of two
- * callers only one wakes them. Older orders are among them, because a run can drop an earlier wait and nothing else would wake that
- * order. With `failed`, the lead's earlier waits are dropped, so that the orders start as they would without a lead.
- */
-export function endLeadRun(
-  db: Db,
-  repo: string,
-  pid: number,
-  { failed = false } = {},
-): { orderId: string; slug: string }[] {
-  return transaction(db, () => {
-    // The roster counts how long the foreman has been deciding from updated_at, which must not include the hold.
-    const { changes } = db
-      .prepare("UPDATE orders SET lead_pid = NULL, updated_at = ? WHERE repo = ? AND lead_pid = ?")
-      .run(now(), repo, pid);
-    if (!changes) return [];
-    if (failed) dropLeadWaits(db, repo);
-    return db
-      .prepare(
-        `SELECT order_id AS orderId, slug FROM orders WHERE repo = ? AND state = 'open' AND lead_pid IS NULL
-         AND NOT ${isWaiting} AND NOT ${isHeld}
-         AND EXISTS (SELECT 1 FROM events WHERE order_id = orders.order_id AND settled_at IS NULL)`,
-      )
-      .all(repo)
-      .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string }));
   });
 }
 
@@ -1211,137 +902,6 @@ export function retireTask(
     // The place of the dropped start may go to a task that a hold stopped.
     if (changes) queueResume(db, orderId);
     return { slug, retired: { by, at, reason: why }, event };
-  });
-}
-
-/** The owner's hold that is in effect on the order. */
-export function ownerHold(db: Db, orderId: string): { by: string; at: string; until: string | null } | undefined {
-  const row = db
-    .prepare(`SELECT held_by AS "by", at, until FROM holds h WHERE order_id = ? AND ${isEffective}`)
-    .get(orderId);
-  return row && { by: row.by as string, at: row.at as string, until: row.until as string | null };
-}
-
-/** What it takes to queue a stopped attempt's task again. */
-interface Resume {
-  attemptId: string;
-  n: number;
-  note: string | null;
-  /** The attempt's own event, or a settled one made for it if it has none. */
-  eventId: string;
-}
-
-/**
- * Holds an unfinished order, until `until` merges if it is given, and stops its attempts; the caller ends what runs for
- * them. A new hold replaces the old one. An `until` that has merged already changes nothing.
- */
-export function holdOrder(
-  db: Db,
-  orderId: string,
-  by: string,
-  until?: string,
-): { held: false } | { held: true; stopped: string[] } {
-  return transaction(db, () => {
-    const { repo, state } = orderById(db, orderId);
-    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
-    // A dead merge too, because a reconcile starts it again.
-    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
-      throw new Error(`work order ${orderId} has a merge that has not ended`);
-    }
-    if (until !== undefined) {
-      if (until === orderId) throw new Error(`work order ${orderId} cannot be held until itself`);
-      const target = orderById(db, until);
-      if (target.repo !== repo) throw new Error(`work order ${until} is of another project`);
-      if (target.state === "cancelled") throw new Error(`work order ${until} is cancelled`);
-      if (target.state === "merged") return { held: false };
-    }
-
-    const at = now();
-    const old = db.prepare("SELECT resume FROM holds WHERE order_id = ?").get(orderId);
-    // By task, so that the newest attempt of one is what resumes it.
-    const resume = new Map((JSON.parse((old?.resume as string | undefined) ?? "[]") as Resume[]).map((r) => [r.n, r]));
-    const running = db
-      .prepare(
-        `SELECT attempt_id, n, note, event_id FROM attempts JOIN tasks USING (task_id, order_id)
-         WHERE order_id = ? AND ${unfinished} ORDER BY attempts.rowid`,
-      )
-      .all(orderId);
-    const stopped = running.map((attempt) => {
-      const attemptId = attempt.attempt_id as string;
-      markStopped(db, attemptId, "hold");
-      let eventId = attempt.event_id as string | null;
-      if (eventId === null || !db.prepare("SELECT 1 FROM events WHERE event_id = ? AND order_id = ?").get(eventId, orderId)) {
-        // Not an input, which would hand a manual order to the foreman.
-        eventId = `resume:${randomUUID()}`;
-        db.prepare(
-          "INSERT INTO events (event_id, order_id, kind, payload, created_at, settled_at) VALUES (?, ?, 'attempt_ended', ?, ?, ?)",
-        ).run(eventId, orderId, JSON.stringify({ result: "stopped", proofs: [] }), at, at);
-      }
-      const n = attempt.n as number;
-      resume.set(n, { attemptId, n, note: attempt.note as string | null, eventId });
-      return attemptId;
-    });
-
-    db.prepare(
-      `INSERT OR REPLACE INTO holds (order_id, held_by, at, until, released_at, resume) VALUES (?, ?, ?, ?, NULL, ?)`,
-    ).run(orderId, by, at, until ?? null, JSON.stringify([...resume.values()]));
-    assertNoCycle(db, repo);
-    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
-    return { held: true, stopped };
-  });
-}
-
-/**
- * Queues the start of one task that a hold stopped, if the order is open, no longer held, and has no task running or
- * queued. A task whose stop is not settled still runs. Each is queued once. Call inside a transaction.
- */
-function queueResume(db: Db, orderId: string) {
-  const row = db
-    .prepare(
-      `SELECT resume FROM holds JOIN orders USING (order_id) WHERE order_id = ? AND orders.state = 'open' AND NOT ${isHeld}
-       AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = orders.order_id AND tasks.state = 'running')
-       AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = orders.order_id)`,
-    )
-    .get(orderId);
-  if (!row) return;
-  const resume = JSON.parse(row.resume as string) as Resume[];
-  for (let next; (next = resume.shift()); ) {
-    const task = db.prepare("SELECT state, retired_at FROM tasks WHERE order_id = ? AND n = ?").get(orderId, next.n);
-    if (task?.state !== "waiting" && task?.state !== "failed" || task.retired_at !== null) continue;
-    // An event starts one attempt, so the stopped one gives it up.
-    db.prepare("UPDATE attempts SET event_id = NULL WHERE attempt_id = ? AND event_id = ?").run(next.attemptId, next.eventId);
-    db.prepare("INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)").run(
-      orderId, next.n, next.note, next.eventId, now());
-    break;
-  }
-  db.prepare("UPDATE holds SET resume = ? WHERE order_id = ?").run(JSON.stringify(resume), orderId);
-}
-
-/** A task that is started or queued some other way is not resumed again. Call inside a transaction. */
-function dropResume(db: Db, taskId: string) {
-  const row = db
-    .prepare("SELECT order_id, n, resume FROM tasks JOIN holds USING (order_id) WHERE task_id = ?")
-    .get(taskId);
-  if (!row) return;
-  const resume = (JSON.parse(row.resume as string) as Resume[]).filter((next) => next.n !== row.n);
-  db.prepare("UPDATE holds SET resume = ? WHERE order_id = ?").run(JSON.stringify(resume), row.order_id!);
-}
-
-/**
- * Ends the owner's hold of a work order, drops the lead's waits, and keeps the lead from making it wait again. A block
- * and the required waits stay. `wake` says whether it can start now. An order held for the lead stays so until the
- * lead's run ends, which wakes it.
- */
-export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boolean } {
-  return transaction(db, () => {
-    const { slug, state } = orderById(db, orderId);
-    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
-    db.prepare("DELETE FROM order_dependencies WHERE order_id = ? AND reason IS NOT NULL").run(orderId);
-    // The roster counts how long the foreman has been deciding from updated_at, which must not include the wait.
-    db.prepare("UPDATE orders SET owner_released = 1, updated_at = ? WHERE order_id = ?").run(now(), orderId);
-    db.prepare("UPDATE holds SET released_at = ? WHERE order_id = ? AND released_at IS NULL").run(now(), orderId);
-    queueResume(db, orderId);
-    return { slug, wake: state === "open" && !waitsFor(db, orderId).length && !heldForLead(db, orderId) };
   });
 }
 
@@ -4187,17 +3747,6 @@ export function previousAttempt(db: Db, attemptId: string) {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
   });
-}
-
-export function setOneOrderFeature(db: Db, orderId: string, requestId: string, roles: { reviewer: string; verifier: string }) {
-  db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES (?, ?, ?, ?)").run(
-    orderId, requestId, roles.reviewer, roles.verifier);
-}
-
-/** The feature that the order is the whole of, if it is one. */
-export function oneOrderFeature(db: Db, orderId: string): { reviewer: string; verifier: string } | undefined {
-  const row = db.prepare("SELECT reviewer, verifier FROM one_order_features WHERE order_id = ?").get(orderId);
-  return row && { reviewer: row.reviewer as string, verifier: row.verifier as string };
 }
 
 /** Why a one-order feature may not merge: its one review, and then the tester-fixer's pass, must have happened. */
