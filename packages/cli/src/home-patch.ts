@@ -71,13 +71,105 @@ export function isApplied(home: ProjectHome, { orderId, base, patch }: { orderId
   }
 }
 
-export const homeSection = `
+/** What the brief of a worker that edits the copy says. A `reviewed` patch stops for a review and the owner. */
+export const homeSection = (reviewed: boolean) => `
 
 ## Where to edit
 
 \`${HOME_COPY}/\` is a copy of the factory's project home. It holds the edits of earlier steps. Change files
-there and nowhere else. Run no git command: after the last step, the factory makes a patch of the copy for the owner.
+there and nowhere else. ${
+  reviewed
+    ? `Only \`${HOME_COPY}/.factory/\` may change. Run no git command: after the last step, the factory makes a patch of
+the copy. A reviewer reads the patch, and the owner then approves it.`
+    : "Run no git command: after the last step, the factory makes a patch of the copy for the owner."
+}
 Nothing of this work order is committed or lands.`;
+
+/** The home that the owner registered for `repo`. */
+export async function registeredHome(repo: string): Promise<ProjectHome> {
+  const home = homeOf(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), repo);
+  if (!home) throw new Error(`${repo} has no project home under factories: in config.yaml`);
+  return home;
+}
+
+/** Runs `use` with a scratch repository of the home in `parent`, which is removed afterwards. */
+function withScratch<T>(home: string, parent: string, use: (scratch: string) => T): T {
+  const scratch = scratchOf(home, parent);
+  try {
+    return use(scratch);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** Puts the copy of the home in `worktree` over `commit` into an index of the scratch repository. */
+function indexCopy(scratch: string, worktree: string, commit: string) {
+  const run = (...args: string[]) => inScratch(scratch, join(worktree, HOME_COPY), "made", ...args);
+  run("read-tree", commit);
+  run("add", "-A", "-f");
+  return run;
+}
+
+/** The home that a review reads: the pinned `commit`, and the `tree` that the proposed patch gave. */
+export interface Proposal {
+  home: string;
+  commit: string;
+  tree: string;
+  worktree: string;
+  /** The commit of the worktree. */
+  base: string;
+}
+
+/** Why the worktree no longer holds the proposed patch and nothing else, or nothing if it does. */
+export function copyProblem({ home, commit, tree, worktree, base }: Proposal, parent: string): string | undefined {
+  try {
+    assertOnlyCopy(worktree, base);
+    return withScratch(home, parent, (scratch) =>
+      indexCopy(scratch, worktree, commit)("write-tree").toString().trim() === tree
+        ? undefined
+        : `${HOME_COPY}/ no longer holds the proposed patch of the home`);
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+/** Refuses a review unless the worktree and the file `patch` both give the proposed tree. */
+export function assertProposal(proposal: Proposal & { patch: string }, parent: string): void {
+  const problem = copyProblem(proposal, parent);
+  if (problem) throw new Error(problem);
+  const { home, commit, tree, patch } = proposal;
+  if (withScratch(home, parent, (scratch) => patchedTree(scratch, commit, patch)) !== tree) {
+    throw new Error(`the patch ${patch} is not the one that was proposed`);
+  }
+}
+
+/**
+ * What changed between the home of an earlier patch, which gave `read`, and that of `tree`. Nothing if the earlier
+ * patch cannot be read as it was.
+ */
+export function patchFixDiff(
+  { home, commit, tree, earlier, read, patch }: {
+    home: string;
+    commit: string;
+    tree: string;
+    earlier: string;
+    read: string;
+    patch: string;
+  },
+  parent: string,
+): string | undefined {
+  return withScratch(home, parent, (scratch) => {
+    try {
+      if (patchedTree(scratch, commit, earlier) !== read) return undefined;
+    } catch {
+      return undefined;
+    }
+    // Writes the objects of the new tree.
+    patchedTree(scratch, commit, patch);
+    return inScratch(scratch, scratch, "compared", "diff-tree", "-r", "-p", "--no-ext-diff", "--no-textconv", read, tree)
+      .toString();
+  });
+}
 
 /** Puts the tree of the home's `commit` into the worktree, unless an earlier attempt has. */
 export function exportHome(home: string, commit: string, worktree: string): void {
@@ -123,26 +215,31 @@ export function assertOnlyCopy(worktree: string, base: string) {
 
 /**
  * Writes the patch that turns the pinned home into the copy, after checking that it applies there and that the result
- * is a factory of the same id. Returns its path and the command that applies it.
+ * is a factory of the same id. A `reviewed` patch changes `.factory/` alone. Returns its path, the tree that it gives,
+ * and the command that applies it.
  */
 export async function makePatch(
   { repo, worktree, base }: { repo: string; worktree: string; base: string },
-  { commit, factory }: { commit: string; factory: string },
+  { commit, factory, reviewed }: { commit: string; factory: string; reviewed?: boolean },
   runDir: string,
-): Promise<{ path: string; command: string }> {
+): Promise<{ path: string; tree: string; command: string }> {
   assertOnlyCopy(worktree, base);
-  const home = homeOf(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), repo);
-  if (!home) throw new Error(`${repo} has no project home under factories: in config.yaml`);
+  const home = await registeredHome(repo);
 
   const scratch = scratchOf(home.path, runDir);
   try {
-    const run = (index: string, ...args: string[]) => inScratch(scratch, join(worktree, HOME_COPY), index, ...args);
-    run("made", "read-tree", commit);
-    run("made", "add", "-A", "-f");
+    const run = indexCopy(scratch, worktree, commit);
     const patch = run(
-      "made", "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
+      "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
       "--src-prefix=a/", "--dst-prefix=b/", commit,
     );
+    if (reviewed) {
+      const outside = run("diff", "--cached", "--name-only", "-z", "--no-renames", commit)
+        .toString().split("\0").filter((path) => path && !path.startsWith(".factory/"));
+      if (outside.length) {
+        throw new Error(`a reviewed patch may change only .factory/, and these changed too: ${outside.join(", ")}`);
+      }
+    }
     if (!patch.length) throw new Error(`nothing changed in ${HOME_COPY}/, so there is no patch`);
     const path = join(runDir, "home.patch");
     writeFileSync(path, patch);
@@ -156,7 +253,7 @@ export async function makePatch(
     if (loaded.definition.id !== factory) {
       throw new Error(`the changed home has the factory id "${loaded.definition.id}", not "${factory}"`);
     }
-    return { path, command: patchCommand(home.path, path) };
+    return { path, tree, command: patchCommand(home.path, path) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -12,14 +12,15 @@ import { wtDriver } from "@churn/wt";
 import { assertAttemptAdmitted } from "./admission.ts";
 import { definitionAt, passOrRun, pickFiles, readSelections, shortEnvironment } from "./checks.ts";
 import {
-  attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder, isLastTask, isStopped, laneDefinitionOf, lock,
-  openDb, orderOfAttempt, orderTitle, recordProof, recordResult, setAttemptGroup, setHeadCommit, setPreTurn,
-  settleNotStarted, workOf,
+  approveHomePatch, attemptOrder, completeHomePatch, type Db, fileProof, findPass, finishAttempt, foremanOrder,
+  isLastTask, isStopped, laneDefinitionOf, lock,
+  openDb, orderOfAttempt, orderTitle, proposeHomePatch, recordProof, recordResult, setAttemptGroup, setHeadCommit,
+  setPreTurn, settleNotStarted, workOf,
 } from "./db.ts";
 import { boundOf, claimLaunch, currentAuthority, settleLaunch } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
 import { admittedOrders, superviseDelegated, wakeDetached, wakeQueued, wakeReleased } from "./detach.ts";
-import { assertOnlyCopy, makePatch } from "./home-patch.ts";
+import { assertOnlyCopy, copyProblem, makePatch, registeredHome } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { orderGit } from "./order-git.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
@@ -325,6 +326,15 @@ function lineCount(path: string): number {
 const git = (worktree: string, ...args: string[]) =>
   orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
 
+/** `changedSinceRead` for the review of a home patch, whose worktree is never clean. */
+async function patchChangedSinceRead(record: AttemptRecord, runDir: string): Promise<string | undefined> {
+  const { repo, worktree, base } = record;
+  const [, commit, tree] = record.review!.change.split(":");
+  const { path: home } = await registeredHome(repo);
+  const problem = copyProblem({ home, commit: commit!, tree: tree!, worktree, base }, runDir);
+  return problem && `the review does not count: ${problem}`;
+}
+
 function changedLines(worktree: string, base: string): number {
   let lines = 0;
   for (const row of git(worktree, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, "--").split("\n")) {
@@ -517,12 +527,18 @@ export async function attempt(runDir: string): Promise<void> {
   let failure: string | undefined;
   let reviewed: string | undefined;
   let patch: string | undefined;
+  /** A patch of the home that waits for its review, and the approval of one. */
+  let proposed: { path: string; tree: string } | undefined;
+  let approved: string | undefined;
   if (record.review) {
     // A review is never committed or proved: its verdict is a passed reading of exactly what it was given.
     if (result === "reported" && [...verdicts, TOO_LARGE].includes(summary.outcome!)) {
-      failure = changedSinceRead(record.worktree, record.base);
+      failure = record.homePatch?.reviewed
+        ? await patchChangedSinceRead(record, runDir).catch((error: Error) => error.message)
+        : changedSinceRead(record.worktree, record.base);
       if (failure) console.error(failure);
       else reviewed = record.review.change;
+      if (reviewed !== undefined && record.homePatch?.reviewed && summary.outcome === "approve") approved = reviewed;
     }
   } else if (result === "reported" && summary.outcome === "done") {
     try {
@@ -537,14 +553,17 @@ export async function attempt(runDir: string): Promise<void> {
         checked = proofs;
       } else {
         await assertAttemptAdmitted(record);
-        if (record.homePatch.makes && !isLastTask(db, record.id)) {
+        const { makes, reviewed: toReview, reviewRole, commit: base } = record.homePatch;
+        if (makes && !isLastTask(db, record.id, reviewRole)) {
           // The next step goes on in the same copy.
           assertOnlyCopy(record.worktree, record.base);
-        } else if (record.homePatch.makes) {
+        } else if (makes) {
           const made = await makePatch(record, record.homePatch, runDir);
-          const written = { ...summary, base: record.homePatch.commit, command: made.command };
+          // A patch that waits for its review is not yet one for the owner to apply.
+          const written = { ...summary, base, ...(!toReview && { command: made.command }) };
           await writeFileAtomic(join(runDir, "attempt-result.json"), `${JSON.stringify(written, null, 2)}\n`);
-          patch = made.path;
+          if (toReview) proposed = made;
+          else patch = made.path;
         }
         checked = [];
       }
@@ -555,7 +574,19 @@ export async function attempt(runDir: string): Promise<void> {
     }
   }
   // A rejected attempt's end is settled already, and its task waits.
-  if (patch !== undefined) {
+  if (approved !== undefined) {
+    try {
+      await assertAttemptAdmitted(record);
+      approveHomePatch(db, record.id, approved);
+    } catch (error) {
+      failure = (error as Error).message;
+      console.error(failure);
+      approved = undefined;
+      finishAttempt(db, record.id, false, failure);
+    }
+  } else if (proposed) {
+    proposeHomePatch(db, record.id, proposed.path, proposed.tree);
+  } else if (patch !== undefined) {
     completeHomePatch(db, record.id, patch);
   } else if (!rejection) {
     finishAttempt(db, record.id, reviewed !== undefined || (checked?.every(Boolean) ?? false), failure, reviewed);
@@ -573,7 +604,7 @@ export async function attempt(runDir: string): Promise<void> {
   // A worker is free now, whosever order this attempt was.
   const filled = await wakeQueued(db, paths);
   // Its order is done, as a merge would leave it, so what waits for it can go on.
-  if (patch !== undefined) await wakeReleased(db, paths);
+  if (patch !== undefined || approved !== undefined) await wakeReleased(db, paths);
   if (settled?.newlyBlocked) await askLeadAgain(db, paths, settled.newlyBlocked);
   const woken = order && !filled.some(({ orderId }) => orderId === order.orderId)
     ? await admittedOrders(db, [order])

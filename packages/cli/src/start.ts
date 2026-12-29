@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync,readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync,readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,19 +17,19 @@ import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
-  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
-  newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, putBack,
+  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, latestReview,
+  newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, putBack,
   reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
-import { exportHome, homeSection } from "./home-patch.ts";
+import { assertProposal, exportHome, homeSection, patchFixDiff } from "./home-patch.ts";
 import { orderGit } from "./order-git.ts";
 import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
-  changeId, featureSections, fixDiff, ownerRevisionSection, repeatReviewSection, reviewOutcomes, reviewRole, reviewSections,
-  wholeReviewOutcomes, wholeReviewSection,
+  changeId, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, repeatReviewSection, reviewOutcomes,
+  reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew, readDbs } from "./state.ts";
@@ -82,8 +82,11 @@ export interface AttemptRecord {
   homeCommit?: string | null;
   /** The factory's merge target. A record of the earlier code has neither field. */
   target?: string;
-  /** Only of an order that returns a patch of its home. Nothing is committed; the implementer `makes` the patch. */
-  homePatch?: { commit: string; factory: string; makes: boolean };
+  /**
+   * Only of an order that returns a patch of its home. Nothing is committed; the implementer `makes` the patch. With
+   * `reviewed`, the patch is only proposed until the role `reviewRole` approves it.
+   */
+  homePatch?: { commit: string; factory: string; makes: boolean; reviewed?: boolean; reviewRole?: string };
 }
 
 export interface StartOptions {
@@ -408,10 +411,13 @@ export async function launchAttempt(
     const worktree = await wtDriver.ensure(repo, branch, source, { projectHooks: !factory.home });
     assertAccount(worktree.path);
     if (patch) exportHome(factory.home!, patch.base, worktree.path);
+    // A reviewer of a patch of the home reads that patch and not a diff of the code. The copy of the home is untracked, so
+    // the worktree of such an order is never clean.
+    const reviewedPatch = reviewing && patch?.reviewed ? patch : undefined;
 
     // The attempt starts on the current target, unless that would take work out from under it.
     let conflict = await wtDriver.unresolved(worktree.path);
-    if (reviewing && (conflict || worktree.dirty)) {
+    if (reviewing && !reviewedPatch && (conflict || worktree.dirty)) {
       const why = conflict ? "an unresolved conflict" : "uncommitted changes";
       throw new Error(`cannot review ${branch}: its worktree has ${why}`);
     }
@@ -427,7 +433,7 @@ export async function launchAttempt(
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
-    if (patch) section += homeSection;
+    if (patch && !reviewedPatch) section += homeSection(patch.reviewed);
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
     if (ended) section += unfinishedSection(ended);
     let review: AttemptRecord["review"];
@@ -435,7 +441,19 @@ export async function launchAttempt(
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.
     if (whole && role.kind === "spec") section += `\n\n## The feature\n\n${goal.trim()}`;
     const revisions = ownerRevisions(db, orderId).map(({ text }) => text);
-    if (reviewing || role.kind === "verify") {
+    /** What a repeat review of a patch compares, and the run directory's copy of the patch that this one reads. */
+    let proposal: { home: string; commit: string; tree: string; patch: string } | undefined;
+    if (reviewedPatch) {
+      const { base: commit, proposed, tree } = reviewedPatch;
+      if (!proposed || !tree) throw new Error(`cannot review ${orderId}: it has no proposed patch of the home`);
+      const home = factory.home!;
+      assertProposal({ home, commit, tree, worktree: worktree.path, base, patch: proposed }, runDir);
+      proposal = { home, commit, tree, patch: join(runDir, "home.patch") };
+      copyFileSync(proposed, proposal.patch);
+      const plan = newestPlan(db, orderId, definition)?.summary;
+      const diff = readFileSync(proposal.patch, "utf8");
+      section += reviewSections({ goal, plan, target: commit, diff, patch: true });
+    } else if (reviewing || role.kind === "verify") {
       const diff = await wtDriver.diff(worktree.path, target);
       if (landing && role.kind === "verify") {
         const slices = landing.slices.map((slice) =>
@@ -449,7 +467,13 @@ export async function launchAttempt(
     }
     if (reviewing) {
       const previous = previousReview(db, orderId);
-      if (previous) {
+      if (previous && proposal) {
+        // The commit of the code never moves here, so the trees of the two patches are compared.
+        const read = latestReview(db, orderId)!.change.split(":")[2]!;
+        const earlier = join(previous.runDir, "home.patch");
+        const diff = patchFixDiff({ ...proposal, earlier, read }, runDir);
+        section += repeatReviewSection({ ...previous, commit: read, head: proposal.tree, diff, patch: true });
+      } else if (previous) {
         // Without the commit there is no baseline, and none is guessed.
         const read = previous.commit && (await wtDriver.resolve(worktree.path, previous.commit));
         const diff = read ? fixDiff(worktree.path, read, base) : undefined;
@@ -457,7 +481,9 @@ export async function launchAttempt(
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) section += ownerRevisionSection(revisions);
-      review = { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
+      review = proposal
+        ? { outcomes: patchReviewOutcomes, change: `home:${proposal.commit}:${proposal.tree}` }
+        : { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
     if (role.kind === "implement" && !session.resumes && !feature) {
@@ -502,7 +528,13 @@ export async function launchAttempt(
       limits: patch
         ? { ...role.limits, diffLines: undefined }
         : whole && role.kind === "implement" ? { ...role.limits, diffLines: FEATURE_DIFF_LINES } : role.limits,
-      homePatch: patch && { commit: patch.base, factory: definition.id, makes: role.kind === "implement" },
+      homePatch: patch && {
+        commit: patch.base,
+        factory: definition.id,
+        makes: role.kind === "implement",
+        reviewed: patch.reviewed || undefined,
+        reviewRole: patch.reviewed ? reviewRole(definition) : undefined,
+      },
       checks,
       account: definition.account,
       secrets: role.secrets,

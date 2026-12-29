@@ -63,11 +63,13 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
       .filter((stage) => stage.action === "work")
       .map(({ name, role, checks }) => [name, { role, checks }]),
   );
-  // An order that returns a patch is only planned and implemented, and nothing of it is reviewed or merged.
+  // An order that returns a patch is only planned and implemented, and reviewed if the patch is to be. Nothing of it is
+  // merged.
   const patch = homePatchOf(db, order.orderId);
+  const unreviewed = patch && !patch.reviewed;
   if (patch) {
     for (const { name, kind } of workerRoles(definition)) {
-      if (kind !== "spec" && kind !== "implement") delete roles[name];
+      if (kind !== "spec" && kind !== "implement" && !(patch.reviewed && kind === "review")) delete roles[name];
     }
     for (const role of Object.values(roles)) role.checks = [];
     for (const stage of Object.values(stages ?? {})) stage.checks = [];
@@ -85,7 +87,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
     attempts,
     workers,
     merge: !patch && definition.merge.policy === "auto",
-    review: patch ? undefined : reviewRole(definition),
+    review: unreviewed ? undefined : reviewRole(definition),
     verify: patch ? undefined : verifyRole(definition),
     gate: !patch && hasOwnerGate(order, definition),
     allowance: await startAllowances(factory, order.repo, paths.top, Object.keys(roles)),
