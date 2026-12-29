@@ -137,8 +137,9 @@ function git(given: string[]): string {
       const texts = [...repository.commits.values()].flatMap(({ files }) => Object.values(files));
       return texts.find((text) => sha(text) === rest.at(-1))!;
     }
-    // It has none.
+    // Only the list of the remotes, which is empty: `remote add` and the like are refused.
     case "remote":
+      assert.deepEqual(rest, [], `a rules test would have run git ${args.join(" ")}`);
       return "";
     case "config":
       throw gitError("not set", 1);

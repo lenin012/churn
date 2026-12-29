@@ -255,9 +255,13 @@ test("releases-08: a release is a detached clone of its own, with no remote and 
   const { current: { id, commit } } = await one.update(top, [], one.dir);
   const runtime = runtimeDir(top, id);
   assert.equal(trees.get(runtime)!.repository.dir, runtime);
-  const reads = ["rev-parse", "worktree", "remote", "config", "for-each-ref", "status", "ls-tree", "cat-file"];
-  // A new repository gets the one commit by path. `clone --shared`, `remote add` or `worktree add` would be here too.
-  assert.deepEqual(gitCalls.filter(({ args }) => !reads.includes(args[0]!)), [
+  const reads = ["rev-parse", "config", "for-each-ref", "status", "ls-tree", "cat-file"];
+  // `remote` and `worktree` can write too, so only the forms that list are reads.
+  const lists = ["remote", "worktree list --porcelain"];
+  const isRead = (args: string[]) => reads.includes(args[0]!) || lists.includes(args.join(" "));
+  // A new repository gets the one commit by path. The double refuses `clone`, `remote add` and `worktree add`, and this
+  // list would show them if it did not.
+  assert.deepEqual(gitCalls.filter(({ args }) => !isRead(args)), [
     { dir: dirname(runtime), args: ["init", "-q", runtime] },
     { dir: runtime, args: ["fetch", "-q", "--no-tags", one.dir, commit] },
     { dir: runtime, args: ["checkout", "-q", "--detach", commit] },
