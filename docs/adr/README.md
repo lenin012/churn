@@ -224,4 +224,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0099](0099-bounded-merge-priority-in-the-test-line.md) | With layered checks, merges get bounded priority in the test line | proposed |
 | [0100](0100-record-factory-run-usage-and-landed-lines.md) | Churn records what a factory run used and how many lines an order landed | proposed |
 | [0101](0101-report-local-list-price-equivalents.md) | Reports price recorded usage from a local card at API list prices | proposed |
-| [0102](0102-role-prompt-cache-lifetime.md) | A role may request the five-minute prompt cache | proposed |
+| [0102](0102-role-prompt-cache-lifetime.md) | A factory sets the prompt cache lifetime, and a role may override it | proposed |

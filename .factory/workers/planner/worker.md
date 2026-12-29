@@ -5,7 +5,6 @@ harness:
   model: opus
   reasoningLevel: high
 x-churn:
-  promptCacheTtl: 5m
   permissions:
     access: read
     unlisted: deny

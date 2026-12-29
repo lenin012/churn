@@ -2,6 +2,7 @@
 description: Writes and repairs integration tests.
 workerRole: implement
 x-churn:
+  promptCacheTtl: 1h
   limits: { minutes: 30, diffLines: 400 }
   permissions:
     access: write

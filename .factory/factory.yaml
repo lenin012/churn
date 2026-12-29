@@ -14,6 +14,8 @@ workerDefaults:
   runner: mac
   x-churn:
     guidance: [AGENTS.md]
+    # A role that waits on checks for longer declares 1h (ADR 0102).
+    promptCacheTtl: 5m
 
 x-churn:
   id: churn

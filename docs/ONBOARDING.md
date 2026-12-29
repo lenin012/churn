@@ -718,20 +718,42 @@ reporting:
 
 #### Prompt cache lifetime
 
-A role may ask Claude Code for the five-minute prompt cache, in its own `worker.md` and not in `workerDefaults` ([ADR 0102](adr/0102-role-prompt-cache-lifetime.md), proposed):
+A factory may ask Claude Code for a prompt cache lifetime, `5m` or `1h`, for all its roles in `factory.yaml` ([ADR 0102](adr/0102-role-prompt-cache-lifetime.md), proposed):
+
+```yaml
+workerDefaults:
+  x-churn:
+    promptCacheTtl: 5m
+```
+
+A role's own value, in its `worker.md`, wins over the default:
 
 ```yaml
 x-churn:
-  promptCacheTtl: 5m
+  promptCacheTtl: 1h
 ```
 
-It needs Claude Code v2.1.242 or later, and it covers the main conversation only, not subagents. It is a request: only the recorded usage shows what was billed.
+It needs Claude Code v2.1.242 or later, and it covers the main conversation only, not subagents. A role on another harness does not inherit the default. It is a request: only the recorded usage shows what was billed.
 
-- **When to leave it out:** on a subscription, a run that pauses for more than five minutes has to write its expired context again.
-- **Turning it on:** if you have a runtime release, run `churn update` first, because an older runtime refuses the key. For Churn's own factory, update to the commit before the opt-in, then merge and update, as in [Turn them on for Churn's own factory](#turn-them-on-for-churns-own-factory). Here the enabling commit is the newest one that changes `.factory/workers/planner/worker.md`.
+- **Which to choose:** a five-minute cache write costs less, but a run that pauses for longer has to write its expired context again. Give `1h` to a role that often waits longer than that, such as one that waits on `churn check`. In Churn's own factory these are the tester-fixer and the integration worker.
+- **Leaving it out:** Claude Code then chooses. On a subscription within plan usage, that is one hour.
+- **Turning it on:** if you have a runtime release, run `churn update` first, because an older runtime refuses the key.
 - **Comparing:** after the update, read `usage.window.byRole.<role>.tokens` and the role's list price in a `churn report` window that starts after the change.
-- **Checking one order:** run `churn timing <order>` on a new order. Each planner and reviewer attempt should show a positive count for 5 minutes (`cacheCreation5m` with `--json`) and 0 for 1 hour (`cacheCreation1h`).
+- **Checking one order:** run `churn timing <order>` on a new order. An attempt of a `5m` role should show a positive count for 5 minutes (`cacheCreation5m` with `--json`) and 0 for 1 hour (`cacheCreation1h`), and one of a `1h` role the reverse.
 - **Reading the counts:** `not recorded` is not zero. If the two counts add up to less than the cache creation (`cacheCreation`), the rest has no recorded lifetime. A price at the 5-minute rate proves nothing.
+
+The order that turns it on for Churn's own factory also brings the code that reads the key, and no commit of its branch has all of that code without the key. So update to a commit that you make: the tip of the branch, with the factory and its test as they were before the order. Run this in a terminal of your own, in `$CHURN_HOME`, with `<order>` the order's name:
+
+```sh
+base=$(git merge-base main churn/<order>)
+git worktree add --detach /tmp/churn-without-ttl churn/<order>
+git -C /tmp/churn-without-ttl checkout "$base" -- .factory packages/definition/test/integration/load.test.ts
+git -C /tmp/churn-without-ttl commit -m "chore: leave out the cache lifetime"
+churn update --commit "$(git -C /tmp/churn-without-ttl rev-parse HEAD)"
+git worktree remove /tmp/churn-without-ttl
+churn merge <order id>
+churn update
+```
 
 ### Ask for a lane
 

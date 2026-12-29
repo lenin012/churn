@@ -104,15 +104,18 @@ test("this repository's definition declares the spiker", async () => {
   assert.equal(roles.implementer!.permissions.unlisted, "deny");
 });
 
-test("this repository's definition opts only the planner and reviewer into five-minute caching", async () => {
+test("this repository's Claude Code roles use the five-minute cache, except the two that wait on checks", async () => {
   const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
-  const opted = Object.values(result.definition.roles).filter((r) => r.promptCacheTtl !== undefined);
-  assert.deepEqual(
-    opted.map((r) => [r.name, r.promptCacheTtl, r.harness.type]).sort(),
-    [["planner", "5m", "claude-code"], ["reviewer", "5m", "claude-code"]],
-  );
+  const roles = Object.values(result.definition.roles);
+  const claude = roles.filter((r) => r.harness.type === "claude-code");
+  assert.deepEqual(claude.filter((r) => r.promptCacheTtl === "1h").map((r) => r.name).sort(), ["integration", "tester-fixer"]);
+  assert.deepEqual(claude.filter((r) => r.promptCacheTtl !== "1h" && r.promptCacheTtl !== "5m"), []);
+  for (const name of ["planner", "reviewer", "implementer"]) assert.equal(result.definition.roles[name]!.promptCacheTtl, "5m");
+  const others = roles.filter((r) => r.harness.type !== "claude-code");
+  assert.ok(others.length > 0);
+  for (const role of others) assert.equal(Object.hasOwn(role, "promptCacheTtl"), false, role.name);
 });
 
 test("this repository's definition declares ADR numbering", async () => {
@@ -338,13 +341,13 @@ const cases: Case[] = [
   ["another harness", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
   ["a model router", edit(planner, "  model: opus\n", "  model: router:a/b\n"), "workers/planner/worker.md", "/harness/model"],
   ["harness auth from a secret", edit(planner, "  model: opus\n", "  model: opus\n  auth: { source: secret, secretName: k }\n"), "workers/planner/worker.md", "/harness/auth"],
-  ...["1h", "5", "null", "5M"].map((value): Case => [
+  ...["2h", "5", "null", "5M"].map((value): Case => [
     `promptCacheTtl ${value}`,
     edit(planner, "x-churn:\n", `x-churn:\n  promptCacheTtl: ${value}\n`),
     "workers/planner/worker.md",
     "/x-churn/promptCacheTtl",
   ]),
-  ["promptCacheTtl in workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    promptCacheTtl: 5m\n"), "factory.yaml", "/workerDefaults/x-churn/promptCacheTtl"],
+  ["a bad promptCacheTtl in workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    promptCacheTtl: 2h\n"), "factory.yaml", "/workerDefaults/x-churn/promptCacheTtl"],
 ];
 
 for (const [name, change, file, path] of cases) {
@@ -524,7 +527,25 @@ test("a role's promptCacheTtl loads and changes the hash, and a role without it 
   assert.notEqual(opted.hash, unset.hash);
 });
 
-test("promptCacheTtl on another harness warns, and the role keeps it", async () => {
+const cacheDefault = inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    promptCacheTtl: 5m\n");
+
+test("the default promptCacheTtl reaches a role without its own, and a role's own wins", async () => {
+  const result = await load(replace(cacheDefault(example), planner, "x-churn:\n", "x-churn:\n  promptCacheTtl: 1h\n"));
+  assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.definition.roles.planner!.promptCacheTtl, "1h");
+  assert.equal(result.definition.roles.reviewer!.promptCacheTtl, "5m");
+});
+
+test("a pi role neither inherits the default promptCacheTtl nor warns about it", async () => {
+  const result = await load(addCurator(cacheDefault(example)));
+  assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.definition.roles.implementer!.promptCacheTtl, "5m");
+  assert.equal(Object.hasOwn(result.definition.roles.curator!, "promptCacheTtl"), false);
+});
+
+test("promptCacheTtl declared on another harness warns, and the role keeps it", async () => {
   const foreman = ".factory/workers/foreman/worker.md";
   const keys = "harness:\n  type: pi\n  model: a/b\nx-churn:\n  promptCacheTtl: 5m\n";
   const result = await load(replace(example, foreman, "workerRole: foreman\n", `workerRole: foreman\n${keys}`));

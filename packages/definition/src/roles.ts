@@ -124,9 +124,11 @@ export function buildRoles(
       if (harness.type !== "claude-code" && hookSources.length > 0)
         report(file, "/hooks", `harness type "${harness.type}" cannot run claude-code hooks`);
 
-      const promptCacheTtl: "5m" | undefined = data["x-churn"]?.promptCacheTtl;
-      if (promptCacheTtl && harness.type !== "claude-code")
+      const ownCacheTtl: Role["promptCacheTtl"] = data["x-churn"]?.promptCacheTtl;
+      if (ownCacheTtl && harness.type !== "claude-code")
         warn(file, "/x-churn/promptCacheTtl", `harness type "${harness.type}" ignores promptCacheTtl`);
+      // Another harness does not inherit the default (ADR 0102).
+      const promptCacheTtl = harness.type === "claude-code" ? xchurn.promptCacheTtl : ownCacheTtl;
 
       const own = skillsUnder(files, `workers/${name}/skills/`, report);
       const role: Role = {
@@ -134,7 +136,7 @@ export function buildRoles(
         kind,
         instructions: body,
         harness,
-        // Only when declared, so that the hash of a definition without it does not change.
+        // Only when set, so that the hash of a definition without it does not change.
         ...(promptCacheTtl && { promptCacheTtl }),
         // A name that could not be read has already been reported.
         guidance: (xchurn.guidance ?? []).flatMap((g: string) => guidance.get(g) ?? []),

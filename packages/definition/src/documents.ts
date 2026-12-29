@@ -90,9 +90,6 @@ export function readDocuments(files: Record<string, string>): { documents: Docum
     if (kind === "factory") {
       check(data, "factory", "");
       check(data.workerDefaults, "worker", "/workerDefaults");
-      // The worker schema allows it, but it is an opt-in of one role (ADR 0102).
-      if (data.workerDefaults?.["x-churn"]?.promptCacheTtl !== undefined)
-        error(file, "/workerDefaults/x-churn/promptCacheTtl", "set promptCacheTtl on each role, not in workerDefaults");
       checkStages(data.blueprint, "/blueprint");
       for (const [id, lane] of Object.entries<any>(data["x-churn"]?.lanes ?? {})) {
         if (lane?.blueprint === undefined) continue;

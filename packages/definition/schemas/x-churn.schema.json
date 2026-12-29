@@ -77,7 +77,7 @@
       "additionalProperties": false,
       "properties": {
         "guidance": { "$ref": "#/$defs/texts", "uniqueItems": true },
-        "promptCacheTtl": { "const": "5m" },
+        "promptCacheTtl": { "enum": ["5m", "1h"] },
         "limits": {
           "type": "object",
           "additionalProperties": false,

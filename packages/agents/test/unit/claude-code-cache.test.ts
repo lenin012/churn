@@ -26,12 +26,14 @@ test("a role's prompt cache request reaches only the launch settings", async () 
 
   const unset = await adapter.prepare(request);
   const before = settings();
-  const opted = await adapter.prepare({ ...request, role: { ...role, promptCacheTtl: "5m" } });
-  const after = settings();
-
   assert.ok(!("promptCacheTtl" in before));
-  assert.equal(after.promptCacheTtl, "5m");
-  assert.deepEqual(after, { ...before, promptCacheTtl: "5m" });
-  assert.deepEqual(opted.argv, unset.argv);
-  assert.deepEqual(opted.env, unset.env);
+
+  for (const promptCacheTtl of ["5m", "1h"] as const) {
+    const opted = await adapter.prepare({ ...request, role: { ...role, promptCacheTtl } });
+    const after = settings();
+    assert.equal(after.promptCacheTtl, promptCacheTtl);
+    assert.deepEqual(after, { ...before, promptCacheTtl });
+    assert.deepEqual(opted.argv, unset.argv);
+    assert.deepEqual(opted.env, unset.env);
+  }
 });
