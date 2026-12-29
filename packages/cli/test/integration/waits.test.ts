@@ -271,6 +271,10 @@ test("an unknown dependency leaves no order behind", () => {
   assert.deepEqual(rows("SELECT 1 FROM events WHERE order_id = 't/orphan'"), []);
 });
 
+/** The rows with only the columns of `like`, so a column that a later migration adds changes nothing. */
+const pick = (from: Record<string, unknown>[], like: object) =>
+  from.map((row) => Object.fromEntries(Object.keys(like).map((column) => [column, row[column]])));
+
 test("a file at schema version 6 keeps its rows", () => {
   const path = join(root, "six.sqlite");
   const old = new DatabaseSync(path);
@@ -284,14 +288,17 @@ test("a file at schema version 6 keeps its rows", () => {
     ["orders", "events", "requests"].map((table) => from.prepare(`SELECT * FROM ${table}`).all().map((row) => ({ ...row })));
   const before = rowsOf(old);
   old.close();
-  Object.assign(before[0]![0]!, {
+  const addedToOrders = {
     owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
     home_commit: null, landed_home_commit: null, block_cause: null, lane: null,
-  });
-  Object.assign(before[2]![0]!, { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" });
+  };
+  const addedToRequests = { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" };
 
   const db = openDb(path);
-  assert.deepEqual(rowsOf(db), before);
+  const after = rowsOf(db);
+  before.forEach((old, n) => assert.deepEqual(pick(after[n]!, old[0]!), old));
+  assert.deepEqual(pick(after[0]!, addedToOrders), before[0]!.map(() => addedToOrders));
+  assert.deepEqual(pick(after[2]!, addedToRequests), before[2]!.map(() => addedToRequests));
   assert.deepEqual(db.prepare("SELECT * FROM order_dependencies").all(), []);
   db.close();
 });

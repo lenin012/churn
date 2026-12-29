@@ -324,6 +324,10 @@ test("a database from before the links gives its handed in requests none", () =>
   migrated.close();
 });
 
+/** The rows with only the columns of `like`, so a column that a later migration adds changes nothing. */
+const pick = (from: Record<string, unknown>[], like: object) =>
+  from.map((row) => Object.fromEntries(Object.keys(like).map((column) => [column, row[column]])));
+
 test("a database from before requests had an origin gives each the owner's, and changes nothing else", () => {
   const path = join(root, "before-origin.sqlite");
   const version = migrations.findIndex((migration) => migration.includes("ADD COLUMN origin"));
@@ -349,7 +353,9 @@ test("a database from before requests had an origin gives each the owner's, and 
   migrated.close();
   assert.equal(stored, migrations.length);
   const added = { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" };
-  assert.deepEqual(after, { ...before, requests: before.requests.map((row) => ({ ...row, ...added })) });
+  assert.deepEqual(pick(after.requests, before.requests[0]!), before.requests);
+  assert.deepEqual(pick(after.entries, before.entries[0]!), before.entries);
+  assert.deepEqual(pick(after.requests, added), before.requests.map(() => added));
 });
 
 test("a database of a newer schema version is refused", () => {

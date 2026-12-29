@@ -662,7 +662,8 @@ test("a file at schema version 3 keeps its events and decisions, and takes a fai
   const insert = db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, 't/o', ?, '{}', 'at')");
   insert.run("c", "merge_failed");
   assert.throws(() => insert.run("d", "other"), /CHECK constraint failed/);
-  assert.throws(() => db.exec("INSERT INTO decisions VALUES ('none', NULL, 't', '{}', '', 0, 'at', 0)"), /FOREIGN KEY/);
+  assert.throws(() => db.exec(`INSERT INTO decisions (event_id, model, tool, args, result, is_error, at, voided)
+    VALUES ('none', NULL, 't', '{}', '', 0, 'at', 0)`), /FOREIGN KEY/);
   assert.deepEqual(all("PRAGMA foreign_key_check"), []);
   db.close();
 });
@@ -679,11 +680,16 @@ test("a file at schema version 13 keeps the newest foreman's merge of an order",
   old.close();
 
   const db = openDb(path);
-  assert.deepEqual(db.prepare("SELECT * FROM merges").all().map((row) => ({ ...row })), [
+  const merges = db.prepare("SELECT order_id, pid, asked_at, doing, asked_by, started, restarted FROM merges").all();
+  assert.deepEqual(merges.map((row) => ({ ...row })), [
     { order_id: "t/o", pid: 1, asked_at: "2026-01-02", doing: "checking", asked_by: "foreman", started: null, restarted: 0 },
   ]);
   db.close();
 });
+
+/** The rows with only the columns of `like`, so a column that a later migration adds changes nothing. */
+const pick = (from: Record<string, unknown>[], like: object) =>
+  from.map((row) => Object.fromEntries(Object.keys(like).map((column) => [column, row[column]])));
 
 test("a file at schema version 4 keeps its rows", () => {
   const path = join(root, "four.sqlite");
@@ -704,15 +710,20 @@ test("a file at schema version 4 keeps its rows", () => {
     );
   const before = rowsOf(old);
   old.close();
-  Object.assign(before[0]![0]!, {
-    owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
-    home_commit: null, landed_home_commit: null, block_cause: null, lane: null,
-  });
-  Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null, stage: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, tokens_lower_bound: null, model_parts: null });
+  // What the orders, the tasks and the attempts gain.
+  const added = [
+    {
+      owner_released: 0, kind: null, need: null, files: null, lead_pid: null, owner_action: null, lead_wait_cancelled: 0,
+      home_commit: null, landed_home_commit: null, block_cause: null, lane: null,
+    },
+    { retired_by: null, retired_at: null, retired_reason: null, stage: null },
+    { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, tokens_lower_bound: null, model_parts: null, harness: null, model_source: null },
+  ];
 
   const db = openDb(path);
-  assert.deepEqual(rowsOf(db), before);
+  const after = rowsOf(db);
+  before.forEach((old, n) => assert.deepEqual(pick(after[n]!, old[0]!), old));
+  added.forEach((columns, n) => assert.deepEqual(pick(after[n]!, columns), before[n]!.map(() => columns)));
   assert.deepEqual(db.prepare("SELECT * FROM queued_starts").all(), []);
   db.close();
 });

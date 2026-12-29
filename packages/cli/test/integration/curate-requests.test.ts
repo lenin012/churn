@@ -254,6 +254,10 @@ test("calls of curate new with one key at the same time make one request", async
   await noSecondRun(id);
 });
 
+/** The rows with only the columns of `like`, so a column that a later migration adds changes nothing. */
+const pick = (from: Record<string, unknown>[], like: object) =>
+  from.map((row) => Object.fromEntries(Object.keys(like).map((column) => [column, row[column]])));
+
 test("a database from before discarding keeps every row of the rebuilt tables, and takes discarded", () => {
   const path = join(root, "before-discard.sqlite");
   const version = migrations.findIndex((migration) => migration.includes("'discarded'"));
@@ -300,7 +304,9 @@ test("a database from before discarding keeps every row of the rebuilt tables, a
 
   const migrated = openDb(path);
   const added = { runner_started: null, assume_defaults: 0, taken_defaults: "[]" };
-  assert.deepEqual(data(migrated), { ...before, requests: before.requests!.map((row) => ({ ...row, ...added })) });
+  const after = data(migrated);
+  for (const table of tables) assert.deepEqual(pick(after[table]!, before[table]![0]!), before[table], table);
+  assert.deepEqual(pick(after.requests!, added), before.requests!.map(() => added));
   assert.deepEqual(migrated.prepare("PRAGMA foreign_key_check").all(), []);
   migrated.prepare("UPDATE requests SET state = 'discarded' WHERE request_id = 'drafted'").run();
   assert.equal(migrated.prepare("SELECT state FROM requests WHERE request_id = 'drafted'").get()!.state, "discarded");

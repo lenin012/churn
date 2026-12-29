@@ -272,6 +272,10 @@ test("a running request that ends gives one event", () => {
   db.close();
 });
 
+/** The rows with only the columns of `like`, so a column that a later migration adds changes nothing. */
+const pick = (from: Record<string, unknown>[], like: object) =>
+  from.map((row) => Object.fromEntries(Object.keys(like).map((column) => [column, row[column]])));
+
 test("an existing database keeps its rows and gets an empty outbox", () => {
   const path = join(root, "eleven.sqlite");
   const old = new DatabaseSync(path);
@@ -288,13 +292,18 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   const rowsOf = (from: Db) => ["orders", "tasks", "attempts", "requests"].map((table) => rows(from, `SELECT * FROM ${table}`));
   const before = rowsOf(old);
   old.close();
-  Object.assign(before[0]![0]!, { owner_action: null, lead_wait_cancelled: 0, home_commit: null, landed_home_commit: null, block_cause: null, lane: null });
-  Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null, stage: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, tokens_lower_bound: null, model_parts: null });
-  Object.assign(before[3]![0]!, { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" });
+  const added = [
+    { owner_action: null, lead_wait_cancelled: 0, home_commit: null, landed_home_commit: null, block_cause: null, lane: null },
+    { retired_by: null, retired_at: null, retired_reason: null, stage: null },
+    { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, tokens_lower_bound: null, model_parts: null, harness: null, model_source: null },
+    { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" },
+  ];
 
   const db = openDb(path);
-  assert.deepEqual(rowsOf(db), before);
+  rowsOf(db).forEach((after, n) => {
+    assert.deepEqual(pick(after, before[n]![0]!), before[n]);
+    assert.deepEqual(pick(after, added[n]!), before[n]!.map(() => added[n]));
+  });
   assert.deepEqual(events(db), []);
   db.close();
 });
