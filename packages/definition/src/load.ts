@@ -46,7 +46,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
 
   const guidance = await readGuidance(source, documents, report);
   const hooks = await readHooks(source, documents, report);
-  const roles = buildRoles(files, factory, documents, guidance, hooks, report);
+  const roles = buildRoles(files, factory, documents, guidance, hooks, report, warn);
   await guidanceWarnings(source, Object.values(roles), warn);
   const foremen = Object.values(roles).filter((r) => r.kind === "foreman");
   if (foremen.length !== 1) report("factory.yaml", "", `there must be exactly one foreman, found ${foremen.length}`);

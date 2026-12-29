@@ -149,6 +149,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     permissions: rules,
     autoMemoryEnabled: false,
     disableBundledSkills: true,
+    ...(role.promptCacheTtl && { promptCacheTtl: role.promptCacheTtl }),
     env: {
       CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
       BASH_DEFAULT_TIMEOUT_MS: shellTimeout,

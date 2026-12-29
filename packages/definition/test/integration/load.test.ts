@@ -327,6 +327,13 @@ const cases: Case[] = [
   ["another harness", edit(planner, "  model: opus\n", "  type: codex\n  model: gpt\n"), "workers/planner/worker.md", "/harness/type"],
   ["a model router", edit(planner, "  model: opus\n", "  model: router:a/b\n"), "workers/planner/worker.md", "/harness/model"],
   ["harness auth from a secret", edit(planner, "  model: opus\n", "  model: opus\n  auth: { source: secret, secretName: k }\n"), "workers/planner/worker.md", "/harness/auth"],
+  ...["1h", "5", "null", "5M"].map((value): Case => [
+    `promptCacheTtl ${value}`,
+    edit(planner, "x-churn:\n", `x-churn:\n  promptCacheTtl: ${value}\n`),
+    "workers/planner/worker.md",
+    "/x-churn/promptCacheTtl",
+  ]),
+  ["promptCacheTtl in workerDefaults", inFactory("  runner: mac\n", "  runner: mac\n  x-churn:\n    promptCacheTtl: 5m\n"), "factory.yaml", "/workerDefaults/x-churn/promptCacheTtl"],
 ];
 
 for (const [name, change, file, path] of cases) {
@@ -494,6 +501,28 @@ test("ADR numbering loads as written, and a factory without it gains no key", as
   const d = await definitionOf(numbering("{ directory: docs/adr, filenamePattern: '^(\\d{4})-.+\\.md$' }")(example));
   assert.deepEqual(d.adrNumbering, { directory: "docs/adr", filenamePattern: "^(\\d{4})-.+\\.md$" });
   assert.equal(Object.hasOwn(await definitionOf(example), "adrNumbering"), false);
+});
+
+test("a role's promptCacheTtl loads and changes the hash, and a role without it gains no key", async () => {
+  const unset = await load(example);
+  const opted = await load(replace(example, planner, "x-churn:\n", "x-churn:\n  promptCacheTtl: 5m\n"));
+  assert.ok(unset.ok && opted.ok);
+  assert.deepEqual(opted.problems, []);
+  assert.equal(opted.definition.roles.planner!.promptCacheTtl, "5m");
+  assert.equal(Object.hasOwn(unset.definition.roles.planner!, "promptCacheTtl"), false);
+  assert.notEqual(opted.hash, unset.hash);
+});
+
+test("promptCacheTtl on another harness warns, and the role keeps it", async () => {
+  const foreman = ".factory/workers/foreman/worker.md";
+  const keys = "harness:\n  type: pi\n  model: a/b\nx-churn:\n  promptCacheTtl: 5m\n";
+  const result = await load(replace(example, foreman, "workerRole: foreman\n", `workerRole: foreman\n${keys}`));
+  assert.ok(result.ok, JSON.stringify(result.problems, null, 2));
+  assert.deepEqual(
+    result.problems.map((p) => [p.level, p.file, p.path]),
+    [["warning", "workers/foreman/worker.md", "/x-churn/promptCacheTtl"]],
+  );
+  assert.equal(result.definition.roles.foreman!.promptCacheTtl, "5m");
 });
 
 test("a curator on pi loads", async () => {
