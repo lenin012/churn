@@ -5841,8 +5841,8 @@ export function setSession(
     .run(sessionId, Number(resumed), harness, promptCacheTtl ?? null, attemptId);
 }
 
-/** The attempt of the order that ran before this one, leaving out those that did not start and those of `skip`. */
-export function previousAttempt(db: Db, attemptId: string, skip: string[] = []) {
+/** The attempt of the order that ran before this one, leaving out those that did not start. */
+export function previousAttempt(db: Db, attemptId: string) {
   const row = db
     .prepare(
       `SELECT before.attempt_id AS attemptId, role, tasks.state AS taskState, before.result, before.outcome,
@@ -5850,10 +5850,10 @@ export function previousAttempt(db: Db, attemptId: string, skip: string[] = []) 
          before.ended_at AS endedAt
        FROM attempts this JOIN attempts before ON before.order_id = this.order_id AND before.rowid < this.rowid
        JOIN tasks ON tasks.task_id = before.task_id
-       WHERE this.attempt_id = ? AND before.result != 'not_started' AND role NOT IN (SELECT value FROM json_each(?))
+       WHERE this.attempt_id = ? AND before.result != 'not_started'
        ORDER BY before.rowid DESC LIMIT 1`,
     )
-    .get(attemptId, JSON.stringify(skip));
+    .get(attemptId);
   return row && ({ ...row } as unknown as {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;

@@ -511,7 +511,6 @@ export async function launchAttempt(
       briefPath,
       sessionId: session.sessionId,
       message: session.resumes ? "next" : "start",
-      renderPrompt: session.renderPrompt,
       churnPath: paths.churn,
       account,
       home: factory.home,

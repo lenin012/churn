@@ -1,10 +1,10 @@
-// Which Claude session an attempt runs in: the one of the step before it, or a new one (ADR 0063).
+// Which Claude session an attempt runs in: the one of the step before it, or a new one (ADRs 0063 and 0113).
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readDirection } from "@churn/agents";
 import type { FactoryDefinition, Role } from "@churn/contracts";
-import { type Db, featureOf, isLanding, oneOrderFeature, previousAttempt } from "./db.ts";
+import { type Db, featureOf, isLanding, previousAttempt } from "./db.ts";
 import { orderGit } from "./order-git.ts";
 import type { AttemptRecord } from "./start.ts";
 
@@ -15,8 +15,6 @@ export interface Session {
   sessionId: string;
   /** The attempt whose session this one resumes. */
   resumes?: string;
-  /** The resumed session was started for another role, so it must be given this one's instructions. */
-  renderPrompt?: true;
   /** What is said about the choice, when there was an earlier step to resume. */
   why?: string;
 }
@@ -61,26 +59,18 @@ async function unfit(
 }
 
 /**
- * An implementer of a standalone order or a one-order feature resumes the implementer step before it. The tester-fixer of
- * a one-order feature resumes the one that wrote the change, past the review. Every other attempt starts cold.
+ * An implementer of a standalone order or a one-order feature resumes the implementer step before it. Every other attempt
+ * starts cold.
  */
 export async function chooseSession(db: Db, attempt: Attempt): Promise<Session> {
   const fresh = { sessionId: randomUUID() };
-  const { id, orderId, role, definition } = attempt;
-  const whole = oneOrderFeature(db, orderId);
-  const verifying = role.name === whole?.verifier;
-  if (!verifying && (role.kind !== "implement" || featureOf(db, orderId) || isLanding(db, orderId))) return fresh;
-  const before = previousAttempt(db, id, verifying ? [whole.reviewer] : []);
-  const kind = before && definition.roles[before.role]?.kind;
-  if (!before || !(verifying ? kind === "implement" || kind === "verify" : before.role === role.name)) return fresh;
+  const { id, orderId, role } = attempt;
+  if (role.kind !== "implement" || featureOf(db, orderId) || isLanding(db, orderId)) return fresh;
+  const before = previousAttempt(db, id);
+  if (before?.role !== role.name) return fresh;
   const problem = await unfit(before, attempt);
   if (problem) return { ...fresh, why: `starts a new session: ${before.attemptId} ${problem}` };
-  return {
-    sessionId: before.sessionId!,
-    resumes: before.attemptId,
-    renderPrompt: verifying || undefined,
-    why: `resumes the session of ${before.attemptId}`,
-  };
+  return { sessionId: before.sessionId!, resumes: before.attemptId, why: `resumes the session of ${before.attemptId}` };
 }
 
 /** What the brief of a new implementer adds once the branch holds work that its session has not seen. */

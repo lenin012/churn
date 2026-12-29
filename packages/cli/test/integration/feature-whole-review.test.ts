@@ -33,7 +33,7 @@ function seed(slug: string, script: (prompt: string) => Call[], oneOrder = true)
 const done = (report: string) => `say ${report}\\nOUTCOME: done`;
 
 /** The foreman as its role says, after it first tries to give the findings to an implementer. */
-function foreman(files: string[], verdict: string, { tokens = 1000, repair = "" } = {}) {
+function foreman(files: string[], verdict: string, { repair = "" } = {}) {
   let tasks = 0;
   const add = (role: string, script: string): Call => {
     tasks++;
@@ -43,7 +43,7 @@ function foreman(files: string[], verdict: string, { tokens = 1000, repair = "" 
   return (prompt: string): Call[] => {
     if (prompt.includes("a new work order")) return [add("planner", done("The plan has its steps.")), start(1)];
     if (prompt.includes("(planner) ended.")) {
-      return [...files.map((file) => add("implementer", `write ${file} yes\nusage ${tokens}\n${done("Did it.")}`)), start(2)];
+      return [...files.map((file) => add("implementer", `write ${file} yes\nusage 1000\n${done("Did it.")}`)), start(2)];
     }
     const step = Number(/\/implementer\/(\d+) of task/.exec(prompt)?.[1]);
     if (step < files.length) return [start(step + 2)];
@@ -63,10 +63,12 @@ const record = (attemptId: string) => {
   const [row] = rows(`SELECT run_dir FROM attempts WHERE attempt_id = '${attemptId}'`);
   return JSON.parse(readFileSync(join(row!.run_dir!, "attempt.json"), "utf8"));
 };
+const sessionOf = (attemptId: string) =>
+  rows(`SELECT session_id FROM attempts WHERE attempt_id = '${attemptId}'`)[0]!.session_id;
 const results = (slug: string) => rows(`SELECT result FROM decisions JOIN events USING (event_id)
   WHERE order_id = 't/${slug}'`).map((row) => row.result);
 
-test("one cold review of the whole change goes to the warm tester-fixer, and the full gate lands it", options, async () => {
+test("one cold review of the whole change goes to a cold tester-fixer, and the full gate lands it", options, async () => {
   const main = mainHead();
   seed("both", foreman(["a1", "a2"], "changes_requested", { repair: "write a1 fixed" }));
   await merged("both");
@@ -82,8 +84,10 @@ test("one cold review of the whole change goes to the warm tester-fixer, and the
   assert.equal(record("both/implementer/2").resumes, "both/implementer/1");
 
   const verifier = record("both/tester-fixer/1");
-  assert.equal(verifier.resumes, "both/implementer/2");
-  assert.equal(verifier.transcriptPath, record("both/implementer/1").transcriptPath);
+  assert.equal(verifier.resumes, undefined);
+  const implementer = record("both/implementer/2");
+  assert.notEqual(sessionOf("both/tester-fixer/1"), sessionOf("both/implementer/2"));
+  assert.notEqual(verifier.transcriptPath, implementer.transcriptPath);
   assert.equal(verifier.testLine, true);
   const brief = briefOf("both/tester-fixer/1");
   assert.match(brief, /## The review of the whole change[\s\S]+Finding: a1 is wrong\./);
@@ -108,8 +112,8 @@ test("findings that do not fit one task block the order for the owner", options,
   assert.notEqual(churn(["merge", "t/large"]).status, 0);
 });
 
-test("a session near its window is not resumed, and an approval goes to the tester-fixer too", options, async () => {
-  seed("full", foreman(["c1"], "approve", { tokens: 180_000 }));
+test("an approval goes to the tester-fixer too", options, async () => {
+  seed("full", foreman(["c1"], "approve"));
   await merged("full");
   assert.deepEqual(rolesOf("full"), ["planner", "implementer", "reviewer", "tester-fixer"]);
   assert.equal(record("full/tester-fixer/1").resumes, undefined);
@@ -157,6 +161,8 @@ test("a one-order feature sent back gets one more tester-fixer task and no secon
   assert.deepEqual(rolesOf(slug), ["planner", "implementer", "reviewer", "tester-fixer", "tester-fixer"]);
   assert.equal(rows(`SELECT 1 FROM tasks WHERE order_id = 't/${slug}' AND role = 'reviewer'`).length, 1);
   assert.ok(results(slug).some((result) => result!.includes("a feature gets one review")));
+  assert.equal(record(`${slug}/tester-fixer/2`).resumes, undefined);
+  assert.notEqual(sessionOf(`${slug}/tester-fixer/2`), sessionOf(`${slug}/tester-fixer/1`));
   const brief = briefOf(`${slug}/tester-fixer/2`);
   assert.ok(brief.includes(`## The owner's directions\n\n${words}`), brief);
   assert.match(brief, /## The review of the whole change[\s\S]+They win over the goal, the plan and the review/);

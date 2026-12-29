@@ -695,11 +695,8 @@ test("resumes exactly when the transcript exists", async () => {
   const next = await adapter.prepare({ ...request, message: "next" });
   assert.match(next.argv.at(-1)!, /^Your next task is in the brief at /);
   assert.ok(!next.argv.includes("--system-prompt-snapshot"));
-  // A session that another role started is given this role's instructions.
-  const other = await adapter.prepare({ ...request, message: "next", renderPrompt: true });
-  assert.equal(other.argv[other.argv.indexOf("--system-prompt-snapshot") + 1], "off");
 
-  for (const { argv } of [first, second, next, other]) assert.deepEqual(filtered(argv), removedTools);
+  for (const { argv } of [first, second, next]) assert.deepEqual(filtered(argv), removedTools);
 });
 
 test("finds the transcript under the account's folder, through a symlink, and when the name is hashed", async () => {

@@ -188,7 +188,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0060](0060-allowance-ended-attempts-are-not-charged.md) | An attempt that the allowance ended is not charged | proposed |
 | [0061](0061-bootstrap-a-factory-from-a-static-starter.md) | `churn onboard` bootstraps a factory in a project home from a static starter | proposed |
 | [0062](0062-prove-check-changes-from-the-landing-commit.md) | The owner's merge proves changed checks from the commit that lands | proposed |
-| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer | proposed |
+| [0063](0063-one-plan-and-warm-implementers-for-a-feature.md) | A feature is one work order with one plan and a warm implementer (0113 supersedes in part that the tester-fixer resumes the implementer's session) | proposed |
 | [0064](0064-record-attempt-usage-for-timing.md) | An attempt's usage is recorded for timing | proposed |
 | [0065](0065-a-read-only-local-dashboard.md) | A read-only local dashboard shows the floor | proposed |
 | [0066](0066-run-workspace-tasks-with-turborepo.md) | Turborepo runs the root workspace tasks, uncached | proposed |
@@ -238,4 +238,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0110](0110-restore-historical-landing-times.md) | The owner may restore the time of earlier landings | proposed |
 | [0111](0111-studio-owner-looks-without-automated-capture.md) | The Studio owner gate relies on the owner's own look | proposed |
 | [0112](0112-record-and-restore-landing-metrics.md) | Store default-branch landing metrics and allow an explicit owner restore of missing historical values | proposed |
+| [0113](0113-start-the-tester-fixer-cold.md) | The tester-fixer of a one-order feature starts cold | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |

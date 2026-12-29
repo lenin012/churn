@@ -559,7 +559,7 @@ After a failed merge, the foreman may not merge again until a later event.
 - Tests: `packages/cli/test/integration/tools.test.ts`
 
 ### retries-15
-An implementer step of a standalone order or a one-order feature, or the tester-fixer of the latter, resumes the session before it only if that step succeeded in the same worktree, account, harness and definition and its size and minutes allow; every other attempt starts cold.
+An implementer step of a standalone order or a one-order feature resumes the session before it only if that step succeeded in the same worktree, account, harness and definition and its size and minutes allow; every other attempt starts cold.
 - ADR: `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md`
 - Code: `packages/cli/src/session.ts:27-84`
 - Tests: `packages/cli/test/integration/implementer-session.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`

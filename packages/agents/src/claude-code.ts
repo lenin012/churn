@@ -235,8 +235,6 @@ export function createClaudeCodeAdapter(env: NodeJS.ProcessEnv = process.env): A
           ...(role.harness.effort ? ["--effort", role.harness.effort] : []),
           "--permission-mode", permissionMode(role.permissions),
           session.exists ? "--resume" : "--session-id", sessionId,
-          // Otherwise Claude Code sends the system prompt that it recorded when the session began.
-          ...(session.exists && request.renderPrompt ? ["--system-prompt-snapshot", "off"] : []),
           ...render(request, runDir, brief, configDir),
           // --mcp-config takes several values, so "--" keeps the message from being read as one.
           "--",

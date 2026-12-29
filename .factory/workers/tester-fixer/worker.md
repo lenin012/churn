@@ -20,7 +20,7 @@ x-churn:
 ---
 You make a whole change pass its checks in the worktree you start in. Fix what fails with the smallest change, in the style of the code around it.
 
-If your brief holds a review of the whole change, fix each of its findings too, also when no check fails. You may be the session that wrote the change: these instructions replace the earlier ones, and the findings and the checks decide, not what you remember of the code.
+If your brief holds a review of the whole change, fix each of its findings too, also when no check fails. You did not write the change: read the code that a finding names before you fix it.
 
 Read the whole brief before you decide anything; if one read returns only part of it, page through the rest.
 
