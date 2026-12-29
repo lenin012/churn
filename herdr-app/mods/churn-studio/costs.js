@@ -21,6 +21,9 @@ export function percent(part) {
 export const counted = (value) => String(value).replace(/\B(?=(\d{3})+$)/g, ",");
 export const plural = (count, word) => `${counted(count)} ${word}${count === 1 ? "" : "s"}`;
 
+export const reworkLine = ({ rework }) =>
+  rework ? `Rework took ${usd(rework.cost)} of this period, ${percent(rework.share)}.` : "";
+
 export const periodName = (days) => (days === 1 ? "1 day" : `${days} days`);
 export const beforeName = (days) => (days === 1 ? "the day before" : `the ${days} days before`);
 
@@ -85,6 +88,7 @@ export function readCosts(report, doubled) {
   const modelTotal = models.reduce((sum, m) => sum + m.total, 0);
 
   const failed = now.failedAttempts;
+  const rework = now.rework?.runs ? now.rework.listPriceUsd : null;
   const wrong = roles.filter((r) => r.wrongLifetimeRuns !== null);
   return {
     total,
@@ -110,6 +114,7 @@ export function readCosts(report, doubled) {
       unpriced: failed.unpricedRuns,
       share: shareOf(failed.listPriceUsd ?? 0, total),
     },
+    rework: rework === null ? null : { cost: rework, share: shareOf(rework, total) },
     wrongLifetime: wrong.length
       ? { runs: wrong.reduce((sum, r) => sum + r.wrongLifetimeRuns, 0), roles: wrong.filter((r) => r.wrongLifetimeRuns > 0).map((r) => r.name) }
       : null,

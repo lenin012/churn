@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { modelName, percent, plural, readCosts, roleName, rosterOrder, usd } from "./costs.js";
+import { modelName, percent, plural, readCosts, reworkLine, roleName, rosterOrder, usd } from "./costs.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../test/report/${name}.json`, import.meta.url), "utf8"));
 
@@ -45,6 +45,15 @@ test("a period with no priced run has no figure and no comparison", () => {
 test("wrong-lifetime writes show only where the report has them", () => {
   assert.equal(readCosts(fixture("1"), fixture("2")).wrongLifetime, null);
   assert.deepEqual(readCosts(fixture("7"), fixture("14")).wrongLifetime, { runs: 15, roles: ["Reviewer", "Implementer"] });
+});
+
+test("rework is one sentence, and nothing without its runs or its price", () => {
+  assert.equal(reworkLine(readCosts(fixture("1"), fixture("2"))), "Rework took $103.85 of this period, 21%.");
+  for (const rework of [undefined, { runs: 0, listPriceUsd: null }, { runs: 2, listPriceUsd: null }]) {
+    const report = fixture("1");
+    report.usage.window.rework = rework;
+    assert.equal(reworkLine(readCosts(report, fixture("2"))), "");
+  }
 });
 
 test("a report without usage is refused", () => {

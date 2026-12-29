@@ -107,6 +107,10 @@
      "listPriceUsd": 20.1341
     }
    },
+   "rework": {
+    "runs": 353,
+    "listPriceUsd": 508.8826
+   },
    "failedAttempts": {
     "runs": 39,
     "unpricedRuns": 34,
@@ -197,6 +201,20 @@
      "landed": true,
      "runs": 2,
      "listPriceUsd": 2.15,
+     "partial": false
+    },
+    {
+     "id": "8c1f0b52-4d7a-4e19-9a3e-6f2b17c0d915",
+     "landed": false,
+     "runs": 2,
+     "listPriceUsd": 1.48,
+     "partial": false
+    },
+    {
+     "id": "churn/drop-unused-flag",
+     "landed": true,
+     "runs": 1,
+     "listPriceUsd": 0.92,
      "partial": false
     }
    ]

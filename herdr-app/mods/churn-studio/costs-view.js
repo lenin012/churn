@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, setShared, shared, theme } from "herdr";
 import * as C from "./controls.js";
-import { beforeName, counted, percent, periodName, PERIODS, plural, readCosts, rosterOrder, usd } from "./costs.js";
+import { beforeName, counted, percent, periodName, PERIODS, plural, readCosts, reworkLine, rosterOrder, usd } from "./costs.js";
 import { COSTS, OPEN } from "./native.js";
 import { callChurn } from "./project.js";
 import { badge, card, COLUMNS, emptyState, icon, MONO, path, pill, press, text, tint } from "./ui.js";
@@ -17,6 +17,8 @@ const STACK = 700;
 // From this width the models and the waste stand beside the roles.
 const SPLIT = 940;
 const ORDERS_SHOWN = 8;
+// In the wide frame the list stands beside the roles and the models, and has room for more.
+const ORDERS_SHOWN_WIDE = 12;
 
 export const openCosts = () => {
   setShared(OPEN, false);
@@ -234,10 +236,12 @@ function showOrder(view, cx, project, order) {
   }, cx);
 }
 
+// The wide frame has two halves; below it the list has the whole width.
 function orders(view, t, project, costs, width) {
-  const all = view.allCostOrders;
-  const shown = all ? costs.orders : costs.orders.slice(0, ORDERS_SHOWN);
-  const roomy = width >= 640;
+  const wide = width >= COLUMNS - 40;
+  const limit = wide ? ORDERS_SHOWN_WIDE : ORDERS_SHOWN;
+  const shown = view.allCostOrders ? costs.orders : costs.orders.slice(0, limit);
+  const roomy = wide || width >= 640;
   const rows = shown.map((settled) => {
     const { order, title } = rosterOrder(project, settled.id);
     const state = settled.landed ? "Landed" : "Cancelled";
@@ -280,37 +284,86 @@ function orders(view, t, project, costs, width) {
       .child(text(`Show ${left} more`, 12, t.muted).font_semibold())));
 }
 
+// The quiet lines under the page.
 function footer(t, costs) {
   const priced = !costs.runs
     ? ""
     : !costs.unpriced
       ? " Every run in this period has a price."
       : ` ${counted(costs.unpriced)} of ${plural(costs.runs, "run")} in this period ${costs.unpriced === 1 ? "has" : "have"} no price.`;
-  return h_flex().flex_none().px(4).gap(8).items_start()
-    .child(div().flex_none().pt(2).child(icon("help", 13, t.muted)))
-    .child(div().flex_1().min_w(0).whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted)
-      .child(`Figures are API list-price equivalents, not a bill.${priced}`));
+  const line = (name, words) => h_flex().flex_none().gap(8).items_start()
+    .child(div().flex_none().pt(2).w(13).when(Boolean(name), (el) => el.child(icon(name, 13, t.muted))))
+    .child(div().flex_1().min_w(0).whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted).child(words));
+  const rework = reworkLine(costs);
+  return v_flex().flex_none().px(4).gap(4)
+    .child(line("help", `Figures are API list-price equivalents, not a bill.${priced}`))
+    .when(Boolean(rework), (el) => el.child(line(null, rework)));
 }
 
-// The shape of the page, while its report runs.
-function skeleton(t, days) {
-  const block = (width, height) => div().flex_none().w(width).h(height).rounded(6).bg(t.raised);
-  return [
-    panel(t).p(20)
-      .child(h_flex().gap(8).items_center()
-        .child(icon("loader", 14, t.working))
-        .child(text(`Reading the costs of the last ${days === 1 ? "day" : periodName(days)}…`, 13, t.muted).font_semibold()))
-      .child(block(220, 44))
-      .child(block(180, 20)),
-    panel(t).child(block(160, 16)).child(block("100%", 20)).child(block("60%", 36)),
-    panel(t).child(block(90, 16)).children([0, 1, 2, 3, 4].map(() => block("100%", 20))),
-  ];
+// Where the parts of the page stand at each width, for the page and for its placeholders.
+function arrange(width, { headline, kinds, roles, models, waste, list }) {
+  const column = (...parts) => v_flex().flex_1().flex_basis(0).min_w(0).gap(12).children(parts);
+  const row = () => h_flex().flex_none().gap(12).items_start();
+  // `width` is the panel's less its sides.
+  if (width >= COLUMNS - 40) {
+    return [
+      row().items_stretch().child(column(headline.flex_grow(1))).child(column(kinds.flex_grow(1))),
+      row().child(column(roles, models)).child(column(list, waste)),
+    ];
+  }
+  if (width >= SPLIT) {
+    return [
+      headline,
+      kinds,
+      row().child(v_flex().flex_1().min_w(0).child(roles)).child(v_flex().flex_none().w(300).gap(12).children([models, waste])),
+      list,
+    ];
+  }
+  return [headline, kinds, roles, models, waste, list];
+}
+
+// A block where a figure or a row will be.
+const block = (t, width, height) => div().flex_none().w(width).h(height).rounded(6).bg(t.raised);
+
+// The page without its figures, while its report runs: the same cards, with the same headings.
+function placeholders(t, days, width) {
+  const narrow = width < TABLE;
+  const stacked = width < COLUMNS - 40 && width < STACK;
+  const rows = (count) => Array.from({ length: count }, () => h_flex().flex_none().h(23).gap(12).items_center()
+    .child(block(t, 84, 12))
+    .child(div().flex_1().min_w(0).child(block(t, "100%", 6)))
+    .child(block(t, 56, 12)));
+  const main = v_flex().flex_none().gap(8)
+    .child(text("Cost for each landed order", 13, t.muted).font_semibold())
+    .child(block(t, 180, 48))
+    .child(h_flex().gap(8).items_center()
+      .child(icon("loader", 14, t.working))
+      .child(text(`Working out the costs of the last ${days === 1 ? "day" : periodName(days)}…`, 12.5, t.muted)));
+  const stats = h_flex().gap(16).items_start().children(["List price", "Orders landed", "Runs"].map((label) =>
+    v_flex().flex_1().min_w(0).gap(8).child(text(label, 12, t.muted).font_medium()).child(block(t, 72, 24))
+      .child(block(t, 56, 12))));
+  const headline = card(t).flex().flex_none().p(narrow ? 16 : 20).border_color(t.input);
+  if (stacked) headline.flex_col().gap(16).child(main).child(stats.pt(12).border_t(1).border_color(t.border));
+  else {
+    headline.gap(24).items_center().child(main.flex_1().min_w(0))
+      .child(stats.flex_none().w(340).pl(24).border_l(1).border_color(t.border));
+  }
+  return arrange(width, {
+    headline,
+    kinds: panel(t).child(heading(t, "Where the money goes")).child(block(t, "100%", 20))
+      .child(h_flex().flex_none().gap(12).children([0, 1, 2, 3].map(() =>
+        v_flex().flex_1().min_w(0).gap(8).child(block(t, "70%", 12)).child(block(t, "50%", 20))))),
+    roles: panel(t).child(heading(t, "By role")).children(rows(9)),
+    models: panel(t).child(heading(t, "By model")).children(rows(4)),
+    waste: panel(t).child(heading(t, "Waste")).child(block(t, 120, 26)),
+    list: panel(t).child(heading(t, "Orders finished in this period")).children(rows(width >= COLUMNS - 40 ? 12 : 5)),
+  });
 }
 
 function body(view, t, project, days, width, cx) {
   const entry = view.reports.get(keyOf(project.repo, days));
   const costs = entry?.costs;
-  if (!costs && !entry?.failed) return skeleton(t, days);
+  if (!costs && !entry?.failed) return placeholders(t, days, width);
   const state = (more) => [card(t).flex().flex_col().flex_none().py(48).child(emptyState(t, more))];
   if (!costs) {
     return state({
@@ -334,31 +387,15 @@ function body(view, t, project, days, width, cx) {
     }), footer(t, costs)];
   }
   const narrow = width < TABLE;
-  const list = (at) => orders(view, t, project, costs, at);
-  // `width` is the panel's less its sides.
-  if (width >= COLUMNS - 40) {
-    const column = (grow) => v_flex().flex_basis(0).flex_grow(grow).min_w(0).gap(12);
-    return [
-      h_flex().flex_none().gap(12).items_stretch()
-        .child(column(1).child(headline(t, costs, days, false).flex_grow(1)))
-        .child(column(1).child(kinds(t, costs, false).flex_grow(1))),
-      h_flex().flex_none().gap(12).items_stretch()
-        .child(column(11).child(roles(t, costs, days, false).flex_grow(1)))
-        .child(column(6).child(models(t, costs)).child(waste(t, costs).flex_grow(1)))
-        .child(column(10).child(list((width - 24) * 10 / 27))),
-      footer(t, costs),
-    ];
-  }
-  const split = width >= SPLIT;
   return [
-    headline(t, costs, days, width < STACK),
-    kinds(t, costs, narrow),
-    ...(split
-      ? [h_flex().flex_none().gap(12).items_stretch()
-        .child(v_flex().flex_1().min_w(0).child(roles(t, costs, days, false).flex_grow(1)))
-        .child(v_flex().flex_none().w(300).gap(12).child(models(t, costs)).child(waste(t, costs).flex_grow(1)))]
-      : [roles(t, costs, days, narrow), models(t, costs), waste(t, costs)]),
-    list(width),
+    ...arrange(width, {
+      headline: headline(t, costs, days, width < COLUMNS - 40 && width < STACK),
+      kinds: kinds(t, costs, narrow),
+      roles: roles(t, costs, days, narrow),
+      models: models(t, costs),
+      waste: waste(t, costs),
+      list: orders(view, t, project, costs, width),
+    }),
     footer(t, costs),
   ];
 }
