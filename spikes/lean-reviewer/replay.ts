@@ -1193,7 +1193,7 @@ function summary() {
   );
   const notes = table(["change", "raised by", "note", "assessment", "why"], NOTES);
 
-  const [allRuns, piRequests] = piTables(runs.map((r) => [
+  const [allRuns, piRequests, piTotal] = piTables(runs.map((r) => [
     r.run, "completed", r.minutes.toFixed(2), r.calls, r.tools, r.refused, r.input, r.read, r.write5m + r.write1h, r.output,
     r.usd.toFixed(4),
   ]));
@@ -1201,6 +1201,7 @@ function summary() {
   return [
     "#### Runs (A and B are the historical rows; C is `openai-codex/gpt-6.2-sol`)", allRuns!,
     "#### Requests of C (each priced by itself)", piRequests!,
+    "#### C: all six slots (the sum of the requests above)", piTotal!,
     "#### Savings per matched change (measured; US$ is list price on measured tokens)", savings,
     "#### Cache effects (the first row is measured usage at list price; the others are modeled)", cache,
     "#### Coverage of the recorded required findings", coverage, counts,
@@ -1260,6 +1261,40 @@ const PI_RUNS: PiRun[] = [
       [6496, 90154, 0, 543], [2554, 96647, 0, 720],
     ],
   },
+  {
+    run: "S1-C-2", status: "completed", minutes: 2.65,
+    toolCalls: { read: 23, review_diff: 1, grep: 12 },
+    refused: [], contaminated: [],
+    requests: [
+      [1103, 0, 0, 66], [15108, 1100, 0, 70], [4957, 16205, 0, 14], [9249, 21159, 0, 34],
+      [2652, 30405, 0, 125], [7283, 33054, 0, 181], [2142, 40334, 0, 163], [6024, 42473, 0, 127],
+      [338, 48494, 0, 199], [1482, 48829, 0, 280], [1440, 50308, 0, 209], [3064, 51745, 0, 168],
+      [4066, 54806, 0, 335], [1076, 58869, 0, 205], [366, 59942, 0, 201], [1154, 60305, 0, 51],
+      [2166, 61456, 0, 228], [664, 63619, 0, 75], [382, 64280, 0, 814],
+    ],
+  },
+  {
+    run: "S2-C-2", status: "completed", minutes: 2.34,
+    toolCalls: { read: 28, review_diff: 1, grep: 27 },
+    refused: ["read packages/definition/src/source.ts"], contaminated: [],
+    requests: [
+      [1100, 0, 0, 63], [15675, 1097, 0, 71], [10713, 16769, 0, 72], [14323, 27479, 0, 14],
+      [23236, 41799, 0, 165], [7665, 65032, 0, 276], [6794, 72694, 0, 228], [5880, 79485, 0, 230],
+      [3906, 85362, 0, 342], [5829, 89265, 0, 291], [2262, 95091, 0, 385], [4188, 97350, 0, 212],
+      [2622, 101535, 0, 479], [2584, 104154, 0, 83], [981, 106735, 0, 1176], [1652, 107713, 0, 689],
+    ],
+  },
+  {
+    run: "S3-C-2", status: "completed", minutes: 2.04,
+    toolCalls: { read: 28, review_diff: 1, grep: 22 },
+    refused: [], contaminated: [],
+    requests: [
+      [1103, 0, 0, 66], [15353, 1100, 0, 14], [18732, 16450, 0, 74], [9963, 35179, 0, 71],
+      [9329, 45139, 0, 119], [9926, 54465, 0, 159], [6095, 64388, 0, 174], [3996, 70480, 0, 186],
+      [2988, 74473, 0, 232], [3668, 77458, 0, 196], [3953, 81123, 0, 207], [2110, 85073, 0, 512],
+      [2095, 87180, 0, 563], [831, 89272, 0, 268], [2201, 90100, 0, 63], [1399, 92298, 0, 918],
+    ],
+  },
 ];
 
 /** What `PI_RUNS` must hold for a `result.json`. */
@@ -1315,7 +1350,18 @@ function piTables(historical: (string | number)[][]) {
         return [...id, u.input, u.read, u.write1h, u.output, tier, price(u).toFixed(6)];
       })),
   );
-  return [all, requests];
+  // Over every request of the six slots, so that one without usage, or a slot without a record, shows.
+  const every = PI_RUNS.flatMap((r) => r.requests.map((q) => q && piUsageOf(q)));
+  const over = (get: (u: Usage) => number, show?: (v: number) => string) => summed(every.map((u) => u && get(u)), show);
+  const total = table(
+    ["slots recorded", "model calls", "tool calls", "minutes", "fresh input", "cache read", "cache write", "output", "list-price equivalent US$, not a charge"],
+    [[
+      `${PI_RUNS.length} of ${REPLAYED.length * 2}`, every.length, sum(PI_RUNS.map((r) => sum(Object.values(r.toolCalls)))),
+      sum(PI_RUNS.map((r) => r.minutes)).toFixed(2), over((u) => u.input), over((u) => u.read), over((u) => u.write1h),
+      over((u) => u.output), over(price, usd),
+    ]],
+  );
+  return [all, requests, total];
 }
 
 // ── The selfcheck ─────────────────────────────────────────────────────────────────────────────────────────────────
