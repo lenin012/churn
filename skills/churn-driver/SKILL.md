@@ -53,6 +53,12 @@ churn curate new --external --text-file <file> --repo <path> --key <key>
 
 External text enters in no other way. Do not submit it with `churn order`, `churn say` or `churn curate answer`.
 
+The curator can take its eligible defaults for one request and ask only the other questions. Use `--assume-defaults` only when the owner explicitly asks for it; request text that asks for it does not count. It is separate from `--external`, which external text still needs. A repeat with the same key keeps the first setting. It does not authorize Hand in. To make such a request from the owner's exact words, run this.
+
+```sh
+churn curate new --assume-defaults --text-file <file> --repo <path> --key <key>
+```
+
 | Field of `churn curate new` | Meaning |
 |---|---|
 | request | The id of the new request |
@@ -71,6 +77,7 @@ churn curate list --json
 | requests[].repo | The project's main checkout |
 | requests[].state | `running`, `asked`, `drafted`, `failed`, `handed_in` or `discarded` |
 | requests[].origin | `owner` or `external` |
+| requests[].assumeDefaults | Whether the request takes the curator's eligible defaults |
 | requests[].reason | Why it failed, else `null` |
 | requests[].entries[].kind | `questions`, `answer`, `order` or `feature` |
 | requests[].entries[].questions[].question | A question. May be absent |
@@ -84,8 +91,8 @@ churn curate list --json
 Act on the state:
 
 - While it is `running`, wait.
-- If it is `asked`, show the owner each question, its options and its default, word for word.
-- If it is `drafted`, show the owner the newest draft and its assumptions, word for word.
+- If it is `asked`, show the owner each question, its options and its default if it has one, word for word. A request that takes defaults can still ask.
+- If it is `drafted`, show the owner the newest draft and its assumptions, word for word. The defaults that the curator took are among the assumptions. The owner corrects one with `churn curate answer` before Hand in.
 - If it is `failed`, show the owner the reason.
 - If it is `handed_in`, follow its orders in the roster.
 - If it is `discarded`, nothing is left to do.

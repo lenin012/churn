@@ -11,8 +11,8 @@ import { promisify } from "node:util";
 import { statePaths } from "@churn/journal";
 import { startRun } from "../../src/curate.ts";
 import {
-  addPacket, createRequest, discardRequest, failRequest, finishRequest, linkWork, migrations, openDb, packetRows,
-  pendingIntents, setRunner, startTime, supervisedRows, unfinishedWork,
+  addAnswer, addPacket, createRequest, discardRequest, failRequest, finishRequest, linkWork, migrations, openDb,
+  packetRows, pendingIntents, setRunner, startTime, supervisedRows, unfinishedWork,
 } from "../../src/db.ts";
 import type { OrderDraft } from "../../src/draft.ts";
 import { project } from "../../src/supervision-state.ts";
@@ -32,6 +32,15 @@ test("a request with questions ends asked, and the list shows them", async () =>
     { repo, name: "repo", text: JSON.stringify(script), state: "asked", reason: null },
   );
   assert.deepEqual(entries, [{ kind: "questions", questions: [question], at: entries[0].at }]);
+});
+
+test("a question may leave out its default, and is stored without one", async () => {
+  const { default: _, ...without } = question;
+  const { state, entries } = await ended(submit({ calls: [["ask_owner", { questions: [question, without] }]] }));
+  assert.equal(state, "asked");
+  const [first, second] = entries[0].questions;
+  assert.equal(first.default, "43");
+  assert.equal("default" in second, false);
 });
 
 test("a work order and a feature end drafted, stored as they were proposed", async () => {
@@ -290,9 +299,8 @@ test("a database from before discarding keeps every row of the rebuilt tables, a
   old.close();
 
   const migrated = openDb(path);
-  assert.deepEqual(data(migrated), {
-    ...before, requests: before.requests!.map((row) => ({ ...row, runner_started: null })),
-  });
+  const added = { runner_started: null, assume_defaults: 0, taken_defaults: "[]" };
+  assert.deepEqual(data(migrated), { ...before, requests: before.requests!.map((row) => ({ ...row, ...added })) });
   assert.deepEqual(migrated.prepare("PRAGMA foreign_key_check").all(), []);
   migrated.prepare("UPDATE requests SET state = 'discarded' WHERE request_id = 'drafted'").run();
   assert.equal(migrated.prepare("SELECT state FROM requests WHERE request_id = 'drafted'").get()!.state, "discarded");
@@ -532,6 +540,144 @@ test("a repeated discard with the same key prints the same, changes nothing and 
   } finally {
     other.kill("SIGKILL");
   }
+});
+
+test("the first call with a key fixes whether the request takes defaults", async () => {
+  for (const [key, first, second, assumed] of [
+    ["assumed-first", ["--assume-defaults"], [], true],
+    ["asked-first", [], ["--assume-defaults"], false],
+  ] as const) {
+    const made = curateNew(asking, ...first, "--key", key);
+    assert.equal(made.status, 0, made.stderr);
+    const id = JSON.parse(made.stdout).request;
+    await ended(id);
+    const again = curateNew(asking, ...second, "--key", key);
+    assert.equal(again.stdout, made.stdout, again.stderr);
+    await noSecondRun(id);
+    assert.equal(listed(id).assumeDefaults, assumed);
+  }
+});
+
+test("--assume-defaults works with and without --external", async () => {
+  for (const [args, origin] of [[[], "owner"], [["--external"], "external"]] as const) {
+    const request = await ended(submit(asking, ...args, "--assume-defaults"));
+    assert.deepEqual([request.origin, request.assumeDefaults], [origin, true]);
+  }
+});
+
+const behavior = { ...question, kind: "behavior" };
+const second = { ...behavior, question: "Where?" };
+const takenText = (text: string) => `${text} Default taken: "43". Other options: "44".`;
+const unguessed = { ...draft, assumptions: [] };
+const failure = { stopReason: "error", errorMessage: "overloaded" };
+const assumed = (request: any) =>
+  (request.entries.at(-1).order ?? request.entries.at(-1).feature).assumptions.map(({ text }: any) => text);
+
+test("an opted-in request takes eligible defaults and goes on to its draft, which waits for the owner", async () => {
+  for (const [tool, proposed] of [["propose_order", unguessed], ["propose_feature", sliced]] as const) {
+    const before = orderCount();
+    const calls = [["ask_owner", { questions: [behavior, second] }], [tool, proposed]];
+    const id = submit({ calls }, "--assume-defaults");
+    const request = await ended(id);
+    assert.equal(request.state, "drafted");
+    assert.equal(request.entries.length, 1);
+    assert.deepEqual(assumed(request), [takenText("Which?"), takenText("Where?")]);
+    assert.deepEqual((request.entries[0].order ?? request.entries[0].feature).decided, []);
+    const events = rows("SELECT name FROM outbox WHERE json_extract(data, '$.id') = ?", id).map((row) => row.name);
+    assert.ok(events.includes("request.drafted") && !events.includes("request.asked"), events.join());
+    await runEnded(id);
+    assert.equal(orderCount(), before);
+  }
+});
+
+test("only the questions with no eligible default are asked, and the draft holds the one taken", async () => {
+  const { default: _, ...without } = { ...behavior, question: "How?" };
+  const named = { ...behavior, question: "Which name?", kind: "public_name" };
+  const questions = [behavior, without, { ...named, options: ["ERR_A", "ERR_B"], default: "ERR_A" }];
+  const id = submit({ calls: [["ask_owner", { questions }]] }, "--assume-defaults");
+  const asked = await ended(id);
+  assert.deepEqual(asked.entries[0].questions.map((q: any) => q.question), ["How?", "Which name?"]);
+  const request = await answered(id, "43", proposing(unguessed));
+  assert.deepEqual(assumed(request), [takenText("Which?")]);
+});
+
+test("only an answer of the owner about a taken default removes it", async () => {
+  for (const [text, revised, kept] of [
+    ["Put it in 44 after all.", [{ field: "outcome.o1", question: "Where?", answer: "in 44" }], [takenText("Which?")]],
+    ["Say the number in the title.", [], [takenText("Which?"), takenText("Where?")]],
+  ] as const) {
+    const calls = [["ask_owner", { questions: [behavior, second] }], ["propose_order", unguessed]];
+    const id = submit({ calls }, "--assume-defaults");
+    await ended(id);
+    const request = await answered(id, text, { calls: [["propose_order", { ...unguessed, revised_defaults: revised }]] });
+    assert.equal(request.state, "drafted", request.reason);
+    assert.deepEqual(assumed(request), kept);
+    assert.equal("revised_defaults" in request.entries.at(-1).order, false);
+  }
+});
+
+test("a default taken in a failed run is still in the draft of the next", async () => {
+  const id = submit({ calls: [["ask_owner", { questions: [behavior] }]], message: failure }, "--assume-defaults");
+  assert.equal((await ended(id)).state, "failed");
+  const request = await answered(id, "Try again.", proposing(unguessed));
+  assert.deepEqual(assumed(request), [takenText("Which?")]);
+});
+
+test("a taken default that is asked again goes only once the question is stored", async () => {
+  const taking = { calls: [["ask_owner", { questions: [behavior] }], ["propose_order", draft]] };
+  const id = submit(taking, "--assume-defaults");
+  await ended(id);
+  const { default: _, ...without } = behavior;
+  const again = { calls: [["ask_owner", { questions: [without] }]] };
+  assert.equal((await answered(id, "Ask me.", { ...again, message: failure })).state, "failed");
+  const guess = draft.assumptions[0]!.text;
+  assert.deepEqual(assumed(await answered(id, "Try again.", proposing(draft))), [guess, takenText("Which?")]);
+  assert.equal((await answered(id, "Ask me.", again)).state, "asked");
+  assert.deepEqual(assumed(await answered(id, "43", proposing(draft))), [guess]);
+});
+
+test("a default taken in a killed run is still in the draft of the next", async () => {
+  const waitFor = join(root, "go-killed-taken");
+  const id = submit({ calls: [["ask_owner", { questions: [behavior] }]], waitFor }, "--assume-defaults");
+  await until(() => existsSync(join(PROJECT_STATE_DIR, "requests", id, "defaults.json")), "the default to be saved");
+  const pid = requestRow(id)!.runner_pid;
+  process.kill(pid, "SIGKILL");
+  await exited([pid]);
+  const request = await answered(id, "Try again.", proposing(unguessed));
+  assert.deepEqual(assumed(request), [takenText("Which?")]);
+  writeFileSync(waitFor, "");
+});
+
+test("an answer under a grant changes no taken default, and one that the owner confirmed can", async () => {
+  const id = submit({ calls: [["ask_owner", { questions: [behavior] }], ["propose_order", unguessed]] }, "--assume-defaults");
+  await ended(id);
+  await runEnded(id);
+  const revised_defaults = [{ field: "outcome.o1", question: "Which?", answer: "Use 44" }];
+  writeFileSync(join(root, `${id}.json`), JSON.stringify({ calls: [["propose_order", { ...unguessed, revised_defaults }]] }));
+  const run = (delegated: { grantId: string } | { confirmationId: string }) => {
+    const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+    addAnswer(db, id, "Use 44.", { ...delegated, operationId: "o" });
+    db.close();
+    churn(["curate-run", id]);
+    return listed(id);
+  };
+  const granted = run({ grantId: "g" });
+  assert.equal(granted.state, "failed");
+  assert.match(granted.reason, /No answer of the owner since the default of "Which\?"/);
+  const confirmed = run({ confirmationId: "c" });
+  assert.equal(confirmed.state, "drafted", confirmed.reason);
+  assert.deepEqual(assumed(confirmed), []);
+});
+
+test("an opted-in draft with a new public name is still refused", async () => {
+  const request = await ended(submit(proposing({ ...unguessed, title: "Add ERR_NEW" }), "--assume-defaults"));
+  assert.equal(request.state, "failed");
+  assert.match(request.reason, /"ERR_NEW" is a new public name/);
+});
+
+test("without the flag, eligible questions are asked", async () => {
+  const request = await ended(submit({ calls: [["ask_owner", { questions: [behavior, second] }]] }));
+  assert.deepEqual([request.state, request.entries[0].questions.length], ["asked", 2]);
 });
 
 test("two curate news with no key make two requests, and the usage shows the key", async () => {

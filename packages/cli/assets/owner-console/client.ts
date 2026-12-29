@@ -29,7 +29,7 @@ export interface Floor {
     text: string;
     createdAt: string;
     updatedAt: string;
-    questions?: { field: string; question: string; options: string[]; default: string; blocks: boolean }[];
+    questions?: { field: string; question: string; options: string[]; default?: string; blocks: boolean }[];
     draft?: { kind: "order" | "feature"; at: string; [field: string]: unknown };
     revision: string | null;
   }[];

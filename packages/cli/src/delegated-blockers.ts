@@ -237,7 +237,11 @@ export async function resolveIntent(supervisor: Supervisor, intentId: string): P
   try {
     if (state === "asked") {
       const entry = requestRows(db).find((row) => row.requestId === work.subjectId)!.entries.at(-1)!;
-      const choices = (entry.questions as Questions["questions"]).map((q) => q.options.indexOf(q.default));
+      const asked = entry.questions as Questions["questions"];
+      if (asked.some((q) => q.default === undefined)) {
+        return ask(db, intent, subject, "A question has no default, so the owner answers it.");
+      }
+      const choices = asked.map((q) => q.options.indexOf(q.default!));
       await answerDelegated({ db, paths, authority, start }, by,
         { ...at, choices, justification: "The curator's default, which the grant's choices allow." });
     } else if (state === "drafted") {

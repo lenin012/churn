@@ -4,7 +4,7 @@ import type { StatePaths } from "@churn/journal";
 import type { Authority } from "./admission.ts";
 import { handInDraft, type HandedIn } from "./curate.ts";
 import {
-  type Db, linkWork, orderFiles, type RequestRow, requestById, requestEntries, unfinishedWork, workOf,
+  type Db, linkWork, orderFiles, type RequestRow, requestById, requestEntries, takenDefaults, unfinishedWork, workOf,
 } from "./db.ts";
 import type { By } from "./delegated-intake.ts";
 import { act, covers, type Criterion, DelegationError, type Grant, liveGrant, type Scope } from "./delegation.ts";
@@ -194,6 +194,10 @@ export async function handInDelegated(
           throw new DelegationError("ineligible", "a grant hands in external requests only");
         }
         if (lanes) throw new DelegationError("ineligible", laneIsTheOwners);
+        if (takenDefaults(db, requestId).length) {
+          throw new DelegationError("ineligible",
+            "The draft rests on a default that the owner has not seen. The owner hands it in.");
+        }
         const draft = currentDraft(requestEntries(db, requestId));
         const room = grant.limits.concurrent - unfinishedWork(db, grantId, requestId);
         const bound = { ...grant, limits: { ...grant.limits, concurrent: room } };

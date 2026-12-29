@@ -170,7 +170,7 @@ function requestLines(row: Request): string[] {
       "",
       `Question ${i + 1} (${question.field}${question.blocks ? ", blocks" : ""}): ${question.question}`,
       `  options: ${question.options.join(" | ") || "(none)"}`,
-      `  default: ${question.default}`,
+      ...(question.default === undefined ? [] : [`  default: ${question.default}`]),
     ]),
     ...(draft ? ["", `Draft ${draft.kind}:`, ...linesOf(draft[draft.kind], "  ")] : []),
   ];

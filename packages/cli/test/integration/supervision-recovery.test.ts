@@ -140,6 +140,22 @@ test("a curator that never settles is sent back up to the retry limit, and then 
   }
 });
 
+test("a delegated question without a default is left to the owner", async () => {
+  const { db, started, stand, drafted } = setUp();
+  const id = drafted({
+    kind: "questions",
+    questions: [{ field: "outcome.o1", question: "Which name?", kind: "public_name", options: ["ERR_NEW", "ERR_OTHER"], blocks: true }],
+  });
+  await superviseRun(authority.repo, stand);
+  await superviseRun(authority.repo, stand);
+  assert.equal(requestById(db, id).state, "asked");
+  // The submission only.
+  assert.deepEqual(started, [id]);
+  const packets = packetRows(db, authority.repo);
+  assert.equal(packets.length, 1);
+  assert.match(JSON.stringify(packets[0]!.body), /no default/);
+});
+
 test("what a pause or a ceiling stopped goes on after the resume or the adjustment, and nothing else does", async () => {
   const { db, grantId, woken, stand, drafted } = setUp();
   const { orderId, eventId } = createOrder(db, {

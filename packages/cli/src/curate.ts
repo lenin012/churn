@@ -1,23 +1,24 @@
 // `churn curate`: a request from the owner, and the curator's run on it (ADR 0032).
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { FactoryDefinition } from "@churn/contracts";
 import { factoryId, LaneError, laneDefinition, resolveLane } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
 import { assertRecordAdmitted, sidedConfig } from "./admission.ts";
+import { mergeTaken } from "./curator-defaults.ts";
 import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DelegatedAnswer, discardRequest, type DraftFeature, type DraftOrder,
   failRequest,
   finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
   requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner,
-  startTime, transaction, workOf,
+  startTime, storeTakenDefaults, takenDefaults, transaction, workOf,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
-import { type FeatureDraft, operationProblem, type OrderDraft, type Questions } from "./draft.ts";
+import { type FeatureDraft, operationProblem, type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
 import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
@@ -73,7 +74,7 @@ export function failKilled(db: Db, of?: string) {
 }
 
 export async function curateNew(
-  options: { textFile: string; repo?: string; external?: boolean; key?: string },
+  options: { textFile: string; repo?: string; external?: boolean; assumeDefaults?: boolean; key?: string },
 ): Promise<void> {
   let repo = mainCheckout(options.repo ?? process.cwd());
   // With a side, a repeated key is judged by the repository of the request it made, and prints from that database.
@@ -98,8 +99,9 @@ export async function curateNew(
   const paths = saved ?? pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
   const origin = options.external ? "external" : "owner";
+  const { assumeDefaults } = options;
   const { result, repeated } = once(db, "curate new", options.key, () => (
-    { request: createRequest(db, { repo, text, origin }) }
+    { request: createRequest(db, { repo, text, origin, assumeDefaults }) }
   ));
   console.log(JSON.stringify(result));
   if (!repeated) startRun(paths, db, result.request);
@@ -209,6 +211,20 @@ function promptFor(
   ].join("\n\n");
 }
 
+const defaultsFile = (paths: StatePaths, requestId: string) => join(paths.request(requestId), "defaults.json");
+
+/**
+ * Stores the defaults that a run saved. Also a failed or killed run's, which its resumed session still remembers; as the
+ * question or draft of such a run is lost, it only adds to the list.
+ */
+function keepDefaults(paths: StatePaths, db: Db, requestId: string, { failed }: { failed: boolean }) {
+  const file = defaultsFile(paths, requestId);
+  if (!existsSync(file)) return;
+  const saved: TakenDefault[] = JSON.parse(readFileSync(file, "utf8"));
+  storeTakenDefaults(db, requestId, failed ? mergeTaken(takenDefaults(db, requestId), saved, []) : saved);
+  rmSync(file);
+}
+
 export async function curateRun(requestId: string): Promise<void> {
   // Throws for an unknown request before the lock, which would make a folder for it.
   const paths = pathsOfRequest(requestId);
@@ -217,7 +233,8 @@ export async function curateRun(requestId: string): Promise<void> {
   let unlock: (() => void) | undefined;
   try {
     unlock = lock(join(paths.request(requestId), "curate.lock"));
-    const { repo, text, state, origin } = requestById(db, requestId);
+    const { repo, text, state, origin, assumeDefaults } = requestById(db, requestId);
+    keepDefaults(paths, db, requestId, { failed: true });
     if (state !== "running") return log(`request ${requestId} is ${state}`);
     log(`curate ${requestId}`);
     let result;
@@ -244,11 +261,25 @@ export async function curateRun(requestId: string): Promise<void> {
         facts = definitionFacts(definition, Object.fromEntries(files), reader(repo, role.permissions.deny).hidden);
       }
       const request = origin === "owner" ? text : "";
-      const run = { paths, id: requestId, repo, prompt, answers, lanes, definition: facts, request, ...access };
+      // A taken default is never among `answers`, and only the owner's own words may change one.
+      const defaults = assumeDefaults
+        ? {
+          file: defaultsFile(paths, requestId),
+          taken: takenDefaults(db, requestId),
+          replies: entries.filter((entry) => entry.kind === "answer" && !delegatedOf(entry)?.grantId)
+            .map((entry) => ({ at: entry.at as string, text: entry.text as string })),
+        }
+        : undefined;
+      const run = { paths, id: requestId, repo, prompt, answers, lanes, definition: facts, request, defaults, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
       const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
         () => currentAuthority(repo, definition));
-      result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI, spend });
+      try {
+        result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI, spend });
+      } finally {
+        // Before the request shows what the run ended with, so that a draft is never seen without them.
+        keepDefaults(paths, db, requestId, { failed: !result });
+      }
       if (result.kind === "order" && result.order.lane_definition) {
         const { operation, lane } = result.order.lane_definition;
         const affected = operation === "remove" ? ordersInLane(db, repo, lane) : [];
@@ -593,9 +624,10 @@ export function requestList(found: RequestRow[]) {
   const rows = firstOfEach(found, (request) => request.requestId);
   // Stable, so that requests of one database made in the same millisecond keep its order.
   rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return rows.map(({ requestId, repo, text, state, origin, reason, lane, createdAt, updatedAt, entries }) => (
-    { request: requestId, repo, name: basename(repo), text, state, origin, reason, lane, createdAt, updatedAt, entries }
-  ));
+  return rows.map(({ requestId, repo, text, state, origin, assumeDefaults, reason, lane, createdAt, updatedAt, entries }) => ({
+    request: requestId, repo, name: basename(repo), text, state, origin, assumeDefaults, reason, lane, createdAt,
+    updatedAt, entries,
+  }));
 }
 
 export function curateList(): void {

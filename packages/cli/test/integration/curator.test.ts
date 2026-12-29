@@ -146,10 +146,10 @@ execFileSync("git", ["-C", app, "init", "-q"]);
 let runs = 0;
 
 /** The tools of one run, and what it wrote. */
-function run() {
+function run(more: Partial<CuratorContext> = {}) {
   const context: CuratorContext = {
     repo: app, result: join(temp, `result-${++runs}.json`), deny: ["Read(*.key)"],
-    mustAsk: [], publicNames: ["ERR_[A-Z]+"], answers: "",
+    mustAsk: [], publicNames: ["ERR_[A-Z]+"], answers: "", ...more,
   };
   process.env.CHURN_CURATOR = JSON.stringify(context);
   const tools: Record<string, (args: object) => Promise<string>> = {};
@@ -211,6 +211,29 @@ test("a refused draft writes no result", async () => {
   await assert.rejects(call("propose_feature", { ...feature, slices: [slice("s1"), slice("s1")] }), /used twice/);
   await assert.rejects(call("ask_owner", { questions: [{ ...question, default: "45" }] }), /The default "45"/);
   assert.equal(written(), undefined);
+});
+
+test("a question without a default is accepted", async () => {
+  const { call, written } = run();
+  const { default: _, ...without } = question;
+  await call("ask_owner", { questions: [without] });
+  assert.deepEqual(written(), { kind: "questions", questions: [without] });
+});
+
+test("once a lane definition is proposed, a breaking default is asked and no longer taken", async () => {
+  const file = join(temp, "defaults.json");
+  const { call, written } = run({
+    definition: { lanes: {}, roles: {}, checks: [], files: [] }, defaults: { file, taken: [], replies: [] },
+  });
+  const saved = () => JSON.parse(readFileSync(file, "utf8")).map((entry: { question: string }) => entry.question);
+  const breaking = { ...question, kind: "breaking" };
+  assert.match(await call("ask_owner", { questions: [breaking] }), /Churn took these defaults:\n- outcome\.o1: Which\?/);
+  assert.deepEqual([saved(), written()], [["Which?"], undefined]);
+
+  const lane_definition = { operation: "remove", lane: "x", goal: "", stages: [], new_roles: [], checks: [], approvals: [] };
+  await assert.rejects(call("propose_order", { ...order, lane_definition }), /outcome\.o1 is a breaking decision/);
+  assert.equal(await call("ask_owner", { questions: [breaking] }), "accepted: questions");
+  assert.deepEqual([saved(), written()], [[], { kind: "questions", questions: [breaking] }]);
 });
 
 test("a hidden path is refused the same way whether or not it exists", async () => {

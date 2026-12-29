@@ -68,7 +68,9 @@ const extension = await import(args[args.indexOf("-e") + 1]);
 extension.default({ registerTool: (tool) => (tools[tool.name] = tool) });
 if (args.at(-1).includes("FEATURE")) await tools.propose_feature.execute("c", ${JSON.stringify(feature)});
 else if (args.at(-1).includes("DRAFT")) await tools.propose_order.execute("c", ${JSON.stringify(draft)});
-else await tools.ask_owner.execute("c", ${JSON.stringify({ questions: [question] })});
+else await tools.ask_owner.execute("c", ${JSON.stringify({
+  questions: [question, { field: "outcome.o1", question: "Why?", options: ["a", "b"], blocks: false }],
+})});
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [], stopReason: "toolUse" } }));
 `, { mode: 0o700 });
 process.env.CHURN_PI = standIn;
@@ -436,7 +438,8 @@ test("a question is shown whole, and the answer is the owner's exact text", { ti
   await console.run(
     choose(item("asked", row.request)),
     (dialog) => {
-      for (const part of ["Which?", "43 | 44", "default: 43"]) assert.ok(dialog.text!.includes(part), part);
+      for (const part of ["Which?", "43 | 44", "default: 43", "Why?", "a | b"]) assert.ok(dialog.text!.includes(part), part);
+      assert.ok(!dialog.text!.includes("undefined"));
       return true;
     },
     choose("Answer"),

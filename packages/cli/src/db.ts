@@ -8,7 +8,7 @@ import type { AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
-import type { FeatureDraft, LaneDefinitionDraft, OrderDraft } from "./draft.ts";
+import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -637,6 +637,9 @@ export const migrations = [
    ALTER TABLE feature_slices_new RENAME TO feature_slices;
    ALTER TABLE one_order_features_new RENAME TO one_order_features;
    ALTER TABLE request_orders_new RENAME TO request_orders;`,
+  // A request's opt-in to curator defaults, and the defaults taken for it (ADR 0097).
+  `ALTER TABLE requests ADD COLUMN assume_defaults INTEGER NOT NULL DEFAULT 0 CHECK (assume_defaults IN (0, 1));
+   ALTER TABLE requests ADD COLUMN taken_defaults TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 export type Db = DatabaseSync;
@@ -4025,6 +4028,8 @@ export interface Request {
   text: string;
   state: "running" | "asked" | "drafted" | "failed" | "handed_in" | "discarded";
   origin: "owner" | "external";
+  /** The curator takes the eligible defaults of its questions (ADR 0097). */
+  assumeDefaults: boolean;
 }
 
 export interface RequestRow extends Request {
@@ -4040,14 +4045,16 @@ export interface RequestRow extends Request {
 /** Inserts a running request and returns its id. */
 export function createRequest(
   db: Db,
-  request: { repo: string; text: string; origin?: Request["origin"]; requestId?: string },
+  request: { repo: string; text: string; origin?: Request["origin"]; assumeDefaults?: boolean; requestId?: string },
 ): string {
   const requestId = request.requestId ?? randomUUID();
   const at = now();
   db.prepare(
-    `INSERT INTO requests (request_id, repo, text, origin, state, runner_pid, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,
-  ).run(requestId, request.repo, request.text, request.origin ?? "owner", process.pid, at, at);
+    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, state, runner_pid, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+  ).run(
+    requestId, request.repo, request.text, request.origin ?? "owner", request.assumeDefaults ? 1 : 0, process.pid, at, at,
+  );
   return requestId;
 }
 
@@ -4057,10 +4064,24 @@ export function hasRequest(db: Db, requestId: string): boolean {
 
 export function requestById(db: Db, requestId: string): Request {
   const row = db
-    .prepare("SELECT request_id AS requestId, repo, text, state, origin FROM requests WHERE request_id = ?")
+    .prepare(
+      `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults
+       FROM requests WHERE request_id = ?`,
+    )
     .get(requestId);
   if (!row) throw new Error(`no request ${requestId}`);
-  return { ...row } as unknown as Request;
+  return { ...row, assumeDefaults: Boolean(row.assumeDefaults) } as unknown as Request;
+}
+
+/** The defaults that the curator has taken for a request. They are no part of its row or its revision. */
+export function takenDefaults(db: Db, requestId: string): TakenDefault[] {
+  const row = db.prepare("SELECT taken_defaults FROM requests WHERE request_id = ?").get(requestId);
+  if (!row) throw new Error(`no request ${requestId}`);
+  return JSON.parse(row.taken_defaults as string);
+}
+
+export function storeTakenDefaults(db: Db, requestId: string, taken: TakenDefault[]): void {
+  db.prepare("UPDATE requests SET taken_defaults = ? WHERE request_id = ?").run(JSON.stringify(taken), requestId);
 }
 
 /** An answer that the owner did not write: under a grant, or confirmed by them. Exactly one of the two ids is set. */
@@ -4952,13 +4973,15 @@ export function dropRecords(db: Db, ids: string[]) {
 /** Every request with its entries, newest first. */
 export function requestRows(db: Db): RequestRow[] {
   const requests = db.prepare(
-    `SELECT request_id AS requestId, repo, text, state, origin, reason, lane, runner_pid AS runnerPid,
-     created_at AS createdAt, updated_at AS updatedAt FROM requests ORDER BY created_at DESC, rowid DESC`,
+    `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, reason, lane,
+     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt
+     FROM requests ORDER BY created_at DESC, rowid DESC`,
   );
   // One transaction, so that a state and its entries agree.
   return transaction(db, () =>
     requests.all().map((request) => ({
       ...(request as unknown as Omit<RequestRow, "entries">),
+      assumeDefaults: Boolean(request.assumeDefaults),
       entries: requestEntries(db, request.requestId as string),
     })),
   );

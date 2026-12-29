@@ -218,3 +218,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0094](0094-run-changed-full-check-files-before-landing.md) | A merge runs the changed files of each `full` check | proposed |
 | [0095](0095-limit-check-environments-and-order-worktree-hooks.md) | A check gets a short environment, and Churn's Git runs no hooks in order worktrees | proposed |
 | [0096](0096-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
+| [0097](0097-opt-in-to-curator-defaults.md) | The owner may opt a request in to the curator's defaults | proposed |

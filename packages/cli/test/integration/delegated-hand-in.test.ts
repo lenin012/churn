@@ -11,7 +11,7 @@ import { statePaths } from "@churn/journal";
 import { handInDraft } from "../../src/curate.ts";
 import {
   createRequest, type Db, finishRequest, linkWork, nextEvent, openDb, orderHistory, packetRows, releaseWork, requestById,
-  requestEntries, requestRevision, requestRows, workOf,
+  requestEntries, requestRevision, requestRows, storeTakenDefaults, workOf,
 } from "../../src/db.ts";
 import { eventPrompt } from "../../src/prompt.ts";
 import { resolveIntent } from "../../src/delegated-blockers.ts";
@@ -179,6 +179,39 @@ test("an ordinary hand-in of an external draft works as before", async () => {
   const made = setUp({ ...draft, kind: "spike" });
   const orders = await handInDraft(made.paths, made.db, made.requestId, { wake: made.wake });
   assert.deepEqual(made.woken, [[orders[0]!.orderId, undefined]]);
+});
+
+test("a grant makes no order of a draft that rests on a taken default, and the owner still may", async () => {
+  const assumed: OrderDraft = {
+    ...draft, assumptions: [{ field: "scope", text: "It goes in src/a.ts.", kind: "placement" }],
+  };
+  const unseen = setUp(assumed);
+  await handInDelegated(unseen.intake, unseen.by(), { requestId: unseen.requestId, revision: unseen.revision() });
+  assert.equal(unseen.orders(), 1);
+
+  const made = setUp(assumed);
+  storeTakenDefaults(made.db, made.requestId,
+    [{ field: "scope", question: "Where?", kind: "placement", default: "src/a.ts", options: ["src/a.ts"], at: "at" }]);
+  const revision = made.revision();
+  await assert.rejects(handInDelegated(made.intake, made.by(), { requestId: made.requestId, revision }),
+    (error: unknown) => refused("ineligible")(error) && /has not seen/.test((error as Error).message));
+  assert.equal(made.orders(), 0);
+  assert.deepEqual(made.woken, []);
+
+  project(made.db, authority.repo);
+  for (const { id } of made.db.prepare("SELECT id FROM intents WHERE state = 'pending'").all()) {
+    await resolveIntent({ db: made.db, paths: made.paths, wake: made.wake }, id as string);
+  }
+  const [packet, ...others] = packetRows(made.db, authority.repo);
+  assert.equal(others.length, 0);
+  assert.match((packet!.body as { why: { stopped: string } }).why.stopped, /has not seen/);
+  assert.equal(made.orders(), 0);
+
+  const { confirmationId } = confirmAction(made.db, authority,
+    { action: "hand_in", target: made.requestId, revision, input: null });
+  await handInDelegated(made.intake, { id: randomUUID(), confirmationId, actor: "assistant" },
+    { requestId: made.requestId, revision });
+  assert.equal(made.orders(), 1);
 });
 
 /** Runs `run` while the factory declares a lane. */

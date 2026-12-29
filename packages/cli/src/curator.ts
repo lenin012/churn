@@ -1,9 +1,10 @@
 // The pi extension of the curator: its only tools (ADR 0032). It takes what it needs from CHURN_CURATOR.
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { mergeTaken, splitQuestions, takenLines, withDefaults, withRevisions } from "./curator-defaults.ts";
 import {
   type DefinitionFacts, featureDraft, groundFeature, groundOrder, orderDraft, questions, type FeatureDraft,
-  type OrderDraft, type Questions, type Rules, withLane, withLaneDefinition,
+  type OrderDraft, type Questions, type Rules, type TakenDefault, withLane, withLaneDefinition,
 } from "./draft.ts";
 import { glob, reader } from "./reader.ts";
 
@@ -22,6 +23,11 @@ export interface CuratorContext {
   definition?: DefinitionFacts;
   /** The owner's own request text, or "" for an external request. */
   request?: string;
+  /**
+   * Only for a request that takes defaults (ADR 0097): the file that the taken ones are saved to, those of earlier runs,
+   * and the answers that may change one.
+   */
+  defaults?: { file: string; taken: TakenDefault[]; replies: { at: string; text: string }[] };
 }
 
 export type CuratorResult =
@@ -69,18 +75,27 @@ export default function curator(pi: Pi) {
   const repo = reader(context.repo, context.deny);
   const root = realpathSync.native(context.repo);
   let accepted = false;
+  const { defaults } = context;
+  let taken = defaults?.taken ?? [];
+  // Set by a lane definition, for which these are the owner's (ADR 0087), so that no default of them is taken again.
+  let definesLane = false;
 
-  const tool = (name: string, description: string, parameters: object, run: (params: any) => string, terminate?: true) =>
+  const tool = (
+    name: string,
+    description: string,
+    parameters: object,
+    run: (params: any) => string | { text: string; terminate: true },
+  ) =>
     pi.registerTool({
       name,
       label: name,
       description,
       parameters,
-      execute: async (_callId, params) => ({
-        content: [{ type: "text", text: run(params) }],
-        details: {},
-        terminate,
-      }),
+      execute: async (_callId, params) => {
+        const out = run(params);
+        const { text, terminate } = typeof out === "string" ? { text: out, terminate: undefined } : out;
+        return { content: [{ type: "text", text }], details: {}, terminate };
+      },
     });
 
   /** The readable files, and `path` as it is named among them. */
@@ -147,6 +162,9 @@ export default function curator(pi: Pi) {
     return [...new Set(children)].join("\n");
   });
 
+  /** Whether a name occurs in any of `files`. */
+  const existsIn = (files: string[]) => (name: string) => files.some((file) => repo.contents(file).includes(name));
+
   function check<Draft extends Pick<OrderDraft, "evidence">>(
     what: string,
     draft: Draft,
@@ -167,42 +185,90 @@ export default function curator(pi: Pi) {
       }
     });
     const { mustAsk, publicNames, answers, lanes, definition, request } = context;
-    const exists = (name: string) => files.some((file) => repo.contents(file).includes(name));
+    const exists = existsIn(files);
     refuse(what, ground(draft, root, { mustAsk, publicNames, answers, exists, lanes, definition, request }));
   }
 
-  const result = <Params>(name: string, description: string, parameters: object, make: (params: Params) => CuratorResult) =>
-    tool(
-      name,
-      `${description} This ends the run.`,
-      parameters,
-      (params) => {
-        if (accepted) throw new Error("this run already has its result");
-        const made = make(params);
-        writeFileSync(context.result, JSON.stringify(made));
-        accepted = true;
-        return `accepted: ${made.kind}`;
-      },
-      true,
-    );
+  function open() {
+    if (accepted) throw new Error("this run already has its result");
+  }
+
+  function accept(made: CuratorResult) {
+    writeFileSync(context.result, JSON.stringify(made));
+    accepted = true;
+    return { text: `accepted: ${made.kind}`, terminate: true as const };
+  }
+
+  /** Renamed over the file, so that a killed run leaves a whole list. */
+  function save(next: TakenDefault[]) {
+    if (!defaults) return;
+    writeFileSync(`${defaults.file}.tmp`, JSON.stringify(next));
+    renameSync(`${defaults.file}.tmp`, defaults.file);
+    taken = next;
+  }
+
+  /** Only a default with a later reply can have been changed. */
+  const revisable = taken.filter(({ at }) => defaults?.replies.some((reply) => reply.at > at));
+
+  function propose<Draft extends OrderDraft | FeatureDraft>(
+    name: string,
+    description: string,
+    parameters: { properties: object },
+    what: string,
+    verify: (draft: Draft) => void,
+    result: (draft: Draft) => CuratorResult,
+  ) {
+    tool(name, `${description} This ends the run.`, withRevisions(parameters, revisable), (params) => {
+      open();
+      const { draft, kept, problems } = withDefaults<Draft>(params, taken, defaults?.replies ?? []);
+      refuse(what, problems);
+      verify(draft as Draft);
+      save(kept);
+      return accept(result(draft as Draft));
+    });
+  }
 
   const routed = withLane(orderDraft, context.lanes);
   const orderSchema = context.definition ? withLaneDefinition(routed) : routed;
-  result("propose_order", "Propose one work order.", orderSchema, (order: OrderDraft) => {
-    check("The work order is", order, [...order.scope.change, ...order.scope.add], groundOrder);
-    return { kind: "order", order };
-  });
+  propose<OrderDraft>(
+    "propose_order",
+    "Propose one work order.",
+    orderSchema,
+    "The work order is",
+    (order) => {
+      if (order.lane_definition) definesLane = true;
+      check("The work order is", order, [...order.scope.change, ...order.scope.add], groundOrder);
+    },
+    (order) => ({ kind: "order", order }),
+  );
 
-  const featureSchema = withLane(featureDraft, context.lanes);
-  result("propose_feature", "Propose a feature, split into slices.", featureSchema, (feature: FeatureDraft) => {
-    const paths = feature.slices.flatMap(({ touches, adds }) => [...touches, ...adds]);
-    check("The feature is", feature, paths, groundFeature);
-    return { kind: "feature", feature };
-  });
+  propose<FeatureDraft>(
+    "propose_feature",
+    "Propose a feature, split into slices.",
+    withLane(featureDraft, context.lanes),
+    "The feature is",
+    (feature) => {
+      const paths = feature.slices.flatMap(({ touches, adds }) => [...touches, ...adds]);
+      check("The feature is", feature, paths, groundFeature);
+    },
+    (feature) => ({ kind: "feature", feature }),
+  );
 
-  result("ask_owner", "Ask the owner what the repository cannot answer.", questions, ({ questions }: Questions) => {
-    const bad = questions.filter((question) => !question.options.includes(question.default));
+  const ends = defaults
+    ? "Churn takes the eligible defaults and asks the owner the rest; the run ends only if a question is left."
+    : "This ends the run.";
+  tool("ask_owner", `Ask the owner what the repository cannot answer. ${ends}`, questions, ({ questions }: Questions) => {
+    open();
+    const bad = questions.filter((q) => q.default !== undefined && !q.options.includes(q.default));
     refuse("The questions are", bad.map((q) => `The default "${q.default}" of ${q.field} is not one of its options.`));
-    return { kind: "questions", questions };
+    if (!defaults) return accept({ kind: "questions", questions });
+
+    const { publicNames, answers } = context;
+    const mustAsk = definesLane ? [...context.mustAsk, "public_name", "breaking"] : context.mustAsk;
+    const rules = { mustAsk, publicNames, answers, exists: existsIn(repo.files()) };
+    const split = splitQuestions(questions, rules, new Date().toISOString());
+    save(mergeTaken(taken, split.taken, split.asked));
+    if (split.asked.length) return accept({ kind: "questions", questions: split.asked });
+    return `No question is left to ask the owner. Churn took these defaults:\n${takenLines(split.taken)}\nGo on to a draft now.`;
   });
 }

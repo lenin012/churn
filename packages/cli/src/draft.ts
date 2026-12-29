@@ -244,23 +244,25 @@ export interface FeatureDraft
   }[];
 }
 
+const question = object({
+  field: text("The field of the work order that the answer fills."),
+  question: text("The question to the owner."),
+  kind: decisionKind,
+  options: {
+    type: "array",
+    items: { type: "string", minLength: 1 },
+    minItems: 2,
+    maxItems: 4,
+    description: "Possible answers, your recommendation first.",
+  },
+  default: text("The option you assume if the owner does not answer. Leave it out if you would assume none."),
+  blocks: { type: "boolean", description: "True if a wrong guess would change what gets built." },
+});
+
 export const questions = object({
   questions: {
     type: "array",
-    items: object({
-      field: text("The field of the work order that the answer fills."),
-      question: text("The question to the owner."),
-      kind: decisionKind,
-      options: {
-        type: "array",
-        items: { type: "string", minLength: 1 },
-        minItems: 2,
-        maxItems: 4,
-        description: "Possible answers, your recommendation first.",
-      },
-      default: text("The option you assume if the owner does not answer."),
-      blocks: { type: "boolean", description: "True if a wrong guess would change what gets built." },
-    }),
+    items: { ...question, required: question.required.filter((key) => key !== "default") },
     minItems: 1,
     maxItems: 4,
     description: "What only the owner can tell.",
@@ -274,10 +276,24 @@ export interface Questions {
     /** Absent in questions that were stored before they had one. */
     kind?: keyof typeof KINDS;
     options: string[];
-    default: string;
+    default?: string;
     blocks: boolean;
   }[];
 }
+
+/** A question's default that the curator assumed without asking the owner (ADR 0097). */
+export interface TakenDefault {
+  field: string;
+  question: string;
+  kind: keyof typeof KINDS;
+  default: string;
+  options: string[];
+  /** When the default was taken, in ISO time. */
+  at: string;
+}
+
+/** What tells whether a question or a guess is the owner's to decide. */
+export type NameRules = Pick<Rules, "mustAsk" | "publicNames" | "answers" | "exists">;
 
 export interface Rules {
   /** Kinds the owner decides. */
@@ -426,7 +442,17 @@ function laneProblems({ lane, lane_reason }: Pick<OrderDraft, "lane" | "lane_rea
 const MAX_FILES = 10;
 
 const leaves = (path: string) => isAbsolute(path) || path.split("/").includes("..");
-const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
+export const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
+
+/** The public names in `texts` that neither the repository nor the owner's answers contain. */
+export function newPublicNames(texts: string[], { publicNames, answers, exists }: Omit<NameRules, "mustAsk">): string[] {
+  const names = new Set(
+    publicNames.flatMap((expression) =>
+      texts.flatMap((value) => Array.from(value.matchAll(new RegExp(expression, "g")), (match) => match[0])),
+    ),
+  );
+  return [...names].filter((name) => !answers.includes(name) && !exists(name));
+}
 
 /** One sentence per guess or new public name that was the owner's to decide. */
 function unasked(
@@ -442,13 +468,7 @@ function unasked(
     );
   }
 
-  const names = new Set(
-    rules.publicNames.flatMap((expression) =>
-      texts.flatMap((value) => Array.from(value.matchAll(new RegExp(expression, "g")), (match) => match[0])),
-    ),
-  );
-  for (const name of names) {
-    if (rules.answers.includes(name) || rules.exists(name)) continue;
+  for (const name of newPublicNames(texts, rules)) {
     problems.push(
       `"${name}" is a new public name that neither the repository nor the owner's answers contain; ask the owner, with your proposed name as the first option.`,
     );

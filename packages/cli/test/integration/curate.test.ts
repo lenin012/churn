@@ -39,7 +39,9 @@ const feature = { kind: "feature", feature: { title: "One feature" } } as Curato
 
 test("a new request is running, and this process is its runner", () => {
   const id = create("make it faster");
-  assert.deepEqual(requestById(db, id), { requestId: id, repo, text: "make it faster", state: "running", origin: "owner" });
+  assert.deepEqual(requestById(db, id), {
+    requestId: id, repo, text: "make it faster", state: "running", origin: "owner", assumeDefaults: false,
+  });
   const { reason, runnerPid, createdAt, updatedAt, entries } = row(id);
   assert.deepEqual({ reason, runnerPid, entries }, { reason: null, runnerPid: process.pid, entries: [] });
   assert.equal(updatedAt, createdAt);
@@ -145,7 +147,7 @@ test("churn curate new stores where a request came from, and prints only its id"
   }
 });
 
-test("--external is refused by every other command, which then does nothing", async () => {
+test("--external and --assume-defaults are refused by every other command, which then does nothing", async () => {
   const id = submit(proposing(draft));
   await ended(id);
   await runEnded(id);
@@ -164,10 +166,12 @@ test("--external is refused by every other command, which then does nothing", as
     ["curate-run", id],
     ["roster", "--json"],
   ]) {
-    const result = churn([...args, "--external"]);
-    assert.equal(result.status, 1, args.join(" "));
-    assert.match(result.stderr, /^usage:/, args.join(" "));
-    assert.equal(result.stdout, "");
+    for (const flag of ["--external", "--assume-defaults"]) {
+      const result = churn([...args, flag]);
+      assert.equal(result.status, 1, `${args.join(" ")} ${flag}`);
+      assert.match(result.stderr, /^usage:/, `${args.join(" ")} ${flag}`);
+      assert.equal(result.stdout, "");
+    }
   }
   assert.deepEqual(state(), before);
 });
@@ -319,7 +323,7 @@ test("a database from before requests had an origin gives each the owner's, and 
   const stored = migrated.prepare("SELECT version FROM schema_version").get()!.version;
   migrated.close();
   assert.equal(stored, migrations.length);
-  const added = { origin: "owner", lane: null, runner_started: null };
+  const added = { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" };
   assert.deepEqual(after, { ...before, requests: before.requests.map((row) => ({ ...row, ...added })) });
 });
 

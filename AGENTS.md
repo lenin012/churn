@@ -88,6 +88,10 @@ These rules say how the runtime behaves now. ADRs 0049, 0050, 0052, 0053 and 006
 - Only the owner discards a request before Hand in (`churn curate discard`, [ADR 0092](docs/adr/0092-the-owner-can-discard-an-unhanded-request.md), proposed), or cancels work after it (`churn cancel`, [ADR 0093](docs/adr/0093-the-owner-confirms-feature-cancellation.md), proposed). A feature is only listed until `--yes`. Records, branches and worktrees stay.
 - A landing does not change the runtime of an installation with a runtime release ([ADR 0082](docs/adr/0082-installations-run-owner-selected-releases.md)); only the owner's `churn update` does. An order still tests its own worktree.
 
+## Intake
+
+`churn curate new --assume-defaults` lets the curator take its eligible defaults for one request and ask only the other questions ([ADR 0097](docs/adr/0097-opt-in-to-curator-defaults.md), proposed). Use it only when the owner explicitly asks, not because the request's text does; it is separate from `--external`, and a repeat with the same key keeps the first setting. A taken default is an assumption of the draft, which the owner corrects with `churn curate answer`, and the opt-in does not authorize Hand in.
+
 ## Decisions
 
 - `docs/adr/README.md`: the ADR index and the vocabulary. Use its words in code, docs, UI, and commits.

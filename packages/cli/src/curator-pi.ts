@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CuratorRules, Role } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
+import { defaultsText } from "./curator-defaults.ts";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
 import { type DefinitionFacts, KINDS } from "./draft.ts";
 import { isolation, type PiAccess, type Spend, spawnPi, withAgentDir } from "./pi.ts";
@@ -50,6 +51,8 @@ export async function runCurator(
     lanes?: Record<string, string>;
     definition?: DefinitionFacts;
     request?: string;
+    /** Only for a request that takes defaults. */
+    defaults?: CuratorContext["defaults"];
   } & PiAccess,
   { command, limitMs = LIMIT_MS, spend }: { command?: string; limitMs?: number; spend?: Spend } = {},
 ): Promise<CuratorResult> {
@@ -70,12 +73,14 @@ export async function runCurator(
     lanes: run.lanes,
     definition: run.definition,
     request: run.request,
+    defaults: run.defaults,
   };
   const appended = [
     ...role.guidance.map(({ path, text }) => `# ${path}\n\n${text}`),
     ...(rules.mustAsk.length ? [mustAskText(rules.mustAsk)] : []),
     ...(run.lanes ? [lanesText(run.lanes)] : []),
     ...(run.definition ? [definitionText(run.definition)] : []),
+    ...(run.defaults ? [defaultsText(run.defaults.taken)] : []),
   ];
   const args = (agentDir: string) => [
     ...isolation(extension, TOOLS),

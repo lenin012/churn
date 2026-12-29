@@ -56,7 +56,7 @@ const usage = `usage:
   churn home approve [<repo>] [--commit <rev>] [--yes]
   churn home migrate <repo> [--home <path>] [--yes]
   churn home relink <repo> [--from <old checkout>] [--home <new home>] [--yes]
-  churn curate new --text-file <file> [--repo <path>] [--external] [--key <key>]
+  churn curate new --text-file <file> [--repo <path>] [--external] [--assume-defaults] [--key <key>]
   churn curate answer <request id> --text-file <file> [--repo <path>] [--if-current <revision>] [--key <key>]
   churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>] [--lane <id>]
   churn curate discard <request id> [--key <key>]
@@ -209,6 +209,7 @@ async function main() {
       foreman: { type: "boolean" },
       again: { type: "boolean" },
       external: { type: "boolean" },
+      "assume-defaults": { type: "boolean" },
       after: { type: "string" },
       key: { type: "string" },
       "if-current": { type: "string" },
@@ -236,7 +237,9 @@ async function main() {
     throw new Error("a worker may run no churn command but `churn check` and `churn rm`");
   }
   if (values.key === "") throw new Error(usage);
-  if (values.external && !(command === "curate" && first === "new")) throw new Error(usage);
+  if ((values.external || values["assume-defaults"]) && !(command === "curate" && first === "new")) {
+    throw new Error(usage);
+  }
   const guardable = command === "curate" && (first === "answer" || first === "hand-in");
   if (values["if-current"] !== undefined && (!guardable || values["if-current"] === "")) throw new Error(usage);
   // An empty path would be read as the current folder, and pass for the repository that the caller is in.
@@ -326,7 +329,7 @@ async function main() {
     await relink({ repo: second, from: values.from, home: values.home, yes: values.yes });
   } else if (command === "curate" && first === "new" && values["text-file"]) {
     const { repo, external, key } = values;
-    await curateNew({ textFile: values["text-file"], repo, external, key });
+    await curateNew({ textFile: values["text-file"], repo, external, assumeDefaults: values["assume-defaults"], key });
   } else if (command === "curate" && first === "answer" && second && values["text-file"]) {
     const { repo, key } = values;
     await curateAnswer(second, values["text-file"], { repo, ifCurrent: values["if-current"], key });
