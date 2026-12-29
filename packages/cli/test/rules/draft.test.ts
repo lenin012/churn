@@ -561,12 +561,22 @@ test("a feature cannot carry a lane definition", () => {
   assert.deepEqual(groundFeature(draft, repo, defining), ["A feature cannot carry lane_definition; propose one work order."]);
 });
 
-test("an ordinary draft has the same problems when the definition is passed", () => {
+test("an ordinary draft has the same problems when the definition is passed, but for the .factory files in it", () => {
   const order = structuredClone(good);
-  order.scope.change = [".factory/factory.yaml"];
+  const missing = (path: string) => `The path "${path}" in scope.change is not a file in the repository.`;
   for (const lanes of [undefined, { docs: "Write docs." }]) {
+    for (const path of ["gone.ts", ".factory/gone.md"]) {
+      order.scope.change = [path];
+      const without = problems(order, { ...none, lanes });
+      assert.ok(without.includes(missing(path)));
+      assert.deepEqual(problems(order, { ...defining, lanes }), without);
+    }
+    order.scope.change = [".factory/factory.yaml"];
     const without = problems(order, { ...none, lanes });
-    assert.notDeepEqual(without, []);
-    assert.deepEqual(problems(order, { ...defining, lanes }), without);
+    assert.ok(without.includes(missing(".factory/factory.yaml")));
+    assert.deepEqual(
+      problems(order, { ...defining, lanes }),
+      without.filter((problem) => problem !== missing(".factory/factory.yaml")),
+    );
   }
 });
