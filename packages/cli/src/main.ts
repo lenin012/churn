@@ -31,6 +31,7 @@ import { enter, leave } from "./release-guard.ts";
 import { definitionInfo } from "./release-prepare.ts";
 import { schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
+import { validateDefinition } from "./validate-definition.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { report } from "./report.ts";
@@ -67,6 +68,7 @@ const usage = `usage:
   churn attempt <run directory>
   churn check [name [file...]]
   churn full-check <commit>
+  churn validate-definition
   churn rm <path>
   churn reconcile
   churn update [--commit <rev>]
@@ -388,6 +390,8 @@ async function main() {
   } else if (command === "definition-info" && !first && !Object.keys(values).length) {
     // What a release that cannot read a commit asks that commit's own code.
     console.log(JSON.stringify(await definitionInfo()));
+  } else if (command === "validate-definition" && !first && !Object.keys(values).length) {
+    await validateDefinition();
   } else if (
     command === "update" && !first && Object.keys(values).every((name) => ofUpdate.includes(name)) &&
     values.commit !== "" && !(values.rollback && values.commit !== undefined) &&
@@ -437,7 +441,7 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "release-info", "definition-info"];
+  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "release-info", "definition-info", "validate-definition"];
   const own = !quiet.includes(command!) && !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }
