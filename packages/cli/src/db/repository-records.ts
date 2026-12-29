@@ -1,5 +1,12 @@
-// Which tables hold the records of a repository's work orders and requests.
-export const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
+// The records of a repository's work orders and requests: which tables hold them, when they can move, and their copy.
+import type { SQLOutputValue } from "node:sqlite";
+import { type Db, transaction } from "./connection.ts";
+import { runningFullRun } from "./full-runs.ts";
+import { alive } from "./locks.ts";
+import type { MergeFailure } from "./merges.ts";
+import { lineTickets, occupies } from "./test-line.ts";
+
+const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
 
 const ofMovedRepos = `repo IN (SELECT repo FROM orders WHERE ${isMoved("order_id")}
   UNION SELECT repo FROM requests WHERE ${isMoved("request_id")})`;
@@ -34,3 +41,142 @@ export const recordTables: [table: string, where: string][] = [
     "pending_runtime_updates"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
+
+/** The work orders and request ids of a repository. `sharedSlug` says that another repository's order has the slug too. */
+export function recordsOf(db: Db, repo: string) {
+  return transaction(db, () => ({
+    orders: db
+      .prepare(
+        `SELECT order_id, slug, factory, created_at,
+           EXISTS (SELECT 1 FROM orders other WHERE other.slug = orders.slug AND other.repo != orders.repo) AS shared_slug
+         FROM orders WHERE repo = ? ORDER BY rowid`,
+      )
+      .all(repo)
+      .map((row) => ({
+        orderId: row.order_id as string,
+        slug: row.slug as string,
+        factory: row.factory as string,
+        createdAt: row.created_at as string,
+        sharedSlug: Boolean(row.shared_slug),
+      })),
+    requests: db
+      .prepare("SELECT request_id FROM requests WHERE repo = ? ORDER BY rowid")
+      .all(repo)
+      .map((row) => row.request_id as string),
+  }));
+}
+
+/** Why the records of a repository cannot move now, or nothing if they can. */
+export function moveRefusal(db: Db, repo: string): string | undefined {
+  return transaction(db, () => {
+    // A blocked order moves, and can be answered in its new place.
+    const open = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND state = 'open'").get(repo);
+    if (open) return `work order ${open.order_id} is open`;
+    return runningRefusal(db, repo);
+  });
+}
+
+/** What runs for the repository now, or nothing: a task, a merge, a ticket of the test line, a full run, or the curator. */
+export function runningRefusal(db: Db, repo: string): string | undefined {
+  return transaction(db, () => {
+    // A blocked order can still have a live worker.
+    const task = db
+      .prepare("SELECT task_id FROM tasks JOIN orders USING (order_id) WHERE repo = ? AND tasks.state = 'running'")
+      .get(repo);
+    if (task) return `task ${task.task_id} is running`;
+    // A dead merge too, because a reconcile starts it again.
+    const merge = db.prepare("SELECT order_id FROM merges JOIN orders USING (order_id) WHERE repo = ?").get(repo);
+    if (merge) return `work order ${merge.order_id} has a merge that has not ended`;
+    const ticket = lineTickets(db, repo).find(occupies);
+    if (ticket) return `work order ${ticket.orderId} is in the test line`;
+    const run = runningFullRun(db, repo);
+    if (run?.lives) return `a full run of ${run.commit ?? repo} is under way`;
+    const request = db
+      .prepare("SELECT request_id, runner_pid FROM requests WHERE repo = ? AND state = 'running'")
+      .all(repo)
+      .find((row) => alive(row.runner_pid as number));
+    return request && `the curator is running on request ${request.request_id}`;
+  });
+}
+
+/** `moveRefusal`, and also a blocked order: one from before a project home could not continue with one. */
+export function quietRefusal(db: Db, repo: string): string | undefined {
+  return transaction(db, () => {
+    const blocked = db.prepare("SELECT order_id FROM orders WHERE repo = ? AND state = 'blocked'").get(repo);
+    return moveRefusal(db, repo) ?? (blocked && `work order ${blocked.order_id} is blocked`);
+  });
+}
+
+/** Deletes children first. Call inside a transaction. */
+function deleteRecords(db: Db, ids: string) {
+  for (const [table, where] of recordTables.toReversed()) db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(ids);
+}
+
+/** A copy of a row whose file paths are those of its new place. */
+function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (path: string) => string) {
+  const moved = { ...row };
+  if (table === "attempts") moved.run_dir = newPath(row.run_dir as string);
+  if (table === "proofs" || table === "check_passes") moved.log_path = newPath(row.log_path as string);
+  if (table === "home_patches") {
+    for (const column of ["patch_path", "proposed_path"]) {
+      if (row[column] !== null) moved[column] = newPath(row[column] as string);
+    }
+  }
+  // A wake reads these logs when it starts a worker.
+  if (table === "events" && row.kind === "merge_failed") {
+    const payload = JSON.parse(row.payload as string) as MergeFailure;
+    if (payload.cause === "check") {
+      for (const check of payload.checks) check.logPath = newPath(check.logPath);
+      moved.payload = JSON.stringify(payload);
+    }
+  }
+  // The new database gives its own numbers.
+  if (table === "outbox" || table === "test_line") delete moved.seq;
+  // So a cursor of the old numbers starts again.
+  if (table === "supervision") moved.cursor = 0;
+  return moved;
+}
+
+/**
+ * Copies the records of these order and request ids, replacing what `to` already has of them, such as after a killed
+ * run. Refuses when `to` has another work order under one of the ids.
+ */
+export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: string) => string) {
+  const moved = JSON.stringify(ids);
+  transaction(to, () => {
+    const other = to.prepare("SELECT 1 FROM orders WHERE order_id = ? AND (repo != ? OR created_at != ?)");
+    const orders = from.prepare(`SELECT order_id, repo, created_at FROM orders WHERE ${isMoved("order_id")}`).all(moved);
+    for (const { order_id, repo, created_at } of orders) {
+      if (other.get(order_id!, repo!, created_at!)) throw new Error(`another work order ${order_id} is there already`);
+    }
+    deleteRecords(to, moved);
+    for (const [table, where] of recordTables) {
+      // Another repository may already use the keys of these two.
+      const insert = table === "command_keys" || table === "foreman_merges" ? "INSERT OR IGNORE" : "INSERT";
+      // In rowid order, by which events, attempts, and entries are read.
+      for (const found of from.prepare(`SELECT * FROM ${table} WHERE ${where} ORDER BY rowid`).all(moved)) {
+        const row = movedRow(table, found, newPath);
+        const columns = Object.keys(row);
+        to.prepare(`${insert} INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+          .run(...Object.values(row));
+      }
+    }
+  });
+}
+
+export function dropRecords(db: Db, ids: string[]) {
+  transaction(db, () => deleteRecords(db, JSON.stringify(ids)));
+}
+
+/** The repositories with work that goes on: an open or blocked order, or a running request. */
+export function openRepos(db: Db): string[] {
+  const sql = "SELECT repo FROM orders WHERE state IN ('open', 'blocked') UNION SELECT repo FROM requests WHERE state = 'running'";
+  return db.prepare(sql).all().map((row) => row.repo as string);
+}
+
+/** The repositories that have a work order or a request. */
+export function recordRepos(db: Db): string[] {
+  return db.prepare("SELECT repo FROM orders UNION SELECT repo FROM requests UNION SELECT repo FROM full_check_projects")
+    .all()
+    .map((row) => row.repo as string);
+}
