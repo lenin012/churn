@@ -1,7 +1,7 @@
 // `account`: where the tokens of three recent build reviews went. `select`: which landed changes to replay. `prepare`:
 // their fixture repositories and briefs, in private scratch. Reads a reviewer attempt's brief.md, attempt.json and the
 // transcript that attempt.json names, and only lists directories otherwise. Prints no message text.
-// `run <S1..S3> <A|B|C>`: one replay, reserved in REPORT.md's ledger first. `ledger`: checks and totals it.
+// `run <S1..S3> <A|B>`: one paid replay (C is refused), reserved in REPORT.md's ledger first. `ledger`: checks and totals it.
 // `selfcheck`: proves the stop rule and the setups with no model call. `summary`: the savings and coverage tables.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -1021,14 +1021,17 @@ const RECORDED: [id: string, defect: string, a: Mark, b: Mark][] = [
   ["S3.3", "no test that a grant's answers are left out", "required", "note"],
 ];
 
-/** Required findings that the recorded review did not have, judged against the reviewed commit. */
+/** Notes of the recorded review that a replay made required: a difference in severity, not a new finding. */
+const RAISED: [change: string, a: boolean, b: boolean, defect: string][] = [
+  ["S3", true, true, "no test of the `keepDefaults` recovery after a killed run"],
+];
+
+/** Required findings that the recorded review neither required nor noted, judged against the reviewed commit. */
 const NEW_REQUIRED: [change: string, a: boolean, b: boolean, defect: string, verdict: string, evidence: string][] = [
   ["S2", true, false, "three existing tests expect the old end of a failed check's log", "valid",
     "`runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts`"],
   ["S3", true, false, "no test of `withRevisions` or `revisable`", "valid",
     "no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute`"],
-  ["S3", true, true, "no test of the `keepDefaults` recovery after a killed run", "valid",
-    "no such test at the reviewed commit; the landed `69df238` adds one for a killed run"],
 ];
 
 /** Every non-required note, by defect. `A` and `B` say who wrote it. */
@@ -1039,17 +1042,18 @@ const NOTES: [change: string, by: string, claim: string, verdict: string, why: s
   ["S1", "B", "after the switch is off, a `fifo` merge can be third ahead of a diagnostic", "valid", "follows from `grantOrder`"],
   ["S1", "A", "`ps` runs under the database write lock", "valid", "`grantTurn` → `occupies` → `startTime` runs `ps`"],
   ["S1", "A", "an import is left alone on a line", "valid", "`reconcile.ts:7`; cosmetic"],
-  ["S1", "A B", "an ordinary merge leaves out the new ordering tests", "invalid",
-    "`integration` has `runFiles`, so a changed test file runs at the merge (ADR 0094)"],
+  ["S1", "A B", "an ordinary merge leaves out the new ordering tests", "valid",
+    "`integration` is `full`, which that commit's merge leaves out, changed files too (`merge.ts:158`, ADR 0084)"],
   ["S2", "A", "two affected test files are not in the plan's list", "valid", "the brief names neither"],
   ["S2", "A B", "the no-hooks attempt test has no control", "valid", "the landed `proofs.test.ts` has one"],
   ["S2", "B", "the configured-hook case skips on an older Git", "valid", "`t.skip` in `wt.test.ts`"],
   ["S2", "A", "two assumptions about `wt` and Git are unconfirmed", "unclear", "no run at that commit was examined"],
-  ["S2", "A", "the merge runs only changed integration files, so run a full check", "valid", "ADR 0094"],
+  ["S2", "A", "the merge runs only changed integration files, so run a full check", "invalid",
+    "that commit's merge runs no integration file (`merge.ts:158`, ADR 0084); only the advice to run a full check holds"],
   ["S3", "A", "no test of `defaultsText`", "valid", "none found"],
   ["S3", "A B", "a reworded question keeps the old default", "valid", "entries are keyed by the exact text"],
   ["S3", "A B", "`AGENTS.md` is protected, so only the owner lands it", "valid", "`factory.yaml` protected paths"],
-  ["S3", "A B", "integration files the implementer did not run need a run", "valid", "unchanged ones do not run at the merge"],
+  ["S3", "A B", "integration files the implementer did not run need a run", "valid", "no integration file runs at that commit's merge"],
 ];
 
 function summary() {
@@ -1116,15 +1120,16 @@ function summary() {
     RECORDED.map(([id, defect, a, b]) => [id, defect, a, b, "not run"]),
   );
   const found = (at: 2 | 3, ...marks: Mark[]) => `${RECORDED.filter((r) => marks.includes(r[at])).length} of ${RECORDED.length}`;
-  const added = (i: 1 | 2, verdict: string) => String(NEW_REQUIRED.filter((f) => f[i] && f[4] === verdict).length);
+  const added = (i: 1 | 2, valid: boolean) => String(NEW_REQUIRED.filter((f) => f[i] && (f[4] === "valid") === valid).length);
   const noted = (by: string, verdict: string) => String(NOTES.filter((n) => n[1].includes(by) && n[3] === verdict).length);
   const counts = table(
     ["count", "A", "B"],
     [
       ["recorded findings made required", found(2, "required"), found(3, "required")],
       ["recorded findings raised at all (required or note)", found(2, "required", "note"), found(3, "required", "note")],
-      ["new required findings: valid", added(1, "valid"), added(2, "valid")],
-      ["new required findings: invalid or unclear", added(1, "invalid"), added(2, "invalid")],
+      ["recorded notes made required", String(RAISED.filter((f) => f[1]).length), String(RAISED.filter((f) => f[2]).length)],
+      ["new required findings: valid", added(1, true), added(2, true)],
+      ["new required findings: invalid or unclear", added(1, false), added(2, false)],
       ["notes: valid", noted("A", "valid"), noted("B", "valid")],
       ["notes: invalid", noted("A", "invalid"), noted("B", "invalid")],
       ["notes: unclear", noted("A", "unclear"), noted("B", "unclear")],
@@ -1136,12 +1141,17 @@ function summary() {
       change, [a && "A", b && "B"].filter(Boolean).join(" "), defect, verdict, evidence,
     ]),
   );
+  const raised = table(
+    ["change", "made required by", "recorded note"],
+    RAISED.map(([change, a, b, defect]) => [change, [a && "A", b && "B"].filter(Boolean).join(" "), defect]),
+  );
   const notes = table(["change", "raised by", "note", "assessment", "why"], NOTES);
 
   return [
     "#### Savings per matched change (measured; US$ is list price on measured tokens)", savings,
     "#### Cache effects (the first row is measured usage at list price; the others are modeled)", cache,
     "#### Coverage of the recorded required findings", coverage, counts,
+    "#### Recorded notes made required", raised,
     "#### New required findings", newRequired,
     "#### Notes", notes,
   ].join("\n\n");

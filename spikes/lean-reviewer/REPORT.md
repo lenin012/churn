@@ -5,9 +5,9 @@
 **Recommendation: trim the Claude Code launch, narrowly.** Drop what the reviewer was never seen to use: the unused built-in tools (mostly `Artifact` and `Workflow`), the `context7` server and the second copy of the plan. Keep `AGENTS.md`, the default system prompt, memory and the hooks. Do not adopt the whole lean launch B, and do not build a Pi reviewer on this evidence.
 
 - **B was cheaper than A:** US$2.86 against 3.74 over three changes, 23% less at list price (14–34% per change), with 6 fewer model calls (17 against 23) and 0.58 fewer minutes (measured, one run each).
-- **B required less.** Of 5 required findings from the recorded reviews, A made 3 required and B 2; counting notes, A raised 3 and B 4. A also required a valid fix that was not among the recorded review's required findings and that B missed: three existing tests that the change would have broken.
+- **B required less.** Of 5 required findings from the recorded reviews, A made 3 required and B 2; counting notes, A raised 3 and B 4. A also required two valid fixes that the recorded reviews had neither required nor noted, and that B missed: three existing tests that the S2 change would have broken, and untested `withRevisions` and `revisable` in S3. A and B both made one recorded note required.
 - **Both missed S1.1** and approved a change that the recorded review sent back.
-- **Not measured:** the narrow trim itself, today's interactive launch, and Pi. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
+- **Not measured:** the narrow trim itself, today's interactive launch, and Pi. A already had no `Artifact` schema and no `context7`, so B's saving is not the trim's. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
 - **Why a trim anyway:** in the three historical reviews, `Artifact` and `Workflow` were about 21,500 tokens of each first call and `context7` about 3,200 (estimated), none of it called. With a warm cache that is only cents a review; written cold at the 1-hour rate, those 21,500 tokens alone are about US$0.17 (estimated).
 - **Before adopting it:** run the trimmed launch on changes with known findings, more than once each. Any change to the launch is a new order.
 
@@ -43,7 +43,7 @@ It needs the three run directories and transcripts on the owner's Mac. `--write`
 3. **The brief is the largest single addition:** about 12,300 tokens in R1 and 30,600 in R2 and R3 (estimated).
 4. **The brief holds the plan twice**, byte for byte, in all three: once as the planner's report and once under `## Plan`, which `reviewSections` adds. The second copy is about 2,300–4,600 tokens, US$0.02–0.04 per review (estimated). This is not the duplicate the plan asked about, and it was not expected.
 5. **The diff was fetched a second time in one review of three.** In R1 the command's output equals the diff in the brief: about 2,700 tokens, US$0.02 (estimated). R2 and R3 did not fetch the full diff again. Both tried `--stat` after `main`, which git rejects, and then listed only the file headers or conflict marks.
-6. **A second MCP server arrived after the first call.** `context7` added its instructions and two tool schemas, about 3,200 tokens (estimated), in all three reviews, and was never called. A search of `.factory/` and `packages/agents/src` found no mention of it. Where the session got it from, despite `--strict-mcp-config`, was not checked.
+6. **A second MCP server arrived after the first call.** `context7` added its instructions and two tool schemas, about 3,200 tokens (estimated), in all three reviews, and was never called. A search of `.factory/` and `packages/agents/src` found no mention of it. Where the session got it from, despite `--strict-mcp-config`, was not checked for these three (a likely source is item 2 of "Three things to act on").
 7. **The transcript misses one request in two reviews of three.** `cost-state` counts more than the assistant records add up to in R1 and R3: about 540 fresh input tokens, about 25 output tokens and a read of the whole conversation (US$0.023 and 0.039, measured difference at fitted rates). In R3 it is 137,799 of 548,338 cache-read tokens, so totals taken from the transcript, as `direction.ts` takes them, are low. It looks like a next-prompt suggestion, but that was not confirmed.
 8. **One refusal, in R3** (a `cat` of an implementer's result file). The call after it added 20,017 tokens, of which the refused result is about 290 (estimated). The rest came from the other results in the same batch.
 9. **R2 and R3 grew mainly by reading code.** One test file alone added about 16,300 tokens to each (estimated).
@@ -398,20 +398,21 @@ Paraphrased from each first review's final message. A replay repeats a finding i
 
 ## Setups
 
-Built in task 3. **No model call was made: US$0 of US$12 is spent.** All three can launch; none has run for money.
+Built in task 3, which made no model call. Task 4 then ran A and B and blocked C ("Runs").
 
 ```sh
 node spikes/lean-reviewer/replay.ts selfcheck    # no model call; needs `pi` and `ai-memory`, not the owner's records
-node spikes/lean-reviewer/replay.ts run S1 C     # one paid replay (S1-S3, A-C)
+node spikes/lean-reviewer/replay.ts run S1 A     # one paid replay (S1-S3, A or B)
 node spikes/lean-reviewer/replay.ts ledger       # checks every row and totals the spend
 ```
 
-Output of `selfcheck` (Node 26.14 and 24.20):
+Output of `selfcheck` as the code now stands (Node 26.14):
 
 ```
 ok - the report's own ledger is readable
 ok - a launch over the cap is refused
-ok - planned spend stops at US$12, and the exposure at US$15
+ok - setup C is refused before anything is reserved
+ok - spend, open reservations and the next exposure stay within US$12
 ok - an unpriced or other model, or a run over its reservation, stops further runs
 ok - an unknown price, or no bound, is refused
 ok - unknown usage keeps its reservation; known usage is settled
@@ -429,7 +430,7 @@ ok - A and B render with their differences, their denies and no hook of the owne
 ok - the audit flags a read outside the clone and brief
 ok - only S1 to S3 are replayed
 ok - the throwaway memory store serves the twelve tools a reviewer saw
-20 checks passed; no model was called.
+21 checks passed; no model was called.
 ```
 
 | | A: today's | B: lean Claude Code | C: Pi |
@@ -440,7 +441,7 @@ ok - the throwaway memory store serves the twelve tools a reviewer saw
 | tools | as today | `Read`, `Grep`, `Glob`, `Bash` | `read`, `ls`, `grep`, `review_diff` |
 | MCP, hooks | `ai-memory` on a throwaway store; two stand-in hooks | none | none |
 | may run | as today | only the exact diff command by rule | no shell |
-| budget / exposure, US$ | 2.50 / 4.99 | 2.00 / 4.49 | at most 6 / the same |
+| budget / exposure, US$ | 2.50 / 4.99 | 2.00 / 4.49 | blocked ("Runs") |
 
 **Deviations of A from today's launch:**
 
@@ -494,7 +495,7 @@ Before each launch, `reserve` in `replay.ts` writes a ledger row holding the run
 | --- | --- | --- | --- |
 | A | 2.50 | 4.99 | budget + one response of 200,000 input at the 1-hour write rate and 32,000 output (US$2.24) + US$0.25 for helpers |
 | B | 2.00 | 4.49 | the same |
-| C | min(6, what is left of 12); refused under 2.50 | the same | the guard below sends no request whose worst case would pass it |
+| C (as built in task 3; now blocked) | min(6, what is left of 12); refused under 2.50 | the same | the guard below sends no request whose worst case would pass it |
 
 A run whose result is missing, names an unpriced model, or reports more cost than its token counts explain stays open at its full exposure. All Claude cache writes are settled at the 1-hour rate.
 
@@ -658,14 +659,16 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 
 `summary` needs no scratch file. The first-call figures and the scores are typed into `replay.ts`: the scores are this spiker's judgement, not a computation.
 
-**Method.** Each run's final message was compared with the pre-registered findings by defect, not wording. "Required" means a `required` line; "note" means the same defect raised without requiring a fix, which does not send the change back. New findings were judged by reading the reviewed commit in the fixture, and where possible the change that landed (`f2df107`, `82ca654`, `69df238`). No test was run on the fixtures.
+**Method.** Each run's final message was compared with the pre-registered findings by defect, not wording. A finding counts as new only if the recorded review's final message (in its transcript) neither required nor noted it. Claims about the merge are judged by the rules and code of the fixture, not by later ADRs. "Required" means a `required` line; "note" means the same defect raised without requiring a fix, which does not send the change back. New findings were judged by reading the reviewed commit in the fixture, and where possible the change that landed (`f2df107`, `82ca654`, `69df238`). No test was run on the fixtures.
 
 **What the scores say**
 
 - **S1.1 is a shared miss.** The fixture's restart test gives the same places for a FIFO ticket, as the comment that landed with the fix says. A stated that the new tests cover each acceptance item, which is wrong.
 - **The strongest difference is S2.** A required the three stale expectations. The landed change updates `merge-3.test.ts` exactly as A asked, and `main` at `b00a89c` expects the same line in the other two. B made 15 tool calls to A's 36.
 - **S3 differs in strength more than in what was seen.** B saw the collapsed questions (S3.1), which A missed, but only noted them. It also only noted the untested grant filter (S3.3), which A required.
-- **No new required finding was invalid.** One note in each setup was: that an ordinary merge leaves out the new S1 tests.
+- **Severity is not discovery.** Both made the untested `keepDefaults` recovery required; the recorded S3 review had it as a note.
+- **No new required finding was invalid.** One note was, A's in S2: it said the merge would run the changed integration files. At that commit an ordinary merge leaves out every `full` check. The S1 note that the merge leaves out the new ordering tests is valid for the same reason.
+- **Corrected after review.** An earlier version judged both merge notes by ADR 0094, which the fixtures predate, and counted the `keepDefaults` finding as new.
 
 **What this cannot show**
 
@@ -724,11 +727,18 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 | --- | --- | --- |
 | recorded findings made required | 3 of 5 | 2 of 5 |
 | recorded findings raised at all (required or note) | 3 of 5 | 4 of 5 |
-| new required findings: valid | 3 | 1 |
+| recorded notes made required | 1 | 1 |
+| new required findings: valid | 2 | 0 |
 | new required findings: invalid or unclear | 0 | 0 |
-| notes: valid | 12 | 9 |
-| notes: invalid | 1 | 1 |
+| notes: valid | 12 | 10 |
+| notes: invalid | 1 | 0 |
 | notes: unclear | 1 | 0 |
+
+#### Recorded notes made required
+
+| change | made required by | recorded note |
+| --- | --- | --- |
+| S3 | A B | no test of the `keepDefaults` recovery after a killed run |
 
 #### New required findings
 
@@ -736,7 +746,6 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 | --- | --- | --- | --- | --- |
 | S2 | A | three existing tests expect the old end of a failed check's log | valid | `runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts` |
 | S3 | A | no test of `withRevisions` or `revisable` | valid | no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute` |
-| S3 | A B | no test of the `keepDefaults` recovery after a killed run | valid | no such test at the reviewed commit; the landed `69df238` adds one for a killed run |
 
 #### Notes
 
@@ -748,16 +757,16 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 | S1 | B | after the switch is off, a `fifo` merge can be third ahead of a diagnostic | valid | follows from `grantOrder` |
 | S1 | A | `ps` runs under the database write lock | valid | `grantTurn` → `occupies` → `startTime` runs `ps` |
 | S1 | A | an import is left alone on a line | valid | `reconcile.ts:7`; cosmetic |
-| S1 | A B | an ordinary merge leaves out the new ordering tests | invalid | `integration` has `runFiles`, so a changed test file runs at the merge (ADR 0094) |
+| S1 | A B | an ordinary merge leaves out the new ordering tests | valid | `integration` is `full`, which that commit's merge leaves out, changed files too (`merge.ts:158`, ADR 0084) |
 | S2 | A | two affected test files are not in the plan's list | valid | the brief names neither |
 | S2 | A B | the no-hooks attempt test has no control | valid | the landed `proofs.test.ts` has one |
 | S2 | B | the configured-hook case skips on an older Git | valid | `t.skip` in `wt.test.ts` |
 | S2 | A | two assumptions about `wt` and Git are unconfirmed | unclear | no run at that commit was examined |
-| S2 | A | the merge runs only changed integration files, so run a full check | valid | ADR 0094 |
+| S2 | A | the merge runs only changed integration files, so run a full check | invalid | that commit's merge runs no integration file (`merge.ts:158`, ADR 0084); only the advice to run a full check holds |
 | S3 | A | no test of `defaultsText` | valid | none found |
 | S3 | A B | a reworded question keeps the old default | valid | entries are keyed by the exact text |
 | S3 | A B | `AGENTS.md` is protected, so only the owner lands it | valid | `factory.yaml` protected paths |
-| S3 | A B | integration files the implementer did not run need a run | valid | unchanged ones do not run at the merge |
+| S3 | A B | integration files the implementer did not run need a run | valid | no integration file runs at that commit's merge |
 
 <!-- summary:end -->
 
@@ -832,3 +841,14 @@ node spikes/lean-reviewer/replay.ts summary [--check]
 - `selfcheck`: 21 checks passed; no model was called.
 - The `tsc` command of the plan on `spikes/lean-reviewer/*.ts`: no output.
 - `account --check`, `select --check`, `prepare --check`: the tables match.
+
+### Checks after the score correction
+
+No paid call; the replay spend is unchanged.
+
+- `summary --write`, then `summary --check`: the tables match. `ledger`: 6 runs, US$6.603625 settled, nothing reserved.
+- `selfcheck`: 21 checks passed; no model was called.
+- The `tsc` command of the plan on `spikes/lean-reviewer/*.ts`: no output.
+- `account --check`, `select --check`, `prepare --check`: the tables match.
+- The merge rule of the S1 and S2 fixtures was read with `git show HEAD:packages/cli/src/merge.ts` (and S3's with `git grep`) in each fixture: `deferred` drops every `full` check.
+- The recorded notes were read from the last message of each S1–S3 `reviewer/1` transcript.
