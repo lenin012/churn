@@ -49,6 +49,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
+| changed files list | What a brief gives in place of the whole diff: each changed file with its line counts, and the one command that shows one file's diff (ADR 0115). |
 | finding kind | What a reviewer records about a required finding: `wrong-behavior`, `missing-test`, `weakened-check`, `outside-plan` or `other` (ADR 0096). |
 | finding record | One finding of a review as stored: its stable id, file, lines, kind, whether it is required, its text, and `open` or `fixed` (ADR 0114). |
 | revision | The owner's directions that send a change back, at an owner-merge stop (ADR 0091) or an owner gate (ADR 0083). It approves nothing. |
@@ -212,7 +213,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0083](0083-owner-gates-for-reviewed-changes.md) | An owner gate guards a named lane's merge | proposed |
 | [0084](0084-layered-checks.md) | With layered checks, an ordinary merge leaves out the `full` checks | proposed |
 | [0085](0085-periodic-full-checks-and-integration-repairs.md) | Full checks run after every N landings, and a failure drafts one integration repair (0109 supersedes in part that `churn update` does not wait for a periodic run) | proposed |
-| [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix (0114 supersedes in part that Churn parses no label and accepts every report) | proposed |
+| [0086](0086-follow-up-reviews-check-findings-and-fixes.md) | A repeat review checks the earlier findings and the fix (0114 supersedes in part that Churn parses no label and accepts every report; 0115 that a repeat review's brief holds the whole diff) | proposed |
 | [0087](0087-author-lane-definitions-through-intake.md) | The owner authors lane definitions through intake | proposed |
 | [0088](0088-record-hand-in-provenance.md) | Each new work order records how it was handed in | proposed |
 | [0089](0089-record-default-branch-merge-recovery.md) | A merge records its default-branch landing, so that a killed one is finished | proposed |
@@ -241,4 +242,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0112](0112-record-and-restore-landing-metrics.md) | Store default-branch landing metrics and allow an explicit owner restore of missing historical values | proposed |
 | [0113](0113-start-the-tester-fixer-cold.md) | The tester-fixer of a one-order feature starts cold | proposed |
 | [0114](0114-store-typed-review-findings.md) | A review's findings are stored as checked records with stable ids | proposed |
+| [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |

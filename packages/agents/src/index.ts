@@ -1,4 +1,4 @@
-export { createClaudeCodeAdapter } from "./claude-code.ts";
+export { createClaudeCodeAdapter, fileDiffCommand } from "./claude-code.ts";
 export { readClaudeUsage } from "./claude-usage.ts";
 export { readDirection, readSettlement, readTranscript } from "./direction.ts";
 export {

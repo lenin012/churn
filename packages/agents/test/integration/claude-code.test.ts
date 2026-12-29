@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, matchesGlob } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Account, Role } from "@churn/contracts";
+import type { Account, LaunchRequest, Role } from "@churn/contracts";
 import { directorySource, loadDefinition } from "@churn/definition";
+import { fileDiffCommand } from "../../src/claude-code.ts";
 import { sandbox, sessionId } from "../helpers.ts";
 
 const loaded = await loadDefinition(
@@ -55,9 +56,9 @@ const testCommands = [
 ];
 
 /** Prepares a live role and says which commands its rules permit. */
-async function livePermissions(name: string) {
+async function livePermissions(name: string, fileDiffs?: LaunchRequest["fileDiffs"]) {
   const { request, adapter } = sandbox(liveRoles[name]!);
-  const { argv } = await adapter.prepare(request);
+  const { argv } = await adapter.prepare({ ...request, fileDiffs });
   const { allow, deny } = JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
   // As the harness judges: every part on its own, and some reads need no rule.
   const readOnly = /^(ls|cat|git (diff|log|show|status|blame|ls-files))( |$)/;
@@ -119,6 +120,57 @@ test("gives each live role only its Git reads, in the spelling that starts no he
       }
     }
   }
+});
+
+test("lets the live reviewer and tester-fixer run each listed one-file diff, and nothing wider", async () => {
+  const from = "a".repeat(40);
+  const to = "b".repeat(40);
+  const paths = ["src/a.ts", "a (b)/[c].ts"];
+  const commands = paths.map((path) => fileDiffCommand(from, to, path)!);
+  const one = commands[0]!;
+
+  for (const name of ["reviewer", "tester-fixer"]) {
+    const { permitted } = await livePermissions(name, { from, to, paths });
+    for (const command of commands) assert.ok(permitted(command), `${name}: ${command}`);
+    for (const command of [
+      fileDiffCommand("c".repeat(40), to, "src/a.ts")!,
+      fileDiffCommand(to, from, "src/a.ts")!,
+      one.replace("--no-color", "--stat"),
+      one.replace(" --no-textconv", ""),
+      one.replace(" --literal-pathspecs", ""),
+      `${one} src/b.ts`,
+      fileDiffCommand(from, to, "src/b.ts")!,
+      one.replace("src/a.ts", "*"),
+      one.replace("src/a.ts", "':(glob)**'"),
+      `${one} > x`,
+      `${one}; git version`,
+      `${one} $(ls -R)`,
+    ]) {
+      assert.ok(!permitted(command), `${name}: ${command}`);
+    }
+
+    // The launch adds these rules to what it allows without them, and changes nothing else.
+    const { request, adapter } = sandbox(liveRoles[name]!);
+    const rules = async (fileDiffs?: LaunchRequest["fileDiffs"]) => {
+      await adapter.prepare({ ...request, fileDiffs });
+      return JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).permissions;
+    };
+    const plain = await rules();
+    assert.deepEqual(await rules({ from, to, paths }), {
+      allow: [...plain.allow, ...commands.map((command) => `Bash(${command})`)],
+      deny: plain.deny,
+    });
+    const instructions = readFileSync(join(request.runDir, "instructions.md"), "utf8");
+    assert.equal(instructions.split("Also allowed: each one-file diff command").length, 2);
+    assert.ok(!instructions.includes("--literal-pathspecs"), instructions);
+  }
+
+  assert.throws(() => fileDiffCommand("abc1234", to, "a"), /not a full commit id/);
+  for (const path of ["a*", "a > x", "a; ls -R", "$(ls)", "a'b", "a\nb"]) {
+    assert.equal(fileDiffCommand(from, to, path), undefined, path);
+  }
+  const { request, adapter } = sandbox(liveRoles.reviewer!);
+  await assert.rejects(adapter.prepare({ ...request, fileDiffs: { from, to, paths: ["a*"] } }), /can name "a\*"/);
 });
 
 test("denies no plain Git command to a role that lists plain Git rules", async () => {
@@ -222,6 +274,14 @@ test("runs each Git read without starting a helper or writing the index", (t) =>
     assert.deepEqual(marks, [], read);
     assert.ok(index().equals(before), read);
   }
+
+  const oneFile = fileDiffCommand(git(["merge-base", "main", "HEAD"]), git(["rev-parse", "HEAD"]), "a.txt")!;
+  const unread = index();
+  const shown = started(oneFile);
+  assert.equal(shown.run.status, 0, shown.run.stderr);
+  assert.match(shown.run.stdout, /\n\+committed\n/);
+  assert.deepEqual(shown.marks, [], oneFile);
+  assert.ok(index().equals(unread), oneFile);
 
   // `format.pretty` can verify signatures, and `:a.txt` reads the index. Without its option, each form starts the helper.
   for (const [command, option, helper] of [

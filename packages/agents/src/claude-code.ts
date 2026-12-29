@@ -68,6 +68,31 @@ function plainGitDenied({ unlisted, allow }: Role["permissions"]) {
   return [...[..."abcdefghijklmnopqrstuvwxyz"].map((letter) => `Bash(git ${letter}*)`), "Bash(git *>*)"];
 }
 
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The command that shows what one file changed between two commits (ADR 0115), or nothing for a path that cannot be
+ * spelled in an exact rule: there `*` is a wildcard, and `>` meets a deny rule.
+ */
+export function fileDiffCommand(from: string, to: string, path: string): string | undefined {
+  for (const id of [from, to]) if (!COMMIT_ID.test(id)) throw new Error(`not a full commit id: ${id}`);
+  if (!/^[\w ./@+=,()[\]-]+$/.test(path)) return undefined;
+  const typed = /^[\w./@+=,-]+$/.test(path) ? path : `'${path}'`;
+  return "git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color " +
+    `--find-renames ${from} ${to} -- ${typed}`;
+}
+
+/** The exact rule of each one-file diff that the launch may run. */
+function fileDiffRules({ fileDiffs }: LaunchRequest): string[] {
+  if (!fileDiffs) return [];
+  const { from, to, paths } = fileDiffs;
+  return paths.map((path) => {
+    const command = fileDiffCommand(from, to, path);
+    if (command === undefined) throw new Error(`no one-file diff command can name ${JSON.stringify(path)}`);
+    return `Bash(${command})`;
+  });
+}
+
 /** In a permission rule, `//` starts an absolute path. */
 const rulePath = (path: string) => `/${path}`;
 
@@ -148,8 +173,10 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
   // A check may outlast Claude Code's shell timeouts. The wrapper ends the attempt at this limit anyway.
   const shellTimeout = String(role.limits.minutes * 60_000);
   const rules = permissions(request, runDir, brief, configDir);
+  // Not in `rules`, which the instructions list: the brief gives these commands.
+  const diffs = fileDiffRules(request);
   const settings = json("settings.json", {
-    permissions: rules,
+    permissions: { ...rules, allow: [...rules.allow, ...diffs] },
     autoMemoryEnabled: false,
     disableBundledSkills: true,
     promptSuggestionEnabled: false,
@@ -183,6 +210,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
         ? ["Delete a file with `churn rm <path>`, one file at a time. Run it exactly as written, with no prefix such as `cd ...`."]
         : []),
       shellRules(rules, role.permissions.unlisted),
+      ...(diffs.length ? ["Also allowed: each one-file diff command, exactly as your brief gives it."] : []),
     ].join("\n\n"),
   );
   const plugin = join(runDir, "plugin");

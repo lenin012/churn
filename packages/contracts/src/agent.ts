@@ -9,6 +9,8 @@ export interface LaunchRequest {
   briefPath: string; // absolute
   sessionId: string; // UUID; the adapter resumes the session if its transcript exists, else starts it
   message: LaunchMessage;
+  /** The one-file diffs between two full commit ids that this launch may run, each path on its own (ADR 0115). */
+  fileDiffs?: { from: string; to: string; paths: string[] };
   churnPath: string; // absolute path of the `churn` executable
   account: Account; // only `env` may be used, for example to find the transcript folder
   home?: string; // real path of the project home, which the agent may not edit
