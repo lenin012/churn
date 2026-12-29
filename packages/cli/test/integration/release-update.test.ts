@@ -167,9 +167,9 @@ test("a rollback over a migration restores the backup only when told to", { time
     }
   };
 
-  const db = readFileSync(join(source, "packages/cli/src/db.ts"), "utf8");
+  const db = readFileSync(join(source, "packages/cli/src/db/migrations.ts"), "utf8");
   const later = commit(source, {
-    "packages/cli/src/db.ts": `${db}\nmigrations.push("CREATE TABLE later (x TEXT)");\n`,
+    "packages/cli/src/db/migrations.ts": `${db}\nmigrations.push("CREATE TABLE later (x TEXT)");\n`,
   });
   assert.match(passes(top, ["update"]), new RegExp(`left ${old}, took ${later}`));
   passes(top, ["reconcile"]);
