@@ -13,7 +13,7 @@ import {
   closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
@@ -122,7 +122,7 @@ Object.assign(process, { execve: (_: string, argv: string[]) => void replacedBy.
 
 const { exitCode, forSeeds, project } = await import("./project.ts");
 const { statePaths } = await import("@churn/journal");
-const { claimRun, createRequest, lock, migrations, optInFullChecks } = await import("../../src/db.ts");
+const { claimRun, createRequest, lock, migrations, openDb, optInFullChecks } = await import("../../src/db.ts");
 const { fullCheckRun } = await import("../../src/full-check.ts");
 const { withRecords } = await import("../../src/periodic-full-checks.ts");
 const { enter, leave, noteStart, share, withSwitch } = await import("../../src/release-guard.ts");
@@ -417,6 +417,10 @@ const work: Record<string, Work> = {
   "a wake that holds its lock": ({ paths }) => ["wake w", lock(join(paths.order("w"), "wake.lock"))],
   "a merge that holds its lock": ({ paths }) => ["merge w", lock(join(paths.order("w"), "merge.lock"))],
   "a curator that holds its lock": ({ paths }) => ["curator r", lock(join(paths.request("r"), "curate.lock"))],
+  // Those of a whole repository, which no row of the database shows.
+  "a run of the lead that holds its lock": ({ paths }) => ["lead k", lock(join(paths.root, "lead/k.lock"))],
+  "a supervision that holds its lock": ({ paths }) => ["supervision k", lock(join(paths.root, "supervision/k.lock"))],
+  "a merge that holds the lock of its repository": ({ paths }) => ["merge k", lock(join(paths.root, "merge/k.lock"))],
   "a started process that has no lock yet": ({ top }) => {
     const pid = newPid();
     noteStart(top, pid, "wake-run", "t");
@@ -442,6 +446,27 @@ for (const [what, begin] of Object.entries(work)) {
     assert.equal(switched, 2);
   });
 }
+
+test("releases-14: work in a project that is not the first of several refuses a switch, which names that project", async (t) => {
+  const { top } = await installation(t);
+  for (const project of [undefined, "u"]) openDb(statePaths(process.env, project).db).close();
+  const [first, ...others] = dbDirs();
+  assert.equal(first!.root, top);
+  assert.deepEqual(others.map(({ root }) => basename(root)).sort(), ["t", "u"]);
+  for (const paths of others) {
+    const db = openDb(paths.db);
+    try {
+      // Only a row of this database shows it.
+      const id = createRequest(db, { repo: "/repo", text: "A request." });
+      await assert.rejects(withSwitch(top, () => assert.fail("it switched")),
+        { message: `curator ${id} of project ${basename(paths.root)} is active` });
+      db.exec("DELETE FROM requests");
+    } finally {
+      db.close();
+    }
+    assert.equal(await withSwitch(top, () => "switched"), "switched");
+  }
+});
 
 test("releases-14: a started process no longer refuses a switch by its mark once it has held the guard", async (t) => {
   const top = stateFolder(t);
@@ -521,18 +546,23 @@ function contents(top: string) {
   };
 }
 
-/** Damages a page of a table that nothing reads before the check of a copy. */
+/**
+ * Changes a value in a table but not in its index. SQLite reads such a database and copies it without an error, and only
+ * the answer of its integrity check tells.
+ */
 function corrupt(path: string) {
   const [page, size] = onDb(path, (db) => {
-    db.exec("CREATE TABLE junk (text TEXT); INSERT INTO junk VALUES ('x')");
+    db.exec("CREATE TABLE junk (text TEXT); CREATE INDEX junk_text ON junk (text); INSERT INTO junk VALUES ('x')");
     return [
       Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'junk'").get()!.rootpage),
       Number(db.prepare("PRAGMA page_size").get()!.page_size),
     ];
   });
   const file = openSync(path, "r+");
-  writeSync(file, Buffer.alloc(size!, 0xff), 0, size!, (page! - 1) * size!);
+  // The first row of a page is at its end, and its text comes last.
+  writeSync(file, "y", page! * size! - 1);
   closeSync(file);
+  assert.equal(onDb(path, (db) => db.prepare("SELECT text FROM junk NOT INDEXED").get()!.text), "y");
 }
 
 /** The release r1 is selected after r0, and both can open every database. */
@@ -575,7 +605,7 @@ for (const what of ["an update", "a rollback"] as const) {
       const { top, paths, switches } = await twoReleases(t);
       corrupt(paths[n]!);
       const before = contents(top);
-      await assert.rejects(switches[what](), (error: Error) => error.message.startsWith(`cannot back up ${paths[n]}: `));
+      await assert.rejects(switches[what](), { message: `cannot back up ${paths[n]}: row 1 missing from index junk_text` });
       assert.deepEqual(contents(top), before);
     });
   }
