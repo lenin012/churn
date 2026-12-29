@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
+import { sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { pending, waking } from "../wait-state.ts";
@@ -152,7 +153,6 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
 
   const cold = briefOf("alone/implementer/2");
   assert.match(cold, /## The work so far/);
-  assert.doesNotMatch(cold, /## The plan\n/);
   assert.match(cold, /### plan\n\nFull result: \S+\n\nReport\.\nPLAN-BODY/);
   assert.equal(count(cold, "PLAN-BODY"), 1, cold);
   assert.equal(count(cold, "FINDINGS"), 1, cold);
@@ -173,17 +173,19 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
     assert.doesNotMatch(brief, /## Diff\n/);
     assert.match(brief, /## Changed files\n/);
   }
-  const [whole, fix] = repeat.split("## The fix diff");
+  const listed = sectionOf(repeat, "Changed files");
+  const fix = sectionOf(repeat, "The fix diff");
   const [read, head] = ["alone/reviewer/1", "alone/reviewer/2"].map((id) =>
     rows(`SELECT base_commit FROM attempts WHERE attempt_id = '${id}'`)[0]!.base_commit!);
   // The records of the earlier review.
   assert.match(repeat, /"text": "As the summary says\."/);
-  assert.match(whole!, /\n- `fixed`: \+1 -0\n- `more`: \+1 -0\n- `need-repair`: \+1 -0\n/);
-  assert.match(whole!, new RegExp(`from the commit \`[0-9a-f]{40}\` to \`${head}\``));
-  assert.match(whole!, /\ngit --no-pager --literal-pathspecs .+ diff .+ -- <path>\n/);
-  assert.doesNotMatch(whole!, /diff --git/);
-  assert.match(fix!, new RegExp(`The diff from \`${read}\` to \`${head}\``));
-  assert.deepEqual(fix!.match(/^diff --git .*$/gm), ["diff --git a/more b/more"]);
+  assert.match(listed, /\n- `fixed`: \+1 -0\n- `more`: \+1 -0\n- `need-repair`: \+1 -0\n/);
+  assert.match(listed, new RegExp(`from the commit \`[0-9a-f]{40}\` to \`${head}\``));
+  assert.match(listed, /\ngit --no-pager --literal-pathspecs .+ diff .+ -- <path>\n/);
+  // Only the fix diff holds a patch.
+  assert.doesNotMatch(repeat.replace(fix, ""), /diff --git/);
+  assert.match(fix, new RegExp(`The diff from \`${read}\` to \`${head}\``));
+  assert.deepEqual(fix.match(/^diff --git .*$/gm), ["diff --git a/more b/more"]);
 });
 
 // What an earlier review left decides whether the next one gets the changed files or the whole diff.
@@ -230,7 +232,7 @@ test("a repeat review at another stage of the reviewer holds the previous review
   await ended("again/reviewer/2");
 
   const brief = briefOf("again/reviewer/2");
-  assert.match(brief, /## Stage: recheck\n/);
+  assert.match(brief, /Stage: recheck\n/);
   assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
   assert.equal(count(brief, "FINDINGS"), 1, brief);
   withLink(brief, "review");

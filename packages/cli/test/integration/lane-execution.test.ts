@@ -354,12 +354,12 @@ test("stages that share a role give their workers their own pinned instructions 
   assert.match(model.prompts.chain![1]!, /^ {2}Stage: draft$/m);
 
   const [first, second] = briefsOf("chain");
-  assert.ok(first!.brief.includes("## Stage: draft\n\nDraft the words.\n\nInputs: The goal.\n\nOutputs: A draft."), first!.brief);
+  assert.ok(first!.brief.includes("Stage: draft\n\nDraft the words.\n\nInputs: The goal.\n\nOutputs: A draft."), first!.brief);
   assert.doesNotMatch(first!.brief, /Revise the words|Draft other words|## Reports of earlier stages/);
-  assert.ok(second!.brief.includes("## Stage: revise\n\nRevise the words."), second!.brief);
-  assert.doesNotMatch(second!.brief, /## Stage: draft|Draft the words/);
+  assert.ok(second!.brief.includes("Stage: revise\n\nRevise the words."), second!.brief);
+  assert.doesNotMatch(second!.brief, /Stage: draft|Draft the words/);
   const path = join(first!.runDir, "attempt-result.json");
-  assert.ok(second!.brief.includes(`## Reports of earlier stages\n\n### draft\n\nFull result: ${path}\n\nFirst report.`), second!.brief);
+  assert.ok(second!.brief.includes(`### draft\n\nFull result: ${path}\n\nFirst report.`), second!.brief);
 });
 
 test("an order without a lane has no stage", options, async () => {

@@ -240,7 +240,7 @@ test("lanes-05 the worker of a task that the foreman adds gets the instructions 
     assert.match(answers[3]!, /starts when you stop/);
     assert.deepEqual(l.all("SELECT stage, checks FROM tasks WHERE n = 2"), [{ stage, checks: JSON.stringify([check]) }]);
     const brief = l.brief();
-    assert.ok(brief.includes(`## Stage: ${stage}\n\n${prompt}`), brief);
+    assert.ok(brief.includes(`Stage: ${stage}\n\n${prompt}`), brief);
     for (const [other, [text]] of Object.entries(stages)) if (other !== stage) assert.ok(!brief.includes(text), brief);
   }
 });
@@ -254,7 +254,7 @@ test("lanes-06 with a project home, an order's foreman and worker follow the def
   assert.deepEqual(l.asked[0]!.context.stages!.write, { role: "spiker", checks: ["links"] });
   assert.match(l.asked[0]!.prompt, /Landing needs these checks: links, extra\n/);
   const brief = l.brief();
-  assert.ok(brief.includes("## Stage: plan\n\nPlan the old way."), brief);
+  assert.ok(brief.includes("Stage: plan\n\nPlan the old way."), brief);
   assert.ok(!brief.includes("new way"), brief);
 });
 

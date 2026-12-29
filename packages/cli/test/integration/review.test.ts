@@ -10,6 +10,7 @@ import { statePaths } from "@churn/journal";
 import { addMerge, createRequest, latestReview, openDb, setOneOrderFeature } from "../../src/db.ts";
 import { mergeRun } from "../../src/merge.ts";
 import { changeId, reviewRole, verdicts, verifyRole } from "../../src/review.ts";
+import { sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
 import { waking } from "../wait-state.ts";
@@ -298,10 +299,10 @@ test("the findings reach the fix and its retry word for word", { timeout: TEST_L
     rows("SELECT attempt_id, run_dir FROM attempts WHERE order_id = 't/fixes'")
       .map((a) => [String(a.attempt_id).slice("fixes/".length), readFileSync(join(String(a.run_dir), "brief.md"), "utf8")]),
   );
-  const appended = `## The review asked for changes. Its findings:\n\n${findings}\n`;
+  const appended = `The review asked for changes. Its findings:\n\n${findings}\n`;
   for (const fix of ["implementer/2", "implementer/3"]) assert.ok(briefs[fix]!.includes(appended), briefs[fix]);
   for (const other of ["implementer/1", "reviewer/1", "reviewer/2"]) {
-    assert.doesNotMatch(briefs[other]!, /## The review asked for changes/);
+    assert.doesNotMatch(briefs[other]!, /The review asked for changes/);
   }
   assert.ok(briefs["reviewer/2"]!.includes(findings), briefs["reviewer/2"]);
 
@@ -372,12 +373,13 @@ test("a rejected change is fixed, read again, approved, and merged by the forema
   const repeated = briefOf("loop/reviewer/2");
   assert.ok(repeated.includes("Finding 1."), repeated);
   assert.ok(repeated.includes(`It read the commit \`${json(firstRun, "attempt.json").base}\`.`), repeated);
-  const [whole, fix] = repeated.split("## The fix diff");
+  const listed = sectionOf(repeated, "Changed files");
+  const fix = sectionOf(repeated, "The fix diff");
   // The whole change is listed, not pasted.
-  for (const file of ["loop-1", "loop-2"]) assert.ok(whole!.includes(`\n- \`${file}\`: +1 -0\n`), whole);
-  assert.doesNotMatch(whole!, /diff --git/);
-  assert.ok(fix!.includes("b/loop-2"), fix);
-  assert.ok(!fix!.includes("b/loop-1"), fix);
+  for (const file of ["loop-1", "loop-2"]) assert.ok(`${listed}\n`.includes(`\n- \`${file}\`: +1 -0\n`), listed);
+  assert.doesNotMatch(repeated.replace(fix, ""), /diff --git/);
+  assert.ok(fix.includes("b/loop-2"), fix);
+  assert.ok(!fix.includes("b/loop-1"), fix);
 });
 
 test("the one review of a one-order feature gets nothing of an earlier one", loopOptions, async () => {

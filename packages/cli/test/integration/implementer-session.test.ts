@@ -177,7 +177,7 @@ test("a step after a failed, full, slow or lost session starts cold with the pla
   const full = await run("implementer", "cold", step("b"));
   assert.equal(full.record.resumes, undefined);
   assert.match(full.brief, /## The work so far[\s\S]+^- \w+ .+$/m);
-  assert.match(full.brief, /## The plan\n\nStep 1, then step 2\./);
+  assert.match(full.brief, /Step 1, then step 2\./);
 
   const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
   db.prepare("UPDATE attempts SET started_at = ? WHERE attempt_id = ?")

@@ -13,6 +13,7 @@ import {
   addInput, addMerge, blockOrder, createOrder, createRequest, type Db, once, openDb, orderHistory, recordMergeFailure,
 } from "../../src/db.ts";
 import { mergeRun } from "../../src/merge.ts";
+import { sectionOf } from "../brief-layout.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { pending, waking } from "../wait-state.ts";
@@ -277,12 +278,12 @@ test("a reviewed change is sent back, revised, reviewed again and stops again", 
     const again = briefOf("sent/reviewer/3");
     assert.ok(again.includes(words), again);
     assert.match(again, /reported `approve`/);
-    const fix = again.split("## The fix diff")[1]!.split("## The owner's directions")[0]!;
+    const fix = sectionOf(again, "The fix diff");
     assert.deepEqual(fix.match(/^diff --git .*$/gm), ["diff --git a/revised b/revised"]);
     // The revision was done with that review, and the next one must still judge against the owner's words.
     const later = briefOf("sent/reviewer/4");
     assert.match(later, /reported `changes_requested`/);
-    assert.ok(later.split("## The owner's directions")[1]?.includes(words), later);
+    assert.ok(sectionOf(later, "The owner's directions").includes(words), later);
 
     assert.equal(orderRow("sent").state, "open", String(orderRow("sent").reason));
     await foremanMerge("sent", true);

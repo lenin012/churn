@@ -111,7 +111,7 @@ test("a handed in draft takes the lane's stages in turn and lands its report", o
   const results = attempts.map((attempt) => join(attempt.run_dir, "attempt-result.json"));
   attempts.forEach((attempt, i) => {
     const brief = readFileSync(join(attempt.run_dir, "brief.md"), "utf8");
-    assert.ok(brief.includes(`## Stage: ${stages[i]}\n\n${prompt(stages[i]!).trim()}`), brief);
+    assert.ok(brief.includes(`Stage: ${stages[i]}\n\n${prompt(stages[i]!).trim()}`), brief);
     stages.slice(0, i).forEach((earlier, j) => {
       assert.ok(brief.includes(`### ${earlier}\n\nFull result: ${results[j]}`), brief);
     });

@@ -515,7 +515,7 @@ test("a full suite that fails the merge reaches the foreman's repair brief", opt
     assert.deepEqual(mergeFailures("mend")[0].checks.map((c: { name: string }) => c.name), ["suite"]);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
     const [{ logPath }] = mergeFailures("mend")[0].checks;
-    assert.match(told, /## The merge failed the check `suite` /);
+    assert.match(told, /The merge failed the check `suite` /);
     assert.ok(told.includes(`Whole log: ${logPath}\n`), told);
     assert.match(told, /may show only the last package/);
     // The early failure comes before the end of the log, and the lines between are only in the whole log.

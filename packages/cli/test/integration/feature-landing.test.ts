@@ -3,6 +3,7 @@ import { git, repo, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
+import { sectionOf } from "../brief-layout.ts";
 import {
   attemptsOf, briefOf, commitOnMain, deliver, enroll, held, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
   mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs,
@@ -33,7 +34,7 @@ test("slices land on the feature branch, and the proved whole feature lands on m
 
   assert.deepEqual(rolesOf(landing), ["tester-fixer"]);
   const brief = briefOf(attemptsOf(landing)[0]!.attempt_id!);
-  for (const part of ["A proved feature is missing.", "## Draft decisions", '"0032"', "The first."]) {
+  for (const part of ["A proved feature is missing.", "Draft decisions", '"0032"', "The first."]) {
     assert.ok(brief.includes(part), part);
   }
   for (const { title, outcome, proof } of slices) {
@@ -42,7 +43,7 @@ test("slices land on the feature branch, and the proved whole feature lands on m
     }
   }
   assert.doesNotMatch(brief, /diff --git/);
-  assert.deepEqual(brief.split("## Changed files")[1]!.match(/(?<=^- `)[^`]+(?=`: \+1 -0$)/gm), ["proof-one", "proof-two"]);
+  assert.deepEqual(sectionOf(brief, "Changed files").match(/(?<=^- `)[^`]+(?=`: \+1 -0$)/gm), ["proof-one", "proof-two"]);
 
   const candidate = orderOf(landing).merged_commit!;
   assert.equal(mainHead(), candidate);
@@ -133,7 +134,7 @@ test("a failed candidate leaves main, and its repair waits in line again and lan
     const [failure, ...more] = mergeFailures(landing);
     assert.deepEqual([failure.cause, more], ["check", []]);
     const told = briefOf(attemptsOf(landing)[1]!.attempt_id!);
-    assert.ok(told.includes(`## The merge failed the check \`test\` on the commit \`${failure.commit}\` rebased onto main`));
+    assert.ok(told.includes(`The merge failed the check \`test\` on the commit \`${failure.commit}\` rebased onto main`));
     assert.ok(told.includes(`(full log: \`${failure.checks[0].logPath}\`)`));
     assert.match(told, /~~~~\nMISSING-mended\nchurn: a check gets only a short environment\..*\n~~~~/);
     const candidate = orderOf(landing).merged_commit!;
