@@ -84,6 +84,7 @@ The harness itself:
 - takes the sign-in only from `~/.pi/agent/auth.json`, and refuses a link or hard link shared with `~/.pi/agent-work` or one that leads elsewhere. It never reads it.
 - gives Pi a mode-0700 directory with a link to it and its own `settings.json`, and only `HOME`, `USER`, `TMPDIR`, `LANG`, `PATH` and `LEAN_PI`
 - removes that directory only while `auth.json` in it is still the link. Pi 1.11.0's `auth-storage.js` writes the file in place, so a renewed sign-in goes through the link (read in source; no renewal was exercised).
+- if Pi did leave a file there, keeps it and reports `left in place` with its path: `preflight` as `signIn` with `mayRun` false, a slot as `signInCleanup` and, at the route check, as `refused`. Repaired after the six runs: before, the status of the route check was lost. Nothing sent to the model changed.
 - verifies HEAD, `main`, change identity, a clean tree and the brief's hash before and after a run
 
 ### Commands
@@ -278,6 +279,13 @@ These were checked later, under "Scoring setup C". No harness repair was needed,
 - `ledger`: `6 runs; US$6.603625 settled, US$0.000000 still reserved, US$5.396375 of US$12 left.` (unchanged; C writes no row).
 - The strict `tsc` command under "Checks" above: no output.
 - `churn check`: typecheck passed; `unit`, `rules` and `integration` had no files to run.
+
+### C: repair after the review
+
+A review found that the route check lost the status of its own cleanup, so a sign-in that Pi had replaced with a file was kept without a word, and a slot then failed on an unrelated error. The status now reaches `preflight` and `result.json`, and refuses the run. A new `selfcheck` check goes through both, with a made-up sign-in that replaces the link before Pi starts; Pi itself was never seen to replace it. No slot and no historical run was repeated, and no live model was called.
+
+- `selfcheck`: 23 checks passed; no model was called.
+- With `checkRoute`'s returns copying `out` again, as before, the new check fails.
 
 ## Owner instructions
 

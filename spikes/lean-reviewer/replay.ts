@@ -841,6 +841,7 @@ async function checkRoute(world: World, found: { clone: string; brief: string },
     return { ...out, problem: (error as Error).message };
   }
   const dir = piDirectory(runDir, signIn);
+  // Every return below is of `out` itself, so what `finally` adds to it reaches the caller.
   try {
     world.addTo?.(dir);
     const listed = spawnSync(
@@ -852,14 +853,16 @@ async function checkRoute(world: World, found: { clone: string; brief: string },
       const words = l.split(/\s+/);
       return words.includes(PI_PROVIDER) && words.includes(PI_MODEL);
     });
-    if (!out.modelListed) return { ...out, problem: `Pi does not list ${PI_PROVIDER}/${PI_MODEL} for this sign-in` };
+    if (!out.modelListed) return Object.assign(out, { problem: `Pi does not list ${PI_PROVIDER}/${PI_MODEL} for this sign-in` });
     const config = { ...found, log: join(runDir, "probe.jsonl"), probe: true, stub: world.stub };
     const probe = await runReviewer(world, config, dir, runDir);
     const seen = probe.guard.find((g) => g.probe !== undefined);
-    if (!seen) return { ...out, problem: `the route could not be read: ${probe.failed ?? "no probe record"}` };
-    return { ...out, route: (seen.probe ?? undefined) as RouteFacts | undefined, problem: (seen.problem ?? undefined) as string | undefined };
+    if (!seen) return Object.assign(out, { problem: `the route could not be read: ${probe.failed ?? "no probe record"}` });
+    return Object.assign(out, { route: (seen.probe ?? undefined) as RouteFacts | undefined, problem: (seen.problem ?? undefined) as string | undefined });
   } finally {
     out.signIn = dropDirectory(dir, signIn);
+    // The sign-in in ~/.pi/agent may be out of date once Pi has written another, so nothing more is run.
+    if (out.signIn.startsWith("left in place")) out.problem ??= out.signIn;
   }
 }
 
@@ -1767,6 +1770,37 @@ async function selfcheck() {
       await refused(/plan \(business\)/, (url) => world({ url }, { home: fakeHome(fakeSignIn("business")) }));
       await refused(/no personal sign-in/, (url) => world({ url }, { home: join(temp, "nobody") }));
     });
+    await check("a sign-in that Pi's directory no longer links to is kept and reported by preflight and a slot", async () => {
+      const local = await stubProvider();
+      try {
+        let kept = "";
+        const replaced = () => world({ url: local.url }, {
+          addTo: (dir) => {
+            kept = join(dir, "auth.json");
+            rmSync(kept);
+            writeFileSync(kept, JSON.stringify({ "openai-codex": fakeSignIn() }), { mode: 0o600 });
+          },
+        });
+        const secret = new RegExp(fakeSignIn().access.replaceAll(".", "\\."));
+        const first = await preflight(replaced());
+        const seen = JSON.parse(first);
+        assert.equal(seen.mayRun, false);
+        assert.match(seen.signIn, /left in place/);
+        assert.equal(seen.refusal, seen.signIn);
+        assert.ok(lstatSync(kept).isFile());
+        assert.doesNotMatch(first, secret);
+        const result = await slot(replaced());
+        assert.equal(result.status, "refused", JSON.stringify(result));
+        assert.match(result.signInCleanup, /left in place/);
+        assert.equal(result.reason, result.signInCleanup);
+        assert.ok(lstatSync(kept).isFile());
+        assert.doesNotMatch(JSON.stringify(result), secret);
+        assert.equal(local.received.length, 0);
+      } finally {
+        local.stop();
+      }
+    });
+
     const models = (dir: string, providers: object) => writeFileSync(join(dir, "models.json"), JSON.stringify({ providers }));
     await check("another endpoint, provider or model is refused", async () => {
       await refused(/base URL/, (url, other) => world({ url, registerUrl: other }));
