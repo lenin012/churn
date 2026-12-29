@@ -1,5 +1,6 @@
 // The design check of Churn Studio (herdr-app/DESIGN.md). Run it inside the repository:
 //   node herdr-app/test/check-layout.mjs                          the design rules, and the evidence if CHURN_EVIDENCE is set
+//                                                                 and the factory has a render stage, or no layout review
 //   node herdr-app/test/check-layout.mjs screens <plan>           prints the plan's screens and their mockups
 //   node herdr-app/test/check-layout.mjs record <plan> <dir>      writes <dir>/manifest.json for the screenshots in <dir>
 // A plan is a text file, or an attempt-result.json whose summary is read. It holds one block:
@@ -147,10 +148,15 @@ function evidenceProblems(dir, plan) {
   return problems;
 }
 
+// Temporary, until the capture harness is removed (ADR 0111): the factory reviews the layout and renders nothing.
+const renderless = () =>
+  isFile(join(root, ".factory/stages/layout-review.md")) && !isFile(join(root, ".factory/stages/layout-render.md"));
+
 function check() {
   const problems = rawColors();
   const dir = process.env.CHURN_EVIDENCE;
   if (dir === undefined) console.log("No evidence was asked for: CHURN_EVIDENCE is not set.");
+  else if (renderless()) console.log("No evidence is checked: this factory has no render stage.");
   else problems.push(...evidenceProblems(dir, process.env.CHURN_PLAN));
   if (problems.length) throw new Error(problems.join("\n"));
   console.log("The layout check passed.");

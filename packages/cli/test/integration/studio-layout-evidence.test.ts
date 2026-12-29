@@ -146,6 +146,42 @@ test("a changed herdr-app tree makes the screens stale", () => {
   fails("screen home is stale", "screen list is stale");
 });
 
+const prompt = (stage: string) => `.factory/stages/layout-${stage}.md`;
+
+test("evidence is still required where the factory has a render stage", () => {
+  for (const stages of [["review", "render"], ["render"]]) {
+    const { evidence, plan, write, commit, run, check, fails } = setup({ record: false });
+    for (const stage of stages) write(prompt(stage), stage);
+    fails("no manifest");
+    const recorded = run(["record", plan, evidence]);
+    assert.equal(recorded.status, 0, recorded.stderr);
+    const passed = check();
+    assert.equal(passed.status, 0, passed.stderr);
+    write(view, 'const old = "#123456";\nconst more = 1;\n');
+    commit();
+    fails("screen home is stale", "screen list is stale");
+  }
+});
+
+test("a factory with a layout review and no render stage asks for no evidence, and still refuses a raw color", () => {
+  const { dir, write, run } = setup({ record: false });
+  write(prompt("review"), "review");
+  const check = () => run([], { CHURN_EVIDENCE: join(dir, "no-evidence"), CHURN_PLAN: join(dir, "no-plan.md") });
+  const passed = check();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /No evidence is checked: this factory has no render stage\./);
+  write(view, 'const old = "#123456";\nconst added = "#abcdef";\n');
+  const colored = check();
+  assert.equal(colored.status, 1, colored.stdout);
+  assert.match(colored.stderr, /raw color #abcdef/);
+  assert.doesNotMatch(colored.stderr, /manifest/);
+  write(view, 'const old = "#123456";\n');
+  write(prompt("render"), "render");
+  const rendered = check();
+  assert.equal(rendered.status, 1, rendered.stdout);
+  assert.match(rendered.stderr, /no-plan\.md/);
+});
+
 test("a new raw color fails with and without evidence, and an old one passes", () => {
   const { write, commit, run } = setup({ record: false });
   const passed = () => {
