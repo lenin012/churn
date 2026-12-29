@@ -228,4 +228,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0102](0102-role-prompt-cache-lifetime.md) | A factory sets the prompt cache lifetime, and a role may override it | proposed |
 | [0103](0103-record-attempt-usage-from-session-totals.md) | An attempt's usage comes from the session's totals, split by model | proposed |
 | [0104](0104-restore-historical-usage.md) | The owner may restore the model of earlier attempts | proposed |
+| [0105](0105-disclose-usage-pricing-assumptions.md) | Reports price unrecorded Claude Code cache creation at the 1-hour rate and say what they assume | proposed |
 | [0106](0106-pause-starts-until-a-compatible-runtime-is-selected.md) | A landing that needs a newer Churn release pauses its project until one is selected | proposed |

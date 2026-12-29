@@ -207,8 +207,14 @@ function priceText(t: Timing["lifetime"]): string {
       ? `${usdText(t.listPriceUsd)}${t.partial ? partial(t.unpricedRuns, "a price") : ""}`
       : "not recorded",
     ...(t.missingPriceModels.length ? [`no price for ${t.missingPriceModels.join(", ")}`] : []),
+    ...(t.listPriceUsd !== null
+      ? [`models: ${t.recordedModelRuns} recorded, ${t.restoredModelRuns} restored, ${t.inferredModelRuns} inferred`]
+      : []),
     ...(t.fiveMinuteRateRuns
       ? [`${count(t.fiveMinuteRateRuns, "run")} with cache creation priced at the 5-minute rate`]
+      : []),
+    ...(t.oneHourRateRuns
+      ? [`${count(t.oneHourRateRuns, "run")} with cache creation priced at the 1-hour rate`]
       : []),
     "API list-price equivalent, not a bill",
   ].join("; ");

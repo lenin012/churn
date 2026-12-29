@@ -4,7 +4,9 @@ import { type Run, summarize, usdText } from "./run-usage.ts";
 
 const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
   "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
-  "bound. Lead runs are not counted.";
+  "bound. `recordedModelRuns`, `restoredModelRuns` and `inferredModelRuns` say how the model of each priced run is " +
+  "known, and `oneHourRateRuns` counts those with cache creation of unrecorded lifetime priced at the 1-hour rate. " +
+  "Lead runs are not counted.";
 
 /** What of one order's records says when its rework began. */
 export interface OrderHistory {

@@ -19,7 +19,7 @@ function priced(over: Partial<RunTokens>, card: PriceCard = bundledCard()) {
   assert.ok("usd" in price, JSON.stringify(price));
   // Dollars are not rounded, so compare them to nine places.
   const usd = Object.fromEntries(Object.entries(price.usd).map(([kind, value]) => [kind, Number(value.toFixed(9))]));
-  return { usd, fiveMinuteRate: price.fiveMinuteRate };
+  return { usd, fiveMinuteRate: price.fiveMinuteRate, ...(price.oneHourRate && { oneHourRate: true }) };
 }
 
 const file = (name: string, content: unknown) => {
@@ -41,6 +41,37 @@ test("cache creation with no recorded lifetime is priced at the 5-minute rate, a
   assert.deepEqual(creation(priced({ cacheCreationTokens: million })), [2.5, true]);
   const partly = { cacheCreationTokens: 3 * million, cacheCreation5mTokens: million, cacheCreation1hTokens: million };
   assert.deepEqual(creation(priced(partly)), [9, true]);
+});
+
+test("cache creation of Claude Code with no recorded lifetime is priced at the 1-hour rate", () => {
+  const creation = (over: Partial<RunTokens>) => {
+    const price = priced({ cacheCreationTokens: 3 * million, ...over });
+    return [price.usd.cacheCreation, price.fiveMinuteRate, price.oneHourRate ?? false];
+  };
+  const partly = { cacheCreation5mTokens: million, cacheCreation1hTokens: million };
+  const fully = { cacheCreation5mTokens: 2 * million, cacheCreation1hTokens: million };
+  assert.deepEqual(creation({ harness: "claude-code" }), [12, false, true]);
+  assert.deepEqual(creation({ harness: "claude-code", ...partly }), [10.5, false, true]);
+  assert.deepEqual(creation({ harness: "claude-code", ...fully }), [9, false, false]);
+  for (const harness of ["pi", null, undefined]) {
+    assert.deepEqual(creation({ harness }), [7.5, true, false], String(harness));
+    assert.deepEqual(creation({ harness, ...partly }), [9, true, false], String(harness));
+  }
+  const part = { model: "claude-sonnet-5-6", tokens: { input: 0, cacheRead: 0, cacheCreation: million, output: 0 } };
+  assert.deepEqual(creation({ harness: "claude-code", modelParts: [part, part] }), [8, false, true]);
+});
+
+test("without the rate that it needs a run has no price, and the other rate is not used", () => {
+  const card: PriceCard = {
+    path: "card",
+    models: { five: { cache_creation_input_token_cost: 1 }, hour: { cache_creation_input_token_cost_above_1hr: 1 } },
+  };
+  const why = (model: string, harness: string, over: Partial<RunTokens> = {}) =>
+    priceOf(run({ model, harness, cacheCreationTokens: 1, ...over }), card);
+  assert.deepEqual(why("five", "claude-code"), { unpriced: "no rate" });
+  assert.deepEqual(why("hour", "pi"), { unpriced: "no rate" });
+  assert.ok("usd" in why("five", "claude-code", { cacheCreation5mTokens: 1 }));
+  assert.ok("usd" in why("hour", "claude-code"));
 });
 
 test("zero tokens cost nothing, and unknown tokens, model or card entry leave a run unpriced", () => {

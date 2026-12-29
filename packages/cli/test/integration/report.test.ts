@@ -408,6 +408,20 @@ order(db, "bounds", { repo: "/bounds", merged: ["x", 30] });
 measured("bounds", 1, "main", M, 1);
 measured("bounds", 2, "main", M, 0);
 measured("bounds", 3, "main", M, null);
+
+// Recorded, restored and inferred models in `/restored`, with known, mixed and unknown cache lifetimes.
+order(db, "restored", { repo: "/restored" });
+([
+  // Known lifetimes of a recorded model, and mixed ones of a restored and of a run that names no harness.
+  ["claude-code", null, M, M], ["claude-code", "restored", M, null], ["claude-code", "inferred", null, null],
+  [null, "restored", null, null],
+] as const).forEach(([harness, source, five, hour], index) => {
+  const id = `restored/implementer/${index + 1}`;
+  attempt(db, "restored", 10 + index, null, { task: index + 1, k: index + 1 });
+  used(db, id, "claude-sonnet-5-6", [0, 0, 2 * M, 0]);
+  db.prepare(`UPDATE attempts SET harness = ?, model_source = ?, cache_creation_5m_tokens = ?,
+    cache_creation_1h_tokens = ? WHERE attempt_id = ?`).run(harness, source, five, hour, id);
+});
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -507,6 +521,10 @@ test("the window prices the runs that ended in it, by role and model", () => {
     lowerBoundRuns: 0,
     missingModelRuns: 1,
     fiveMinuteRateRuns: 1,
+    oneHourRateRuns: 0,
+    recordedModelRuns: 4,
+    restoredModelRuns: 0,
+    inferredModelRuns: 0,
     missingPriceModels: ["unlisted-model"],
     ordersLanded: 1,
     listPriceUsdPerLanding: 31.1,
@@ -590,6 +608,22 @@ test("attempts whose tokens are only a lower bound are counted, and leave no fig
   );
   assert.deepEqual([landed.lowerBoundRuns, mostExpensive[0].lowerBoundRuns], [1, 1]);
   assert.match(reportText(found), /^    lowerBoundRuns: 1$/m);
+});
+
+test("restored and inferred models and assumed cache lifetimes are counted, in JSON and text", () => {
+  const found = reportOf("/restored", ms(0), ms(100));
+  const window: any = nine(found.usage.window);
+  // 6.5 of known lifetimes, 6.5 and 8 of Claude Code, and 5 at the 5-minute rate.
+  assert.deepEqual(
+    [window.runs, window.listPriceUsd, window.recordedModelRuns, window.restoredModelRuns, window.inferredModelRuns,
+      window.oneHourRateRuns, window.fiveMinuteRateRuns],
+    [4, 26, 1, 2, 1, 2, 1],
+  );
+  const text = reportText(found);
+  for (const line of ["oneHourRateRuns: 2", "recordedModelRuns: 1", "restoredModelRuns: 2", "inferredModelRuns: 1"]) {
+    assert.match(text, new RegExp(`^    ${line}$`, "m"));
+  }
+  assert.match(text, /^  basis: .*`restoredModelRuns`.*`oneHourRateRuns`.*Lead runs are not counted\.$/m);
 });
 
 test("a repository with only requests has its curator runs, and no price per landing", () => {
@@ -928,7 +962,8 @@ test("without records the report is empty, and creates no state", () => {
   const { usage, ...empty } = reportJson([], repo, { CHURN_STATE_DIR: state });
   const nothing = {
     runs: 0, tokens: null, listPriceUsd: null, listPriceUsdByKind: null, partial: false, unpricedRuns: 0,
-    missingTokenRuns: 0, lowerBoundRuns: 0, missingModelRuns: 0, fiveMinuteRateRuns: 0, missingPriceModels: [],
+    missingTokenRuns: 0, lowerBoundRuns: 0, missingModelRuns: 0, fiveMinuteRateRuns: 0, oneHourRateRuns: 0,
+    recordedModelRuns: 0, restoredModelRuns: 0, inferredModelRuns: 0, missingPriceModels: [],
   };
   assert.deepEqual(usage.window, {
     ...nothing, ordersLanded: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,

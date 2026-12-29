@@ -4,6 +4,7 @@
 - Date: 2026-12-28
 - Supersedes: nothing. It changes no decision of [0080](0080-bound-delegated-spending.md).
 - Related: [0100](0100-record-factory-run-usage-and-landed-lines.md)
+- Changed in part by [0105](0105-disclose-usage-pricing-assumptions.md) (proposed): unrecorded cache creation of Claude Code is priced at the 1-hour rate.
 
 ## Context
 

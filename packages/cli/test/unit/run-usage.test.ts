@@ -18,6 +18,30 @@ test("a split run counts once, names each part without a price, and lacks a mode
   assert.deepEqual([found.missingPriceModels, found.missingModelRuns], [["bare", "new"], 1]);
 });
 
+test("the model counts add up to the priced runs, and an unpriced run is in none of them", () => {
+  const run = (modelSource: string | null, over: object = {}) => ({
+    model: "known", modelSource, harness: "claude-code", inputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0,
+    outputTokens: 0, cacheCreation5mTokens: null, cacheCreation1hTokens: null, ...over,
+  }) as unknown as Run;
+  const card = {
+    path: "card", models: { known: { input_cost_per_token: 1, cache_creation_input_token_cost_above_1hr: 1 } },
+  };
+  const part = { model: "known", tokens: { input: 1, cacheRead: 0, cacheCreation: 1, output: 0 } };
+  const found = summarize([
+    run(null, { modelParts: [part, part], inputTokens: 2, cacheCreationTokens: 2 }),
+    run("restored", { cacheCreationTokens: 1 }),
+    run("restored"),
+    run("inferred"),
+    run("inferred", { model: "new" }),
+    run(null, { model: null }),
+  ], card);
+  assert.deepEqual(
+    [found.runs, found.unpricedRuns, found.recordedModelRuns, found.restoredModelRuns, found.inferredModelRuns,
+      found.oneHourRateRuns, found.fiveMinuteRateRuns],
+    [6, 2, 1, 2, 1, 2, 0],
+  );
+});
+
 test("a request's curator runs count only with its first order, and an attempt that did not start is no run", () => {
   const orders = [{ orderId: "t/a", requestId: "r" }, { orderId: "t/b", requestId: "r" }];
   const records = {

@@ -20,6 +20,9 @@ export interface RunTokens {
   cacheCreation1hTokens: number | null;
   /** What each model used of the tokens above (ADR 0103), priced part by part. */
   modelParts?: ModelPart[] | null;
+  harness?: string | null;
+  /** How a model that was not read at settlement was found (ADR 0104). */
+  modelSource?: "restored" | "inferred" | null;
 }
 
 /** A run that is split by model as one run for each part, and any other as it is. */
@@ -42,6 +45,8 @@ export type Price =
     usd: { input: number; cacheRead: number; cacheCreation: number; output: number };
     /** Some cache creation had no recorded lifetime, and was priced at the 5-minute rate. */
     fiveMinuteRate: boolean;
+    /** The same, of Claude Code, whose unrecorded lifetime is taken to be 1 hour (ADR 0105). */
+    oneHourRate: boolean;
   }
   | { unpriced: "no tokens" | "no model" | "model not on the card" | "no rate" };
 
@@ -84,6 +89,7 @@ export function priceOf(run: RunTokens, card: PriceCard): Price {
   if (!run.modelParts) return priceOfModel(run, card);
   const usd = { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 };
   let fiveMinuteRate = false;
+  let oneHourRate = false;
   for (const part of partRuns(run)) {
     const price = priceOfModel(part, card);
     if ("unpriced" in price) return price;
@@ -92,8 +98,9 @@ export function priceOf(run: RunTokens, card: PriceCard): Price {
     usd.cacheCreation += price.usd.cacheCreation;
     usd.output += price.usd.output;
     fiveMinuteRate ||= price.fiveMinuteRate;
+    oneHourRate ||= price.oneHourRate;
   }
-  return { usd, fiveMinuteRate };
+  return { usd, fiveMinuteRate, oneHourRate };
 }
 
 /** The price of a run's tokens at the rates of its one model. */
@@ -120,13 +127,14 @@ function priceOfModel(run: RunTokens, { path, models }: PriceCard): Price {
   const fiveMinutes = run.cacheCreation5mTokens ?? 0;
   const oneHour = run.cacheCreation1hTokens ?? 0;
   const unsplit = cacheCreationTokens - fiveMinutes - oneHour;
+  const oneHourRate = run.harness === "claude-code" && unsplit > 0;
   const usd = {
     input: cost(inputTokens, "input_cost_per_token"),
     cacheRead: cost(cacheReadTokens, "cache_read_input_token_cost"),
     cacheCreation:
-      cost(fiveMinutes + unsplit, "cache_creation_input_token_cost") +
-      cost(oneHour, "cache_creation_input_token_cost_above_1hr"),
+      cost(fiveMinutes + (oneHourRate ? 0 : unsplit), "cache_creation_input_token_cost") +
+      cost(oneHour + (oneHourRate ? unsplit : 0), "cache_creation_input_token_cost_above_1hr"),
     output: cost(outputTokens, "output_cost_per_token"),
   };
-  return missing ? { unpriced: "no rate" } : { usd, fiveMinuteRate: unsplit > 0 };
+  return missing ? { unpriced: "no rate" } : { usd, fiveMinuteRate: unsplit > 0 && !oneHourRate, oneHourRate };
 }

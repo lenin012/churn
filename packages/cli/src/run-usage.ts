@@ -46,6 +46,9 @@ export function summarize(runs: Run[], card: PriceCard) {
   let unpricedRuns = 0;
   let missingTokenRuns = 0;
   let fiveMinuteRateRuns = 0;
+  let oneHourRateRuns = 0;
+  // The priced runs by how their model is known.
+  const models = { recorded: 0, restored: 0, inferred: 0 };
   const missingPriceModels = new Set<string>();
   const add = (sum: TokenCounts | null, more: TokenCounts): TokenCounts => ({
     input: (sum?.input ?? 0) + more.input,
@@ -67,6 +70,8 @@ export function summarize(runs: Run[], card: PriceCard) {
     if ("usd" in price) {
       byKind = add(byKind, price.usd);
       if (price.fiveMinuteRate) fiveMinuteRateRuns++;
+      if (price.oneHourRate) oneHourRateRuns++;
+      models[run.modelSource ?? "recorded"]++;
     } else {
       unpricedRuns++;
       for (const part of partRuns(run)) {
@@ -88,6 +93,10 @@ export function summarize(runs: Run[], card: PriceCard) {
     lowerBoundRuns: runs.filter((run) => run.tokensLowerBound === 1).length,
     missingModelRuns: runs.filter((run) => partRuns(run).some((part) => part.model === null)).length,
     fiveMinuteRateRuns,
+    oneHourRateRuns,
+    recordedModelRuns: models.recorded,
+    restoredModelRuns: models.restored,
+    inferredModelRuns: models.inferred,
     missingPriceModels: [...missingPriceModels].sort(),
   };
 }
