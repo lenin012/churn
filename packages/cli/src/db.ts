@@ -730,6 +730,11 @@ export const migrations = [
      restored_at TEXT NOT NULL,
      PRIMARY KEY (order_id, commit_sha, metric)
    );`,
+  // A patch of a project home that a review approves before the owner may apply it. `patch_path` stays NULL until then,
+  // and `proposed_path` and `tree` are what the review reads.
+  `ALTER TABLE home_patches ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1));
+   ALTER TABLE home_patches ADD COLUMN proposed_path TEXT;
+   ALTER TABLE home_patches ADD COLUMN tree TEXT;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1886,6 +1891,8 @@ interface NewOrder {
   lane?: string | null;
   /** The order's result is a patch of its project home, pinned at `homeCommit`. Nothing of it lands. */
   homePatch?: boolean;
+  /** A review reads that patch before it is offered. Only with `homePatch`. */
+  reviewedPatch?: boolean;
   /** Ids of the work orders that must merge before this one starts. */
   dependsOn?: string[];
   kind?: string;
@@ -1914,7 +1921,11 @@ function insertOrder(db: Db, order: NewOrder) {
   ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
     order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
     order.homeCommit ?? null, order.lane ?? null);
-  if (order.homePatch) db.prepare("INSERT INTO home_patches (order_id, base_commit) VALUES (?, ?)").run(orderId, order.homeCommit!);
+  if (order.reviewedPatch && !order.homePatch) throw new Error("only a patch of a project home is reviewed as one");
+  if (order.homePatch) {
+    db.prepare("INSERT INTO home_patches (order_id, base_commit, reviewed) VALUES (?, ?, ?)")
+      .run(orderId, order.homeCommit!, order.reviewedPatch ? 1 : 0);
+  }
   const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
   for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
   const input = { text: order.goal, direct: order.direct, provenance: order.provenance };
@@ -2119,6 +2130,7 @@ export function handIn(
     homeCommit?: string | null;
     lane?: string | null;
     homePatch?: boolean;
+    reviewedPatch?: boolean;
     provenance?: Provenance;
     /** `highest` is the highest ADR number on the default branch. It is read only for an order that writes an ADR. */
     adrNumbering?: AdrNumbering & { highest: () => number };
@@ -2161,7 +2173,8 @@ export function handIn(
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
-        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch, provenance: factory.provenance,
+        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch, reviewedPatch: factory.reviewedPatch,
+        provenance: factory.provenance,
       });
       made.set(id, orderId);
       reserveAdrs(orderId, adrs);
@@ -3863,31 +3876,51 @@ export function setMerged(db: Db, orderId: string, commit: string | null, homeCo
   });
 }
 
-/** The patch of a project home that the order returns, if it is such an order. */
-export function homePatchOf(db: Db, orderId: string): { base: string; patch: string | null } | undefined {
-  const row = db.prepare("SELECT base_commit, patch_path FROM home_patches WHERE order_id = ?").get(orderId);
-  return row && { base: row.base_commit as string, patch: row.patch_path as string | null };
+/**
+ * The patch of a project home that the order returns, if it is such an order. `patch` is what the owner is offered.
+ * `proposed` and `tree` are the newest patch of a `reviewed` order and the tree that it gives.
+ */
+export function homePatchOf(db: Db, orderId: string) {
+  const row = db
+    .prepare("SELECT base_commit, patch_path, reviewed, proposed_path, tree FROM home_patches WHERE order_id = ?")
+    .get(orderId);
+  return row && {
+    base: row.base_commit as string,
+    patch: row.patch_path as string | null,
+    reviewed: row.reviewed === 1,
+    proposed: row.proposed_path as string | null,
+    tree: row.tree as string | null,
+  };
 }
 
 /** The finished patches of project homes, the oldest first. */
 export function readyHomePatches(db: Db) {
   return db
     .prepare(
-      `SELECT order_id AS orderId, repo, title, base_commit AS base, patch_path AS patch, ready_at AS readyAt
+      `SELECT order_id AS orderId, repo, title, base_commit AS base, patch_path AS patch, ready_at AS readyAt, reviewed, tree
        FROM home_patches JOIN orders USING (order_id)
        WHERE state = 'merged' AND patch_path IS NOT NULL ORDER BY ready_at, order_id`,
     )
-    .all() as unknown as { orderId: string; repo: string; title: string; base: string; patch: string; readyAt: string }[];
+    .all()
+    .map((row) => ({ ...row, reviewed: row.reviewed === 1 })) as unknown as {
+      orderId: string; repo: string; title: string; base: string; patch: string; readyAt: string; reviewed: boolean;
+      tree: string | null;
+    }[];
 }
 
-/** Whether every other task of the attempt's order asks for no more work. */
-export function isLastTask(db: Db, attemptId: string): boolean {
+/**
+ * Whether every other task of the attempt's order asks for no more work. In an order whose patch is reviewed, a task of
+ * `reviewRole` asks for none, because it reads what this attempt makes.
+ */
+export function isLastTask(db: Db, attemptId: string, reviewRole?: string): boolean {
   return !db
     .prepare(
       `SELECT 1 FROM tasks JOIN attempts this ON this.order_id = tasks.order_id AND this.task_id != tasks.task_id
-       WHERE this.attempt_id = ? AND NOT ${isSettled}`,
+       WHERE this.attempt_id = ? AND NOT ${isSettled}
+       AND NOT (tasks.role IS ? AND EXISTS
+         (SELECT 1 FROM home_patches WHERE home_patches.order_id = tasks.order_id AND reviewed = 1))`,
     )
-    .get(attemptId);
+    .get(attemptId, reviewRole ?? null);
 }
 
 /**
@@ -3902,6 +3935,48 @@ export function completeHomePatch(db: Db, attemptId: string, patchPath: string) 
       db.prepare("UPDATE home_patches SET attempt_id = ?, patch_path = ?, ready_at = ? WHERE order_id = ?")
         .run(attemptId, patchPath, now(), orderId);
       setMerged(db, orderId, null);
+    }
+    end(db, attemptId, true);
+  });
+}
+
+/**
+ * Passes the attempt that made a patch for review, and leaves its order open. The patch replaces any earlier one, and
+ * nothing is offered until a review approves it.
+ */
+export function proposeHomePatch(db: Db, attemptId: string, path: string, tree: string) {
+  transaction(db, () => {
+    if (isDropped(db, attemptId)) return;
+    db.prepare(
+      `UPDATE home_patches SET attempt_id = ?1, proposed_path = ?2, tree = ?3, patch_path = NULL, ready_at = NULL
+       WHERE order_id = (SELECT order_id FROM attempts WHERE attempt_id = ?1)`,
+    ).run(attemptId, path, tree);
+    end(db, attemptId, true);
+  });
+}
+
+/**
+ * Passes the review that approved `change`, offers the proposed patch, and ends its order as merged, with no commit. It
+ * refuses a change that is not the proposal. As in `completeHomePatch`, a task added meanwhile leaves the order open.
+ */
+export function approveHomePatch(db: Db, attemptId: string, change: string) {
+  transaction(db, () => {
+    if (isDropped(db, attemptId)) return;
+    const { order_id: orderId, base_commit: base, tree } = db
+      // `attempts` has a `base_commit` of its own.
+      .prepare(
+        `SELECT order_id, home_patches.base_commit, tree FROM home_patches JOIN attempts USING (order_id)
+         WHERE attempts.attempt_id = ?`,
+      )
+      .get(attemptId)!;
+    if (tree === null || change !== `home:${base}:${tree}`) {
+      throw new Error(`the reviewed change ${change} is not the proposed patch of ${orderId}`);
+    }
+    db.prepare("UPDATE attempts SET reviewed_change = ? WHERE attempt_id = ?").run(change, attemptId);
+    if (isLastTask(db, attemptId)) {
+      db.prepare("UPDATE home_patches SET patch_path = proposed_path, ready_at = ? WHERE order_id = ?")
+        .run(now(), orderId!);
+      setMerged(db, orderId as string, null);
     }
     end(db, attemptId, true);
   });
@@ -5372,7 +5447,11 @@ function movedRow(table: string, row: Record<string, SQLOutputValue>, newPath: (
   const moved = { ...row };
   if (table === "attempts") moved.run_dir = newPath(row.run_dir as string);
   if (table === "proofs" || table === "check_passes") moved.log_path = newPath(row.log_path as string);
-  if (table === "home_patches" && row.patch_path !== null) moved.patch_path = newPath(row.patch_path as string);
+  if (table === "home_patches") {
+    for (const column of ["patch_path", "proposed_path"]) {
+      if (row[column] !== null) moved[column] = newPath(row[column] as string);
+    }
+  }
   // A wake reads these logs when it starts a worker.
   if (table === "events" && row.kind === "merge_failed") {
     const payload = JSON.parse(row.payload as string) as MergeFailure;
