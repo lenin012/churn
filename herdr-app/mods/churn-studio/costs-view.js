@@ -167,7 +167,7 @@ const swatch = (color) => div().flex_none().size(10).rounded(3).bg(color);
 const kindBar = (t, parts, height) =>
   h_flex().flex_none().w_full().h(height).gap(2).rounded(6).overflow_hidden()
     .children(parts.filter((k) => k.value > 0)
-      .map((k) => div().h_full().flex_basis(0).flex_grow(k.share).min_w(4).bg(kindColors(t)[k.key])));
+      .map((k) => div().h_full().flex_basis(0).flex_grow(k.share * 100).min_w(4).bg(kindColors(t)[k.key])));
 
 function kinds(t, costs, narrow) {
   const colors = kindColors(t);
@@ -294,7 +294,7 @@ function orderCost(view, t, id, width) {
   const stats = h_flex().flex_none().gap(narrow ? 18 : 28).items_start().flex_wrap()
     .child(small("Time on floor", duration(cost.floorMinutes)))
     .child(small("Changed lines", cost.changedLines === null ? "Not known" : counted(cost.changedLines)))
-    .when(cost.perLine !== null, (el) => el.child(small("Cost per line", usd(cost.perLine))))
+    .when(cost.perLine !== null, (el) => el.child(small("Per changed line", usd(cost.perLine))))
     .child(small("Runs", counted(cost.runs)));
   const total = h_flex().flex_none().gap(8).items_center()
     .child(text(cost.total === null ? "No price" : usd(cost.total), 22).font_bold())
@@ -325,7 +325,7 @@ function orderCost(view, t, id, width) {
   const note = (words) => div().flex_none().whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted)
     .child(words);
   const notes = [
-    cost.otherRuns > 0 && `${plural(cost.otherRuns, "more run")} had no role of the order, such as the curator or foreman.`,
+    cost.otherRuns > 0 && `${plural(cost.otherRuns, "more run")}, such as those of the curator or foreman, ${cost.otherRuns === 1 ? "is" : "are"} in no row above.`,
     cost.unpriced > 0 && `${counted(cost.unpriced)} of ${plural(cost.runs, "run")} ${cost.unpriced === 1 ? "has" : "have"} no price.`,
   ].filter(Boolean);
   const top = narrow
