@@ -1,0 +1,76 @@
+# `churn report` performance
+
+The baseline of `churn report --days 30 --json`, taken before any change to the product code. The product source it measures is that of commit `b0a32eb`.
+
+## Fixture
+
+`packages/cli/test/integration/report-performance.test.ts` builds a throwaway repository and state directory of about this repository's size. It asserts the report's figures and no wall-clock time.
+
+| | |
+|---|---|
+| Groups | 240: 150 landed in the last 30 days, 50 landed earlier, 20 open, 20 cancelled |
+| Orders | 480 |
+| Attempts | 1,120 |
+| Curator and foreman runs | 220 |
+| Commits | 1,465 over 400 files, 1,000 of them base commits |
+| Database | 1,822,720 bytes |
+| Expected in the window | 150 landed, 1,400 changed lines, 1,063 runs, 170 settled orders |
+
+The file spawns the command seven times, at about 5 s each. Its total run time was not measured.
+
+## Machine
+
+Apple M4 Pro, 12 CPUs, 24 GB, macOS (Darwin 27.3.0), Node v24.20.0, git 2.50.1 (Apple Git-155).
+
+## Commands
+
+From the repository root:
+
+```sh
+cd packages/cli && node --import tsx --test test/integration/report-performance.test.ts
+```
+
+In a factory worker, the same file runs with `churn check integration packages/cli/test/integration/report-performance.test.ts`. Either way the figures are written to `node_modules/.cache/report-performance.json` at the worktree root.
+
+## Baseline
+
+| Figure | Fixture | This project |
+|---|---|---|
+| Wall time, five runs | 5,152, 5,068, 4,776, 4,829, 4,933 ms | pending |
+| Wall time, median | 4,933 ms | pending |
+
+One more run, under `--cpu-prof`, took 5,095 ms with 5,058 ms sampled:
+
+| Phase | What is counted | Time |
+|---|---|---|
+| Git | `changedLines` | 4,733 ms |
+| Startup and configuration | everything outside `reportOf` | 230 ms |
+| SQLite | `reportRecords` | 44 ms |
+| Grouping | the rest of `recordsIn`, with `lifetimeRuns` (20 ms) | 35 ms |
+| Other in `reportOf` | the rest of `reportOf` | 13 ms |
+| Pricing | `summarize` | 2 ms |
+
+## Profile findings
+
+- Git is about 94 % of the sampled time. `changedLines` runs `git log` and `git diff` once each for every group that landed in the window.
+- All other work in `reportOf` is under 100 ms together. The profile does not separate the outbox scan for `mergedAt` from the rest of `reportRecords`.
+- This agrees with the owner's measurement of this repository on an idle machine: 4.7 s for a 30-day report, about 4.3 s of it in `spawnSync` for about 280 `git` processes, and about 20 ms in all database queries. It was not reproduced here.
+
+## This project's records
+
+These commands only read the project's records. The report runs on a copy of the database: with the real state directory, `churn`'s dispatch runs the selected release and not the code of the checkout that was called.
+
+1. Make a checkout of the baseline, the commit that added this file, and run `npm ci` in it.
+2. Copy the database into a new, empty directory `<copy>`:
+
+   ```sh
+   mkdir -p <copy>/projects/churn
+   sqlite3 <db> "VACUUM INTO '<copy>/projects/churn/churn.sqlite'"
+   ```
+
+   `<db>` is `projects/churn/churn.sqlite` in the real state directory.
+3. Run the report of the baseline checkout on the copy:
+
+   ```sh
+   CHURN_STATE_DIR=<copy> /usr/bin/time -p node <baseline>/packages/cli/src/main.ts report --repo <main checkout> --days 30 --json
+   ```
