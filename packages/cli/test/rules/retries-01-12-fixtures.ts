@@ -42,8 +42,22 @@ export const worktree = {
 /** The agent of the next wrapper: it reads its brief, may touch the worktree, and gives its last message, if any. */
 let agent: (brief: string) => string | undefined = () => undefined;
 
-function diffText(change: FileChange[], args: string[]): string {
-  const context = !args.includes("--unified=0");
+/**
+ * The flags of the diff that identifies a change. Without one of them, the identity would depend on Git's configuration,
+ * or on lines that are not of the change. Another one, such as `--ignore-all-space`, could hide an edit.
+ */
+const identityFlags = [
+  "--full-index", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-renames", "--no-textconv",
+  "--submodule=short", "--unified=0",
+];
+
+function identityDiff(args: string[]): string {
+  assert.deepEqual(args.slice(-2), ["main...HEAD", "--"]);
+  assert.deepEqual(args.slice(0, -2).sort(), identityFlags, "the flags of the diff that identifies a change");
+  return diffText(worktree.change, false);
+}
+
+function diffText(change: FileChange[], context: boolean): string {
   return change.flatMap(({ path, mode, blobs, binary, hunks, unended }) => [
     `diff --git a/${path} b/${path}`,
     `index ${blobs[0]}..${blobs[1]} ${mode}`,
@@ -63,7 +77,7 @@ function diffText(change: FileChange[], args: string[]): string {
 
 function git(args: string[]): string {
   const [, command, ...rest] = args.slice(args.indexOf("-C") + 1);
-  if (command === "diff" && rest.includes("main...HEAD")) return diffText(worktree.change, rest);
+  if (command === "diff" && rest.some((arg) => arg.endsWith("...HEAD"))) return identityDiff(rest);
   // How many lines an attempt changed, and what a fix changed.
   if (command === "diff" || command === "ls-files" || command === "log") return "";
   if (command === "rev-parse") return `${rest[0] === "HEAD" ? worktree.head : "tree"}\n`;
@@ -125,7 +139,7 @@ Object.assign(wtDriver, {
   unresolved: async () => undefined,
   rebase: async () => ({ status: "unchanged", head: worktree.head }),
   resolve: async (_, ref) => (ref === "HEAD" ? worktree.head : ref),
-  diff: async () => diffText(worktree.change, []),
+  diff: async () => diffText(worktree.change, true),
   commit: async () => {
     worktree.head = String(++worktree.commits).repeat(40).slice(0, 40);
     return { head: worktree.head, committed: true };
