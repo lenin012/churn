@@ -1,28 +1,27 @@
 // Every statement that reads or writes `<state>/churn.sqlite` is here.
-import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { AdrNumbering, AllowanceRejection, ModelPart } from "@churn/contracts";
+import type { SQLOutputValue } from "node:sqlite";
+import type { AdrNumbering, ModelPart } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import {
   allowanceRefusal, attemptByEvent, type Claim, type Claimed, refuseCancelled, type StartAllowance,
 } from "./db/attempt-claims.ts";
 import {
-  addEndedEvent, findingsOf, isCharged, isDropped, isPendingStop, latestReview, markStopped, setNotStarted, setTaskState,
-  setUsage, shownSummary, type StopCause, unfinished, type Usage,
+  end, findingsOf, isCharged, isDropped, isPendingStop, latestReview, markStopped, reviewState, setNotStarted,
+  setTaskState, shownSummary, type StopCause, unfinished,
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
+import { type Event, type GateInput, insertInput, newestKind, nextEvent, settleEvent, wasDecided } from "./db/events.ts";
 import {
   type DraftFeature, type DraftOrder, featureOf, isLanding, landingOf, oneOrderFeature,
 } from "./db/features.ts";
 import { heldForLead } from "./db/lead.ts";
-import { dropResume, HELD, heldRefusal, isHeld, ownerHold, queueResume } from "./db/owner-stops.ts";
+import { alive, startTime } from "./db/locks.ts";
 import {
-  type BlockCause, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
-  type OwnerAction, type OwnerStep, ownerStep, type Provenance, repairStep, replyStep, waitsFor, withStep,
+  block, type BlockCause, insertOrder, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
+  type OwnerAction, type OwnerStep, ownerStep, type Provenance, replyStep, waitsFor, withStep,
 } from "./db/orders.ts";
+import { dropResume, HELD, heldRefusal, isHeld, ownerHold, queueResume } from "./db/owner-stops.ts";
 import { addAttemptOutbox, addOutbox } from "./db/outbox.ts";
 import { fileProof } from "./db/proofs.ts";
 import type { Reservation } from "./delegated-spend.ts";
@@ -41,17 +40,18 @@ export {
 export { type KeyedCommand, once, outboxAfter, outboxPage, savedResult } from "./db/outbox.ts";
 export { attemptByEvent, type Claim, type Claimed, type StartAllowance } from "./db/attempt-claims.ts";
 export {
-  allowanceEndedBefore, addPiRun, attemptOrder, endedReview, isLaunched, isStopped, latestReview, markStopped,
-  newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setBaseCommit, setHeadCommit,
-  setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, stageReports, type StopCause, type Usage,
+  allowanceEndedBefore, addPiRun, attemptOrder, endedReview, failRun, finishAttempt, isLaunched, isStopped, latestReview,
+  markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
+  setBaseCommit, setHeadCommit, setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, settleLost,
+  settleNotStarted, settleRejected, settleStopped, settleUnbegun, stageReports, type StopCause, type Usage,
 } from "./db/attempts.ts";
 export {
   failedChecks, fileProof, findPass, hasPassingProof, type Proof, recordGateRun, recordPass, recordProof, requiredChecks,
 } from "./db/proofs.ts";
 export {
-  type BlockCause, hasOrder, hasRecords, mergedCommit, type Order, orderById, orderFiles, orderOfAttempt, orderPin,
-  orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance, repairStep, replyStep, unfinishedOrders,
-  waitsFor,
+  type BlockCause, blockOrder, createOrder, foremanOrder, hasOrder, hasRecords, mergedCommit, type Order, orderById,
+  orderFiles, orderOfAttempt, orderPin, orderRevision, ordersInLane, type OwnerAction, type OwnerStep, type Provenance,
+  repairStep, replyStep, unfinishedOrders, waitsFor,
 } from "./db/orders.ts";
 export {
   type DefaultLanding, defaultLanding, firstPassEvidence, type RestoredMetric, setDefaultLanding, setRestoredLanding,
@@ -65,6 +65,10 @@ export {
   claimLeadRun, endLeadRun, heldForLead, leadRuns, passLeadRun, queueDigest, releasedOrders, setLeadWaits, unhandledOrders,
 } from "./db/lead.ts";
 export { HELD, holdOrder, ownerHold, releaseOrder } from "./db/owner-stops.ts";
+export {
+  type Event, type GateInput, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
+} from "./db/events.ts";
+export { alive, lock, locked, startTime } from "./db/locks.ts";
 
 /** Inserts the attempt, and its order and task if they are new. */
 export function claimAttempt(
@@ -176,177 +180,6 @@ export function pendingStops(
 }
 
 /**
- * Ends a stopped attempt whose processes are gone. It gives the foreman no event, because the owner stopped it. Says
- * whether it ended it.
- */
-export function settleStopped(db: Db, attemptId: string): boolean {
-  return transaction(db, () => {
-    const { changes } = db
-      .prepare(`UPDATE attempts SET ended_at = ? WHERE attempt_id = ? AND ${isPendingStop}`)
-      .run(now(), attemptId);
-    if (!changes) return false;
-    addAttemptOutbox(db, attemptId, "attempt.ended");
-    const { task_id, order_id } = db.prepare("SELECT task_id, order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
-    const other = db
-      .prepare(`SELECT 1 FROM attempts WHERE task_id = ? AND (result = 'running' OR ${isPendingStop})`)
-      .get(task_id!);
-    if (!other) setTaskState(db, task_id as string, "waiting");
-    queueResume(db, order_id as string);
-    return true;
-  });
-}
-
-/**
- * Keeps the process group that runs for the attempt, and when its leader started, so that a stop can end it. A late
- * wrapper of an attempt that was settled without it changes nothing.
- */
-export function setAttemptGroup(db: Db, attemptId: string, group: number) {
-  db.prepare(
-    "UPDATE attempts SET group_pid = ?, group_started = ? WHERE attempt_id = ? AND result NOT IN ('lost', 'not_started')",
-  ).run(group, startTime(group) ?? null, attemptId);
-}
-
-/**
- * Ends a running attempt whose agent never began a turn: it does not count, and its order waits for the owner. Returns
- * undefined if the attempt was not running, and names the repository whose order this newly blocked.
- */
-export function settleNotStarted(
-  db: Db,
-  attemptId: string,
-  reason: string,
-  cause: BlockCause = "not_started",
-): { newlyBlocked?: string } | undefined {
-  return transaction(db, () => {
-    const row = db
-      .prepare("SELECT order_id, repo FROM attempts JOIN orders USING (order_id) WHERE attempt_id = ? AND result = 'running'")
-      .get(attemptId);
-    if (!row) return;
-    const orderId = row.order_id as string;
-    setNotStarted(db, attemptId, reason);
-    const step = repairStep(orderId, "what stopped the worker, such as its program, sign-in or folder trust");
-    return { newlyBlocked: block(db, orderId, reason, step, cause) ? (row.repo as string) : undefined };
-  });
-}
-
-/** `settleNotStarted` for an attempt whose wrapper left word that no turn had begun. */
-export function settleUnbegun(db: Db, attemptId: string): { newlyBlocked?: string } | undefined {
-  return transaction(db, () => {
-    const row = db
-      .prepare("SELECT summary FROM attempts WHERE attempt_id = ? AND result = 'running' AND summary IS NOT NULL")
-      .get(attemptId);
-    return row && settleNotStarted(db, attemptId, row.summary as string);
-  });
-}
-
-/** Sets the task's state and inserts the `attempt_ended` event. Call inside a transaction. */
-function end(db: Db, attemptId: string, passed: boolean, error?: string) {
-  const attempt = db.prepare("SELECT order_id, task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
-  addAttemptOutbox(db, attemptId, "attempt.ended");
-  setTaskState(db, attempt.task_id as string, passed ? "passed" : "failed");
-  addEndedEvent(db, attemptId, { error });
-  // Only one task of an order is queued at a time, so the end of one makes room for the next that a hold stopped.
-  queueResume(db, attempt.order_id as string);
-}
-
-/** The confirmed ending of one task, counted since the owner's last input, that blocks its order (ADR 0060). */
-const ALLOWANCE_ENDINGS = 3;
-
-/**
- * Ends a running attempt that the allowance ended (ADR 0060): it is not charged and starts no foreman. An order that was
- * handed to the foreman gets its task queued again, or is blocked at the third such ending; neither happens for an
- * attempt that `churn start` launched. Returns undefined if the attempt was not running, and names the repository whose
- * order this newly blocked.
- */
-export function settleRejected(
-  db: Db,
-  attemptId: string,
-  ending: {
-    result: "no_report" | "over_minutes" | "lost";
-    summary?: string;
-    changedLines?: number;
-    endedAt: string;
-    rejection: AllowanceRejection;
-    usage?: Usage;
-  },
-): { newlyBlocked?: string } | undefined {
-  return transaction(db, () => {
-    const row = db
-      .prepare(
-        `SELECT attempts.order_id, task_id, note, direct, n, retired_at, repo, orders.state
-         FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
-         WHERE attempt_id = ? AND result = 'running'`,
-      )
-      .get(attemptId);
-    if (!row) return;
-    const orderId = row.order_id as string;
-    const taskId = row.task_id as string;
-    const { window, resetsAt } = ending.rejection;
-    db.prepare(
-      "UPDATE attempts SET result = ?, summary = ?, changed_lines = ?, ended_at = ?, allowance = ? WHERE attempt_id = ?",
-    ).run(ending.result, ending.summary ?? null, ending.changedLines ?? null, ending.endedAt,
-      JSON.stringify({ window, resetsAt }), attemptId);
-    setUsage(db, attemptId, ending.usage);
-    addAttemptOutbox(db, attemptId, "attempt.ended");
-    const other = db
-      .prepare(`SELECT 1 FROM attempts WHERE task_id = ? AND (result = 'running' OR ${isPendingStop})`)
-      .get(taskId);
-    if (!other) setTaskState(db, taskId, "waiting");
-    addEndedEvent(db, attemptId, { settledAt: now() });
-
-    let newlyBlocked: string | undefined;
-    const handed = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
-    if (handed && !row.direct && row.state === "open" && row.retired_at === null) {
-      const { endings } = db
-        .prepare(
-          `SELECT COUNT(*) AS endings FROM attempts JOIN events ON events.event_id = 'ended:' || attempts.attempt_id
-           WHERE task_id = ?1 AND allowance IS NOT NULL
-           AND events.rowid > (SELECT MAX(rowid) FROM events WHERE order_id = ?2 AND ${isOwnerInput})`,
-        )
-        .get(taskId, orderId)!;
-      if (Number(endings) >= ALLOWANCE_ENDINGS) {
-        const reason = `the allowance ended task ${row.n} ${endings} times`;
-        const step = repairStep(orderId, "what keeps ending its workers, such as the account's allowance or the role's model");
-        if (block(db, orderId, reason, step)) newlyBlocked = row.repo as string;
-      } else {
-        db.prepare(
-          `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (order_id) DO NOTHING`,
-        ).run(orderId, row.n!, row.note!, `ended:${attemptId}`, now());
-      }
-    }
-    queueResume(db, orderId);
-    return { newlyBlocked };
-  });
-}
-
-/**
- * The event that a retry goes back to: the ends of attempts that the allowance ended are followed to the event that
- * started them, which says what the worker is to do.
- */
-export function originEvent(db: Db, event: Event): Event {
-  const earlier = db.prepare(
-    `SELECT events.event_id, kind, payload FROM attempts JOIN events ON events.event_id = attempts.event_id
-     WHERE 'ended:' || attempt_id = ? AND allowance IS NOT NULL`,
-  );
-  let found = event;
-  for (let row; (row = earlier.get(found.eventId)); ) {
-    found = { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) };
-  }
-  return found;
-}
-
-/** `reviewedChange` is given for a completed review, and is stored with its end. */
-export function finishAttempt(db: Db, attemptId: string, passed: boolean, error?: string, reviewedChange?: string) {
-  transaction(db, () => {
-    if (isDropped(db, attemptId)) return;
-    if (reviewedChange !== undefined) {
-      db.prepare("UPDATE attempts SET reviewed_change = ? WHERE attempt_id = ?").run(reviewedChange, attemptId);
-    }
-    end(db, attemptId, passed, error);
-  });
-}
-
-/**
  * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
  * is left out: the next wake of its order starts it.
  */
@@ -364,20 +197,6 @@ export function unfinishedAttempts(
     )
     .all()
     .map((row) => ({ ...row }) as unknown as ReturnType<typeof unfinishedAttempts>[number]);
-}
-
-/** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. Says whether it ended it. */
-export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
-  return transaction(db, () => {
-    if (!db.prepare(`SELECT 1 FROM attempts WHERE attempt_id = ? AND ${unfinished}`).get(attemptId)) return false;
-    const { changes } = db
-      .prepare("UPDATE attempts SET result = 'lost', ended_at = ? WHERE attempt_id = ? AND result = 'running'")
-      .run(now(), attemptId);
-    // A result that the wrapper wrote keeps its own numbers.
-    if (changes) setUsage(db, attemptId, usage);
-    end(db, attemptId, false);
-    return true;
-  });
 }
 
 /** Everything the roster shows, newest work order first. */
@@ -473,75 +292,6 @@ export function fixStep(orderId: string, by: Merger): OwnerStep {
       ? `Fix what stopped the merge, then run \`churn merge ${orderId}\``
       : `Fix what stopped the merge, or describe how in a file, then run \`churn say ${orderId} --text-file <file>\``;
   return { action: { kind: "fix" }, next };
-}
-
-function insertInput(
-  db: Db,
-  orderId: string,
-  payload: { text: string; direct?: boolean; provenance?: Provenance; delegated?: string; revisesAfter?: number } &
-    Partial<GateInput>,
-): string {
-  const eventId = `input:${randomUUID()}`;
-  db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'input', ?, ?)").run(
-    eventId, orderId, JSON.stringify(payload), now());
-  return eventId;
-}
-
-interface NewOrder {
-  factory: string;
-  repo: string;
-  slug: string;
-  title: string;
-  goal: string;
-  direct: boolean;
-  definitionHash: string;
-  homeCommit?: string | null;
-  lane?: string | null;
-  /** The order's result is a patch of its project home, pinned at `homeCommit`. Nothing of it lands. */
-  homePatch?: boolean;
-  /** A review reads that patch before it is offered. Only with `homePatch`. */
-  reviewedPatch?: boolean;
-  /** Ids of the work orders that must merge before this one starts. */
-  dependsOn?: string[];
-  kind?: string;
-  need?: string;
-  /** The paths the order is expected to change or add. */
-  files?: string[];
-  /** The process that is to run the lead before the order starts. */
-  leadPid?: number;
-  provenance?: Provenance;
-}
-
-/**
- * Inserts an open work order and its first event. A taken slug gets a number. It is unique across repositories,
- * because an order's state directory is named by the slug alone. Call inside a transaction.
- */
-function insertOrder(db: Db, order: NewOrder) {
-  const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
-  let slug = order.slug;
-  for (let n = 2; taken.get(slug); n++) slug = `${order.slug}-${n}`;
-  const orderId = `${order.factory}/${slug}`;
-  const at = now();
-  db.prepare(
-    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
-       kind, need, files, lead_pid, home_commit, lane)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
-    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
-    order.homeCommit ?? null, order.lane ?? null);
-  if (order.reviewedPatch && !order.homePatch) throw new Error("only a patch of a project home is reviewed as one");
-  if (order.homePatch) {
-    db.prepare("INSERT INTO home_patches (order_id, base_commit, reviewed) VALUES (?, ?, ?)")
-      .run(orderId, order.homeCommit!, order.reviewedPatch ? 1 : 0);
-  }
-  const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
-  for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
-  const input = { text: order.goal, direct: order.direct, provenance: order.provenance };
-  return { orderId, slug, eventId: insertInput(db, orderId, input) };
-}
-
-export function createOrder(db: Db, order: NewOrder) {
-  return transaction(db, () => insertOrder(db, { ...order, provenance: "owner_order" }));
 }
 
 /**
@@ -748,9 +498,6 @@ function answerOwnerGate(db: Db, orderId: string, text: string): GateInput | und
   const { to, affirmative } = pending!.answers.find((found) => found.answer === answer)!;
   return { answer, directions, to, affirmative };
 }
-
-/** What the input event of an owner gate's answer carries beside its text. */
-export type GateInput = { answer: string; directions: string; to: string; affirmative: boolean };
 
 /** The owner gate that the latest review opened, once it has an answer. */
 function answeredGate(db: Db, orderId: string):
@@ -1061,110 +808,6 @@ export function cancelOrder(
   });
 }
 
-/** The work order of an attempt, if the owner has ever handed it to the foreman. */
-export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug: string } | undefined {
-  const row = db
-    .prepare(
-      `SELECT order_id AS orderId, slug FROM orders JOIN attempts USING (order_id) WHERE attempt_id = ?
-       AND EXISTS (SELECT 1 FROM events WHERE events.order_id = orders.order_id AND kind = 'input')`,
-    )
-    .get(attemptId);
-  return row && { orderId: row.orderId as string, slug: row.slug as string };
-}
-
-/**
- * Holds the lock of a file until the returned function is called, or the process ends. It waits as long as it takes: a
- * merge holds its locks while its checks run.
- */
-export function lock(path: string, timeout = 2 ** 31 - 1): () => void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const held = new DatabaseSync(path, { timeout });
-  try {
-    held.exec("BEGIN IMMEDIATE");
-  } catch (error) {
-    held.close();
-    throw error;
-  }
-  return () => held.close();
-}
-
-/** Whether another connection holds the lock of a file. It does not wait. */
-export function locked(path: string): boolean {
-  try {
-    lock(path, 0)();
-    return false;
-  } catch (error) {
-    if ((error as { errcode?: number }).errcode !== 5) throw error;
-    return true;
-  }
-}
-
-export interface Event {
-  eventId: string;
-  kind: "input" | "attempt_ended" | "merge_failed";
-  payload: any;
-}
-
-export function nextEvent(db: Db, orderId: string): Event | undefined {
-  const row = db
-    .prepare("SELECT event_id, kind, payload FROM events WHERE order_id = ? AND settled_at IS NULL ORDER BY rowid LIMIT 1")
-    .get(orderId);
-  return row && { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) };
-}
-
-export function settleEvent(db: Db, eventId: string) {
-  db.prepare("UPDATE events SET settled_at = ? WHERE event_id = ?").run(now(), eventId);
-}
-
-/**
- * Whether a tool has already acted on this event. A call that failed acted on nothing: such is every call of a pi
- * that outlived its wake.
- */
-export function wasDecided(db: Db, eventId: string): boolean {
-  return Boolean(
-    db
-      .prepare(
-        `SELECT 1 FROM decisions WHERE event_id = ?1 AND NOT voided AND NOT is_error
-         UNION ALL SELECT 1 FROM attempts WHERE event_id = ?1
-         UNION ALL SELECT 1 FROM queued_starts WHERE event_id = ?1`,
-      )
-      .get(eventId),
-  );
-}
-
-export function recordDecision(
-  db: Db,
-  decision: { eventId: string; model: string | null; tool: string; args: string; result: string; isError: boolean },
-) {
-  db.prepare("INSERT INTO decisions (event_id, model, tool, args, result, is_error, at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-    decision.eventId, decision.model, decision.tool, decision.args, decision.result, Number(decision.isError), now());
-}
-
-/** A merged or cancelled order stays as it is. Says whether the order was open before. */
-export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep, cause?: BlockCause): boolean {
-  return transaction(db, () => block(db, orderId, reason, step, cause));
-}
-
-/** What `blockOrder` does. Call inside a transaction. */
-function block(
-  db: Db,
-  orderId: string,
-  reason: string,
-  step: OwnerStep = { action: { kind: "reply" } },
-  cause: BlockCause | null = null,
-): boolean {
-  const order = db.prepare("SELECT repo, state FROM orders WHERE order_id = ?").get(orderId);
-  db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
-  db.prepare(
-    `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, block_cause = ?, updated_at = ?
-     WHERE order_id = ? AND state NOT IN ('merged', 'cancelled')`,
-  ).run(reason, JSON.stringify(step), cause, now(), orderId);
-  if (order?.state === "open") {
-    addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
-  }
-  return order?.state === "open";
-}
-
 /** Who gives the command to merge. */
 export type Merger = "owner" | "foreman";
 
@@ -1184,32 +827,6 @@ export function newestCheckFailure(db: Db, orderId: string): MergeFailure | unde
     )
     .get(orderId);
   return row && JSON.parse(row.payload as string);
-}
-
-const newestKind = (db: Db, orderId: string) =>
-  db.prepare("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid DESC LIMIT 1").get(orderId)?.kind;
-
-export function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-/** When the process started, to the second, or nothing if there is no such process. */
-export function startTime(pid: number): string | undefined {
-  try {
-    // The text depends on the time zone and the locale, and two callers may not share them.
-    return execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      env: { TZ: "UTC", LC_ALL: "C" },
-    }).trim();
-  } catch (error) {
-    if ((error as { status?: number }).status === 1) return undefined;
-    throw error;
-  }
 }
 
 export interface Ticket {
@@ -1988,24 +1605,6 @@ export function mergeRecord(db: Db, orderId: string) {
   });
 }
 
-/** A failed run: what it claimed is given back, so that the event can be asked again. */
-export function failRun(db: Db, orderId: string, eventId: string, reason: string, step?: OwnerStep) {
-  transaction(db, () => {
-    const claimed = db.prepare("SELECT attempt_id, task_id FROM attempts WHERE event_id = ? AND result = 'running'").get(eventId);
-    if (claimed) {
-      db.prepare("UPDATE attempts SET result = 'not_started', event_id = NULL, summary = ?, ended_at = ? WHERE attempt_id = ?")
-        .run(reason, now(), claimed.attempt_id!);
-      addAttemptOutbox(db, claimed.attempt_id as string, "attempt.ended");
-      setTaskState(db, claimed.task_id as string, "waiting");
-    }
-    db.prepare("UPDATE decisions SET voided = 1 WHERE event_id = ?").run(eventId);
-    // Only a grant or spend refusal comes with a step of its own.
-    block(db, orderId, reason,
-      step ?? repairStep(orderId, "what stopped the foreman, such as the factory or the foreman's sign-in or allowance"),
-      step ? "grant" : "foreman_run");
-  });
-}
-
 /**
  * An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. With
  * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049), and
@@ -2175,25 +1774,6 @@ function eventKind(db: Db, eventId: string): string | undefined {
   if (!row) return undefined;
   if (row.delegated !== null) return "delegated";
   return isRevision(db, eventId) ? "revision" : (row.kind as string);
-}
-
-/** The order's completed reviews, oldest first, and how many asked for changes since the owner's last input. */
-function reviewState(db: Db, orderId: string) {
-  const reviews = db
-    .prepare(
-      `SELECT attempt_id AS attemptId, outcome, n FROM attempts JOIN tasks USING (task_id, order_id)
-       WHERE order_id = ? AND reviewed_change IS NOT NULL ORDER BY attempts.rowid`,
-    )
-    .all(orderId)
-    .map((row) => ({ attemptId: row.attemptId as string, outcome: row.outcome as string, task: row.n as number }));
-  const { n } = db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM events JOIN attempts ON events.event_id = 'ended:' || attempts.attempt_id
-       WHERE events.order_id = ?1 AND reviewed_change IS NOT NULL AND attempts.outcome = 'changes_requested'
-       AND events.rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND ${isOwnerInput}), 0)`,
-    )
-    .get(orderId)!;
-  return { reviews, rejections: Number(n) };
 }
 
 /** The rejection of an order, counted since the owner's last input, that blocks it (ADR 0049). */

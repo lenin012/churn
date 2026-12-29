@@ -1,7 +1,9 @@
 // The records of work orders: their state, blocks, dependencies and revisions.
 import { createHash } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
-import type { Db } from "./connection.ts";
+import { type Db, now, transaction } from "./connection.ts";
+import { insertInput } from "./events.ts";
+import { addOutbox } from "./outbox.ts";
 
 export function orderOfAttempt(db: Db, attemptId: string): Order {
   const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
@@ -108,6 +110,63 @@ export function hasRecords(db: Db, repo: string): boolean {
 /** How an order came to be, kept in its first input. A missing value means unknown, and is never inferred. */
 export type Provenance = "owner_hand_in" | "automatic_hand_in" | "grant_hand_in" | "owner_order";
 
+interface NewOrder {
+  factory: string;
+  repo: string;
+  slug: string;
+  title: string;
+  goal: string;
+  direct: boolean;
+  definitionHash: string;
+  homeCommit?: string | null;
+  lane?: string | null;
+  /** The order's result is a patch of its project home, pinned at `homeCommit`. Nothing of it lands. */
+  homePatch?: boolean;
+  /** A review reads that patch before it is offered. Only with `homePatch`. */
+  reviewedPatch?: boolean;
+  /** Ids of the work orders that must merge before this one starts. */
+  dependsOn?: string[];
+  kind?: string;
+  need?: string;
+  /** The paths the order is expected to change or add. */
+  files?: string[];
+  /** The process that is to run the lead before the order starts. */
+  leadPid?: number;
+  provenance?: Provenance;
+}
+
+/**
+ * Inserts an open work order and its first event. A taken slug gets a number. It is unique across repositories,
+ * because an order's state directory is named by the slug alone. Call inside a transaction.
+ */
+export function insertOrder(db: Db, order: NewOrder) {
+  const taken = db.prepare("SELECT 1 FROM orders WHERE slug = ?");
+  let slug = order.slug;
+  for (let n = 2; taken.get(slug); n++) slug = `${order.slug}-${n}`;
+  const orderId = `${order.factory}/${slug}`;
+  const at = now();
+  db.prepare(
+    `INSERT INTO orders (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at,
+       kind, need, files, lead_pid, home_commit, lane)
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(orderId, order.factory, order.repo, slug, order.title, order.goal, `churn/${slug}`, order.definitionHash, at, at,
+    order.kind ?? null, order.need ?? null, order.files ? JSON.stringify(order.files) : null, order.leadPid ?? null,
+    order.homeCommit ?? null, order.lane ?? null);
+  if (order.reviewedPatch && !order.homePatch) throw new Error("only a patch of a project home is reviewed as one");
+  if (order.homePatch) {
+    db.prepare("INSERT INTO home_patches (order_id, base_commit, reviewed) VALUES (?, ?, ?)")
+      .run(orderId, order.homeCommit!, order.reviewedPatch ? 1 : 0);
+  }
+  const depend = db.prepare("INSERT INTO order_dependencies (order_id, depends_on) VALUES (?, ?)");
+  for (const dependency of order.dependsOn ?? []) depend.run(orderId, dependency);
+  const input = { text: order.goal, direct: order.direct, provenance: order.provenance };
+  return { orderId, slug, eventId: insertInput(db, orderId, input) };
+}
+
+export function createOrder(db: Db, order: NewOrder) {
+  return transaction(db, () => insertOrder(db, { ...order, provenance: "owner_order" }));
+}
+
 /** The files that a work order's draft named. */
 export function orderFiles(db: Db, orderId: string): string[] {
   const row = db.prepare("SELECT files FROM orders WHERE order_id = ?").get(orderId);
@@ -147,6 +206,42 @@ export const isUnfinished = `state IN ('open', 'blocked')`;
 
 /** Whether the order in the row of `orders` has started. */
 export const hasStarted = `EXISTS (SELECT 1 FROM attempts WHERE attempts.order_id = orders.order_id AND result != 'not_started')`;
+
+/** The work order of an attempt, if the owner has ever handed it to the foreman. */
+export function foremanOrder(db: Db, attemptId: string): { orderId: string; slug: string } | undefined {
+  const row = db
+    .prepare(
+      `SELECT order_id AS orderId, slug FROM orders JOIN attempts USING (order_id) WHERE attempt_id = ?
+       AND EXISTS (SELECT 1 FROM events WHERE events.order_id = orders.order_id AND kind = 'input')`,
+    )
+    .get(attemptId);
+  return row && { orderId: row.orderId as string, slug: row.slug as string };
+}
+
+/** A merged or cancelled order stays as it is. Says whether the order was open before. */
+export function blockOrder(db: Db, orderId: string, reason: string, step?: OwnerStep, cause?: BlockCause): boolean {
+  return transaction(db, () => block(db, orderId, reason, step, cause));
+}
+
+/** What `blockOrder` does. Call inside a transaction. */
+export function block(
+  db: Db,
+  orderId: string,
+  reason: string,
+  step: OwnerStep = { action: { kind: "reply" } },
+  cause: BlockCause | null = null,
+): boolean {
+  const order = db.prepare("SELECT repo, state FROM orders WHERE order_id = ?").get(orderId);
+  db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
+  db.prepare(
+    `UPDATE orders SET state = 'blocked', reason = ?, owner_action = ?, block_cause = ?, updated_at = ?
+     WHERE order_id = ? AND state NOT IN ('merged', 'cancelled')`,
+  ).run(reason, JSON.stringify(step), cause, now(), orderId);
+  if (order?.state === "open") {
+    addOutbox(db, "order.blocked", { repo: order.repo as string, id: orderId, state: "blocked" });
+  }
+  return order?.state === "open";
+}
 
 /** The commit that the merged order landed, or null if it landed none. */
 export function mergedCommit(db: Db, orderId: string): string | null {
