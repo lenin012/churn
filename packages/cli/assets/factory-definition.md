@@ -6,6 +6,7 @@ A factory definition is the `.factory/` folder. With a project home, edit its co
 - `workers/<role>/worker.md`: the role's name is its folder. The front matter holds `description`, `workerRole` (`foreman`, `spec`, `implement`, `review`, `verify` or `custom`) and what differs from `workerDefaults`. The body is the role's standing instructions. The curator, lead and driver are marked by their folder and have no `workerRole`.
 - `stages/<name>.md` or any other file under `.factory/`: a prompt that a stage names as `prompt: { file: stages/<name>.md }`. The path is from `.factory/`. A short prompt can be written inline.
 - `runners/<name>.yaml`, and `skills/<name>/SKILL.md` for skills that every role gets.
+- `x-churn.generatedPaths` is optional: gitignore-style patterns from the repository root, like `protectedPaths`. A first review lists the matching files in place of their patches. Common lock files and deleted files need no pattern.
 
 ### Lanes, stages, edges and roles
 

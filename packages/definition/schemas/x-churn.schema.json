@@ -26,6 +26,7 @@
           }
         },
         "protectedPaths": { "$ref": "#/$defs/texts" },
+        "generatedPaths": { "$ref": "#/$defs/texts" },
         "curator": {
           "type": "object",
           "additionalProperties": false,

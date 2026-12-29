@@ -11,6 +11,7 @@ export interface FactoryDefinition {
   merge: { policy: "manual" | "auto"; target: string };
   limits: { workers: number; attempts: number };
   protectedPaths: string[]; // gitignore-style patterns; a change to one is marked at the gate
+  generatedPaths?: string[]; // gitignore-style patterns; a first review lists these files, not their patches. Absent when not declared
   curator: CuratorRules;
   checks: Record<string, CheckSpec>;
   layeredChecks?: { enabled: boolean; fullEveryMerges?: number }; // when enabled, every check has a level and fullEveryMerges is set

@@ -125,6 +125,8 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     merge: { policy: xchurn.merge?.policy ?? "manual", target },
     limits: { workers: xchurn.limits?.workers ?? 3, attempts: xchurn.limits?.attempts ?? 3 },
     protectedPaths: xchurn.protectedPaths ?? [],
+    // No default, so that the hash of a definition without it does not change.
+    ...(xchurn.generatedPaths && { generatedPaths: xchurn.generatedPaths }),
     curator: { mustAsk: xchurn.curator?.mustAsk ?? ["public_name", "breaking"], publicNames },
     checks: toChecks(xchurn.checks),
     // Only when declared, so that the hash of a definition without it does not change.

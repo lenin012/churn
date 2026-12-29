@@ -280,6 +280,9 @@ const cases: Case[] = [
     "factory.yaml",
     "/x-churn/adrNumbering/filenamePattern",
   ]),
+  // Generated paths.
+  ["generated paths that are no list", inFactory("  id: churn\n", "  id: churn\n  generatedPaths: dist\n"), "factory.yaml", "/x-churn/generatedPaths"],
+  ["a generated path that is no text", inFactory("  id: churn\n", "  id: churn\n  generatedPaths: [3]\n"), "factory.yaml", "/x-churn/generatedPaths/0"],
   // The curator (ADR 0032).
   ["a curator on claude-code", withCurator("type: pi", "type: claude-code"), "workers/curator/worker.md", "/harness/type"],
   ["a curator that inherits claude-code", withCurator("  type: pi\n", ""), "workers/curator/worker.md", "/harness/type"],
@@ -539,6 +542,12 @@ test("ADR numbering loads as written, and a factory without it gains no key", as
   const d = await definitionOf(numbering("{ directory: docs/adr, filenamePattern: '^(\\d{4})-.+\\.md$' }")(example));
   assert.deepEqual(d.adrNumbering, { directory: "docs/adr", filenamePattern: "^(\\d{4})-.+\\.md$" });
   assert.equal(Object.hasOwn(await definitionOf(example), "adrNumbering"), false);
+});
+
+test("generated paths load as written, and a factory without them gains no key", async () => {
+  const d = await definitionOf(inFactory("  id: churn\n", "  id: churn\n  generatedPaths: ['dist/**', '*.gen.ts']\n")(example));
+  assert.deepEqual(d.generatedPaths, ["dist/**", "*.gen.ts"]);
+  assert.equal(Object.hasOwn(await definitionOf(example), "generatedPaths"), false);
 });
 
 test("a role's promptCacheTtl loads and changes the hash, and a role without it gains no key", async () => {
