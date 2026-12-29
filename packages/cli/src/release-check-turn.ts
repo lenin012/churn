@@ -13,6 +13,8 @@ const POLL_MS = 200;
 interface Group {
   group: number;
   groupStarted: string | null;
+  /** Of the check, which a later holder's record keeps while the group still runs. */
+  suite: "update" | "periodic";
 }
 
 /** It outlives a killed holder, so that the next one can end the checks that the holder left. */
@@ -24,13 +26,31 @@ interface Holder {
   groups: Group[];
 }
 
-function readHolder(path: string): Holder | undefined {
+/** A periodic run that waits. It counts only while its process lives. */
+type Waiter = Pick<Holder, "commit" | "pid" | "started">;
+
+function readRecord<T>(path: string): T | undefined {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+function writeRecord(path: string, record: Holder | Waiter) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(record), { mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
+}
+
+function turnDir(top: string, repo: string): string {
+  return join(top, "check-turns", createHash("sha256").update(mainCheckoutOf(repo)).digest("hex").slice(0, 16));
+}
+
+/** The commit of the periodic run of the project of `repo` that waits for the turn. It only reads. */
+export function waitingRun(top: string, repo: string): string | undefined {
+  const waiter = readRecord<Waiter>(join(turnDir(top, repo), "waiting-run.json"));
+  return waiter && startTime(waiter.pid) === waiter.started ? waiter.commit : undefined;
 }
 
 /** Waits until nothing of the groups runs: TERM, and KILL after the grace, to each one whose leader is still there. */
@@ -61,12 +81,11 @@ async function groupsEnded(groups: Group[]) {
  * `release` once they have run.
  */
 export async function takeCheckTurn(top: string, repo: string, { suite, commit }: Pick<Holder, "suite" | "commit">) {
-  const key = createHash("sha256").update(mainCheckoutOf(repo)).digest("hex").slice(0, 16);
-  const dir = join(top, "check-turns", key);
+  const dir = turnDir(top, repo);
   const path = join(dir, "holder.json");
-  const record = (holder: Holder) => {
-    writeFileSync(`${path}.tmp`, JSON.stringify(holder), { mode: 0o600 });
-    renameSync(`${path}.tmp`, path);
+  const marker = join(dir, "waiting-run.json");
+  const markWaiting = () => {
+    if (suite === "periodic") writeRecord(marker, { commit, pid: process.pid, started: startTime(process.pid)! });
   };
 
   // An exit runs the cleanup of the caller, which a signal alone would skip.
@@ -77,30 +96,34 @@ export async function takeCheckTurn(top: string, repo: string, { suite, commit }
   let unlock: (() => void) | undefined;
   let holder: Holder;
   try {
-    for (let told = false; ; await sleep(POLL_MS)) {
+    for (let polls = 0, told = false; ; polls++, await sleep(POLL_MS)) {
       try {
         unlock = lock(join(dir, "turn.sqlite"), 0);
         break;
       } catch (error) {
         if ((error as { errcode?: number }).errcode !== 5) throw error;
       }
+      if (polls === 0) markWaiting();
       if (told) continue;
-      const other = readHolder(path);
+      const other = readRecord<Holder>(path);
       if (!other || startTime(other.pid) !== other.started) continue;
       told = true;
       const what = other.suite === "periodic" ? "the project's periodic full run of" : "the checks of `churn update` to";
       console.log(`waiting for ${what} ${other.commit} (process ${other.pid}) to end`);
     }
-    const left = (readHolder(path)?.groups ?? []).filter((group) => groupState(group) !== "ended");
+    const left = (readRecord<Holder>(path)?.groups ?? []).filter((group) => groupState(group) !== "ended");
     // Before the wait, so that the groups stay recorded if this process dies too.
     holder = { suite, commit, pid: process.pid, started: startTime(process.pid)!, groups: left };
-    record(holder);
+    writeRecord(path, holder);
+    if (left.some((group) => group.suite === "update")) markWaiting();
     await groupsEnded(left);
   } catch (error) {
     unlock?.();
     throw error;
   } finally {
     for (const signal of signals) process.off(signal, abandon);
+    // Not the marker of another waiter.
+    if (readRecord<Waiter>(marker)?.pid === process.pid) rmSync(marker, { force: true });
   }
 
   return {
@@ -108,9 +131,9 @@ export async function takeCheckTurn(top: string, repo: string, { suite, commit }
     onStart(group: number) {
       holder.groups = [
         ...holder.groups.filter((earlier) => groupState(earlier) !== "ended"),
-        { group, groupStarted: startTime(group) ?? null },
+        { group, groupStarted: startTime(group) ?? null, suite },
       ];
-      record(holder);
+      writeRecord(path, holder);
     },
     async release() {
       try {

@@ -6,6 +6,8 @@ function mark(value, none) {
   return `${value.commit.slice(0, 7)}, ${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
-export function fullCheckLines({ lastPass, failingSince }) {
-  return [`Last pass: ${mark(lastPass, "none yet")}`, `Failing since: ${mark(failingSince, "not failing")}`];
+export function fullCheckLines({ lastPass, failingSince, waitingRun }) {
+  const lines = [`Last pass: ${mark(lastPass, "none yet")}`, `Failing since: ${mark(failingSince, "not failing")}`];
+  if (waitingRun) lines.push(`Full run of ${waitingRun.slice(0, 7)}: waiting for update checks`);
+  return lines;
 }

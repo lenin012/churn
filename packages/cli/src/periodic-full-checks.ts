@@ -1,7 +1,7 @@
 // Full runs after every N landings on the default branch, and the status that their results make (ADR 0085).
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import type { StatePaths } from "@churn/journal";
+import { type StatePaths, statePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { admission } from "./admission.ts";
 import {
@@ -13,6 +13,7 @@ import {
 } from "./db.ts";
 import { fullCheckDetached } from "./detach.ts";
 import { canonical } from "./project-home.ts";
+import { waitingRun } from "./release-check-turn.ts";
 import { leave, share } from "./release-guard.ts";
 import { loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
@@ -117,6 +118,8 @@ export interface FullCheckStatus {
   lastPass: { commit: string; at: string } | null;
   failingSince: { commit: string; at: string } | null;
   range: { from: string; to: string } | null;
+  /** The commit of a periodic run that waits for update checks. It is there only while one does. */
+  waitingRun?: string;
 }
 
 /**
@@ -134,11 +137,13 @@ export async function fullCheckStatus(
       const { definition } = await loadFactory(repo, undefined, { wt: false });
       if (!definition.layeredChecks?.enabled) return [];
       const found = stored.find((record) => canonical(record.repo) === canonical(repo));
+      const waiting = waitingRun(statePaths(process.env).top, repo);
       return [{
         repo,
         lastPass: found?.last_pass_commit ? { commit: found.last_pass_commit, at: found.last_pass_at! } : null,
         failingSince: found?.since_commit ? { commit: found.since_commit, at: found.since_at! } : null,
         range: found?.since_commit ? { from: found.from_commit!, to: found.since_commit } : null,
+        ...(waiting && { waitingRun: waiting }),
       }];
     } catch {
       return [];

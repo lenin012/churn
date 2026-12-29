@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { addPendingLanding, setLandingLanded } from "../../src/db.ts";
+import { waitingRun } from "../../src/release-check-turn.ts";
 import { mainOf, readSelection } from "../../src/release-state.ts";
 import { commitOnMain, mainHead, rows, withDb } from "../feature-landing-env.ts";
 import { integrationLane, integrationWorker } from "../integration-lane.ts";
@@ -30,6 +31,7 @@ test ! -e ${root}/stubborn-$suite || trap '' TERM
 echo "start $suite $CHECK $(git rev-parse HEAD)" >> ${ledger}
 while test -e ${root}/gate-$suite; do sleep 0.1; done
 echo "end $suite $CHECK $(git rev-parse HEAD)" >> ${ledger}
+test ! -e ${root}/fail-$suite
 `);
 
 const check = (name: string, level: string) => `    ${name}: { run: 'CHECK=${name}; . ${script}', level: ${level} }\n`;
@@ -176,6 +178,8 @@ test("a periodic run ends the check of a killed update before its own", limit, a
   await holding.closed;
 
   startPeriodic("killed-update");
+  // It waits for the check that the update left.
+  await until(() => waitingRun(CHURN_STATE_DIR!, repo) === mainHead(), "the marker");
   await passed();
   assert.equal(started("periodic").length, 2);
   assert.ok(!lines().includes("overlap"));
@@ -196,6 +200,63 @@ test("an update ends the check of a killed periodic run before its own", limit, 
 
   // Its one restart.
   rmSync(gate("periodic"));
+  assert.equal(churn(["reconcile"]).status, 0);
+  await passed(1);
+});
+
+const entry = () => {
+  const result = churn(["roster", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).fullChecks[0];
+};
+
+test("the roster shows a periodic run that waits for an update, and keeps the last results", limit, async () => {
+  const good = fresh("roster-pass");
+  assert.equal(churn(["full-check", "main"]).status, 0);
+  const bad = fresh("roster-fail");
+  writeFileSync(join(root, "fail-periodic"), "");
+  assert.equal(churn(["full-check", "main"]).status, 1);
+  rmSync(join(root, "fail-periodic"));
+  const before = entry();
+  assert.deepEqual([before.lastPass.commit, before.failingSince.commit, "waitingRun" in before], [good, bad, false]);
+
+  rmSync(ledger);
+  writeFileSync(gate("update"), "");
+  writeFileSync(gate("periodic"), "");
+  const holding = update();
+  await until(() => started("update").length, "the update check");
+  startPeriodic("roster");
+  const waiting = await until(() => {
+    const found = entry();
+    return found.waitingRun && found;
+  }, "the roster to show the wait");
+  assert.deepEqual(waiting, { ...before, waitingRun: bad });
+  const module = new URL("../../../../herdr-app/mods/churn-roster/full-checks.js", import.meta.url);
+  const { fullCheckLines } = await import(module.href);
+  assert.deepEqual(fullCheckLines(waiting),
+    [...fullCheckLines(before), `Full run of ${bad.slice(0, 7)}: waiting for update checks`]);
+
+  rmSync(gate("update"));
+  await took(holding, bad);
+  await until(() => started("periodic").length, "the periodic check");
+  assert.deepEqual(entry(), before);
+
+  rmSync(gate("periodic"));
+  await passed();
+});
+
+test("the marker of a killed waiting run is ignored", limit, async () => {
+  const commit = fresh("killed-waiter");
+  writeFileSync(gate("update"), "");
+  const holding = update();
+  await until(() => started("update").length, "the update check");
+  startPeriodic("killed-waiter");
+  await until(() => waitingRun(CHURN_STATE_DIR!, repo) === commit, "the marker");
+  process.kill(Number(newestRun().pid), "SIGKILL");
+  await until(() => waitingRun(CHURN_STATE_DIR!, repo) === undefined, "the marker to be ignored");
+
+  rmSync(gate("update"));
+  await took(holding, commit);
   assert.equal(churn(["reconcile"]).status, 0);
   await passed(1);
 });

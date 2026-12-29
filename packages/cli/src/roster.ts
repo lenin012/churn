@@ -111,7 +111,8 @@ export async function rosterOf(
   await addAllowanceHolds(shown, top);
   await addHomePatches(shown);
   const release = await releaseStatus(top);
-  const checked = fullChecks.map(({ repo, lastPass, failingSince }) => ({ repo, lastPass, failingSince }));
+  const checked = fullChecks.map(({ repo, lastPass, failingSince, waitingRun }) =>
+    ({ repo, lastPass, failingSince, ...(waitingRun && { waitingRun }) }));
   return { ...roster(shown, waits), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
 }
 
