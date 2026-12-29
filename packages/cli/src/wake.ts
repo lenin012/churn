@@ -425,7 +425,8 @@ export async function wakeRun(orderId: string): Promise<void> {
           let refusal: string | undefined;
           try {
             const routed = landingDefinition(order, definition);
-            const options = { review: Boolean(reviewRole(routed)), gate: hasOwnerGate(order, routed) };
+            const layered = Boolean(routed.layeredChecks?.enabled);
+            const options = { review: Boolean(reviewRole(routed)), gate: hasOwnerGate(order, routed), layered };
             refusal = addMerge(db, orderId, "foreman", () => mergeDetached(paths, order, "foreman"), options);
           } catch (error) {
             if (!(error instanceof OwnerStepError)) throw error;

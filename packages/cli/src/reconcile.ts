@@ -2,7 +2,8 @@ import type { HcDriver } from "@churn/contracts";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
-  alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, mergeUnderWay, pendingLandings,
+  alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, type Merger, mergeUnderWay,
+  pendingLandings,
   pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, settleLost, settleStopped,
   settleUnbegun, unfinishedAttempts, type Usage,
 } from "./db.ts";
@@ -39,7 +40,14 @@ export async function reconcile(
   await sweepLines(db, paths);
   for (const { orderId, slug, repo } of deadMerges(db)) {
     if (await admission(repo)) continue;
-    if(restartMerge(db, orderId, (by) => mergeDetached(paths, { orderId, slug }, by))) await askLeadAgain(db, paths, repo);
+    let layered = false;
+    try {
+      layered = Boolean((await loadFactory(repo, undefined, { wt: false })).definition.layeredChecks?.enabled);
+    } catch {
+      // The merge is still started again, and reports the problem itself.
+    }
+    const start = (by: Merger) => mergeDetached(paths, { orderId, slug }, by);
+    if (restartMerge(db, orderId, start, { layered })) await askLeadAgain(db, paths, repo);
   }
   await reconcileFullChecks(db, paths);
   let freed = false;

@@ -1,11 +1,13 @@
-// The test line of a project (ADR 0050): runs of a repository's checks take turns, first in, first out.
+// The test line of a project (ADR 0050): runs of a repository's checks take turns. Merges and diagnostics each go in
+// the order they joined; `grantOrder` decides between the two.
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StatePaths } from "@churn/journal";
 import {
-  type Db, groupState, joinLine, lineRepos, lineTickets, lock, removeTicket, runnerLives, setTicketGroup, type Ticket,
+  type Db, grantTurn, groupState, joinLine, lineRepos, lineTickets, lock, projectedLine, removeTicket, runnerLives,
+  setTicketGroup, type Ticket,
 } from "./db.ts";
 
 const POLL_MS = 200;
@@ -190,11 +192,17 @@ export async function takeTurn(
   try {
     for (const logged = new Set<number>(); ; await sleep(POLL_MS)) {
       sweep(db, paths, repo, logged, log);
-      // Others may hold the lock too, such as a merge that does not use the line.
-      if (lineTickets(db, repo)[0]?.seq === seq && (unlock = tryLock(repoLockPath(paths, repo)))) break;
+      if (projectedLine(db, repo)[0]?.seq !== seq) continue;
+      // Others may hold the lock too, such as a merge that does not use the line. The lock comes first, so that a wait
+      // for them is not a grant.
+      if (!(unlock = tryLock(repoLockPath(paths, repo)))) continue;
+      if (grantTurn(db, repo, seq)) break;
+      unlock();
+      unlock = undefined;
     }
   } catch (error) {
     leaveLine(db, paths, seq);
+    unlock?.();
     throw error;
   }
 

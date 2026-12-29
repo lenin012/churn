@@ -8,12 +8,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { statePaths } from "@churn/journal";
 import { type Check, runCheck } from "../../src/checks.ts";
 import {
-  alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, rosterRows,
-  setTicketGroup, transaction,
+  alive, claimAttempt, createOrder, type Db, finishAttempt, joinLine, lineTickets, lock, openDb, removeTicket,
+  rosterRows, setTicketGroup, transaction,
 } from "../../src/db.ts";
 import { KILL_GRACE_MS, repoLockPath, sweepLines, takeTurn } from "../../src/test-line.ts";
-import { git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, TEST_LIMIT_MS, until } from "../env.ts";
+import { git, makeRepo, PROJECT_STATE_DIR, repo, root, churn, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import { foremanFactory } from "../foreman-factory.ts";
+import { integrationLane, integrationWorker } from "../integration-lane.ts";
 
 // The check of a landing notes its order and commit, then stays while the order has a `hold` file. It also notes an
 // overlap if the group named in `prior` still runs.
@@ -458,6 +459,128 @@ test("the roster counts only tickets that hold a place, and changes none", { tim
   await group.exitLeader();
 });
 
+/** Reserves a ticket of this process, so that its place is fixed before it waits for its turn. */
+const reserve = (db: Db, order: { repo: string; orderId: string }, merge?: "fifo" | "priority") =>
+  joinLine(db, { ...order, pid: process.pid, merge });
+
+/** Takes turns and gives each up at once, noting their names in the order of the grants. */
+function grants(db: Db, paths: ReturnType<typeof statePaths>) {
+  const got: string[] = [];
+  const take = (name: string, order: { repo: string; orderId: string }, during = () => {}) =>
+    takeTurn(db, paths, order).then(async (turn) => {
+      got.push(name);
+      during();
+      await turn.release();
+    });
+  return { got, take };
+}
+
+const placesOf = (db: Db, orders: { orderId: string }[]) => {
+  const places = new Map(rosterRows(db).map((row: any) => [row.order_id, row.linePlace]));
+  return orders.map((order) => places.get(order.orderId));
+};
+
+test("a priority merge goes ahead of waiting diagnostics, and a FIFO merge does not", { timeout: TEST_LIMIT_MS }, async () => {
+  for (const [merge, expected] of [["priority", ["m", "d1", "d2"]], ["fifo", ["d1", "d2", "m"]]] as const) {
+    const { paths, db, orders } = state(`class-${merge}`, ["/a", "/a", "/a", "/a"]);
+    const held = await takeTurn(db, paths, orders[0]!);
+    reserve(db, orders[1]!);
+    reserve(db, orders[2]!);
+    reserve(db, orders[3]!, merge);
+    const { got, take } = grants(db, paths);
+    const waiting = [take("d1", orders[1]!), take("d2", orders[2]!), take("m", orders[3]!)];
+    await held.release();
+    await Promise.all(waiting);
+    assert.deepEqual(got, expected);
+  }
+});
+
+test("at most two new merge grants go ahead of a waiting diagnostic", { timeout: TEST_LIMIT_MS }, async () => {
+  const { paths, db, orders } = state("bound", ["/a", "/a", "/a", "/a", "/a", "/a", "/a"]);
+  reserve(db, orders[0]!, "priority");
+  const held = await takeTurn(db, paths, orders[0]!);
+  reserve(db, orders[1]!);
+  // A reservation of a runner that is gone spends nothing.
+  joinLine(db, { ...orders[6]!, pid: deadPid(), merge: "priority" });
+  for (const order of orders.slice(2, 5)) reserve(db, order, "priority");
+  const unspent = () => assert.ok(lineTickets(db, "/a").every((ticket) => ticket.mergesAhead === 0));
+  placesOf(db, orders);
+  placesOf(db, orders);
+  unspent();
+
+  const { got, take } = grants(db, paths);
+  let fourth: Promise<void> | undefined;
+  const waiting = [
+    take("d", orders[1]!),
+    take("m1", orders[2]!, () => {
+      reserve(db, orders[5]!, "priority");
+      fourth = take("m4", orders[5]!);
+    }),
+    take("m2", orders[3]!),
+    take("m3", orders[4]!),
+  ];
+  // Long enough for each to poll.
+  await sleep(700);
+  unspent();
+  await held.release();
+  await Promise.all(waiting);
+  await fourth;
+  assert.deepEqual(got, ["m1", "m2", "d", "m3", "m4"]);
+});
+
+test("the roster projects the grants from the holder on, in each project", { timeout: TEST_LIMIT_MS }, async () => {
+  const { paths, db, orders } = state("projected", ["/a", "/a", "/a", "/a", "/b", "/b"]);
+  const [d, m1, m2, m3, other1, other2] = orders as [any, any, any, any, any, any];
+  reserve(db, other1);
+  reserve(db, other2, "priority");
+  reserve(db, d);
+  reserve(db, m1, "priority");
+  const first = await takeTurn(db, paths, m1);
+  reserve(db, m2, "priority");
+  reserve(db, m3, "priority");
+  // The holder joined after the diagnostic. `/b` has no holder, so its merge is first.
+  assert.deepEqual(placesOf(db, orders), [3, 1, 2, 4, 2, 1]);
+
+  await first.release();
+  const second = await takeTurn(db, paths, m2);
+  assert.deepEqual(placesOf(db, orders), [2, null, 1, 3, 2, 1]);
+
+  const { got, take } = grants(db, paths);
+  const waiting = [take("m3", m3), take("d", d)];
+  await second.release();
+  await Promise.all(waiting);
+  assert.deepEqual(got, ["d", "m3"]);
+});
+
+test("a priority merge does not start inside a diagnostic's turn", { timeout: TEST_LIMIT_MS }, async () => {
+  const { dir, paths, db, orders } = state("overlap", ["/a", "/a", "/a", "/a"]);
+  const turn = await takeTurn(db, paths, { ...orders[0]!, log: () => {} });
+  const [first, second] = [await processGroup(dir), await processGroup(dir)];
+  await turn.onStart(first.pid);
+  reserve(db, orders[1]!, "priority");
+  const taken = takeTurn(db, paths, { ...orders[1]!, log: () => {} });
+  await first.exitLeader();
+  first.kill();
+  // Between the checks.
+  await assertPending(taken);
+
+  await turn.onStart(second.pid);
+  await second.exitLeader();
+  const released = turn.release();
+  await assertPending(Promise.race([released, taken]));
+  second.kill();
+  await released;
+  await (await taken).release();
+
+  const group = await deadTicket(db, orders[2]!, dir);
+  await group.exitLeader();
+  reserve(db, orders[3]!, "priority");
+  const behind = takeTurn(db, paths, { ...orders[3]!, log: () => {} });
+  await assertPending(behind);
+  group.kill();
+  await (await behind).release();
+});
+
 /** Orders of a repository with a passed task, each on a branch of its own that adds the file of its name. */
 function passedOrders(slugs: string[], { dir = repo, factory = "t" } = {}) {
   const db = openDb(join(PROJECT_STATE_DIR, "..", factory, "churn.sqlite"));
@@ -620,4 +743,71 @@ test("the roster shows each project's own places, and one project lands while an
   assert.deepEqual([cleared.ant2, cleared.bee2, cleared.cat2], [null, null, null]);
   db.close();
   db2.close();
+});
+
+/** Turns layered checks on for `main`, with the lane and workers that they need. */
+function commitLayeredChecks() {
+  const factory = files[".factory/factory.yaml"]!.replace(/  checks:\n    fixed: \{ run: (.*) \}\n/, (_, run) =>
+    `  layeredChecks: { enabled: true, fullEveryMerges: 1000 }
+  checks:
+    fixed: { run: ${run}, level: merge }
+    typecheck: { run: "true", level: station }
+    integration: { run: "true", level: full }
+  lanes:
+${integrationLane()}`)
+    // A required check must be run by a stage.
+    .replace("checks: [fixed] }", "checks: [fixed, typecheck, integration] }");
+  for (const [name, text] of Object.entries({
+    ".factory/factory.yaml": factory,
+    ".factory/workers/reviewer/worker.md": worker("review"),
+    ...integrationWorker,
+  })) {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), text);
+  }
+  git(repo, "add", ".factory");
+  git(repo, "commit", "-q", "-m", "layered checks");
+}
+
+// Last, because it changes the factory on `main`.
+test("with layered checks a merge keeps its priority through a restart", { timeout: TEST_LIMIT_MS }, async () => {
+  rmSync(ledger);
+  commitLayeredChecks();
+  const db = passedOrders(["hen", "owl", "yak"]);
+  const base = git(repo, "rev-parse", "main");
+  const [a, b] = ["a", "b"].map((slug) => {
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "Hold the line.", direct: true, definitionHash: "",
+    });
+    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(orderId);
+    return { repo, orderId };
+  });
+  const held = await takeTurn(db, statePaths(process.env, "t"), a!);
+  const ticket = joinLine(db, { ...b!, pid: process.pid });
+  for (const slug of ["hen", "owl", "yak"]) accept(slug);
+  const shown = () => {
+    const at = places();
+    return [at.a, at.hen, at.owl, at.b, at.yak];
+  };
+  assert.deepEqual(shown(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(shown(), [1, 2, 3, 4, 5]);
+
+  const { pid } = lineTickets(db, repo).find((waiting) => waiting.orderId === "t/hen")!;
+  process.kill(pid, "SIGKILL");
+  await until(() => !alive(pid), "hen's merge to end");
+  assert.equal(churn(["reconcile"]).status, 0);
+  assert.deepEqual(shown(), [1, 5, 2, 4, 3]);
+  // The places above come out the same if hen's new ticket is FIFO, because owl and yak use up the bound.
+  const again = lineTickets(db, repo).find((waiting) => waiting.orderId === "t/hen" && waiting.pid !== pid)!;
+  assert.equal(again.merge, "priority");
+
+  await held.release();
+  await until(() => inLine(db).join() === "b,hen", "owl and yak to land");
+  const at = places();
+  assert.deepEqual([at.b, at.hen], [1, 2]);
+  assert.equal(noted().some((line) => line.startsWith("start hen ")), false);
+
+  removeTicket(db, ticket);
+  await assertLanded(db, base, ["owl", "yak", "hen"]);
+  db.close();
 });

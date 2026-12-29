@@ -44,7 +44,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | feature target | The branch that a feature's slices land on before the feature reaches the default branch. |
 | landing order | The work order that lands a whole feature target on the default branch, made with the feature's slices. |
 | tester-fixer | The role of the blueprint's verify stage. It tests a whole change and fixes what fails. |
-| test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined. |
+| test line | A project's one queue for the turns to run tests before a final landing. One has the turn, and the rest wait in the order they joined, but with layered checks up to two merges go ahead of the oldest waiting diagnostic (ADR 0099). |
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
@@ -221,3 +221,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0096](0096-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
 | [0097](0097-opt-in-to-curator-defaults.md) | The owner may opt a request in to the curator's defaults | proposed |
 | [0098](0098-reserve-adr-numbers-at-hand-in.md) | Hand in reserves a work order's ADR numbers | proposed |
+| [0099](0099-bounded-merge-priority-in-the-test-line.md) | With layered checks, merges get bounded priority in the test line | proposed |

@@ -6,6 +6,7 @@
   - Of [0030](0030-merges-wait-in-line-and-a-failed-merge-is-an-event.md): "The lock is not first come, first served."
   - Of [0040](0040-a-dead-merge-is-started-again.md): "A check that was running when its merge was killed may run on beside the restarted merge's check." It stays true only for a process that left the check's group.
 - Affected by [0053](0053-a-tester-fixer-finishes-a-feature.md) (proposed).
+- Changed in part by [0099](0099-bounded-merge-priority-in-the-test-line.md) (proposed), for projects with layered checks: the order between merges and diagnostics. The order within each class, the repository lock and the dead-runner rule stay.
 
 ## Context
 

@@ -651,6 +651,13 @@ export const migrations = [
      reserved_at TEXT NOT NULL,
      PRIMARY KEY (order_id, number)
    );`,
+  // The class of a ticket of the test line (NULL is a diagnostic), whether it got the turn, and how many merges went
+  // ahead of a waiting diagnostic. The merges already in line keep their order.
+  `ALTER TABLE test_line ADD COLUMN "merge" TEXT CHECK ("merge" IN ('fifo', 'priority'));
+   ALTER TABLE test_line ADD COLUMN granted INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE test_line ADD COLUMN merges_ahead INTEGER NOT NULL DEFAULT 0;
+   UPDATE test_line SET "merge" = 'fifo' WHERE EXISTS (SELECT 1 FROM merges
+     WHERE merges.order_id = test_line.order_id AND merges.pid = test_line.pid);`,
 ];
 
 export type Db = DatabaseSync;
@@ -1476,7 +1483,7 @@ export function rosterRows(db: Db) {
   /** The order's lowest place in its repository's line, from 1. A ticket that a sweep would remove holds none. */
   const linePlace = (repo: string, orderId: string) => {
     let line = lines.get(repo);
-    if (!line) lines.set(repo, (line = lineTickets(db, repo).filter(occupies)));
+    if (!line) lines.set(repo, (line = projectedLine(db, repo)));
     const at = line.findIndex((ticket) => ticket.orderId === orderId);
     return at < 0 ? null : at + 1;
   };
@@ -2898,6 +2905,11 @@ export interface Ticket {
   /** The process group of the runner's newest check, and when its leader started. */
   group: number | null;
   groupStarted: string | null;
+  /** NULL for a diagnostic. A final merge has the class of the layered checks switch when it was asked. */
+  merge: "fifo" | "priority" | null;
+  granted: number;
+  /** How many merges were granted the turn while this diagnostic was the oldest one waiting. */
+  mergesAhead: number;
 }
 
 export const runnerLives = ({ pid, started }: Ticket) => started !== null && startTime(pid) === started;
@@ -2917,10 +2929,52 @@ export function groupState({ group, groupStarted }: Pick<Ticket, "group" | "grou
 /** Whether the ticket is still in the line: its runner lives, or something of its check may still run. */
 const occupies = (ticket: Ticket) => runnerLives(ticket) || groupState(ticket) !== "ended";
 
-/** The tickets of the repository, the one that has the turn first. */
+/** The tickets of the repository, in the order they joined. */
 export function lineTickets(db: Db, repo: string): Ticket[] {
-  const columns = `seq, order_id AS orderId, pid, started, group_pid AS "group", group_started AS groupStarted`;
+  const columns = `seq, order_id AS orderId, pid, started, group_pid AS "group", group_started AS groupStarted,
+    "merge", granted, merges_ahead AS mergesAhead`;
   return db.prepare(`SELECT ${columns} FROM test_line WHERE repo = ? ORDER BY seq`).all(repo) as unknown as Ticket[];
+}
+
+/** How many merges may go ahead of the oldest waiting diagnostic. */
+const MERGES_AHEAD = 2;
+
+/** A group proves a turn too, for a ticket of the code before `granted`. */
+const hasTurn = (ticket: Ticket) => Boolean(ticket.granted) || ticket.group !== null;
+
+/**
+ * The order in which these tickets, given in the order they joined, get the turn if no other joins: the holder, then
+ * merges and diagnostics, each in the order they joined. A priority merge goes first until `MERGES_AHEAD` went ahead
+ * of the diagnostic; any other merge goes first if it joined first.
+ */
+export function grantOrder(tickets: Ticket[]): Ticket[] {
+  const line = tickets.filter(hasTurn);
+  const merges = tickets.filter((ticket) => !hasTurn(ticket) && ticket.merge);
+  const diagnostics = tickets.filter((ticket) => !hasTurn(ticket) && !ticket.merge);
+  let ahead = diagnostics[0]?.mergesAhead ?? 0;
+  while (merges.length && diagnostics.length) {
+    const mergeFirst =
+      merges[0]!.merge === "priority" ? ahead < MERGES_AHEAD : merges[0]!.seq < diagnostics[0]!.seq;
+    line.push(mergeFirst ? merges.shift()! : diagnostics.shift()!);
+    ahead = mergeFirst ? ahead + 1 : (diagnostics[0]?.mergesAhead ?? 0);
+  }
+  return [...line, ...merges, ...diagnostics];
+}
+
+/** The tickets that hold a place in the repository's line, in the order of their turns. */
+export const projectedLine = (db: Db, repo: string) => grantOrder(lineTickets(db, repo).filter(occupies));
+
+/** Gives the ticket the turn, if it is the next to have it. Says whether it has it. */
+export function grantTurn(db: Db, repo: string, seq: number): boolean {
+  return transaction(db, () => {
+    const [next, ...rest] = projectedLine(db, repo);
+    if (next?.seq !== seq) return false;
+    if (next.granted) return true;
+    db.prepare("UPDATE test_line SET granted = 1 WHERE seq = ?").run(seq);
+    const waiting = next.merge && rest.find((ticket) => !ticket.merge && !hasTurn(ticket));
+    if (waiting) db.prepare("UPDATE test_line SET merges_ahead = merges_ahead + 1 WHERE seq = ?").run(waiting.seq);
+    return true;
+  });
 }
 
 export function lineRepos(db: Db): string[] {
@@ -2928,15 +2982,18 @@ export function lineRepos(db: Db): string[] {
 }
 
 /** The ticket of this runner for the order, which it gets at the back of the line if it has none. */
-export function joinLine(db: Db, { orderId, repo, pid }: { orderId: string; repo: string; pid: number }): number {
+export function joinLine(
+  db: Db,
+  { orderId, repo, pid, merge }: { orderId: string; repo: string; pid: number; merge?: Ticket["merge"] },
+): number {
   const started = startTime(pid) ?? null;
   return transaction(db, () => {
     const found = db
       .prepare("SELECT seq FROM test_line WHERE repo = ? AND order_id = ? AND pid = ? AND started IS ?")
       .get(repo, orderId, pid, started);
     if (found) return found.seq as number;
-    const added = db.prepare("INSERT INTO test_line (repo, order_id, pid, started) VALUES (?, ?, ?, ?)").run(
-      repo, orderId, pid, started);
+    const added = db.prepare(`INSERT INTO test_line (repo, order_id, pid, started, "merge") VALUES (?, ?, ?, ?, ?)`)
+      .run(repo, orderId, pid, started, merge ?? null);
     return Number(added.lastInsertRowid);
   });
 }
@@ -3057,6 +3114,9 @@ export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailur
   });
 }
 
+/** The class of a merge's ticket, fixed when the merge is asked: only layered checks give it priority. */
+const mergeClass = (layered: boolean) => (layered ? "priority" : "fifo");
+
 /**
  * Starts a merge process and records it, or returns why not. With `leftover`, a merged order is not refused. A killed
  * merge leaves its row, which the next one replaces.
@@ -3066,7 +3126,7 @@ export function addMerge(
   orderId: string,
   by: Merger,
   start: () => number | undefined,
-  { leftover = false, review = false, gate = false } = {},
+  { leftover = false, review = false, gate = false, layered = false } = {},
 ): string | undefined {
   // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
   // callers at once wait for each other in the same way.
@@ -3079,7 +3139,9 @@ export function addMerge(
       "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
     ).run(orderId, pid, startTime(pid) ?? null, now(), by);
     // The place in line is the order of asking, not of when the process gets to run. A slice lands without the line.
-    if (!featureOf(db, orderId)) joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
+    if (!featureOf(db, orderId)) {
+      joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
+    }
     return undefined;
   });
 }
@@ -3097,7 +3159,12 @@ export function deadMerges(db: Db): { orderId: string; slug: string; repo: strin
  * Starts a dead merge once more, for the same asker, and blocks the order when that one has died too. A merge that died
  * before its checks does not count. Says whether it blocked an open order.
  */
-export function restartMerge(db: Db, orderId: string, start: (by: Merger) => number | undefined): boolean {
+export function restartMerge(
+  db: Db,
+  orderId: string,
+  start: (by: Merger) => number | undefined,
+  { layered = false } = {},
+): boolean {
   // Read again under the write lock, so that of two callers only one starts a process.
   return transaction(db, () => {
     const row = db.prepare("SELECT pid, started, doing, asked_by, restarted FROM merges WHERE order_id = ?").get(orderId);
@@ -3112,7 +3179,9 @@ export function restartMerge(db: Db, orderId: string, start: (by: Merger) => num
     db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
       .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
     // At the back of the line. The dead runner's ticket stays until nothing of its check runs.
-    if (!featureOf(db, orderId)) joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid });
+    if (!featureOf(db, orderId)) {
+      joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
+    }
     return false;
   });
 }

@@ -128,7 +128,9 @@ export async function merge(orderId: string): Promise<void> {
     }
     const review = Boolean(reviewRole(definition));
     const gate = hasOwnerGate(order, definition);
-    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), { leftover, review, gate });
+    const layered = Boolean(definition.layeredChecks?.enabled);
+    const options = { leftover, review, gate, layered };
+    const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), options);
     if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
   } finally {
