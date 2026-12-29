@@ -27,7 +27,7 @@ import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { isLineAssembly } from "./line-assembly.ts";
 import { writeMemory } from "./memory.ts";
-import { orderGit } from "./order-git.ts";
+import { matchedPaths, orderGit } from "./order-git.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
 import {
   isReleaseSource, landedNotice, readWithOwnLoader, settleRuntimeWait, UPDATE_STEP, waitMessage,
@@ -464,11 +464,8 @@ export function laneEditProblem(
 
 /** The paths that the branch changes and that match a gitignore-style pattern. Git's own matcher decides. */
 export async function protectedChanges(worktree: string, target: string, patterns: string[]): Promise<string[]> {
-  // Without a pattern, `ls-files -i` fails.
-  if (!patterns.length) return [];
-  // `--with-tree` adds the files that the branch deletes, which its index no longer lists.
-  const args = ["ls-files", "-c", "-i", "-z", `--with-tree=${target}`, ...patterns.flatMap((pattern) => ["-x", pattern])];
-  const matched = new Set(orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity }).split("\0"));
+  const matched = matchedPaths(worktree, target, patterns);
+  if (!matched.size) return [];
   return (await wtDriver.changedPaths(worktree, target)).filter((path) => matched.has(path));
 }
 

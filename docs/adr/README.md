@@ -50,6 +50,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
 | changed files list | What a brief gives in place of the whole diff: each changed file with its line counts, and the one command that shows one file's diff (ADR 0115). |
+| generated file | A lock file, or a file that `x-churn.generatedPaths` matches. A first review lists it in place of its patch (ADR 0117). |
 | finding kind | What a reviewer records about a required finding: `wrong-behavior`, `missing-test`, `weakened-check`, `outside-plan` or `other` (ADR 0096). |
 | finding record | One finding of a review as stored: its stable id, file, lines, kind, whether it is required, its text, and `open` or `fixed` (ADR 0114). |
 | revision | The owner's directions that send a change back, at an owner-merge stop (ADR 0091) or an owner gate (ADR 0083). It approves nothing. |
@@ -120,6 +121,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | terminal | An hc terminal: where a worker or the owner's program runs. |
 | worktree | A separate checkout for one work order's branch, made by `wt`. |
 | brief | The instructions that a task gives its worker. |
+| brief section | One part of a brief with a fixed id, heading and place, which the brief's contents list names (ADR 0117). |
 | workspace | A group of terminals in Herdr. It is not a project. |
 | Studio | The herdr-app layout and mods for the owner: Churn Studio. |
 | onboarding | Giving a repository a factory and registering it as a project: `churn onboard`. |
@@ -242,5 +244,6 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0112](0112-record-and-restore-landing-metrics.md) | Store default-branch landing metrics and allow an explicit owner restore of missing historical values | proposed |
 | [0113](0113-start-the-tester-fixer-cold.md) | The tester-fixer of a one-order feature starts cold | proposed |
 | [0114](0114-store-typed-review-findings.md) | A review's findings are stored as checked records with stable ids | proposed |
-| [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand | proposed |
+| [0115](0115-scope-review-brief-diffs.md) | A repeat review and the tester-fixer get the changed files, and one-file diffs on demand (0117 supersedes in part that a first review of a work order's code keeps the whole diff) | proposed |
 | [0116](0116-ship-line-assembly.md) | Ship `line-assembly`, a lane for changes to a factory, with a runtime-supplied reference and definition check | proposed |
+| [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |

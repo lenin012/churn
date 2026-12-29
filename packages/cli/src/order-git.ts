@@ -13,6 +13,17 @@ const NO_HOOKS = [
   "core.hooksPath=/dev/null", "core.fsmonitor=false", ...EVENTS.map((event) => `hook.${event}.enabled=false`),
 ].flatMap((setting) => ["-c", setting]);
 
+/**
+ * The paths of the worktree's index and of `base` that match a gitignore-style pattern. Git's own matcher decides.
+ */
+export function matchedPaths(worktree: string, base: string, patterns: string[]): Set<string> {
+  // Without a pattern, `ls-files -i` fails.
+  if (!patterns.length) return new Set();
+  // `--with-tree` adds the files that the branch deletes, which its index no longer lists.
+  const args = ["ls-files", "-c", "-i", "-z", `--with-tree=${base}`, ...patterns.flatMap((pattern) => ["-x", pattern])];
+  return new Set(orderGit(["-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity }).split("\0"));
+}
+
 /** Runs Git without hooks, for calls on an order's worktree, where a worker can change what a hook runs. */
 export function orderGit(args: string[], options: ExecFileSyncOptionsWithStringEncoding): string;
 export function orderGit(args: string[], options?: ExecFileSyncOptions): Buffer;

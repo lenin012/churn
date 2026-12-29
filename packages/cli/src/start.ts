@@ -15,7 +15,7 @@ import { type BriefSections, lastRunDir, type StatePaths, writeBrief, writeFileA
 import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
-import { type ChangedFiles, changedFiles, changedFilesSection } from "./brief-diff.ts";
+import { type ChangedFiles, changedFiles, changedFilesSection, omittedFilesSection, splitReviewDiff } from "./brief-diff.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
@@ -453,6 +453,8 @@ export async function launchAttempt(
     // Without the commit there is no baseline, and none is guessed.
     const read = !reviewedPatch && previous?.commit ? await wtDriver.resolve(worktree.path, previous.commit) : undefined;
     let listed: ChangedFiles | undefined;
+    /** The files whose patches a first review leaves out of its diff. */
+    let omitted: ChangedFiles | undefined;
     if (reviewedPatch) {
       const { base: commit, proposed, tree } = reviewedPatch;
       if (!proposed || !tree) throw new Error(`cannot review ${orderId}: it has no proposed patch of the home`);
@@ -469,9 +471,17 @@ export async function launchAttempt(
       // A tester-fixer has its findings or failed checks, and a repeat review with a baseline has the earlier findings and
       // the fix: they open the files that they need. Every other review reads the whole diff.
       if (role.kind === "verify" || (previous?.findings && read)) listed = changedFiles(worktree.path, target, base);
-      const change: BriefSections = listed
-        ? { changedFiles: changedFilesSection(what, target, listed) }
-        : { diff: diffSection(what, target, await wtDriver.diff(worktree.path, target)) };
+      const change: BriefSections = {};
+      if (listed) change.changedFiles = changedFilesSection(what, target, listed);
+      else {
+        let diff = await wtDriver.diff(worktree.path, target);
+        if (reviewing && !previous) {
+          // The attempt's definition, so that the change under review cannot choose what is left out.
+          ({ patch: diff, omitted } = splitReviewDiff(worktree.path, target, base, diff, definition.generatedPaths ?? []));
+          if (omitted) change.omittedFiles = omittedFilesSection(omitted);
+        }
+        change.diff = diffSection(what, target, diff, Boolean(omitted));
+      }
       if (feature) {
         const slices = feature.slices.map((slice) =>
           ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
@@ -522,6 +532,7 @@ export async function launchAttempt(
     const named = role.kind === "implement"
       ? selected.filter((name) => checks.some((check) => check.name === name))
       : [];
+    const fileDiffs = listed ?? omitted;
     const launch = await adapter.prepare({
       runId: id,
       role,
@@ -535,10 +546,10 @@ export async function launchAttempt(
       home: factory.home,
       namesFilesOf: named.length ? named : undefined,
       // A file with its own diff in the brief has no command.
-      fileDiffs: listed && {
-        from: listed.from,
-        to: listed.to,
-        paths: listed.files.filter((file) => file.diff === undefined).map((file) => file.path),
+      fileDiffs: fileDiffs && {
+        from: fileDiffs.from,
+        to: fileDiffs.to,
+        paths: fileDiffs.files.filter((file) => file.diff === undefined).map((file) => file.path),
       },
     });
     const record: AttemptRecord = {

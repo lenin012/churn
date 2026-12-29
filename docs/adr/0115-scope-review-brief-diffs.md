@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-29
 - Supersedes in part [0086](0086-follow-up-reviews-check-findings-and-fixes.md): that a repeat review's brief holds the whole diff.
+- Superseded in part by [0117](0117-unify-worker-briefs.md) (proposed): that a first review of a work order's code keeps the whole diff.
 
 ## Context
 

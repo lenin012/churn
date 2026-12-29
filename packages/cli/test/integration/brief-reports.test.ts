@@ -1,7 +1,8 @@
 // A worker brief holds one copy of each report. Only an order in a lane has stages, whose reports the brief also
 // lists. The real hc and wt, a fake model, and stub workers.
-import { churn, CHURN_STATE_DIR, HOME, makeRepo, PROJECT_STATE_DIR, repo, TEST_LIMIT_MS, until, worker } from "../env.ts";
+import { churn, CHURN_STATE_DIR, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,6 +48,7 @@ workerDefaults:
 x-churn:
   id: t
   account: personal
+  generatedPaths: ["dist/**"]
   merge:
     target: main
     policy: auto
@@ -72,6 +74,10 @@ ${blueprint.replace(/^ {4}/gm, "")}`,
   ".factory/workers/implementer/worker.md": worker("implement"),
   ".factory/workers/reviewer/worker.md": worker("review"),
   ".factory/workers/tester-fixer/worker.md": worker("verify"),
+  // For the first review that leaves patches out.
+  "dist/out.js": "built-one\n",
+  "package-lock.json": "locked-one\n",
+  "dead.txt": "buried-one\n",
 });
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 const options = { timeout: TEST_LIMIT_MS };
@@ -196,7 +202,9 @@ for (const [slug, change, baseline] of [
   test(`a repeat review of a ${slug} report reads the whole diff`, options, async () => {
     seed(slug, foreman((prompt) => {
       if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
-      if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
+      if (prompt.includes("(planner) ended.")) {
+        return ["implementer", `write fixed yes\nwrite package-lock.json locked-${slug}\n${report("WORK-ONE")}`];
+      }
       if (prompt.includes("The review asked for changes")) {
         // Before the repeat review is added, so before its brief is written.
         withDb((db) => db.exec(`UPDATE attempts SET ${change} WHERE attempt_id = '${slug}/reviewer/1'`));
@@ -212,6 +220,9 @@ for (const [slug, change, baseline] of [
     const brief = briefOf(`${slug}/reviewer/2`);
     assert.match(brief, /\n## Diff\n/);
     assert.doesNotMatch(brief, /## Changed files/);
+    // Only a first review leaves patches out.
+    assert.match(brief, new RegExp(`\\n\\+locked-${slug}\\n`));
+    assert.doesNotMatch(brief, /## Files not pasted/);
     assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
     // A legacy report keeps its text without finding ids, and its commit still gives the fix diff.
     assert.equal(brief.includes('"text": "As the summary says."'), !baseline, brief);
@@ -259,6 +270,33 @@ test("the reviewer and the tester-fixer of a one-order feature get the plan and 
   assert.match(brief, /## The review of the whole change[\s\S]+FINDINGS/);
   withLink(brief, "plan");
   withLink(brief, "review");
+});
+
+test("a first review lists generated, lock and deleted files in place of their patches", options, async () => {
+  seed("generated", foreman((prompt) => {
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: rebuild.")];
+    if (prompt.includes("(planner) ended.")) {
+      const script = ["write fixed yes", "write kept.txt kept-two", "write dist/out.js built-two",
+        "write package-lock.json locked-two", "churn rm dead.txt", report("WORK-ONE")];
+      return ["implementer", script.join("\n")];
+    }
+    return prompt.includes("(implementer) ended.") ? ["reviewer", "say OUTCOME: approve"] : undefined;
+  }));
+  await ended("generated/reviewer/1");
+
+  const brief = briefOf("generated/reviewer/1");
+  const listed = sectionOf(brief, "Files not pasted");
+  assert.match(listed, /\n- `dead\.txt`: \+0 -1, deleted\n- `dist\/out\.js`: \+1 -1, generated\n- `package-lock\.json`: \+1 -1, generated\n/);
+  const patch = sectionOf(brief, "Diff");
+  assert.match(patch, /without the patches of the files in the section `Files not pasted`/);
+  assert.match(patch, /\n\+kept-two\n/);
+  assert.doesNotMatch(brief, /built-two|locked-two|buried-one/);
+
+  const command = /\n(git --no-pager .+ -- )<path>\n/.exec(listed)![1]!;
+  const worktree = git(repo, "worktree", "list", "--porcelain").split("\n\n")
+    .find((entry) => entry.endsWith("\nbranch refs/heads/churn/generated"))!.split("\n")[0]!.slice("worktree ".length);
+  const shown = execFileSync("sh", ["-c", `${command}dist/out.js`], { cwd: worktree, encoding: "utf8" });
+  assert.match(shown, /^diff --git a\/dist\/out\.js b\/dist\/out\.js\n[\s\S]+\n-built-one\n\+built-two\n$/);
 });
 
 test("a report that equals the plan's text is still shown under its own stage", options, async () => {
