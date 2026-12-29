@@ -186,8 +186,8 @@ test("retries-15: an implementer of a standalone order resumes the step before i
   assert.notEqual(sessionOf(third.id), sessionOf(first.id));
 });
 
-test("retries-15: in a one-order feature the implementer and then the tester-fixer resume, and the review is cold", async (t) => {
-  const { db, step, launch, choose, sessionOf, mergeFails } = await station(t, "whole");
+test("retries-15: in a one-order feature the implementer resumes, and the review and each tester-fixer are cold", async (t) => {
+  const { step, launch, sessionOf, mergeFails } = await station(t, "whole");
   const first = await step("implementer");
   const second = await step("implementer");
   assert.equal(second.record.resumes, first.id);
@@ -195,13 +195,12 @@ test("retries-15: in a one-order feature the implementer and then the tester-fix
   assert.equal(review.record.resumes, undefined);
   assert.notEqual(sessionOf(review.id), sessionOf(second.id));
 
-  const chosen = await choose(fixer);
-  assert.deepEqual([chosen.resumes, chosen.sessionId, chosen.renderPrompt], [second.id, sessionOf(first.id), true]);
-  setNotStarted(db, `a/${fixer}/1`, "only asked");
   const fixed = await step(fixer);
-  assert.equal(fixed.record.resumes, second.id);
+  assert.equal(fixed.record.resumes, undefined);
   mergeFails(failures.check);
-  assert.equal((await launch(fixer)).record.resumes, fixed.id);
+  const again = await launch(fixer);
+  assert.equal(again.record.resumes, undefined);
+  assert.equal(new Set([second, review, fixed, again].map(({ id }) => sessionOf(id))).size, 4);
 });
 
 const always: [kind: Parameters<typeof station>[1], role: string][] = [
@@ -679,9 +678,9 @@ test("retries-22: the report counts the required findings of known kinds in the 
   assert.ok(Object.values(seen).every((n) => n > 10), JSON.stringify(seen));
 });
 
-test("retries-22: no other source file of the command knows the kinds of findings", () => {
+test("retries-22: apart from the check of finding records, no other source file of the command knows the kinds", () => {
   const src = new URL("../../src/", import.meta.url);
   const knowing = readdirSync(src).filter((file) => file.endsWith(".ts"))
     .filter((file) => /requiredKinds|wrong-behavior|missing-test|weakened-check|outside-plan/.test(readFileSync(new URL(file, src), "utf8")));
-  assert.deepEqual(knowing, ["report.ts"]);
+  assert.deepEqual(knowing.sort(), ["report.ts", "review-findings.ts"]);
 });

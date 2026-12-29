@@ -66,7 +66,9 @@ Object.assign(childProcess, {
   },
   execFileSync(file: string, args: string[], options?: object) {
     const [command, ...rest] = args.slice(args.indexOf("-C") + 2);
-    if (file !== "git" || command !== "diff" || rest.some((arg) => arg.includes("..."))) {
+    // The changed files of a brief are no fix diff.
+    const listed = rest.includes("--numstat") || rest.includes("--name-status");
+    if (file !== "git" || command !== "diff" || listed || rest.some((arg) => arg.includes("..."))) {
       return others.execFileSync(file, args, options);
     }
     world.compared.push(rest.slice(-3, -1));
