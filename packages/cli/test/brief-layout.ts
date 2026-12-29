@@ -1,5 +1,33 @@
 // How the tests read a brief.
 import assert from "node:assert/strict";
+import { briefSections } from "@churn/journal";
+
+const reference: string[] = briefSections.slice(briefSections.findIndex(([id]) => id === "goal")).map(([, heading]) => heading);
+
+/**
+ * That the contents come first and are right about every section, and that the sections are exactly the expected ones,
+ * in the order of the schema.
+ */
+export function assertLayout(brief: string, expected: string[]): void {
+  assert.match(brief, /^# Attempt \S+\n\n## Contents\n\n/, brief);
+  const lines = brief.split("\n");
+  const start = brief.indexOf("## Contents");
+  const contents = brief.slice(start, brief.indexOf("\n## ", start));
+  const rows = [...contents.matchAll(/^- (.+): lines (\d+)-(\d+), (\d+) bytes$/gm)];
+  const headings = rows.map((row) => row[1]!);
+  assert.deepEqual(headings, expected, brief);
+  assert.deepEqual(headings, briefSections.map(([, heading]) => heading as string).filter((heading) => headings.includes(heading)), brief);
+  const texts = rows.map(([, heading, first, last, bytes]) => {
+    const text = lines.slice(Number(first) - 1, Number(last)).join("\n");
+    assert.ok(text.startsWith(`## ${heading}\n\n`), `${heading} at line ${first}:\n${brief}`);
+    assert.equal(Buffer.byteLength(text), Number(bytes), `${heading}:\n${brief}`);
+    return text;
+  });
+  // The ranges and the blank lines between them are the whole brief after its contents.
+  assert.ok(brief.endsWith(`${contents}\n${texts.join("\n\n")}\n`), brief);
+  const report = headings.indexOf("Report");
+  assert.ok(report >= 0 && headings.every((heading, i) => !reference.includes(heading) || i > report), brief);
+}
 
 /** The text of a brief's section, up to the next `## ` line. */
 export function sectionOf(brief: string, heading: string): string {

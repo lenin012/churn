@@ -53,10 +53,12 @@ test("every section id renders under its heading, and outcomes of its own ask fo
 
 test("the brief holds the owner's text and asks for an outcome line", async (t) => {
   const runDir = (await temporaryState(t)).attempt("health/implementer/2");
-  const path = await writeBrief(runDir, { attemptId: "health/implementer/2", brief: "# Add a health route\n\nReturn 200.\n" });
+  const sections = { assignment: "# Add a health route\n\nReturn 200.\n" };
+  const path = await writeBrief(runDir, { attemptId: "health/implementer/2", sections });
   assert.equal(path, join(runDir, "brief.md"));
   const brief = await readFile(path, "utf8");
-  assert.match(brief, /^# Attempt health\/implementer\/2\n\n# Add a health route\n\nReturn 200\.\n\n## Outcomes\n/);
+  assert.equal(brief, renderBrief({ attemptId: "health/implementer/2", sections }));
+  assert.match(brief, /\n## Assignment\n\n# Add a health route\n\nReturn 200\.\n\n## Outcomes\n/);
   assert.match(brief, /\n## Report\n\nEnding your turn ends your attempt\. If you started a command in the background, wait for it in the foreground before you report\.\n\nFinish with a final message /);
   assert.match(brief, /`OUTCOME: done`, `OUTCOME: needs_input`, `OUTCOME: failed`\. Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work\.\n$/);
 });
@@ -64,7 +66,8 @@ test("the brief holds the owner's text and asks for an outcome line", async (t) 
 test("a brief and a report may have outcomes of their own, and then no commit subject is asked for", async (t) => {
   const runDir = (await temporaryState(t)).attempt("health/reviewer/1");
   const outcomes = { approve: "Fine.", failed: "No." };
-  const brief = await readFile(await writeBrief(runDir, { attemptId: "health/reviewer/1", brief: "Review.", outcomes }), "utf8");
+  const sections = { assignment: "Review." };
+  const brief = await readFile(await writeBrief(runDir, { attemptId: "health/reviewer/1", sections, outcomes }), "utf8");
   assert.match(brief, /## Outcomes\n\n- `approve`: Fine\.\n- `failed`: No\.\n/);
   assert.match(brief, /Put the outcome alone on its last line, as `OUTCOME: approve`, `OUTCOME: failed`\.\n$/);
   assert.doesNotMatch(brief, /COMMIT/);

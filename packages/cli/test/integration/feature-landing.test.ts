@@ -3,7 +3,7 @@ import { git, repo, until } from "../env.ts";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { sectionOf } from "../brief-layout.ts";
+import { assertLayout, sectionOf } from "../brief-layout.ts";
 import {
   attemptsOf, briefOf, commitOnMain, deliver, enroll, held, holdLine, inLine, ledger, ledgerLines, mainHead, merged,
   mergeFailures, model, needing, options, orderOf, repairing, rolesOf, rows, slice, testProofs,
@@ -42,6 +42,10 @@ test("slices land on the feature branch, and the proved whole feature lands on m
       assert.ok(brief.includes(part), `${title}: ${part}`);
     }
   }
+  assertLayout(brief, [
+    "Assignment", "Outcomes", "Report", "The feature's need", "Settled decisions", "Draft decisions", "Draft assumptions",
+    "Slices", "Changed files",
+  ]);
   assert.doesNotMatch(brief, /diff --git/);
   assert.deepEqual(sectionOf(brief, "Changed files").match(/(?<=^- `)[^`]+(?=`: \+1 -0$)/gm), ["proof-one", "proof-two"]);
 

@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, gatewayProblem, stubAdapter } from "@churn/agents";
 import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
-  type Role, type UserConfig,
+  type UserConfig,
 } from "@churn/contracts";
 import { checkAccount, factoryId, laneDefinition, loadDefinition, loadUserConfig, resolveLane } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
-import { type BriefSections, briefSections, lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
+import { type BriefSections, lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
@@ -278,7 +278,10 @@ export interface ClaimedAttempt {
   role: string;
   repo: string;
   title: string;
+  /** The task's own words. */
   brief: string;
+  /** What the wake adds to them in the brief. */
+  sections?: BriefSections;
   checks: string[];
   runDir: string;
   startedAt: string;
@@ -300,20 +303,6 @@ ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subj
 
 const unfinishedSection = (attemptId: string) => `The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
 Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
-
-/**
- * The text that the sections make in a brief, in the order that they were filled. It goes away once briefs are
- * rendered by the schema, which names three of these headings otherwise.
- */
-function sectionsText(sections: BriefSections, kind: Role["kind"]): string {
-  const headings = new Map<string, string>(briefSections);
-  if (kind === "spec") headings.set("goal", "The feature");
-  if (kind === "implement") headings.set("plan", "The plan");
-  return Object.entries(sections)
-    .filter(([, body]) => body.trim())
-    .map(([id, body]) => `\n\n${id === "settled" ? "" : `## ${headings.get(id)}\n\n`}${body}`)
-    .join("");
-}
 
 /**
  * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
@@ -524,8 +513,11 @@ export async function launchAttempt(
     if (session.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
     if (role.kind === "spec" || role.kind === "implement") sections.adrNumbers = adrNumbersSection(adrNumbersOf(db, orderId));
-    const brief = attempt.brief + sectionsText(sections, role.kind);
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief, outcomes: review?.outcomes });
+    const briefPath = await writeBrief(runDir, {
+      attemptId: id,
+      sections: { assignment: attempt.brief, ...attempt.sections, ...sections },
+      outcomes: review?.outcomes,
+    });
 
     const named = role.kind === "implement"
       ? selected.filter((name) => checks.some((check) => check.name === name))

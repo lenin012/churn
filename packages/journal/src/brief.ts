@@ -96,16 +96,10 @@ export function renderBrief({
 /** Writes brief.md into the run directory and returns its path. Only an attempt that can be `done` may name a commit. */
 export async function writeBrief(
   runDir: string,
-  { attemptId, brief, outcomes = defaultOutcomes }: { attemptId: string; brief: string; outcomes?: Record<string, string> },
+  brief: Parameters<typeof renderBrief>[0],
 ): Promise<string> {
-  const sections = [
-    `# Attempt ${attemptId}`,
-    brief.trim(),
-    `## Outcomes\n\n${outcomesText(outcomes)}`,
-    `## Report\n\n${reportText(outcomes)}`,
-  ];
   const path = join(runDir, "brief.md");
-  await writeFileAtomic(path, `${sections.join("\n\n")}\n`);
+  await writeFileAtomic(path, renderBrief(brief));
   return path;
 }
 

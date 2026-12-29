@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { FactoryDefinition, HcDriver, HcTerminal } from "@churn/contracts";
 import { LaneError } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
-import { lastRunDir, type StatePaths } from "@churn/journal";
+import { type BriefSections, lastRunDir, type StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
@@ -116,7 +116,7 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
 }
 
 const failedCheck = (what: string, logPath: string, maxChars: number) =>
-  `## ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
+  `### ${what}. From its log:\n\nWhole log: ${resolve(logPath)}\nThe end of a log may show only the last package, so read the whole log for other failures.\n\n~~~~\n${excerpt(logPath, LOG_LINES, maxChars)}\n~~~~`;
 
 /**
  * If the event ended a review whose outcome opens the lane's owner gate, blocks the order at it and settles the event.
@@ -194,16 +194,16 @@ function stageSections(
     const path = `Full result: ${resolve(report.runDir, "attempt-result.json")}`;
     return [[`### ${other}`, path, ...(held.includes(report.runDir) ? [] : [report.summary.trim()])].join("\n\n")];
   });
-  const sections = [
-    [
-      `## Stage: ${name}`,
+  const sections: BriefSections = {
+    stage: [
+      `Stage: ${name}`,
       prompt.trim(),
       ...(inputs ? [`Inputs: ${inputs}`] : []),
       ...(outputs ? [`Outputs: ${outputs}`] : []),
       ...(evidence ? [`Evidence directory: ${evidence}`] : []),
     ].join("\n\n"),
-    ...(earlier.length ? [["## Reports of earlier stages", ...earlier].join("\n\n")] : []),
-  ];
+    earlierReports: earlier.join("\n\n"),
+  };
   return { sections, shown };
 }
 
@@ -260,13 +260,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const staged = attempt.stage === null
       ? undefined
       : stageSections(db, order.orderId, factory.definition, attempt.stage, held, evidence);
-    const brief = [
-      attempt.brief.trim(),
-      ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
-      ...(staged?.sections ?? []),
-      // The reviewer judges the revision anew.
-      ...(directions ? [`## The owner's directions\n\n${directions}`] : []),
-      ...(findings ? [`## The review asked for changes. Its findings:\n\n${findings}`] : []),
+    const failed = [
       ...attempt.failedChecks.map((check) =>
         failedCheck(`The last attempt failed the check \`${check.name}\``, check.logPath, logChars),
       ),
@@ -278,7 +272,15 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
           logChars,
         ),
       ) : []),
-    ].join("\n\n");
+    ];
+    const sections: BriefSections = {
+      note: attempt.note ?? undefined,
+      ...staged?.sections,
+      // The reviewer judges the revision anew.
+      directions,
+      findings: findings ? `The review asked for changes. Its findings:\n\n${findings}` : undefined,
+      failedChecks: failed.join("\n\n"),
+    };
     await freeName(hc, order.slug, role, paths.root);
     // Read again, because the claim may be old by now.
     const allowance = (await startAllowances(factory, order.repo, paths.top, [role]))[role];
@@ -292,8 +294,8 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       return;
     }
     const claimed = {
-      id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt,
-      shown: staged?.shown,
+      id, order: order.slug, role, repo: order.repo, title: order.title, brief: attempt.brief, sections, checks, runDir,
+      startedAt, shown: staged?.shown,
     };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
