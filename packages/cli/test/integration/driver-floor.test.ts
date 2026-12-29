@@ -470,15 +470,25 @@ test("the events come a page at a time, and a cursor of another store is reset",
 test("a migrated store is read", () => {
   fresh();
   const path = project("t");
-  let db = openDb(path);
-  const one = order(db, "one");
-  // As the schema before the newest migration left it.
-  db.exec("ALTER TABLE requests DROP COLUMN assume_defaults; ALTER TABLE requests DROP COLUMN taken_defaults;");
-  db.prepare("UPDATE schema_version SET version = ?").run(migrations.length - 1);
+  mkdirSync(dirname(path), { recursive: true });
+  const applied = migrations.slice(0, -1);
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of applied) old.exec(migration);
+  old.prepare("INSERT INTO schema_version VALUES (?)").run(applied.length);
+  // `createOrder` writes the current schema, so it cannot seed an older one.
+  const at = new Date().toISOString();
+  old.prepare(`INSERT INTO orders
+    (order_id, factory, repo, slug, title, goal, state, branch, definition_hash, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run("t/one", "t", repo, "one", "The one", "g", "open", "churn/one", "", at, at);
+  old.close();
+
+  const db = openDb(path);
+  const { version } = db.prepare("SELECT version FROM schema_version").get()!;
   db.close();
-  db = openDb(path);
-  db.close();
-  assert.deepEqual(detailed().orders.map((o: any) => o.order), [one]);
+  assert.equal(version, migrations.length);
+  assert.deepEqual(detailed().orders.map((o: any) => o.order), ["t/one"]);
 });
 
 test("the default output keeps its keys, and --after needs --details and a whole number", () => {
