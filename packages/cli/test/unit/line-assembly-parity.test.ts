@@ -1,10 +1,9 @@
-// Churn's `line-assembly` lane, the starter's and the request in the guide are one lane (ADR 0116).
+// The starter's `line-assembly` lane and the request in the guide are one lane (ADR 0116).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { directorySource, loadDefinition, type Source } from "@churn/definition";
-import { isLineAssembly } from "../../src/line-assembly.ts";
+import { loadDefinition, type Source } from "@churn/definition";
 import { renderStarter } from "../../src/onboard-starter.ts";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));
@@ -22,20 +21,6 @@ async function loaded(source: Source) {
 }
 
 const prompts = ["plan", "implement", "review"].map((stage) => `.factory/stages/line-assembly-${stage}.md`);
-
-test("this repository's line-assembly lane is the starter's, with a level", async () => {
-  const churn = await loaded({ ...directorySource(root), defaultBranch: undefined });
-  const shipped = await loaded(starter);
-  for (const definition of [churn, shipped]) assert.ok(isLineAssembly(definition, "line-assembly"));
-
-  const own = churn.lanes!["line-assembly"]!;
-  const its = shipped.lanes!["line-assembly"]!;
-  assert.equal(own.goal, its.goal);
-  assert.equal(own.start, its.start);
-  assert.deepEqual(own.stages, its.stages);
-  assert.deepEqual(own.checks.definition, { ...its.checks.definition, level: "merge" });
-  for (const path of prompts) assert.equal(readFileSync(`${root}/${path}`, "utf8"), files[path], path);
-});
 
 const guide = readFileSync(`${root}/docs/ONBOARDING.md`, "utf8");
 const section = guide.split("### Adopt `line-assembly`")[1]!.split("\n## ")[0]!;

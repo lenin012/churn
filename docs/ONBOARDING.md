@@ -845,7 +845,7 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 
 ### Ask for a lane
 
-A lane is a route of its own that a factory declares. This repository's factory declares six. The starter declares two, `build` and `line-assembly`.
+A lane is a route of its own that a factory declares. This repository's factory declares five, the first five below. The starter declares two, `build` and `line-assembly`.
 
 - `build` builds an ordinary fix or feature whose change is already known.
 - `studio-layout` changes how Studio looks. You look at each changed screen before it lands.

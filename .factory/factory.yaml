@@ -379,62 +379,6 @@ x-churn:
               action: merge
             to: end
 
-    # The same lane as the starter's (ADR 0116). Only `level` is Churn's own.
-    line-assembly:
-      goal: >-
-        Change this project's own `.factory/` files, such as its lanes, stages, roles, prompts and checks, and never
-        product code. One request makes one work order, never a feature.
-      checks:
-        definition:
-          run: churn validate-definition
-          level: merge
-          timeoutMinutes: 5
-      blueprint:
-        worker: foreman
-        start:
-          to: plan
-        stages:
-          plan:
-            worker: planner
-            inputs: The request.
-            outputs: A numbered plan with the files to change and how to check each step.
-            prompt:
-              file: stages/line-assembly-plan.md
-            to: implement
-
-          implement:
-            worker: implementer
-            inputs: The plan, and any failed check or review findings.
-            outputs: A short summary of what changed and why.
-            prompt:
-              file: stages/line-assembly-implement.md
-            x-churn:
-              checks: [typecheck, definition]
-            to: review
-
-          review:
-            worker: reviewer
-            inputs: The plan, the implementer's summary and the diff.
-            outputs: Findings, each with a file and line.
-            prompt:
-              file: stages/line-assembly-review.md
-            to:
-              - stage: implement
-                when: The review asked for changes, or a merge failed on a check or a conflict. Then review.
-                x-churn:
-                  outcomes: [changes_requested]
-              - stage: merge
-                when: The reviewer approved the change.
-                x-churn:
-                  outcomes: [approve]
-
-          merge:
-            worker: foreman
-            prompt: Merge the approved branch into the default branch and remove its worktree.
-            x-churn:
-              action: merge
-            to: end
-
 blueprint:
   worker: foreman
   start:

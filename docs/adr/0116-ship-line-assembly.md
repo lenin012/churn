@@ -19,13 +19,13 @@ A change to a factory went the route of product code. Its workers had no account
 
 **With a project home, the order makes a patch that a review reads.** This extends 0070: the patch is offered for `churn home approve` only after the review approves it, and only for the approved base and the reviewed tree.
 
-**A lane definition ([0087](0087-author-lane-definitions-through-intake.md)) stays in no lane,** on the top-level blueprint. An existing factory adopts the lane that way, at the owner's request.
+**A lane definition ([0087](0087-author-lane-definitions-through-intake.md)) stays in no lane,** on the top-level blueprint. An existing factory adopts the lane that way, at the owner's request. Churn's own factory does too: it adopts the lane by the guide's request, after `churn update` has selected a release with this code.
 
 ## Consequences
 
 A definition that does not load cannot land by this route. The costs:
 
-- The landing that enables the lane needs two updates: the runtime before the enabling commit, then the landed one.
+- Adoption takes two steps, also in Churn's own factory: first the update of the runtime, then the order that adds the lane.
 - The database version rises, so a rollback to the previous release needs its backup ([0082](0082-installations-run-owner-selected-releases.md)).
 - One request makes one order, so a change too large for one order takes several requests.
 

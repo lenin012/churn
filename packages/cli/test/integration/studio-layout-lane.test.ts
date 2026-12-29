@@ -304,7 +304,7 @@ function assertStudioRoute({ start, stages }: Lane) {
 
 test("this repository declares its lanes beside its own blueprint", async () => {
   const { lanes, stages, checks } = live.definition;
-  assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "integration", "studio-layout", "rules-testing", "line-assembly"]);
+  assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "integration", "studio-layout", "rules-testing"]);
   const lane = lanes!["studio-layout"]!;
   assertStudioRoute(lane);
   assert.deepEqual(Object.keys(lane.checks), [...Object.keys(checks), "design"]);
