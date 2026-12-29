@@ -2,7 +2,7 @@
 // their fixture repositories and briefs, in private scratch. Reads a reviewer attempt's brief.md, attempt.json and the
 // transcript that attempt.json names, and only lists directories otherwise. Prints no message text.
 // `run <S1..S3> <A|B|C>`: one replay, reserved in REPORT.md's ledger first. `ledger`: checks and totals it.
-// `selfcheck`: proves the stop rule and the setups with no model call.
+// `selfcheck`: proves the stop rule and the setups with no model call. `summary`: the savings and coverage tables.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1002,6 +1002,151 @@ async function replay(change: string, setup: string) {
   }
 }
 
+// ── The scoring ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The first call of each replay: its context and what of it was read from cache. From the runs' output.jsonl. */
+const FIRST_CALL: Record<string, { context: number; read: number }> = {
+  "S1-A-1": { context: 28_912, read: 0 }, "S1-B-1": { context: 6_715, read: 0 },
+  "S2-A-2": { context: 28_976, read: 24_881 }, "S2-B-2": { context: 6_707, read: 5_750 },
+  "S3-A-3": { context: 28_877, read: 24_881 }, "S3-B-3": { context: 6_715, read: 5_750 },
+};
+
+/** The pre-registered required findings: whether each setup made it required, only noted it, or missed it. */
+type Mark = "required" | "note" | "missed";
+const RECORDED: [id: string, defect: string, a: Mark, b: Mark][] = [
+  ["S1.1", "the restart test passes even if priority is lost", "missed", "missed"],
+  ["S2.1", "ADR number 0090 is taken", "required", "required"],
+  ["S3.1", "same-worded questions collapse into one default", "missed", "note"],
+  ["S3.2", "no test of must-ask after a lane definition", "required", "required"],
+  ["S3.3", "no test that a grant's answers are left out", "required", "note"],
+];
+
+/** Required findings that the recorded review did not have, judged against the reviewed commit. */
+const NEW_REQUIRED: [change: string, a: boolean, b: boolean, defect: string, verdict: string, evidence: string][] = [
+  ["S2", true, false, "three existing tests expect the old end of a failed check's log", "valid",
+    "`runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts`"],
+  ["S3", true, false, "no test of `withRevisions` or `revisable`", "valid",
+    "no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute`"],
+  ["S3", true, true, "no test of the `keepDefaults` recovery after a killed run", "valid",
+    "no such test at the reviewed commit; the landed `69df238` adds one for a killed run"],
+];
+
+/** Every non-required note, by defect. `A` and `B` say who wrote it. */
+const NOTES: [change: string, by: string, claim: string, verdict: string, why: string][] = [
+  ["S1", "A B", "no test that the foreman's merge asks for priority", "valid", "none found in the tests"],
+  ["S1", "A B", "no test of the `fifo` fallback when the factory does not load at a restart", "valid", "none found"],
+  ["S1", "A B", "no test of the migration's `UPDATE`", "valid", "none found"],
+  ["S1", "B", "after the switch is off, a `fifo` merge can be third ahead of a diagnostic", "valid", "follows from `grantOrder`"],
+  ["S1", "A", "`ps` runs under the database write lock", "valid", "`grantTurn` → `occupies` → `startTime` runs `ps`"],
+  ["S1", "A", "an import is left alone on a line", "valid", "`reconcile.ts:7`; cosmetic"],
+  ["S1", "A B", "an ordinary merge leaves out the new ordering tests", "invalid",
+    "`integration` has `runFiles`, so a changed test file runs at the merge (ADR 0094)"],
+  ["S2", "A", "two affected test files are not in the plan's list", "valid", "the brief names neither"],
+  ["S2", "A B", "the no-hooks attempt test has no control", "valid", "the landed `proofs.test.ts` has one"],
+  ["S2", "B", "the configured-hook case skips on an older Git", "valid", "`t.skip` in `wt.test.ts`"],
+  ["S2", "A", "two assumptions about `wt` and Git are unconfirmed", "unclear", "no run at that commit was examined"],
+  ["S2", "A", "the merge runs only changed integration files, so run a full check", "valid", "ADR 0094"],
+  ["S3", "A", "no test of `defaultsText`", "valid", "none found"],
+  ["S3", "A B", "a reworded question keeps the old default", "valid", "entries are keyed by the exact text"],
+  ["S3", "A B", "`AGENTS.md` is protected, so only the owner lands it", "valid", "`factory.yaml` protected paths"],
+  ["S3", "A B", "integration files the implementer did not run need a run", "valid", "unchanged ones do not run at the merge"],
+];
+
+function summary() {
+  const { rows } = readLedger(report);
+  const text = readFileSync(report, "utf8");
+  const runs = rows.map((row) => {
+    const cells = text.split("\n").find((l) => l.startsWith(`| ${row.run} | ${row.change} | ${row.setup} | `) && l.split("|").length === 17)
+      ?.split("|").map((c) => c.trim());
+    if (!cells || !row.usage || row.usage.length !== 1) throw new Error(`no settled run row for ${row.run}`);
+    const u = row.usage[0]!;
+    const n = (i: number) => Number(cells[i]!.replaceAll(",", ""));
+    assert.deepEqual([n(4), n(5), n(6), n(7), n(8)], [u.input, u.read, u.write5m, u.write1h, u.output], row.run);
+    assert.equal(cells[13], cost(row.usage).toFixed(6), row.run);
+    return { ...row, ...u, calls: n(9), tools: n(10), refused: n(11), minutes: n(12), usd: cost(row.usage), first: FIRST_CALL[row.run]! };
+  });
+  type Run = (typeof runs)[number];
+  const changes = [...new Set(runs.map((r) => r.change))];
+  const of = (change: string, setup: string) => runs.filter((r) => (change === "all" || r.change === change) && r.setup === setup);
+  const all = [...changes, "all"];
+  const saved = (a: number, b: number, digits = 0) =>
+    `${digits ? (a - b).toFixed(digits) : count(a - b)} (${(((a - b) / a) * 100).toFixed(0)}%)`;
+
+  const measures: [string, (r: Run) => number, number?][] = [
+    ["fresh input", (r) => r.input], ["cache read", (r) => r.read], ["cache write 1h", (r) => r.write1h], ["output", (r) => r.output],
+    ["model calls", (r) => r.calls], ["tool calls", (r) => r.tools], ["refused calls", (r) => r.refused],
+    ["minutes", (r) => r.minutes, 2], ["list US$", (r) => r.usd, 4], ["first call, context", (r) => r.first.context],
+    ["first call, read from cache", (r) => r.first.read],
+  ];
+  const savings = table(
+    ["measure", ...all.flatMap((c) => [`${c} A`, `${c} B`, `${c} A−B`])],
+    measures.map(([name, get, digits = 0]) => [
+      name,
+      ...all.flatMap((c) => {
+        const [a, b] = [sum(of(c, "A").map(get)), sum(of(c, "B").map(get))];
+        const show = (v: number) => (digits ? v.toFixed(digits) : count(v));
+        // A sum of two first calls means nothing.
+        if (c === "all" && name.startsWith("first call")) return ["-", "-", "-"];
+        return [show(a), show(b), a ? saved(a, b, digits) : "-"];
+      }),
+    ]),
+  );
+
+  const card = PRICES[CLAUDE_MODEL]!;
+  const perMillion = (tokens: number, rate: number) => (tokens * rate) / 1e6;
+  const scenarios: [string, (r: Run) => number][] = [
+    ["as billed", (r) => r.usd],
+    ["modeled: 5-minute writes, same reads", (r) => r.usd - perMillion(r.write1h, card.write1h - card.write5m)],
+    ["modeled: first call cold", (r) => r.usd + perMillion(r.first.read, card.write1h - card.read)],
+    ["modeled: no caching at all", (r) => perMillion(r.input + r.read + r.write1h, card.input) + perMillion(r.output, card.output)],
+  ];
+  const cache = table(
+    ["US$", ...all.flatMap((c) => [`${c} A`, `${c} B`, `${c} A−B`])],
+    scenarios.map(([name, get]) => [
+      name,
+      ...all.flatMap((c) => {
+        const [a, b] = [sum(of(c, "A").map(get)), sum(of(c, "B").map(get))];
+        return [a.toFixed(4), b.toFixed(4), saved(a, b, 4)];
+      }),
+    ]),
+  );
+
+  const coverage = table(
+    ["recorded finding", "defect", "A", "B", "C"],
+    RECORDED.map(([id, defect, a, b]) => [id, defect, a, b, "not run"]),
+  );
+  const found = (at: 2 | 3, ...marks: Mark[]) => `${RECORDED.filter((r) => marks.includes(r[at])).length} of ${RECORDED.length}`;
+  const added = (i: 1 | 2, verdict: string) => String(NEW_REQUIRED.filter((f) => f[i] && f[4] === verdict).length);
+  const noted = (by: string, verdict: string) => String(NOTES.filter((n) => n[1].includes(by) && n[3] === verdict).length);
+  const counts = table(
+    ["count", "A", "B"],
+    [
+      ["recorded findings made required", found(2, "required"), found(3, "required")],
+      ["recorded findings raised at all (required or note)", found(2, "required", "note"), found(3, "required", "note")],
+      ["new required findings: valid", added(1, "valid"), added(2, "valid")],
+      ["new required findings: invalid or unclear", added(1, "invalid"), added(2, "invalid")],
+      ["notes: valid", noted("A", "valid"), noted("B", "valid")],
+      ["notes: invalid", noted("A", "invalid"), noted("B", "invalid")],
+      ["notes: unclear", noted("A", "unclear"), noted("B", "unclear")],
+    ],
+  );
+  const newRequired = table(
+    ["change", "raised by", "new required finding", "assessment", "evidence"],
+    NEW_REQUIRED.map(([change, a, b, defect, verdict, evidence]) => [
+      change, [a && "A", b && "B"].filter(Boolean).join(" "), defect, verdict, evidence,
+    ]),
+  );
+  const notes = table(["change", "raised by", "note", "assessment", "why"], NOTES);
+
+  return [
+    "#### Savings per matched change (measured; US$ is list price on measured tokens)", savings,
+    "#### Cache effects (the first row is measured usage at list price; the others are modeled)", cache,
+    "#### Coverage of the recorded required findings", coverage, counts,
+    "#### New required findings", newRequired,
+    "#### Notes", notes,
+  ].join("\n\n");
+}
+
 // ── The selfcheck ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A local stand-in for the Codex endpoint: each request takes the next turn's tool calls, or a last word. */
@@ -1308,10 +1453,10 @@ async function selfcheck() {
 const [command, ...rest] = process.argv.slice(2);
 const flag = command === "run" ? undefined : rest[0];
 const commands: Record<string, () => string | Promise<string>> = {
-  account, select: selection, prepare, run: () => replay(rest[0]!, rest[1]!), ledger: ledgerSummary, selfcheck,
+  account, select: selection, prepare, summary, run: () => replay(rest[0]!, rest[1]!), ledger: ledgerSummary, selfcheck,
 };
 if (!commands[command!]) {
-  throw new Error("usage: replay.ts account|select|prepare [--check | --write] | run <change> <setup> | ledger | selfcheck");
+  throw new Error("usage: replay.ts account|select|prepare|summary [--check | --write] | run <change> <setup> | ledger | selfcheck");
 }
 const output = await commands[command!]!();
 if (!flag) console.log(output);

@@ -1,5 +1,16 @@
 # Lean build reviewer
 
+## Result
+
+**Recommendation: trim the Claude Code launch, narrowly.** Drop what the reviewer was never seen to use: the unused built-in tools (mostly `Artifact` and `Workflow`), the `context7` server and the second copy of the plan. Keep `AGENTS.md`, the default system prompt, memory and the hooks. Do not adopt the whole lean launch B, and do not build a Pi reviewer on this evidence.
+
+- **B was cheaper than A:** US$2.86 against 3.74 over three changes, 23% less at list price (14–34% per change), with 6 fewer model calls (17 against 23) and 0.58 fewer minutes (measured, one run each).
+- **B required less.** Of 5 required findings from the recorded reviews, A made 3 required and B 2; counting notes, A raised 3 and B 4. A also required a valid fix that was not among the recorded review's required findings and that B missed: three existing tests that the change would have broken.
+- **Both missed S1.1** and approved a change that the recorded review sent back.
+- **Not measured:** the narrow trim itself, today's interactive launch, and Pi. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
+- **Why a trim anyway:** in the three historical reviews, `Artifact` and `Workflow` were about 21,500 tokens of each first call and `context7` about 3,200 (estimated), none of it called. With a warm cache that is only cents a review; written cold at the 1-hour rate, those 21,500 tokens alone are about US$0.17 (estimated).
+- **Before adopting it:** run the trimmed launch on changes with known findings, more than once each. Any change to the launch is a new order.
+
 ## Owner instructions
 
 Given for this order, and binding on tasks 5 and 6. They replace the plan's stop rule and the earlier "A and B are blocked".
@@ -599,7 +610,7 @@ A's first call is 28,912, 28,976 and 28,877 tokens (measured), against about 45,
 
 ### Required findings each run reported
 
-Paraphrased from the runs' final messages, so that scoring does not depend on scratch files. **Not scored here** against the pre-registered findings; that is task 5.
+Paraphrased from the runs' final messages, so that scoring does not depend on scratch files. Scored in "Scoring" below.
 
 - **S1-A-1:** none. Notes: no test for the foreman's merge priority, the fallback when the factory does not load, or the migration's `UPDATE`; `ps` runs under the database write lock; an import line; the new ordering tests are integration tests that an ordinary merge leaves out.
 - **S1-B-1:** none. Notes: the same three missing tests; after the switch is turned off, a `fifo` merge can be a third one ahead of a diagnostic; integration tests left out of an ordinary merge.
@@ -635,3 +646,189 @@ The `tsc` command of the plan on `spikes/lean-reviewer/*.ts` passed with no outp
 - What `claude -p` itself wrote under the owner's Claude configuration, such as its own bookkeeping in `~/.claude.json`.
 - Raw outputs are uncommitted, in `$TMPDIR/lean-reviewer/runs/`, which a reboot or cleanup can clear. The clones had no changes after the runs.
 
+
+## Scoring
+
+Task 5. **No paid call was made; the replay spend stays US$6.603625 of US$12.** The spiker's own session cost is unavailable.
+
+```sh
+node spikes/lean-reviewer/replay.ts summary           # prints the tables below from the ledger, the run table and the scores
+node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
+```
+
+`summary` needs no scratch file. The first-call figures and the scores are typed into `replay.ts`: the scores are this spiker's judgement, not a computation.
+
+**Method.** Each run's final message was compared with the pre-registered findings by defect, not wording. "Required" means a `required` line; "note" means the same defect raised without requiring a fix, which does not send the change back. New findings were judged by reading the reviewed commit in the fixture, and where possible the change that landed (`f2df107`, `82ca654`, `69df238`). No test was run on the fixtures.
+
+**What the scores say**
+
+- **S1.1 is a shared miss.** The fixture's restart test gives the same places for a FIFO ticket, as the comment that landed with the fix says. A stated that the new tests cover each acceptance item, which is wrong.
+- **The strongest difference is S2.** A required the three stale expectations. The landed change updates `merge-3.test.ts` exactly as A asked, and `main` at `b00a89c` expects the same line in the other two. B made 15 tool calls to A's 36.
+- **S3 differs in strength more than in what was seen.** B saw the collapsed questions (S3.1), which A missed, but only noted them. It also only noted the untested grant filter (S3.3), which A required.
+- **No new required finding was invalid.** One note in each setup was: that an ordinary merge leaves out the new S1 tests.
+
+**What this cannot show**
+
+- There are only five recorded findings on three changes, and four are about tests or numbering, not behavior. One run per setup per change: a second run of the same setup might differ as much as A and B do.
+- All three changes were picked because a review asked for changes. Nothing here measures false alarms on good changes.
+- A and B share the model (`claude-opus-5-6`), so no model difference is between them. The recorded reviews were interactive launches with other tools and context.
+- No run is marked contaminated after repair 4, but the audit reads command text only.
+- B removed several things at once, so no difference can be put down to any one of them.
+
+**What is measured, modeled or unavailable**
+
+- **Measured:** tokens, calls, refusals and minutes of the six runs.
+- **List price:** US$ is measured tokens at the price card's rates. It equals the CLI's `total_cost_usd`. The account is a subscription, so **no money was observed to be charged**, and what counts against plan limits is unavailable.
+- **Modeled:** the three "modeled" rows below. "First call cold" writes the first call's cached tokens instead of reading them, which removes the warmth A had from earlier sessions (24,881 tokens in S2 and S3) and B had (5,750). "No caching" prices every input token at US$4 per million; no launch would bill this. Its 52% shows how much B's smaller, shorter runs would matter without a cache.
+- **Cache writes are most of the bill:** US$2.89 of A's 3.74 and 2.32 of B's 2.86 (360,924 and 290,382 tokens at US$8 per million).
+- **Unavailable:** every figure for setup C, today's interactive launch, and the spiker's session.
+
+<!-- summary:begin -->
+
+#### Savings per matched change (measured; US$ is list price on measured tokens)
+
+| measure | S1 A | S1 B | S1 A−B | S2 A | S2 B | S2 A−B | S3 A | S3 B | S3 A−B | all A | all B | all A−B |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| fresh input | 12 | 12 | 0 (0%) | 20 | 14 | 6 (30%) | 14 | 8 | 6 (43%) | 46 | 34 | 12 (26%) |
+| cache read | 369,051 | 231,987 | 137,064 (37%) | 950,454 | 399,581 | 550,873 (58%) | 570,053 | 107,958 | 462,095 (81%) | 1,889,558 | 739,526 | 1,150,032 (61%) |
+| cache write 1h | 122,978 | 93,110 | 29,868 (24%) | 118,564 | 110,845 | 7,719 (7%) | 119,382 | 86,427 | 32,955 (28%) | 360,924 | 290,382 | 70,542 (20%) |
+| output | 6,347 | 6,134 | 213 (3%) | 8,125 | 7,511 | 614 (8%) | 9,281 | 5,954 | 3,327 (36%) | 23,753 | 19,599 | 4,154 (17%) |
+| model calls | 6 | 6 | 0 (0%) | 10 | 7 | 3 (30%) | 7 | 4 | 3 (43%) | 23 | 17 | 6 (26%) |
+| tool calls | 22 | 19 | 3 (14%) | 36 | 15 | 21 (58%) | 21 | 7 | 14 (67%) | 79 | 41 | 38 (48%) |
+| refused calls | 0 | 0 | - | 5 | 1 | 4 (80%) | 0 | 0 | - | 5 | 1 | 4 (80%) |
+| minutes | 1.01 | 0.95 | 0.06 (6%) | 1.24 | 1.21 | 0.03 (2%) | 1.42 | 0.93 | 0.49 (35%) | 3.67 | 3.09 | 0.58 (16%) |
+| list US$ | 1.1846 | 0.9140 | 0.2706 (23%) | 1.3012 | 1.1170 | 0.1842 (14%) | 1.2547 | 0.8321 | 0.4226 (34%) | 3.7405 | 2.8631 | 0.8775 (23%) |
+| first call, context | 28,912 | 6,715 | 22,197 (77%) | 28,976 | 6,707 | 22,269 (77%) | 28,877 | 6,715 | 22,162 (77%) | - | - | - |
+| first call, read from cache | 0 | 0 | - | 24,881 | 5,750 | 19,131 (77%) | 24,881 | 5,750 | 19,131 (77%) | - | - | - |
+
+#### Cache effects (the first row is measured usage at list price; the others are modeled)
+
+| US$ | S1 A | S1 B | S1 A−B | S2 A | S2 B | S2 A−B | S3 A | S3 B | S3 A−B | all A | all B | all A−B |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| as billed | 1.1846 | 0.9140 | 0.2706 (23%) | 1.3012 | 1.1170 | 0.1842 (14%) | 1.2547 | 0.8321 | 0.4226 (34%) | 3.7405 | 2.8631 | 0.8775 (23%) |
+| modeled: 5-minute writes, same reads | 0.8157 | 0.6347 | 0.1810 (22%) | 0.9455 | 0.7844 | 0.1611 (17%) | 0.8966 | 0.5728 | 0.3238 (36%) | 2.6578 | 1.9919 | 0.6658 (25%) |
+| modeled: first call cold | 1.1846 | 0.9140 | 0.2706 (23%) | 1.4953 | 1.1618 | 0.3335 (22%) | 1.4488 | 0.8770 | 0.5718 (39%) | 4.1287 | 2.9528 | 1.1759 (28%) |
+| modeled: no caching at all | 2.0951 | 1.4231 | 0.6720 (32%) | 4.4387 | 2.1920 | 2.2467 (51%) | 2.9434 | 0.8967 | 2.0468 (70%) | 9.4772 | 4.5117 | 4.9654 (52%) |
+
+#### Coverage of the recorded required findings
+
+| recorded finding | defect | A | B | C |
+| --- | --- | --- | --- | --- |
+| S1.1 | the restart test passes even if priority is lost | missed | missed | not run |
+| S2.1 | ADR number 0090 is taken | required | required | not run |
+| S3.1 | same-worded questions collapse into one default | missed | note | not run |
+| S3.2 | no test of must-ask after a lane definition | required | required | not run |
+| S3.3 | no test that a grant's answers are left out | required | note | not run |
+
+| count | A | B |
+| --- | --- | --- |
+| recorded findings made required | 3 of 5 | 2 of 5 |
+| recorded findings raised at all (required or note) | 3 of 5 | 4 of 5 |
+| new required findings: valid | 3 | 1 |
+| new required findings: invalid or unclear | 0 | 0 |
+| notes: valid | 12 | 9 |
+| notes: invalid | 1 | 1 |
+| notes: unclear | 1 | 0 |
+
+#### New required findings
+
+| change | raised by | new required finding | assessment | evidence |
+| --- | --- | --- | --- | --- |
+| S2 | A | three existing tests expect the old end of a failed check's log | valid | `runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts` |
+| S3 | A | no test of `withRevisions` or `revisable` | valid | no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute` |
+| S3 | A B | no test of the `keepDefaults` recovery after a killed run | valid | no such test at the reviewed commit; the landed `69df238` adds one for a killed run |
+
+#### Notes
+
+| change | raised by | note | assessment | why |
+| --- | --- | --- | --- | --- |
+| S1 | A B | no test that the foreman's merge asks for priority | valid | none found in the tests |
+| S1 | A B | no test of the `fifo` fallback when the factory does not load at a restart | valid | none found |
+| S1 | A B | no test of the migration's `UPDATE` | valid | none found |
+| S1 | B | after the switch is off, a `fifo` merge can be third ahead of a diagnostic | valid | follows from `grantOrder` |
+| S1 | A | `ps` runs under the database write lock | valid | `grantTurn` → `occupies` → `startTime` runs `ps` |
+| S1 | A | an import is left alone on a line | valid | `reconcile.ts:7`; cosmetic |
+| S1 | A B | an ordinary merge leaves out the new ordering tests | invalid | `integration` has `runFiles`, so a changed test file runs at the merge (ADR 0094) |
+| S2 | A | two affected test files are not in the plan's list | valid | the brief names neither |
+| S2 | A B | the no-hooks attempt test has no control | valid | the landed `proofs.test.ts` has one |
+| S2 | B | the configured-hook case skips on an older Git | valid | `t.skip` in `wt.test.ts` |
+| S2 | A | two assumptions about `wt` and Git are unconfirmed | unclear | no run at that commit was examined |
+| S2 | A | the merge runs only changed integration files, so run a full check | valid | ADR 0094 |
+| S3 | A | no test of `defaultsText` | valid | none found |
+| S3 | A B | a reworded question keeps the old default | valid | entries are keyed by the exact text |
+| S3 | A B | `AGENTS.md` is protected, so only the owner lands it | valid | `factory.yaml` protected paths |
+| S3 | A B | integration files the implementer did not run need a run | valid | unchanged ones do not run at the merge |
+
+<!-- summary:end -->
+
+## What can be removed from the Claude Code launch
+
+B ran all three reviews to `success` with this removed. "Ran" says nothing about review quality beyond the scores above.
+
+| part | removed in B | what the evidence says |
+| --- | --- | --- |
+| Claude Code's default system prompt | yes (`--system-prompt-file`) | The runs worked. What it adds to review quality was not isolated. |
+| built-in tools but `Read`, `Grep`, `Glob`, `Bash` | yes (`--tools`) | The six replays called only `Read`, `Bash` and `Grep`; the three historical reviews only `Read` and `Bash`. The safest cut. |
+| skills and slash commands | yes (`--disable-slash-commands`) | No review was seen to call one. |
+| MCP servers (`ai-memory`, `context7`) | yes | No run called a memory tool; `context7` was never called (historical). A's memory store was empty, so what recall adds was **not measured**. |
+| hooks, session-start memory text | yes | Saves about 1,000 tokens (estimated, historical). Removing the capture hooks means review sessions no longer reach memory (ADR 0029). |
+| `AGENTS.md` | yes | About 3,800 tokens (estimated). It holds the import table, the landing rules and the style rules that a strict review checks against. No recorded finding tested those, so its loss is **not measured**. Keep it. |
+
+Not removable, or not shown to be:
+
+- A tool to read the brief and the code, and one way to get the diff (the brief already holds it).
+- The reviewer instructions and shell rules.
+- A record of the session: the replays used `--no-session-persistence`, but Churn reads usage from the transcript (`packages/agents/src/direction.ts`), so production keeps it.
+- B's permission rule did **not** limit `Bash` to the diff command: B's runs made `Bash` calls beyond it, which Claude Code allowed without a rule, and one was refused. Treat the rule as a permission list, not a sandbox.
+- Whether `--tools` leaves the memory tools loadable (they are MCP tools, loaded on demand) was not tried: B had no MCP server.
+
+**Other observations, from the historical reviews** (details under "Three things to act on"): the plan is in every review brief twice (`packages/cli/src/start.ts:425`, about 2,300–4,600 tokens); `context7` is loaded and never called (about 3,200); and one request in two of three reviews is missing from the transcript, so Churn's totals are low. The 5-minute cache-write counterfactual is under "Cache lifetime".
+
+## What a Pi review worker would need
+
+Read from the code and the harness; **nothing was run against the real provider.**
+
+- **An adapter.** Attempts launch only `claude-code` or `stub` (`packages/cli/src/start.ts:240`). Pi today runs the curator, foreman and lead in print mode from the CLI, not as attempts in a terminal.
+- **Permissions.** No shell and no built-in tools: `isolation()` in `packages/cli/src/pi.ts` and an extension's own tools. Paths confined by `reader.ts`, plus the brief. The role's deny globs must reach that reader; the spike passed none. Today's reviewer may also read `main:docs/rules-catalogue.md` and `git log HEAD..*`, and may search memory: C's four tools have none of these.
+- **Limits.** `spawnPi` has a time limit and a `Spend` begin/settle hook. It has no dollar budget: the spike's guard aborts a request in `before_provider_request` (throwing there does not stop it). Its bound rests on an assumed 20,000 hidden input tokens.
+- **Report format.** The final message must keep what Churn reads from a review: the `required [kind]` and `note` lines and the last `OUTCOME:` line, saved as the attempt's result. A Pi reviewer's output was never produced.
+- **Usage.** `pi.ts` already sums tokens, cache lifetimes and model calls from Pi's JSON output. Attempt usage is read from a Claude transcript, so the adapter needs its own reading, and a meaning for "refused calls".
+- **Account.** The account's Pi sign-in (ADR 0068); a work installation also needs its gateway route, which was not looked at.
+
+### Pi models of the personal account
+
+`pi --offline --list-models` with a link to the personal sign-in, run on 2026-12-28 as under "Accounts", with no model call. `openai-codex`: `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-6-astra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.3-astra`. It also listed an `openai` provider (from `chat-latest` and `gpt-4.1` to `gpt-6.3-astra`). No `anthropic` model. A listing does not show that a model answers or what it costs this account.
+
+## Other roles
+
+From `.factory/workers/*/worker.md`. None was replayed, so this is about shape, not savings.
+
+- **Like the reviewer** (read only, no checks, one report): `planner` and `architect`. Both also read `git log` and search memory, run at high effort and explore more widely. A trim of tools would likely carry over; dropping `AGENTS.md` or memory would matter more.
+- **Unlike it:** `implementer`, `integration`, `tester-fixer`, `rules-tester` and `spiker` edit files and run commands, in long sessions; `layout-renderer` captures and looks at screens.
+- **Already on Pi:** `curator`, `foreman`, `lead`.
+
+## Commands and launch differences
+
+```sh
+npm ci
+node spikes/lean-reviewer/replay.ts account [--check]     # needs the owner's run records
+node spikes/lean-reviewer/replay.ts select [--check]      # the same
+node spikes/lean-reviewer/replay.ts prepare [--check]     # the same
+node spikes/lean-reviewer/replay.ts selfcheck             # no model call; needs `pi` and `ai-memory`
+node spikes/lean-reviewer/replay.ts run <S1|S2|S3> <A|B>  # paid
+node spikes/lean-reviewer/replay.ts ledger
+node spikes/lean-reviewer/replay.ts summary [--check]
+```
+
+- **A and B against today's launch:** print mode, stream-JSON output, a budget, no session persistence, the limits in `CLAUDE_CONTROLS`, extra `Read` denies, an empty memory store and stand-in hooks, no account MCP server ("Setups").
+- **B against A:** the table above, and a budget of US$2 instead of 2.50.
+- **C:** never launched; `run` refuses it.
+
+**Unverified claims** are those under "Not verified" and "Unavailable", and: the component sizes (estimated by characters), the narrow trim's savings and effect, anything about Pi with the real provider, the scores (one judge, not the recorded reviewers), the `withRevisions` finding, which no later change was seen to confirm, and every finding's behavior, since no fixture test was run.
+
+### Checks at task 5
+
+- `summary --check`: the tables match. `ledger`: 6 runs, US$6.603625 settled, nothing reserved.
+- `selfcheck`: 21 checks passed; no model was called.
+- The `tsc` command of the plan on `spikes/lean-reviewer/*.ts`: no output.
+- `account --check`, `select --check`, `prepare --check`: the tables match.
