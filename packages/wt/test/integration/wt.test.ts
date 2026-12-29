@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WtError } from "@churn/contracts";
 import { wtDriver as wt } from "../../src/index.ts";
@@ -245,6 +247,176 @@ test("a rebase past its time limit throws and leaves no rebase open", async () =
   assert.ok(!rebaseOpen(path));
   assert.equal(git(path, "rev-parse", "HEAD"), head);
   assert.equal(git(path, "status", "--porcelain"), "");
+});
+
+const PATH = process.env.PATH;
+const REAL_WT =execFileSync("sh", ["-c", "command -v wt"], { encoding: "utf8" }).trim();
+
+/**
+ * Puts a `wt` first on PATH whose n-th rebase runs the shell snippet `calls[n - 1]`; all else goes to the real `wt`.
+ * Returns the number of rebases so far.
+ */
+function fakeWt(t: TestContext, ...calls: string[]) {
+  const dir = mkdtempSync(join(TMP, "wt-"));
+  const count = join(dir, "count");
+  const cases = calls.map((snippet, i) => `${i + 1}) ${snippet} ;;`).join("\n");
+  writeFileSync(join(dir, "wt"), `#!/bin/sh
+case "$*" in
+*"step rebase"*)
+echo >> '${count}'
+case $(($(wc -l < '${count}'))) in
+${cases}
+esac ;;
+esac
+exec '${REAL_WT}' "$@"
+`, { mode: 0o755 });
+  process.env.PATH = `${dir}:${PATH}`;
+  t.after(() => (process.env.PATH = PATH));
+  return () => (existsSync(count) ? readFileSync(count, "utf8").length : 0);
+}
+
+/** Fails as `wt` does when local changes to `paths` stop a pick. */
+const overwritten = (...paths: string[]) =>
+  [
+    "printf '%s\\n' '✗ Rebase onto main incomplete'",
+    "'  error: Your local changes to the following files would be overwritten by merge:'",
+    ...paths.map((path) => `'  \t${path}'`),
+    "'  Aborting' >&2; exit 2",
+  ].join(" ");
+
+/** A rebase that stops with no conflict and stays open, with `a.txt` edited. */
+const leftOpen = (path: string) =>
+  `git -C '${path}' rebase -x false main >/dev/null 2>&1; echo edited >> '${path}/a.txt'`;
+
+function captureStderr(t: TestContext) {
+  const logged = t.mock.method(console, "error", () => {});
+  return () => logged.mock.calls.map((call) => call.arguments.join(" ")).join("\n");
+}
+
+async function makeBehind() {
+  const made = await makeBranch();
+  commitFile(made.path, "c", "c\n");
+  commitFile(made.repo, "b", "b\n");
+  return made;
+}
+
+test("a rebase that local changes stopped, with none left open, is logged and tried once more", async (t) => {
+  const { path } = await makeBehind();
+  const stderr = captureStderr(t);
+  const calls = fakeWt(t, overwritten("a.txt"));
+
+  assert.equal((await wt.rebase(path, "main")).status, "rebased");
+  assert.equal(calls(), 2);
+  assert.match(stderr(), /exited 2: ✗ Rebase onto main incomplete/);
+  assert.match(stderr(), /^status:\nclean$/m);
+  assert.match(stderr(), /^"a\.txt": size 5, mtime \S+, ctime \S+, contents do not differ from the index$/m);
+});
+
+test("a rebase that the driver aborts is logged with its changes first, and tried once more", async (t) => {
+  const repo = makeRepo();
+  const outside = mkdtempSync(join(TMP, "outside-"));
+  put(outside, "secret", "secret\n");
+  symlinkSync(outside, join(repo, "link"));
+  git(repo, "add", "link");
+  git(repo, "commit", "-qm", "link");
+  const { path } = await wt.ensure(repo, "work", "main");
+  commitFile(path, "c", "c\n");
+  commitFile(repo, "b", "b\n");
+  put(join(path, ".."), "outside", "secret\n");
+  const stderr = captureStderr(t);
+  const named = overwritten("a.txt", "gone", "../outside", "link/secret", "link");
+  const calls = fakeWt(t, `${leftOpen(path)}; ${named}`);
+
+  assert.equal((await wt.rebase(path, "main")).status, "rebased");
+  assert.equal(calls(), 2);
+  assert.ok(!rebaseOpen(path));
+  assert.match(stderr(), /^ M a\.txt$/m);
+  assert.match(stderr(), /^"a\.txt": size 12, mtime \S+, ctime \S+, contents differ from the index$/m);
+  assert.match(stderr(), /^"gone": unavailable$/m);
+  assert.match(stderr(), /^"\.\.\/outside": outside the worktree, not inspected$/m);
+  assert.match(stderr(), /^"link\/secret": outside the worktree, not inspected$/m);
+  assert.match(stderr(), /^"link": size \d+, .*, contents unavailable$/m);
+});
+
+test("a rebase that local changes stop twice fails after the second run", async (t) => {
+  captureStderr(t);
+  for (const open of [false, true]) {
+    const { path } = await makeBehind();
+    const head = git(path, "rev-parse", "HEAD");
+    const failure = open ? `${leftOpen(path)}; ${overwritten("a.txt")}` : overwritten("a.txt");
+    const calls = fakeWt(t, failure, failure);
+
+    await assert.rejects(wt.rebase(path, "main"), WtError);
+    assert.equal(calls(), 2);
+    assert.ok(!rebaseOpen(path));
+    assert.equal(git(path, "rev-parse", "HEAD"), head);
+  }
+});
+
+test("a conflict is returned after a retry, and at once without one", async (t) => {
+  captureStderr(t);
+  for (const [failures, runs] of [[[overwritten("a.txt")], 2], [[], 1]] as const) {
+    const { path } = await makeConflict();
+    const calls = fakeWt(t, ...failures);
+
+    assert.deepEqual(await wt.rebase(path, "main"), { status: "conflict", files: ["a.txt"] });
+    assert.equal(calls(), runs);
+    assert.ok(!rebaseOpen(path));
+  }
+});
+
+const noRetry: [string, (repo: string, path: string) => string][] = [
+  ["a tracked file is left changed", (_, path) => `echo x >> '${path}/a.txt'`],
+  ["an untracked file is left, which the configuration hides", (repo, path) => {
+    git(repo, "config", "status.showUntrackedFiles", "no");
+    return `touch '${path}/stray'`;
+  }],
+  ["HEAD has moved", (_, path) => `git -C '${path}' commit -q --allow-empty -m moved`],
+];
+
+for (const [name, leave] of noRetry) {
+  test(`a rebase that local changes stopped is not tried again when ${name}`, async (t) => {
+    const { repo, path } = await makeBehind();
+    captureStderr(t);
+    const calls = fakeWt(t, `${leave(repo, path)}; ${overwritten("a.txt")}`);
+
+    await assert.rejects(wt.rebase(path, "main"), WtError);
+    assert.equal(calls(), 1);
+  });
+}
+
+test("a rebase that was open before is neither aborted nor tried again", async (t) => {
+  const { path } = await makeBehind();
+  assert.throws(() => git(path, "rebase", "-x", "false", "main"));
+  captureStderr(t);
+  const calls = fakeWt(t, overwritten("a.txt"));
+
+  await assert.rejects(wt.rebase(path, "main"), WtError);
+  assert.equal(calls(), 1);
+  assert.ok(rebaseOpen(path));
+});
+
+test("another failure of a rebase is neither logged nor tried again", async (t) => {
+  const { path } = await makeBehind();
+  const stderr = captureStderr(t);
+  const calls = fakeWt(t, "echo 'error: Your local changes would be overwritten by checkout:' >&2; exit 2");
+
+  await assert.rejects(wt.rebase(path, "main"), WtError);
+  assert.equal(calls(), 1);
+  assert.equal(stderr(), "");
+});
+
+test("a retry has only the time that is left", async (t) => {
+  const { path } = await makeBehind();
+  captureStderr(t);
+  const calls = fakeWt(t, `sleep 1; ${overwritten("a.txt")}`, "exec sleep 3184");
+
+  await assert.rejects(wt.rebase(path, "main", 5_000), (error: Error) => {
+    const seconds = Number(/the rebase passed its time limit of ([\d.]+) seconds/.exec(error.message)?.[1]);
+    return seconds > 0 && seconds < 5;
+  });
+  assert.equal(calls(), 2);
+  assert.ok(!rebaseOpen(path));
 });
 
 test("a signing failure in commit or rebase is a WtError that says so", async () => {

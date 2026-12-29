@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { WtError, type Unresolved, type Worktree, type WtDriver } from "@churn/contracts";
 
 const COMMIT_LIMIT_MS = 120_000;
+const SNAPSHOT_LIMIT_MS = 10_000;
 const KILL_GRACE_MS = 1_000;
 const UNRESOLVED = "churn: unresolved";
 
@@ -261,28 +264,125 @@ async function isRebasing(worktree: string): Promise<boolean> {
   return paths.trim().split("\n").some((path) => existsSync(path));
 }
 
+/** The files that Git names when local changes stop a pick, or `undefined` for any other failure. */
+function overwrittenPaths(stderr: string): string[] | undefined {
+  const lines = stripVTControlCharacters(stderr).split("\n");
+  const at = lines.findIndex((line) => line.includes("Your local changes to the following files would be overwritten by merge:"));
+  if (at < 0) return undefined;
+  const paths: string[] = [];
+  // wt indents what Git printed.
+  for (const line of lines.slice(at + 1)) {
+    const path = /^ *\t(.+)$/.exec(line)?.[1];
+    if (path === undefined) break;
+    paths.push(path);
+  }
+  return paths;
+}
+
+/** A read that leaves the index alone: a plain `status` may rewrite it. */
+const observe = (worktree: string, limitMs: number, ...args: string[]) =>
+  output("git", ["--no-optional-locks", "-C", worktree, ...args], {}, limitMs);
+
+const status = (worktree: string, limitMs: number) =>
+  observe(worktree, limitMs, "status", "--porcelain", "--untracked-files=all");
+
+/** What the worktree and the files that Git named look like. It never throws, and it shows no contents. */
+async function snapshot(worktree: string, paths: string[]): Promise<string> {
+  // One deadline for all reads, so that a hung one cannot keep the rebase from its abort.
+  const deadline = Date.now() + SNAPSHOT_LIMIT_MS;
+  const left = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new Error("the snapshot is out of time");
+    return ms;
+  };
+
+  const contents = async (path: string) => {
+    try {
+      const entry = await observe(worktree, left(), "--literal-pathspecs", "ls-files", "-s", "-z", "--", path);
+      const staged = /^\d+ ([0-9a-f]+) 0\t/.exec(entry)?.[1];
+      if (!staged) return "contents unavailable";
+      const hash = (await observe(worktree, left(), "hash-object", "--", path)).trim();
+      return hash === staged ? "contents do not differ from the index" : "contents differ from the index";
+    } catch {
+      return "contents unavailable";
+    }
+  };
+
+  const evidence = async (path: string) => {
+    try {
+      const root = realpathSync(worktree);
+      const outside = (full: string) => {
+        const from = relative(root, full);
+        return from === ".." || from.startsWith(`..${sep}`) || isAbsolute(from);
+      };
+      let full = resolvePath(root, path);
+      // The parent may be a symlink that leads out, so its real path counts too.
+      if (!outside(full)) full = join(realpathSync(dirname(full)), basename(full));
+      if (outside(full)) return "outside the worktree, not inspected";
+      const stat = lstatSync(full);
+      const times = `mtime ${stat.mtime.toISOString()}, ctime ${stat.ctime.toISOString()}`;
+      return `size ${stat.size}, ${times}, ${stat.isFile() ? await contents(path) : "contents unavailable"}`;
+    } catch {
+      return "unavailable";
+    }
+  };
+
+  let changes: string;
+  try {
+    changes = (await status(worktree, left())).trimEnd() || "clean";
+  } catch {
+    changes = "unavailable";
+  }
+  const lines = ["status:", changes];
+  for (const path of paths) lines.push(`${JSON.stringify(path)}: ${await evidence(path)}`);
+  return lines.join("\n");
+}
+
+/** Whether no rebase is open and nothing differs from `before`. A read that fails is a no. */
+async function isUntouched(worktree: string, before: string, limitMs: number): Promise<boolean> {
+  try {
+    if ((await isRebasing(worktree)) || (await head(worktree)) !== before) return false;
+    return (await status(worktree, limitMs)) === "";
+  } catch {
+    return false;
+  }
+}
+
 const rebase: WtDriver["rebase"] = async (worktree, target, limitMs = COMMIT_LIMIT_MS) => {
   const wasRebasing = await isRebasing(worktree);
   const before = await head(worktree);
-  let result: Run;
-  try {
-    result = await run("wt", wtArgs(worktree, ["step", "rebase", target]), {}, limitMs, "the rebase");
-  } catch (error) {
-    if (!wasRebasing && (await isRebasing(worktree))) await git(worktree, "rebase", "--abort");
-    throw error;
+  const deadline = Date.now() + limitMs;
+  // At most one retry, within the one time limit.
+  for (let first = true, left = limitMs; ; first = false) {
+    let result: Run;
+    try {
+      result = await run("wt", wtArgs(worktree, ["step", "rebase", target]), {}, left, "the rebase");
+    } catch (error) {
+      if (!wasRebasing && (await isRebasing(worktree))) await git(worktree, "rebase", "--abort");
+      throw error;
+    }
+    if (result.code === 0) {
+      const after = await head(worktree);
+      return { status: after === before ? "unchanged" : "rebased", head: after };
+    }
+    const overwritten = overwrittenPaths(result.stderr);
+    // Before the abort, which would remove the evidence.
+    if (overwritten) console.error(`churn: ${result.failure().message}\n${await snapshot(worktree, overwritten)}`);
+    // A rebase that was open before this call belongs to someone else.
+    if (!wasRebasing && (await isRebasing(worktree))) {
+      const files = (await git(worktree, "diff", "--name-only", "-z", "--diff-filter=U")).split("\0").filter(Boolean);
+      // wt has no abort command, and it leaves a stopped rebase open.
+      await git(worktree, "rebase", "--abort");
+      // A rebase also stops when git cannot sign a commit.
+      if (files.length) return { status: "conflict", files };
+    }
+    // The cause may be gone by now, but only a worktree that is as it was is safe to rebase again.
+    const retry = overwritten && first && !wasRebasing && deadline > Date.now() &&
+      (await isUntouched(worktree, before, deadline - Date.now()));
+    left = deadline - Date.now();
+    if (!retry || left <= 0) throw result.failure();
+    console.error(`churn: retrying the rebase of ${worktree} once`);
   }
-  if (result.code === 0) {
-    const after = await head(worktree);
-    return { status: after === before ? "unchanged" : "rebased", head: after };
-  }
-  // A rebase that was open before this call belongs to someone else.
-  if (wasRebasing || !(await isRebasing(worktree))) throw result.failure();
-  const files = (await git(worktree, "diff", "--name-only", "-z", "--diff-filter=U")).split("\0").filter(Boolean);
-  // wt has no abort command, and it leaves a stopped rebase open.
-  await git(worktree, "rebase", "--abort");
-  // A rebase also stops when git cannot sign a commit.
-  if (files.length === 0) throw result.failure();
-  return { status: "conflict", files };
 };
 
 const fastForward: WtDriver["fastForward"] = async (worktree, target) => {
