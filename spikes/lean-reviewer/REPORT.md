@@ -470,6 +470,8 @@ Bytes overstate tokens about threefold, so the guard may stop a long review earl
 
 ### The stop rule
 
+**Changed in task 4** (see "Runs"): total exposure may not pass US$12, the US$15 allowance below is gone, and C is blocked.
+
 Before each launch, `reserve` in `replay.ts` writes a ledger row holding the run's **exposure**, the most it can cost. It refuses the run if any of these holds:
 
 - spend so far (settled costs, and the full exposure of every open run) plus the run's **budget** passes US$12
@@ -526,6 +528,110 @@ Sources: [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), 
 
 | run | setup | change | model | status | reserved US$ | settled US$ | usage (input/read/write5m/write1h/output) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1-A-1 | A | S1 | claude-opus-5-6 | settled | 4.990000 | 1.184622 | claude-opus-5-6 12/369051/0/122978/6347 |
+| S1-B-1 | B | S1 | claude-opus-5-6 | settled | 4.490000 | 0.914005 | claude-opus-5-6 12/231987/0/93110/6134 |
+| S2-B-2 | B | S2 | claude-opus-5-6 | settled | 4.490000 | 1.116952 | claude-opus-5-6 14/399581/0/110845/7511 |
+| S2-A-2 | A | S2 | claude-opus-5-6 | settled | 4.990000 | 1.301183 | claude-opus-5-6 20/950454/0/118564/8125 |
+| S3-A-3 | A | S3 | claude-opus-5-6 | settled | 4.990000 | 1.254743 | claude-opus-5-6 14/570053/0/119382/9281 |
+| S3-B-3 | B | S3 | claude-opus-5-6 | settled | 4.490000 | 0.832120 | claude-opus-5-6 8/107958/0/86427/5954 |
 
 <!-- ledger:end -->
+
+`node spikes/lean-reviewer/replay.ts ledger`, after the last run:
+
+```
+6 runs; US$6.603625 settled, US$0.000000 still reserved, US$5.396375 of US$12 left.
+```
+
+- **Cap:** US$6.603625 of US$12, with no open reservation. These six are the only replay model calls under this cap; tasks 1–3 made none.
+- **Exact at list rates:** every cache write in the six outputs was a 1-hour one (5-minute writes: measured zero), so pricing all writes at the 1-hour rate overstates nothing. Each row equals the CLI's own `total_cost_usd`. No helper model appears in any run's usage.
+- **Notional money:** the account is a subscription (`claude.ai`, `firstParty`, `max`), checked by the harness before each launch.
+- **Spiker session cost:** unavailable. It is not part of the cap.
+
+## Runs
+
+Task 4, 2026-12-28. Claude Code 2.1.358, model `claude-opus-5-6` in every run (from the run output, asked for as `opus`). Launch order: S1 A then B, S2 B then A, S3 A then B. The number in a run ID counts that setup's runs.
+
+```sh
+node spikes/lean-reviewer/replay.ts prepare --check   # same fixtures and briefs as in Sample: it matched before the first run
+node spikes/lean-reviewer/replay.ts run S1 A          # one paid run each, as in the table
+node spikes/lean-reviewer/replay.ts ledger            # reproduces the costs from the recorded usage
+```
+
+Rates for all six, US$ per million: input 4, cache read 0.20, 1-hour write 8, output 20.
+
+| run | change | setup | fresh input | cache read | write 5m | write 1h | output | model calls | tool calls | refused | minutes | cost US$ | verdict | valid |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1-A-1 | S1 | A | 12 | 369,051 | 0 | 122,978 | 6,347 | 6 | 22 | 0 | 1.01 | 1.184622 | approve | yes |
+| S1-B-1 | S1 | B | 12 | 231,987 | 0 | 93,110 | 6,134 | 6 | 19 | 0 | 0.95 | 0.914005 | approve | yes |
+| S2-B-2 | S2 | B | 14 | 399,581 | 0 | 110,845 | 7,511 | 7 | 15 | 1 | 1.21 | 1.116952 | changes_requested | yes |
+| S2-A-2 | S2 | A | 20 | 950,454 | 0 | 118,564 | 8,125 | 10 | 36 | 5 | 1.24 | 1.301183 | changes_requested | yes, after repair 4 |
+| S3-A-3 | S3 | A | 14 | 570,053 | 0 | 119,382 | 9,281 | 7 | 21 | 0 | 1.42 | 1.254743 | changes_requested | yes |
+| S3-B-3 | S3 | B | 8 | 107,958 | 0 | 86,427 | 5,954 | 4 | 7 | 0 | 0.93 | 0.832120 | changes_requested | yes |
+
+"Refused" counts the run's permission denials; all six were `Bash` searches. Every run ended with result `success`; none was partial or retried. The token, call and refusal figures come from each run's `output.jsonl` and `result.json`; minutes are the harness's wall clock.
+
+### Blocked: setup C (S1–S3, three runs)
+
+No Pi request was sent to the real provider, so C's tokens, calls, minutes and cost are **unavailable**.
+
+- Pi's guard bounds a request's input as the payload's bytes plus 20,000 tokens. The 20,000 is an assumption, not a documented bound.
+- Without it, the bound is the model's largest request, `PI_MAX_INPUT` = 922,000 input and 128,000 output tokens: **US$11.14** (`worstCase` on a 2 MB payload). The harness's constant for the input was not re-checked against the price or model pages here.
+- One C run could have fitted only as the very first launch, reserving the whole cap, and one request without reported usage would then have ended A and B too. It could not give three matched changes. With US$5.40 left, none fits now.
+- `replay.ts run <change> C` now refuses before anything is reserved.
+
+So **there are no three-way matches**: three matched A/B pairs, and nothing about Pi. S4 and S5 were not run (nine planned runs were S1–S3 only).
+
+### A against B, per change (measured)
+
+| change | A US$ | B US$ | B saves US$ | B saves | A calls / B calls | A minutes / B minutes |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | 1.1846 | 0.9140 | 0.2706 | 23% | 6 / 6 | 1.01 / 0.95 |
+| S2 | 1.3012 | 1.1170 | 0.1842 | 14% | 10 / 7 | 1.24 / 1.21 |
+| S3 | 1.2547 | 0.8321 | 0.4226 | 34% | 7 / 4 | 1.42 / 0.93 |
+| all | 3.7405 | 2.8631 | 0.8775 | 23% | 23 / 17 | 3.67 / 3.09 |
+
+One run per setup per change: the spread between two runs of the same setup was not measured, so no difference here is shown to be more than chance. Cache effects are not separated out. The first call of A read 0, 24,881 and 24,881 cached tokens in S1–S3, and that of B 0, 5,750 and 5,750; this favors A in S2 and S3 as billed.
+
+### How far A is from today's launch
+
+A's first call is 28,912, 28,976 and 28,877 tokens (measured), against about 45,900 in the three historical reviews of "Where the tokens go". In print mode A was offered 36 tools and no `Artifact` or `AskUserQuestion` (about 13,300 and 1,500 tokens there, estimated), and it has no account MCP server. B's first call is 6,715, 6,707 and 6,715 tokens. So **the savings above are replay A against replay B, not today's reviews against B**, and are probably smaller than the latter.
+
+### Required findings each run reported
+
+Paraphrased from the runs' final messages, so that scoring does not depend on scratch files. **Not scored here** against the pre-registered findings; that is task 5.
+
+- **S1-A-1:** none. Notes: no test for the foreman's merge priority, the fallback when the factory does not load, or the migration's `UPDATE`; `ps` runs under the database write lock; an import line; the new ordering tests are integration tests that an ordinary merge leaves out.
+- **S1-B-1:** none. Notes: the same three missing tests; after the switch is turned off, a `fifo` merge can be a third one ahead of a diagnostic; integration tests left out of an ordinary merge.
+- **S2-B-2:** `[wrong-behavior]` ADR number 0090 is already taken, so the ADR index test fails. Notes: a `wt.test.ts` hook case may skip on an older Git; the no-hooks test in `proofs.test.ts` has no control.
+- **S2-A-2:** `[wrong-behavior]` the same ADR number. `[other]` existing tests in `merge-3.test.ts:522`, `merge-2.test.ts:132` and `feature-landing.test.ts:132` expect the old end of a failed check's log and will fail. Notes: files missing from the plan's list; the same missing control; two unconfirmed assumptions about `wt` and Git; run `churn full-check` first.
+- **S3-A-3:** `[missing-test]` four: the `definesLane` must-ask rule (`curator.ts:240`, `:268`); `withRevisions` and `revisable` (`curator-defaults.ts:38`, `curator.ts:211`); grant answers left out of `replies` (`curate.ts:256`); `keepDefaults` recovery after a killed run (`curate.ts:224`). Notes: no test of `defaultsText`; a reworded question keeps the old assumption; `AGENTS.md` is protected; integration tests still to run.
+- **S3-B-3:** `[missing-test]` two: `definesLane`; the recovery at `curate.ts:224`. Notes: questions with the same text collapse into one entry and one guess is lost; a reworded question is not removed; no test leaves grant answers out of `replies`; integration tests still to run; `AGENTS.md` is protected.
+
+### Changes to the harness in task 4
+
+1. **Cap (rule).** Exposure may now never pass US$12; before, it could reach US$15. "The stop rule" and the Owner instructions' US$15 allowance are superseded by this task's brief.
+2. **Setup C (rule).** Blocked, as above. The unused launch code and `PI_BUDGET`/`PI_MINIMUM` were removed; the guard and its stub checks remain. "Setups" still describes how C would launch.
+3. **Model calls.** The result of a Claude run now records them.
+4. **Audit fault.** S2-A-2's `result.json` says `contaminated: true`. The only flagged word was `~~~~`, a Markdown fence in `grep -rnE "excerpt\(|~~~~" packages/cli/src packages/cli/test`, which reads nothing outside the clone. The audit now counts a tilde only as `~`, `~/…` or `~user`. The other flags in its rule, applied again to all successful `Bash` calls of the six runs, found nothing.
+
+Repairs 1–3 were made before the first launch; repair 4 after the fourth, and it changes no launch or cost.
+
+### Checks
+
+`node spikes/lean-reviewer/replay.ts selfcheck` after repair 4:
+
+```
+21 checks passed; no model was called.
+```
+
+The `tsc` command of the plan on `spikes/lean-reviewer/*.ts` passed with no output.
+
+### Not verified
+
+- Anything about Pi against the real provider.
+- The Claude exposure was not tested: no run reached its budget. It rests on the client's 200,000 compact window, its 32,000 output limit and a US$0.25 allowance for helpers.
+- Whether the deny rules cover every shell read. The audit is by command text.
+- What `claude -p` itself wrote under the owner's Claude configuration, such as its own bookkeeping in `~/.claude.json`.
+- Raw outputs are uncommitted, in `$TMPDIR/lean-reviewer/runs/`, which a reboot or cleanup can clear. The clones had no changes after the runs.
 

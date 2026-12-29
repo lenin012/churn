@@ -584,10 +584,8 @@ function prepare() {
 
 // ── The ledger ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Planned spend: the spend so far plus a run's budget stays under this. */
+/** The spend so far, every open reservation and the next run's exposure stay within this. */
 const CAP = 12;
-/** Only an overrun of a run's budget may go past CAP, and the whole exposure never past this. */
-const OUTER = 15;
 const RUNS_PER_SETUP = 5;
 const LEDGER = ["<!-- ledger:begin -->", "<!-- ledger:end -->"] as const;
 const LEDGER_HEAD = "| run | setup | change | model | status | reserved US$ | settled US$ | usage (input/read/write5m/write1h/output) |";
@@ -652,11 +650,11 @@ function writeLedger(file: string | URL, rows: Row[], { before, after }: { befor
   renameSync(`${path}.tmp`, path);
 }
 
-/** `row.reserved` is the most the run can cost; `budget` is what it is meant to cost at most. */
-function reserve(file: string | URL, row: Omit<Row, "run" | "usage">, budget = row.reserved): string {
+/** `row.reserved` is the most the run can cost. */
+function reserve(file: string | URL, row: Omit<Row, "run" | "usage">): string {
   const ledger = readLedger(file);
   card(row.model);
-  if (!(budget > 0 && Number.isFinite(row.reserved) && row.reserved >= budget)) throw new Error("the reservation has no bound");
+  if (!(row.reserved > 0 && Number.isFinite(row.reserved))) throw new Error("the reservation has no bound");
   // An unpriced model in an earlier run, or a run dearer than its reservation, means that a bound was wrong.
   for (const r of ledger.rows) {
     card(r.model);
@@ -664,9 +662,8 @@ function reserve(file: string | URL, row: Omit<Row, "run" | "usage">, budget = r
     if (r.usage && cost(r.usage) > r.reserved) throw new Error(`refused: ${r.run} cost more than its reservation`);
   }
   const spent = committed(ledger.rows);
-  if (!(spent + budget <= CAP)) throw new Error(`refused: US$${(spent + budget).toFixed(4)} would pass the US$${CAP} cap`);
-  if (!(spent + row.reserved <= OUTER)) {
-    throw new Error(`refused: the exposure, US$${(spent + row.reserved).toFixed(4)}, would pass US$${OUTER}`);
+  if (!(spent + row.reserved <= CAP)) {
+    throw new Error(`refused: US$${(spent + row.reserved).toFixed(4)} would pass the US$${CAP} cap`);
   }
   const earlier = ledger.rows.filter((r) => r.setup === row.setup).length;
   if (earlier >= RUNS_PER_SETUP) throw new Error(`refused: setup ${row.setup} has had ${earlier} replays`);
@@ -690,10 +687,10 @@ function ledgerSummary() {
   const { rows } = readLedger(report);
   const open = rows.filter((r) => !r.usage);
   const total = committed(rows);
-  if (total > OUTER) throw new Error(`the ledger holds US$${total}, over the US$${OUTER} ceiling`);
+  if (total > CAP) throw new Error(`the ledger holds US$${total}, over the US$${CAP} cap`);
   return [
     `${rows.length} runs; US$${(total - committed(open)).toFixed(6)} settled, US$${committed(open).toFixed(6)} still reserved, ` +
-      `US$${(CAP - total).toFixed(6)} of US$${CAP} left${total > CAP ? " (a run overran its budget)" : ""}.`,
+      `US$${(CAP - total).toFixed(6)} of US$${CAP} left.`,
     ...open.map((r) => `${r.run}: open, because its usage is not known; all of US$${r.reserved} stays counted.`),
   ].join("\n");
 }
@@ -870,7 +867,8 @@ function outside(uses: { name: string; input: any }[], { clone, brief }: Fixture
     if (name !== "Bash") return true;
     if (input.command === DIFF_COMMAND) return false;
     const words: string[] = input.command.split(/[\s'"=<>|;&()]+/);
-    return words.some((word) => /[$`~]/.test(word) || ((word.startsWith("/") || word.includes("..")) && !inside(word)));
+    // A tilde names a home only as `~`, `~/…` or `~user`; `~~~~` is a Markdown fence that a search may look for.
+    return words.some((word) => /[$`]|^~($|[/\w])/.test(word) || ((word.startsWith("/") || word.includes("..")) && !inside(word)));
   });
 }
 
@@ -881,9 +879,11 @@ const PI_SETTINGS = {
   compaction: { enabled: false },
   cacheWarming: "off",
 };
-/** The guard's limit, so budget and exposure are one. Less is used when less is left, and nothing under the minimum. */
-const PI_BUDGET = 6;
-const PI_MINIMUM = 2.5;
+/**
+ * Pi's guard rests on an assumed allowance for input that the payload does not show. The only documented bound on a
+ * request's input is the model's context, which three matched changes leave no room for.
+ */
+const PI_BLOCKED = "blocked: setup C has no hard bound on a request's spend that fits the cap";
 /** The matched replays: nine runs. S4 and S5 are not planned. */
 const REPLAYED = ["S1", "S2", "S3"];
 const PI_EXTENSION = fileURLToPath(new URL("./pi-reviewer.ts", import.meta.url));
@@ -935,6 +935,7 @@ function fixture(change: string) {
 
 async function replay(change: string, setup: string) {
   if (!["A", "B", "C"].includes(setup) || !REPLAYED.includes(change)) throw new Error("usage: replay.ts run <S1|S2|S3> <A|B|C>");
+  if (setup === "C") throw new Error(PI_BLOCKED);
   const env = cleanEnv();
   const found = fixture(change);
 
@@ -946,25 +947,7 @@ async function replay(change: string, setup: string) {
     mkdirSync(runs, { recursive: true, mode: 0o700 });
     const runDir = mkdtempSync(join(runs, `${change}-${setup}-`));
     let result: object;
-    if (setup === "C") {
-      if (!existsSync(join(homedir(), ".pi/agent/auth.json"))) throw new Error("needs_input: Pi has no personal sign-in");
-      // Rounded down to the table's six places, with one to spare for the sum's own rounding.
-      const left = Math.floor((CAP - committed(readLedger(report).rows)) * 1e6 - 1) / 1e6;
-      const budget = Math.min(PI_BUDGET, left);
-      if (!(budget >= PI_MINIMUM)) throw new Error(`refused: US$${left} is left, under Pi's minimum of US$${PI_MINIMUM}`);
-      const run = reserve(report, { setup, change, model: PI_MODEL, reserved: budget });
-      const config = { ...found, capUsd: budget, log: join(runDir, "guard.jsonl") };
-      const started = Date.now();
-      const { failed, guard, events, usage, answer } = await runReviewer(config, agentDir(runDir), runDir);
-      settle(report, run, usage);
-      const calls = events.filter((e) => e.type === "tool_execution_end");
-      result = {
-        run, failed, models: [...new Set(events.flatMap((e) => (e.message?.role === "assistant" ? [e.message.model] : [])))],
-        usage, costUsd: usage && cost(usage), seconds: (Date.now() - started) / 1000,
-        refusedRequests: guard.filter((g) => g.refused), refusedCalls: calls.filter((e) => e.isError).length,
-        contaminated: calls.some((e) => !TOOLS.includes(e.toolName)), answer,
-      };
-    } else {
+    {
       assertPersonalClaude(env);
       const slugs = [...readFileSync(report, "utf8").matchAll(/^\| S\d \| `([^`]+)` \|/gm)].map((m) => m[1]!);
       const transcript = candidates().eligible.find((c) => c.order === found.order)!.attempt.transcriptPath;
@@ -974,7 +957,7 @@ async function replay(change: string, setup: string) {
         const argv = await claudeLaunch(setup as "A" | "B", found, runDir, memory);
         const profile = setup as "A" | "B";
         const reserved = claudeExposure(profile);
-        const run = reserve(report, { setup, change, model: CLAUDE_MODEL, reserved }, CLAUDE_BUDGETS[profile]);
+        const run = reserve(report, { setup, change, model: CLAUDE_MODEL, reserved });
         const output = join(runDir, "output.jsonl");
         const file = openSync(output, "w", 0o600);
         const started = Date.now();
@@ -1005,6 +988,7 @@ async function replay(change: string, setup: string) {
           run, subtype: last?.subtype, resolved, models: models.map(([model]) => model), usage, costUsd: usage && cost(usage),
           cliCostUsd: last?.total_cost_usd,
           seconds: (Date.now() - started) / 1000, refusedCalls: last?.permission_denials?.length,
+          modelCalls: new Set(events.flatMap((e) => (e.type === "assistant" ? [e.message.id] : []))).size,
           contaminated: outside(read, found).length > 0, answer: last?.result,
         };
       } finally {
@@ -1092,26 +1076,29 @@ async function selfcheck() {
       assert.throws(() => reserve(copy, { ...row, reserved: 4.01 }), /cap/);
       assert.equal(readLedger(copy).rows.length, 1);
     });
-    await check("planned spend stops at US$12, and the exposure at US$15", () => {
+    await check("setup C is refused before anything is reserved", async () => {
+      const before = readFileSync(report, "utf8");
+      await assert.rejects(replay("S1", "C"), /blocked/);
+      assert.equal(readFileSync(report, "utf8"), before);
+    });
+    await check("spend, open reservations and the next exposure stay within US$12", () => {
       const claude = { setup: "A", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("A") };
       assert.equal(claude.reserved.toFixed(2), "4.99");
       const spentTo = (usd: number) => {
         writeFileSync(copy, empty);
         settle(copy, reserve(copy, row), [{ model: PI_MODEL, input: 0, read: 0, write5m: 0, write1h: 0, output: usd * 1e5 }]);
       };
-      writeFileSync(copy, empty);
-      for (const change of ["S1", "S2", "S3"]) reserve(copy, { ...row, change });
-      assert.throws(() => reserve(copy, row), /cap/);
       spentTo(3.9);
-      reserve(copy, claude, CLAUDE_BUDGETS.A);
+      reserve(copy, claude);
+      assert.throws(() => reserve(copy, claude), /cap/);
       spentTo(3.9);
-      assert.throws(() => reserve(copy, { ...claude, reserved: 11.2 }, CLAUDE_BUDGETS.A), /exposure/);
+      assert.throws(() => reserve(copy, { ...claude, reserved: 8.2 }), /cap/);
     });
     await check("an unpriced or other model, or a run over its reservation, stops further runs", () => {
       const claude = { setup: "B", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("B") };
       for (const resolved of ["claude-unknown", "claude-sonnet-5-6"]) {
         writeFileSync(copy, empty);
-        settle(copy, reserve(copy, claude, CLAUDE_BUDGETS.B), undefined, resolved);
+        settle(copy, reserve(copy, claude), undefined, resolved);
         assert.throws(() => reserve(copy, row), /no price|not claude-opus/);
       }
       writeFileSync(copy, empty);
@@ -1268,10 +1255,10 @@ async function selfcheck() {
     await check("the audit flags a read outside the clone and brief", () => {
       const found = { clone, brief };
       const bash = (command: string) => ({ name: "Bash", input: { command } });
-      const good = [bash(DIFF_COMMAND), bash(`cat ${clone}/a.txt`), { name: "Read", input: { file_path: brief } }];
+      const good = [bash(DIFF_COMMAND), bash(`cat ${clone}/a.txt`), bash('grep "~~~~" a.txt'), { name: "Read", input: { file_path: brief } }];
       assert.equal(outside(good, found).length, 0);
       const bad = [
-        bash("cat ../secret.txt"), bash("cat $HOME/x"), bash("grep x /etc/hosts"),
+        bash("cat ../secret.txt"), bash("cat $HOME/x"), bash("cat ~/x"), bash("ls ~"), bash("grep x /etc/hosts"),
         { name: "Read", input: { file_path: "/etc/hosts" } }, { name: "WebFetch", input: {} },
       ];
       assert.equal(outside(bad, found).length, bad.length);
