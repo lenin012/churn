@@ -101,6 +101,7 @@ function toUserConfig(text: string, path: string): UserConfig {
     secrets: raw.secrets ?? {},
     ...(raw.driver === undefined ? {} : { driver: raw.driver }),
     ...(raw.console === undefined ? {} : { console: raw.console }),
+    ...(raw.reporting === undefined ? {} : { reporting: { priceCardPath: expand(raw.reporting.priceCardPath) } }),
   };
 }
 

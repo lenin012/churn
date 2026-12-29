@@ -90,6 +90,17 @@ test("the console's models load, and an absent console stays absent", async (t) 
   assert.ok(!("console" in (await loadUserConfig(dir))));
 });
 
+test("the price card's path is expanded, an absent one stays absent, and another key is refused", async (t) => {
+  const dir = await temporary(t);
+  const write = (text: string) => writeFile(join(dir, "config.yaml"), text);
+  await write("reporting: { priceCardPath: ~/prices.json }\n");
+  assert.deepEqual((await loadUserConfig(dir)).reporting, { priceCardPath: join(homedir(), "prices.json") });
+  await write("maxWorkers: 2\n");
+  assert.ok(!("reporting" in (await loadUserConfig(dir))));
+  await write("reporting: { priceCardPath: /p.json, currency: eur }\n");
+  await assert.rejects(loadUserConfig(dir), /\/reporting\/currency unknown key/);
+});
+
 test("bad console models are refused", async (t) => {
   const dir = await temporary(t);
   const cases: [console: string, diagnostic: RegExp][] = [
