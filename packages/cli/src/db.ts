@@ -9,6 +9,7 @@ import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
+import type { FirstPassEvidence } from "./landing-first-pass.ts";
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -714,6 +715,8 @@ export const migrations = [
      restored_at TEXT NOT NULL,
      PRIMARY KEY (order_id, commit_sha)
    );`,
+  // Whether a landing's group went through at the first try (ADR 0112). NULL is unknown: no backfill.
+  `ALTER TABLE default_landings ADD COLUMN first_pass INTEGER CHECK (first_pass IN (0, 1));`,
 ];
 
 export type Db = DatabaseSync;
@@ -2006,14 +2009,48 @@ export type DefaultLanding = {
   commit: string;
   homeCommit: string | null;
   changedLines: number | null;
+  firstPass: boolean | null;
 };
 
 export function setDefaultLanding(db: Db, orderId: string, landing: DefaultLanding) {
-  const { attemptId, target, commit, homeCommit, changedLines } = landing;
+  const { attemptId, target, commit, homeCommit, changedLines, firstPass } = landing;
   db.prepare(
-    `INSERT OR REPLACE INTO default_landings (order_id, attempt_id, target, commit_sha, home_commit, changed_lines)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(orderId, attemptId, target, commit, homeCommit, changedLines);
+    `INSERT OR REPLACE INTO default_landings
+       (order_id, attempt_id, target, commit_sha, home_commit, changed_lines, first_pass)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(orderId, attemptId, target, commit, homeCommit, changedLines, firstPass === null ? null : Number(firstPass));
+}
+
+/** What `firstPassOf` reads of the order and, if it lands a feature, of that feature's slices. */
+export function firstPassEvidence(db: Db, orderId: string): FirstPassEvidence {
+  const slices = db.prepare(
+    `SELECT order_id FROM feature_slices
+     WHERE feature_id = (SELECT request_id FROM features WHERE landing_order_id = ?)`,
+  ).all(orderId);
+  const ids = JSON.stringify([orderId, ...slices.map((row) => row.order_id as string)]);
+  const all = <T>(sql: string) => db.prepare(sql).all(ids).map((row) => ({ ...row }) as unknown as T);
+  const ofGroup = "(SELECT value FROM json_each(?))";
+  return {
+    attempts: all<FirstPassEvidence["attempts"][number]>(
+      `SELECT attempt_id AS attemptId, task_id AS taskId, result, outcome, started_at AS startedAt,
+         ended_at AS endedAt
+       FROM attempts WHERE order_id IN ${ofGroup} ORDER BY rowid`,
+    ),
+    started: new Set(all<{ id: string }>(
+      `SELECT json_extract(data, '$.id') AS id FROM outbox
+       WHERE name = 'attempt.started' AND json_extract(data, '$.orderId') IN ${ofGroup}`,
+    ).map(({ id }) => id)),
+    changes: all<FirstPassEvidence["changes"][number]>(
+      `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
+       WHERE name = 'order.blocked' AND json_extract(data, '$.id') IN ${ofGroup}`,
+    ),
+    events: all<FirstPassEvidence["events"][number]>(
+      `SELECT kind FROM events WHERE kind = 'merge_failed' AND order_id IN ${ofGroup}`,
+    ),
+    ownerGates: all<FirstPassEvidence["ownerGates"][number]>(
+      `SELECT order_id AS orderId, opened_at AS openedAt FROM owner_gates WHERE order_id IN ${ofGroup}`,
+    ),
+  };
 }
 
 export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefined {
@@ -2024,6 +2061,7 @@ export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefi
     commit: row.commit_sha as string,
     homeCommit: row.home_commit as string | null,
     changedLines: row.changed_lines as number | null,
+    firstPass: row.first_pass === null ? null : Boolean(row.first_pass),
   };
 }
 

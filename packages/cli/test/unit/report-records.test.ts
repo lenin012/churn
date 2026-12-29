@@ -109,7 +109,8 @@ test("an order has landed lines only when it merged at the commit of its landing
   const { orderId } = createOrder(db, {
     factory: "t", repo: "/repo", slug: "one", title: "one", goal: "g", direct: true, definitionHash: "h",
   });
-  setDefaultLanding(db, orderId, { attemptId: "a", target: "main", commit: "c", homeCommit: null, changedLines: 12 });
+  setDefaultLanding(db, orderId, { attemptId: "a", target: "main", commit: "c", homeCommit: null, changedLines: 12,
+    firstPass: true });
   const landed = () => reportRecords(db, "/repo").orders[0]!.landedLines;
   assert.equal(landed(), null);
   setMerged(db, orderId, "other");

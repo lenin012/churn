@@ -237,3 +237,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0109](0109-serialize-release-and-periodic-checks.md) | The checks of an update and a periodic full run of one project take turns | proposed |
 | [0110](0110-restore-historical-landing-times.md) | The owner may restore the time of earlier landings | proposed |
 | [0111](0111-studio-owner-looks-without-automated-capture.md) | The Studio owner gate relies on the owner's own look | proposed |
+| [0112](0112-record-and-restore-landing-metrics.md) | Store default-branch landing metrics and allow an explicit owner restore of missing historical values | proposed |

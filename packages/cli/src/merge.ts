@@ -13,13 +13,15 @@ import {
 } from "./checks.ts";
 import {
   addMerge, addPendingLanding, addRuntimeWait, approvedOwnerGate, blockOrder, type Db, defaultLanding,
-  dropPendingLanding, dropRuntimeWait, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
+  dropPendingLanding, dropRuntimeWait, failedChecks, featureOf, fileProof, firstPassEvidence, fixStep, foremanOrder,
+  hasMerge,
   hasOwnerGateRecord, hasPassingProof, mergedCommit, homePatchOf, isLanding, laneDefinitionOf, latestReview, lock,
   type Merger, type MergeFailure, mergeRefusal, mergeUnderWay, newestAttempt, oneOrderFeature, openDb, type Order,
   orderById, type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, runtimeWait,
   setDefaultLanding, setLanding, setMerged, setMergeChecking, transaction, workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
+import { firstPassOf } from "./landing-first-pass.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
@@ -639,6 +641,7 @@ async function land(
       transaction(db, () => {
         setDefaultLanding(db, order.orderId, {
           attemptId, target, commit: head, homeCommit: factory.homeCommit, changedLines,
+          firstPass: firstPassOf(firstPassEvidence(db, order.orderId)),
         });
         if (unread) {
           addRuntimeWait(db, { repo: order.repo, orderId: order.orderId, target, commit: head, reason: unread });

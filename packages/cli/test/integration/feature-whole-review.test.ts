@@ -71,6 +71,7 @@ test("one cold review of the whole change goes to the warm tester-fixer, and the
   seed("both", foreman(["a1", "a2"], "changes_requested", { repair: "write a1 fixed" }));
   await merged("both");
   assert.equal(storedLines("both"), numstat(main, orderOf("both").merged_commit!));
+  assert.equal(storedFirstPass("both"), 0);
   assert.deepEqual(rolesOf("both"), ["planner", "implementer", "implementer", "reviewer", "tester-fixer"]);
 
   const review = briefOf("both/reviewer/1");
@@ -126,6 +127,8 @@ test("a protected path is asked of the owner once, at the final landing", option
   await until(() => orderOf("guarded").state === "merged", "guarded to merge");
   await merged("guarded");
   assert.equal(testProofs("guarded").length, 1);
+  // Its block has no owner gate, so a failed merge cannot be ruled out.
+  assert.equal(storedFirstPass("guarded"), null);
 });
 
 test("a one-order feature sent back gets one more tester-fixer task and no second review", options, async () => {
@@ -195,6 +198,8 @@ const numstat = (base: string, head: string) =>
     .reduce((sum, row) => sum + row.split("\t").slice(0, 2).reduce((some, n) => some + (Number(n) || 0), 0), 0);
 const storedLines = (slug: string) =>
   rows(`SELECT changed_lines FROM default_landings WHERE order_id = 't/${slug}'`)[0]!.changed_lines;
+const storedFirstPass = (slug: string) =>
+  rows(`SELECT first_pass FROM default_landings WHERE order_id = 't/${slug}'`)[0]!.first_pass;
 
 const branchHead = (slug: string) => git(repo, "rev-parse", `churn/${slug}`);
 const starts = () => ledgerLines().filter((line) => line.edge === "start");
@@ -213,6 +218,11 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
       // Only the record can give this to the order.
       const home = kind === "standalone" && !advanced ? "recorded-home" : null;
       if (home) withDb((db) => db.prepare("UPDATE default_landings SET home_commit = ?").run(home));
+      assert.equal(storedFirstPass(slug), 1);
+      // A recovery that measured again would put 1 back.
+      if (home) {
+        withDb((db) => db.prepare("UPDATE default_landings SET first_pass = 0 WHERE order_id = ?").run(`t/${slug}`));
+      }
 
       if (advanced) commitOnMain(`past-${slug}`);
       const main = mainHead();
@@ -223,6 +233,7 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
       assert.equal(orderOf(slug).merged_commit, tip);
       assert.ok(numstat(base, tip) > 0);
       assert.equal(storedLines(slug), numstat(base, tip));
+      assert.equal(storedFirstPass(slug), home ? 0 : 1);
       assert.equal(rows(`SELECT landed_home_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!.landed_home_commit, home);
       assert.equal(mainHead(), main);
       assert.equal(git(repo, "log", "--format=%H", "main").split("\n").filter((commit) => commit === tip).length, 1);
@@ -257,6 +268,7 @@ test("a fast-forward that fails after main moved keeps its record for the next m
 
   assert.equal(orderOf(slug).merged_commit, tip);
   assert.equal(mainHead(), tip);
+  assert.equal(storedFirstPass(slug), 1);
   assert.deepEqual(mergeFailures(slug), []);
   assert.equal(starts().length, checked);
 });
@@ -304,7 +316,7 @@ test("a database from before the landing records keeps its orders and gains the 
   try {
     assert.equal(orderById(db, "t/old").state, "open");
     assert.equal(defaultLanding(db, "t/old"), undefined);
-    const landing = { attemptId: "t/old/reviewer/1", target: "main", commit: "c", homeCommit: "h", changedLines: 7 };
+    const landing = { attemptId: "t/old/reviewer/1", target: "main", commit: "c", homeCommit: "h", changedLines: 7, firstPass: null };
     setDefaultLanding(db, "t/old", landing);
     assert.deepEqual(defaultLanding(db, "t/old"), landing);
   } finally {
@@ -328,6 +340,7 @@ test("a landing recorded before changed lines were counted has none", () => {
   const db = openDb(path);
   try {
     assert.equal(defaultLanding(db, "t/old")!.changedLines, null);
+    assert.equal(defaultLanding(db, "t/old")!.firstPass, null);
   } finally {
     db.close();
   }

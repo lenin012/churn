@@ -6,6 +6,7 @@
 - Related: [0082](0082-installations-run-owner-selected-releases.md), [0089](0089-record-default-branch-merge-recovery.md)
 - Changed in part by [0104](0104-restore-historical-usage.md) (proposed): the owner may restore the model, the calls and the cache lifetimes of earlier attempts.
 - Changed in part by [0110](0110-restore-historical-landing-times.md) (proposed): the owner may restore the time of earlier default-branch landings.
+- Changed in part by [0112](0112-record-and-restore-landing-metrics.md) (proposed): a landing also stores first pass, and the owner may restore the missing metrics of earlier landings.
 
 ## Context
 

@@ -1,5 +1,6 @@
 // `churn report`: what one project produced in a window of time. It only reads.
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
+import { firstPassOf, SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
@@ -14,8 +15,6 @@ type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
 
 const DAY = 86_400_000;
-/** Statements of one transaction each read the clock, so what they record may differ by this much. */
-const SAME = 1000;
 const ms = (at: string) => Date.parse(at);
 const rounded = (share: number) => Math.round(share * 10_000) / 10_000;
 const tally = (values: string[]) =>
@@ -106,20 +105,6 @@ function ownerWaits({ attempts, started, changes, events, ownerGates }: Group): 
   return waits;
 }
 
-/** Whether the group went through at the first try; null when a failed merge may have left no record. */
-function firstPass({ attempts, started, changes, events, ownerGates }: Group, reviews: number): boolean | null {
-  const retried = attempts.some((a) => a.result !== "not_started" && attempts.some((earlier) =>
-    earlier !== a && earlier.taskId === a.taskId && !["not_started", "stopped"].includes(earlier.result) &&
-    earlier.endedAt !== null && ms(earlier.endedAt) <= ms(a.startedAt)));
-  if (reviews || retried || events.some((e) => e.kind === "merge_failed")) return false;
-  // A failed merge that records no event blocks the order, so only the blocks of owner gates rule one out.
-  const atGate = (block: Records["changes"][number]) =>
-    ownerGates.some((gate) => gate.orderId === block.orderId && Math.abs(ms(gate.openedAt) - ms(block.at)) <= SAME);
-  const known = attempts.every((a) => started.has(a.attemptId)) &&
-    changes.every((change) => change.name !== "order.blocked" || atGate(change));
-  return known ? true : null;
-}
-
 /** What the landed group adds to the measures; each time is what it covers from `start` to `end`. */
 function measuresOf(group: Group, orderId: string, start: number, end: number) {
   const within = (intervals: Interval[]) => covered(intervals
@@ -140,7 +125,7 @@ function measuresOf(group: Group, orderId: string, start: number, end: number) {
     gate: group.gates.length ? within(group.gates.map((g): Interval => [ms(g.startedAt), ms(g.endedAt)])) : null,
     waiting: waits && within(waits),
     reviews,
-    firstPass: firstPass(group, reviews),
+    firstPass: firstPassOf(group),
   };
 }
 

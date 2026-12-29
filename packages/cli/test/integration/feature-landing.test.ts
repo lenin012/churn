@@ -49,6 +49,14 @@ test("slices land on the feature branch, and the proved whole feature lands on m
   const candidate = orderOf(landing).merged_commit!;
   assert.equal(mainHead(), candidate);
   assert.equal(git(repo, "rev-parse", `${candidate}~${git(repo, "rev-list", "--count", `${moved}..${candidate}`)}`), moved);
+  // Only the landing order records a landing, of the whole feature; a slice's review had asked for changes.
+  const numstat = git(repo, "diff", "--numstat", moved!, candidate).split("\n")
+    .reduce((sum, row) => sum + row.split("\t").slice(0, 2).reduce((some, n) => some + Number(n), 0), 0);
+  assert.deepEqual(
+    rows(`SELECT order_id, changed_lines, first_pass FROM default_landings
+      WHERE order_id IN ('t/${landing}', 't/proof-one', 't/proof-two')`),
+    [{ order_id: `t/${landing}`, changed_lines: numstat, first_pass: 0 }],
+  );
   const proofs = rows(`SELECT name, commit_sha, passed FROM proofs WHERE order_id = 't/${landing}'
     AND instr(log_path, '/merge/') ORDER BY rowid`);
   assert.deepEqual(proofs, ["install", "typecheck", "test"].map((name) => ({ name, commit_sha: candidate, passed: 1 })));

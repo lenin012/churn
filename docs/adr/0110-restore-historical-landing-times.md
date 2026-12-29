@@ -4,6 +4,7 @@
 - Date: 2026-12-29
 - Supersedes: nothing. It replaces one part of [0100](0100-record-factory-run-usage-and-landed-lines.md): "no backfill", for the time of an earlier default-branch landing only, and only by this restore. The rest of 0100 stays.
 - Related: [0043](0043-the-outbox-holds-outward-events.md), [0089](0089-record-default-branch-merge-recovery.md), [0104](0104-restore-historical-usage.md)
+- Changed in part by [0112](0112-record-and-restore-landing-metrics.md) (proposed): the same restore also fills the missing changed lines and first pass.
 
 ## Context
 
