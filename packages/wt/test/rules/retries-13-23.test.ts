@@ -94,7 +94,10 @@ test("retries-16: a resolution is committed exactly when no file of the conflict
       assert.deepEqual(changes, [], why);
       refused++;
     } else {
-      assert.deepEqual(await wt.commit("/worktree", "m"), { head: "c".repeat(40), committed: true }, why);
+      const made = await wt.commit("/worktree", "m").catch((error: Error) => {
+        throw new Error(`${why}: ${error.message}`, { cause: error });
+      });
+      assert.deepEqual(made, { head: "c".repeat(40), committed: true }, why);
       assert.deepEqual(changes, ["commit"], why);
       committed++;
     }
