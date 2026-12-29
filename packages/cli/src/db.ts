@@ -1,38 +1,34 @@
 // Every statement that reads or writes `<state>/churn.sqlite` is here.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
 import type { AdrNumbering, ModelPart } from "@churn/contracts";
-import type { CuratorResult } from "./curator.ts";
-import { allowanceRefusal, insertAttempt, type StartAllowance } from "./db/attempt-claims.ts";
 import {
-  findingsOf, isCharged, isPendingStop, latestReview, reviewState, setNotStarted, shownSummary, type StopCause,
-  unfinished,
+  findingsOf, isCharged, isPendingStop, latestReview, reviewState, shownSummary, type StopCause, unfinished,
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
-import { type Event, nextEvent, wasDecided } from "./db/events.ts";
+import { nextEvent, wasDecided } from "./db/events.ts";
 import { type DraftFeature, type DraftOrder, isLanding, landingOf, oneOrderFeature } from "./db/features.ts";
 import { type RunResult, runningFullRun } from "./db/full-runs.ts";
 import { homePatchOf } from "./db/home-patches.ts";
 import { alive } from "./db/locks.ts";
 import { foremanRun, type MergeFailure, mergeLives, mergeRefusal, mergeUnderWay, reviewRefusal } from "./db/merges.ts";
 import {
-  type BlockCause, insertOrder, isOwnerInput, isWaiting, type Order, orderById, orderRevision, type OwnerAction,
+  type BlockCause, insertOrder, isOwnerInput, type Order, orderById, orderRevision, type OwnerAction,
   type OwnerStep, ownerStep, type Provenance, waitsFor, withStep,
 } from "./db/orders.ts";
 import { openRevision, ownerGateRefusal, revisionRefusal } from "./db/owner-gates.ts";
-import { dropResume, isHeld, ownerHold } from "./db/owner-stops.ts";
-import { addOutbox } from "./db/outbox.ts";
+import { ownerHold } from "./db/owner-stops.ts";
 import { fileProof } from "./db/proofs.ts";
-import { runtimeWait } from "./db/runtime-waits.ts";
+import { queuedTasks, startable } from "./db/queue.ts";
+import {
+  type Request, requestById, requestEntries, requestRevision, type RequestRow, requestRows,
+} from "./db/requests.ts";
 import { addTask } from "./db/tasks.ts";
 import { groupState, lineTickets, occupies, projectedLine, type Ticket } from "./db/test-line.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
-import type { LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
-import { canonical } from "./project-home.ts";
 import { type Finding, findingLines } from "./review-findings.ts";
 import { TOO_LARGE } from "./review.ts";
-import { waitMessage } from "./wait-message.ts";
 
 export { migrations } from "./db/migrations.ts";
 export {
@@ -83,6 +79,15 @@ export {
   approveHomePatch, completeHomePatch, homePatchOf, isLastTask, proposeHomePatch, readyHomePatches,
 } from "./db/home-patches.ts";
 export { addReviewedTask, addTask, blockRejected, REJECTIONS, taskRows } from "./db/tasks.ts";
+export {
+  claimTask, putBack, type QueuedCandidate, queuedCandidates, queuedStart, recheckClaim, runningFactories,
+  unstartedAttempt,
+} from "./db/queue.ts";
+export {
+  addAnswer, createRequest, type DelegatedAnswer, failRequest, finishRequest, hasRequest, laneDefinitionOf, refreshDraft,
+  type Request, requestById, requestEntries, requestRevision, type RequestRow, requestRows, setRunner,
+  storeTakenDefaults, takenDefaults,
+} from "./db/requests.ts";
 export {
   addForemanRun, addMerge, deadMerges, fixStep, foremanRun, hasMerge, mergeDecided, type MergeFailure, type Merger,
   mergeRefusal, mergeUnderWay, newestCheckFailure, recordMergeFailure, removeForemanRun, removeMerge, restartMerge,
@@ -275,249 +280,6 @@ export function handIn(
   });
 }
 
-/** Stores a newer draft of a request that still waits, which changes its revision. */
-export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
-  transaction(db, () => {
-    const at = now();
-    const { changes } = db
-      .prepare("UPDATE requests SET updated_at = ? WHERE request_id = ? AND state = 'drafted'")
-      .run(at, requestId);
-    if (!changes) return;
-    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)").run(
-      requestId, JSON.stringify({ order }), at);
-  });
-}
-
-/**
- * Ends an attempt that was claimed but not launched, without spending a retry, and queues its start again for its event
- * in its old place, if the order is open and has no start queued. Says whether it ended it.
- */
-export function putBack(db: Db, attemptId: string, reason: string, key: string | null): boolean {
-  return transaction(db, () => {
-    const row = db
-      .prepare(
-        `SELECT attempts.order_id, n, note, attempts.event_id, COALESCE(queued_at, started_at) AS queued_at, orders.state
-         FROM attempts JOIN tasks USING (task_id) JOIN orders ON orders.order_id = attempts.order_id
-         JOIN events ON events.event_id = attempts.event_id
-         WHERE attempt_id = ? AND result = 'running' AND terminal IS NULL AND group_pid IS NULL`,
-      )
-      .get(attemptId);
-    if (!row) return false;
-    setNotStarted(db, attemptId, reason);
-    // An event starts one attempt, so this one gives it up.
-    db.prepare("UPDATE attempts SET event_id = NULL WHERE attempt_id = ?").run(attemptId);
-    if (row.state === "open") {
-      db.prepare(
-        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at, allowance_key) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (order_id) DO NOTHING`,
-      ).run(row.order_id!, row.n!, row.note!, row.event_id!, row.queued_at!, key);
-    }
-    return true;
-  });
-}
-
-/**
- * Checks the allowance again before a claimed attempt is launched, and puts it back if it refuses. The attempt itself
- * does not count against slow. Returns why it refuses, also for an attempt that cannot be put back.
- */
-export function recheckClaim(db: Db, attemptId: string, allowance: StartAllowance): string | undefined {
-  return transaction(db, () => {
-    const { order_id, task_id } = db.prepare("SELECT order_id, task_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
-    const reason = allowanceRefusal(db, order_id as string, allowance, task_id as string);
-    if (reason) putBack(db, attemptId, reason, allowance.key);
-    return reason;
-  });
-}
-
-/**
- * Claims an attempt of a task for an event, queues the start while every worker is busy, the order waits or is held, the
- * project waits for a release or the allowance refuses it, or says why not.
- */
-export function claimTask(
-  db: Db,
-  claim: {
-    orderId: string;
-    n: number;
-    note?: string;
-    eventId: string;
-    starterPid: number;
-    attempts: number;
-    workers: number;
-    /** By role. */
-    minutes: Record<string, number>;
-    lastRunDir: (role: string) => number;
-    runDir: (attemptId: string) => string;
-    /** The claim is for the order's queued start, which therefore does not refuse it. */
-    fromQueue?: boolean;
-    /** By role. A role that is left out is unresolved. */
-    allowance?: Record<string, StartAllowance>;
-  },
-): { attemptId: string } | { refused: string } | { queued: true; why?: string } {
-  return transaction(db, () => {
-    const order = orderById(db, claim.orderId);
-    const refused = (reason: string) => ({ refused: reason });
-    if (order.state !== "open") return refused(`the work order is ${order.state}`);
-    if (db.prepare("SELECT 1 FROM attempts WHERE event_id = ?").get(claim.eventId))
-      return refused("this event has already started an attempt");
-    const running = db.prepare("SELECT n FROM tasks WHERE order_id = ? AND state = 'running'").get(claim.orderId);
-    if (running) return refused(`task ${running.n} is running, and only one task of a work order runs at a time`);
-    const task = db
-      .prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
-      .get(claim.orderId, claim.n);
-    if (!task) return refused(`there is no task ${claim.n}`);
-    if (task.state !== "waiting" && task.state !== "failed") return refused(`task ${claim.n} is ${task.state}`);
-    if (task.retired_at !== null) return refused(`task ${claim.n} is retired`);
-    const role = task.role as string;
-    if (!Object.hasOwn(claim.minutes, role)) return refused(`the factory has no role "${role}" any more`);
-    const used = db
-      .prepare(`SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND ${isCharged}`)
-      .get(task.task_id!)!;
-    if (Number(used.n) >= claim.attempts) return refused(`task ${claim.n} has no attempts left`);
-    const queued = db.prepare("SELECT n, queued_at FROM queued_starts WHERE order_id = ?").get(claim.orderId);
-    // The foreman does what a refusal allows, so this one tells it to stop rather than block the order.
-    if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
-    const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
-    const allowance = claim.allowance?.[role];
-    const wait = runtimeWait(db, order.repo);
-    const why = wait ? waitMessage(wait) : allowanceRefusal(db, claim.orderId, allowance);
-    if (why || Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length || ownerHold(db, claim.orderId)) {
-      db.prepare(
-        `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at, allowance_key) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (order_id) DO UPDATE SET allowance_key = excluded.allowance_key`,
-      ).run(claim.orderId, claim.n, claim.note ?? null, claim.eventId, now(), allowance?.key ?? null);
-      dropResume(db, task.task_id as string);
-      return why ? { queued: true, why } : { queued: true };
-    }
-
-    const { attemptId } = insertAttempt(db, {
-      orderId: claim.orderId,
-      taskId: task.task_id as string,
-      slug: order.slug,
-      role,
-      eventId: claim.eventId,
-      note: claim.note,
-      minutes: claim.minutes[role]!,
-      lastRunDir: claim.lastRunDir(role),
-      runDir: claim.runDir,
-      starterPid: claim.starterPid,
-      at: now(),
-      queuedAt: queued?.queued_at as string | undefined,
-    });
-    db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(claim.orderId);
-    return { attemptId };
-  });
-}
-
-const queuedTasks = `queued_starts JOIN orders USING (order_id) JOIN tasks USING (order_id, n)`;
-const startable = `orders.state = 'open' AND tasks.state IN ('waiting', 'failed') AND tasks.retired_at IS NULL`;
-
-/** The order's queued start, with the event that asked. One that can no longer start is dropped. */
-export function queuedStart(db: Db, orderId: string): { n: number; note: string | undefined; event: Event } | undefined {
-  return transaction(db, () => {
-    const row = db
-      .prepare(
-        `SELECT n, note, event_id, events.kind, events.payload FROM ${queuedTasks} JOIN events USING (order_id, event_id)
-         WHERE order_id = ? AND ${startable}`,
-      )
-      .get(orderId);
-    if (!row) {
-      // Its task runs until the stop is settled, and can start after that.
-      if (db.prepare(`SELECT 1 FROM attempts WHERE order_id = ? AND ${isPendingStop}`).get(orderId)) return undefined;
-      db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(orderId);
-      return undefined;
-    }
-    return {
-      n: row.n as number,
-      note: (row.note as string | null) ?? undefined,
-      event: { eventId: row.event_id as string, kind: row.kind as Event["kind"], payload: JSON.parse(row.payload as string) },
-    };
-  });
-}
-
-export interface QueuedCandidate {
-  orderId: string;
-  slug: string;
-  repo: string;
-  factory: string;
-  taskId: string;
-  role: string;
-  /** As the last claim resolved it, so it may be NULL or stale. */
-  key: string | null;
-  homeCommit: string | null;
-}
-
-/**
- * Every queued start that nothing but the allowance and the free workers may keep from starting, the one that has waited
- * longest first.
- */
-export function queuedCandidates(db: Db): QueuedCandidate[] {
-  return db
-    .prepare(
-      `SELECT orders.order_id AS orderId, slug, repo, factory, task_id AS taskId, role, allowance_key AS key,
-         home_commit AS homeCommit
-       FROM ${queuedTasks} WHERE ${startable} AND NOT ${isWaiting} AND NOT ${isHeld} AND lead_pid IS NULL
-       AND NOT EXISTS (SELECT 1 FROM tasks other WHERE other.order_id = orders.order_id AND other.state = 'running')
-       ORDER BY queued_at, queued_starts.rowid`,
-    )
-    .all()
-    .map((row) => ({ ...row }) as unknown as QueuedCandidate);
-}
-
-/** The factory of each running task. */
-export function runningFactories(db: Db): string[] {
-  return db
-    .prepare("SELECT factory FROM tasks JOIN orders USING (order_id) WHERE tasks.state = 'running'")
-    .all()
-    .map((row) => row.factory as string);
-}
-
-/** The attempt that this event claimed, if no wrapper has been heard from. */
-export function unstartedAttempt(db: Db, eventId: string) {
-  const row = db
-    .prepare(
-      `SELECT attempt_id, attempts.order_id, n, role, stage, brief, checks, note, run_dir, started_at, attempts.task_id
-       FROM attempts JOIN tasks USING (task_id)
-       WHERE event_id = ? AND terminal IS NULL AND result = 'running'`,
-    )
-    .get(eventId);
-  if (!row) return undefined;
-  const previous = db
-    .prepare(
-      `SELECT attempt_id FROM attempts WHERE task_id = ? AND attempt_id != ? AND ${isCharged}
-       ORDER BY rowid DESC LIMIT 1`,
-    )
-    .get(row.task_id!, row.attempt_id!);
-  // The files of one run share its log, which the brief shows once.
-  const failedChecks = db
-    .prepare(
-      `SELECT group_concat(name, ', ' ORDER BY rowid) AS name, log_path FROM proofs WHERE attempt_id = ? AND NOT passed
-       GROUP BY log_path ORDER BY MIN(rowid)`,
-    )
-    .all(previous?.attempt_id ?? "")
-    .map((proof) => ({ name: proof.name as string, logPath: proof.log_path as string }));
-  // The last review before this task, so that a retry after a later review still gets what the task is to fix.
-  const review = db
-    .prepare(
-      `SELECT outcome, summary, findings, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
-       WHERE order_id = ? AND reviewed_change IS NOT NULL AND n < ? ORDER BY attempts.rowid DESC LIMIT 1`,
-    )
-    .get(row.order_id!, row.n!);
-  const asked = review?.outcome === "changes_requested" ? review : undefined;
-  return {
-    findings: (asked && shownSummary(asked)) as string | undefined,
-    findingsRunDir: asked?.run_dir as string | undefined,
-    attemptId: row.attempt_id as string,
-    role: row.role as string,
-    stage: row.stage as string | null,
-    brief: row.brief as string,
-    checks: JSON.parse(row.checks as string) as string[],
-    note: row.note as string | null,
-    runDir: row.run_dir as string,
-    startedAt: row.started_at as string,
-    failedChecks,
-  };
-}
-
 /** What the foreman is told about a work order. */
 export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
   return transaction(db, () => {
@@ -589,132 +351,6 @@ export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
   });
 }
 
-export interface Request {
-  requestId: string;
-  repo: string;
-  text: string;
-  state: "running" | "asked" | "drafted" | "failed" | "handed_in" | "discarded";
-  origin: "owner" | "external";
-  /** The curator takes the eligible defaults of its questions (ADR 0097). */
-  assumeDefaults: boolean;
-}
-
-export interface RequestRow extends Request {
-  reason: string | null;
-  /** Set at hand-in; null before it, and for the implicit route. */
-  lane: string | null;
-  runnerPid: number;
-  createdAt: string;
-  updatedAt: string;
-  entries: { kind: "questions" | "answer" | "order" | "feature"; at: string; [field: string]: unknown }[];
-}
-
-/** Inserts a running request and returns its id. */
-export function createRequest(
-  db: Db,
-  request: { repo: string; text: string; origin?: Request["origin"]; assumeDefaults?: boolean; requestId?: string },
-): string {
-  const requestId = request.requestId ?? randomUUID();
-  const at = now();
-  db.prepare(
-    `INSERT INTO requests (request_id, repo, text, origin, assume_defaults, state, runner_pid, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
-  ).run(
-    requestId, request.repo, request.text, request.origin ?? "owner", request.assumeDefaults ? 1 : 0, process.pid, at, at,
-  );
-  return requestId;
-}
-
-export function hasRequest(db: Db, requestId: string): boolean {
-  return db.prepare("SELECT 1 FROM requests WHERE request_id = ?").get(requestId) !== undefined;
-}
-
-export function requestById(db: Db, requestId: string): Request {
-  const row = db
-    .prepare(
-      `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults
-       FROM requests WHERE request_id = ?`,
-    )
-    .get(requestId);
-  if (!row) throw new Error(`no request ${requestId}`);
-  return { ...row, assumeDefaults: Boolean(row.assumeDefaults) } as unknown as Request;
-}
-
-/** The defaults that the curator has taken for a request. They are no part of its row or its revision. */
-export function takenDefaults(db: Db, requestId: string): TakenDefault[] {
-  const row = db.prepare("SELECT taken_defaults FROM requests WHERE request_id = ?").get(requestId);
-  if (!row) throw new Error(`no request ${requestId}`);
-  return JSON.parse(row.taken_defaults as string);
-}
-
-export function storeTakenDefaults(db: Db, requestId: string, taken: TakenDefault[]): void {
-  db.prepare("UPDATE requests SET taken_defaults = ? WHERE request_id = ?").run(JSON.stringify(taken), requestId);
-}
-
-/** An answer that the owner did not write: under a grant, or confirmed by them. Exactly one of the two ids is set. */
-export interface DelegatedAnswer {
-  grantId?: string;
-  confirmationId?: string;
-  operationId: string;
-  questions?: { question: string; options: string[]; chosen: string }[];
-  justification?: string;
-  /** A note that only starts a failed run again, which answers and decides nothing. */
-  retry?: true;
-}
-
-/**
- * Stores an answer, the owner's unless `delegated` says whose, and makes the request running again with this process as
- * its runner.
- */
-export function addAnswer(db: Db, requestId: string, text: string, delegated?: DelegatedAnswer) {
-  transaction(db, () => {
-    const { state } = requestById(db, requestId);
-    if (state !== "asked" && state !== "drafted" && state !== "failed") throw new Error(`request ${requestId} is ${state}`);
-    const at = now();
-    db.prepare(
-      `UPDATE requests SET state = 'running', reason = NULL, runner_pid = ?, runner_started = NULL, updated_at = ?
-       WHERE request_id = ?`,
-    ).run(process.pid, at, requestId);
-    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'answer', ?, ?)").run(
-      requestId, JSON.stringify({ text, delegated }), at);
-  });
-}
-
-/** Stores what a run ended with. A request that is no longer running is left as it is. */
-export function finishRequest(db: Db, requestId: string, result: CuratorResult) {
-  const { kind, ...body } = result;
-  transaction(db, () => {
-    const at = now();
-    const state = kind === "questions" ? "asked" : "drafted";
-    const { changes } = db
-      .prepare("UPDATE requests SET state = ?, updated_at = ? WHERE request_id = ? AND state = 'running'")
-      .run(state, at, requestId);
-    if (!changes) return;
-    addOutbox(db, `request.${state}`, { repo: requestById(db, requestId).repo, id: requestId, state });
-    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, ?, ?, ?)").run(
-      requestId, kind, JSON.stringify(body), at);
-  });
-}
-
-/** `started` is the start time of `pid`, where it is known. */
-export function setRunner(db: Db, requestId: string, pid: number, started?: string) {
-  db.prepare("UPDATE requests SET runner_pid = ?, runner_started = ? WHERE request_id = ?")
-    .run(pid, started ?? null, requestId);
-}
-
-/** With `runnerPid`, only while that process is still the runner: one found dead may have handed the request on. */
-export function failRequest(db: Db, requestId: string, reason: string, runnerPid?: number) {
-  transaction(db, () => {
-    const { changes } = db
-      .prepare(
-        `UPDATE requests SET state = 'failed', reason = ?1, updated_at = ?2
-         WHERE request_id = ?3 AND state = 'running' AND (?4 IS NULL OR runner_pid = ?4)`,
-      )
-      .run(reason, now(), requestId, runnerPid ?? null);
-    if (changes) addOutbox(db, "request.failed", { repo: requestById(db, requestId).repo, id: requestId, state: "failed" });
-  });
-}
-
 /**
  * Ends a request that was not handed in. Its record stays. Returns the process group of its runner, unless that is this
  * process. One without a start time is never signalled, so it is returned only for a request that was running, whose
@@ -745,40 +381,6 @@ export function discardRequest(db: Db, requestId: string): Pick<Ticket, "group" 
     if (pid === process.pid || (started === null && state !== "running")) return;
     return { group: pid, groupStarted: started };
   });
-}
-
-/** A request's entries, in the order they were stored. */
-export function requestEntries(db: Db, requestId: string): RequestRow["entries"] {
-  return db
-    .prepare("SELECT kind, body, at FROM request_entries WHERE request_id = ? ORDER BY rowid")
-    .all(requestId)
-    .map(({ kind, body, at }) => (
-      { kind: kind as RequestRow["entries"][number]["kind"], ...JSON.parse(body as string), at: at as string }
-    ));
-}
-
-/**
- * The lane edit that the order was handed in to make, from the newest work order draft of its request. Nothing that a
- * worker can write, such as its branch or its report, says that an order makes one.
- */
-export function laneDefinitionOf(db: Db, orderId: string): LaneDefinitionDraft | undefined {
-  const row = db
-    .prepare(
-      `SELECT body FROM request_orders JOIN request_entries USING (request_id)
-       WHERE order_id = ? AND kind = 'order' ORDER BY request_entries.rowid DESC LIMIT 1`,
-    )
-    .get(orderId);
-  return row && (JSON.parse(row.body as string) as { order: OrderDraft }).order.lane_definition;
-}
-
-/**
- * Names what the owner sees of a request that waits for them, for `--if-current`. A request that is running or handed
- * in has none.
- */
-export function requestRevision({ repo, requestId, state, reason, updatedAt, entries }: RequestRow): string | undefined {
-  if (state !== "asked" && state !== "drafted" && state !== "failed") return;
-  const seen = JSON.stringify([canonical(repo), requestId, state, reason, updatedAt, entries]);
-  return createHash("sha256").update(seen).digest("hex");
 }
 
 const isMoved = (column: string) =>`${column} IN (SELECT value FROM json_each(?1))`;
@@ -1517,23 +1119,6 @@ export function copyRecords(from: Db, to: Db, ids: string[], newPath: (path: str
 
 export function dropRecords(db: Db, ids: string[]) {
   transaction(db, () => deleteRecords(db, JSON.stringify(ids)));
-}
-
-/** Every request with its entries, newest first. */
-export function requestRows(db: Db): RequestRow[] {
-  const requests = db.prepare(
-    `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, reason, lane,
-     runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt
-     FROM requests ORDER BY created_at DESC, rowid DESC`,
-  );
-  // One transaction, so that a state and its entries agree.
-  return transaction(db, () =>
-    requests.all().map((request) => ({
-      ...(request as unknown as Omit<RequestRow, "entries">),
-      assumeDefaults: Boolean(request.assumeDefaults),
-      entries: requestEntries(db, request.requestId as string),
-    })),
-  );
 }
 
 /** What `driver-floor --details` traces of each work order beyond its roster row. Only reads. */
