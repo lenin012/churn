@@ -217,7 +217,7 @@ test("the text says what the JSON says", () => {
   implementer     12 min in 3 runs
     usage         110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 1 run without data); 2 refused calls (partial: 1 run without data)
     cache writes  1 run with 40 tokens at the wrong lifetime
-    cold        6 min in 1 run; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; 2 refused calls
+    cold          6 min in 1 run; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; 2 refused calls
     resumed       2 min in 1 run; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; 0 refused calls
     unclassified  1 run, cold or resumed not recorded
   tester-fixer    8 min in 1 run
