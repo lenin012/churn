@@ -2,14 +2,14 @@
 import { randomUUID } from "node:crypto";
 import { latestReview } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
-import { newestKind } from "./events.ts";
+import { type Event, newestKind, settleEvent } from "./events.ts";
 import { featureOf, isLanding, oneOrderFeature } from "./features.ts";
 import { homePatchOf } from "./home-patches.ts";
 import { alive, startTime } from "./locks.ts";
-import { block, isOwnerInput, orderById, type OwnerStep } from "./orders.ts";
+import { block, isOwnerInput, isUnfinished, orderById, type OwnerStep, replyStep } from "./orders.ts";
 import { addOutbox } from "./outbox.ts";
 import { ownerGateRefusal, revisionRefusal } from "./owner-gates.ts";
-import { HELD, heldRefusal, isSettled, ownerHold } from "./owner-stops.ts";
+import { HELD, heldRefusal, isSettled, ownerHold, queueResume } from "./owner-stops.ts";
 import { joinLine } from "./test-line.ts";
 
 /** The step of a merge that stopped for a reason to be fixed, for whoever asked for it. */
@@ -244,6 +244,107 @@ export function foremanRun(db: Db, orderId: string): { askedAt: string } | undef
   const row = db.prepare("SELECT pid, asked_at FROM foreman_runs WHERE order_id = ?").get(orderId);
   if (!row || !alive(row.pid as number)) return undefined;
   return { askedAt: row.asked_at as string };
+}
+
+/** `homeCommit` is the approved commit of the project home that the merge landed under. */
+export function setMerged(db: Db, orderId: string, commit: string | null, homeCommit: string | null = null) {
+  transaction(db, () => {
+    const at = now();
+    const { repo, state } = orderById(db, orderId);
+    db.prepare(
+      `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, landed_home_commit = ?,
+         updated_at = ?
+       WHERE order_id = ?`,
+    ).run(commit, homeCommit, at, orderId);
+    // With no commit nothing landed, so nothing is announced as merged.
+    if (commit !== null && state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
+    db.prepare("UPDATE full_check_landings SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
+      .run(at, orderId, commit);
+    db.prepare(
+      "UPDATE pending_runtime_updates SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL",
+    ).run(at, orderId, commit);
+    // A merge that dies during the clean-up is started once more too.
+    db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
+    // The roster counts how long the foreman has been deciding from this, which must not include the wait.
+    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?)")
+      .run(at, orderId);
+    // The merge ends the holds until this order, which are not marked released.
+    const held = db
+      .prepare(
+        `SELECT order_id FROM holds JOIN orders USING (order_id)
+         WHERE until = ? AND released_at IS NULL AND ${isUnfinished}`,
+      )
+      .all(orderId);
+    for (const { order_id } of held) {
+      db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, order_id!);
+      queueResume(db, order_id as string);
+    }
+  });
+}
+
+/** What the memory page of a merged work order needs beyond `orderHistory`. */
+export function mergeRecord(db: Db, orderId: string) {
+  return transaction(db, () => {
+    const order = db.prepare("SELECT merged_commit, updated_at FROM orders WHERE order_id = ?").get(orderId)!;
+    return {
+      commit: order.merged_commit as string,
+      // Not the time of the page, so that a second run of the same merge gives the same page.
+      mergedAt: order.updated_at as string,
+      events: db
+        .prepare("SELECT event_id, kind, payload FROM events WHERE order_id = ? ORDER BY rowid")
+        .all(orderId)
+        .map((row): Event => ({
+          eventId: row.event_id as string,
+          kind: row.kind as Event["kind"],
+          payload: JSON.parse(row.payload as string),
+        })),
+    };
+  });
+}
+
+/**
+ * An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. With
+ * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049), and
+ * with `gate`, of a lane with an owner gate, one for want of the owner's (ADR 0083).
+ */
+export function blockIfIdle(db: Db, orderId: string, reason: string, review = false, gate = false): boolean {
+  return transaction(db, () => {
+    if (ownerHold(db, orderId)) return false;
+    const unapproved = revisionRefusal(db, orderId, review) !== undefined ||
+      (review && reviewRefusal(db, orderId) !== undefined) ||
+      ownerGateRefusal(db, orderId, gate) !== undefined;
+    const idle = db
+      .prepare(
+        `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
+         AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
+         AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = ?1)
+         AND (?2 OR NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
+           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND NOT ${isSettled})
+           OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
+      )
+      .get(orderId, Number(unapproved));
+    if (idle) block(db, orderId, reason, replyStep(orderId));
+    return Boolean(idle);
+  });
+}
+
+/**
+ * Settles a handled event and blocks the order if that leaves it idle, in one step. A held order keeps the event, for
+ * the wake after its release.
+ */
+export function settleUnlessHeld(
+  db: Db,
+  orderId: string,
+  eventId: string,
+  reason: string,
+  { review, gate }: { review: boolean; gate: boolean },
+): { held: true } | { held: false; blocked: boolean } {
+  return transaction(db, () => {
+    if (ownerHold(db, orderId)) return { held: true };
+    settleEvent(db, eventId);
+    return { held: false, blocked: blockIfIdle(db, orderId, reason, review, gate) };
+  });
 }
 
 /** Why a one-order feature may not merge: its one review, and then the tester-fixer's pass, must have happened. */

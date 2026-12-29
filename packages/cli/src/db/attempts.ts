@@ -6,6 +6,7 @@ import { startTime } from "./locks.ts";
 import { block, type BlockCause, isOwnerInput, type OwnerStep, repairStep } from "./orders.ts";
 import { addAttemptOutbox } from "./outbox.ts";
 import { queueResume } from "./owner-stops.ts";
+import type { Ticket } from "./test-line.ts";
 
 /** What a reading of an attempt's session says it used. */
 export type Usage = Pick<
@@ -66,6 +67,20 @@ export function markStopped(db: Db, attemptId: string, by: StopCause): boolean {
 
 export function isStopped(db: Db, attemptId: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM attempts WHERE attempt_id = ? AND result = 'stopped'").get(attemptId));
+}
+
+/** The stopped attempts that are not settled, with what is left to end. */
+export function pendingStops(
+  db: Db,
+): ({ attemptId: string; terminal: string | null; starterPid: number } & Pick<Ticket, "group" | "groupStarted">)[] {
+  return db
+    .prepare(
+      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, group_pid AS "group",
+         group_started AS groupStarted
+       FROM attempts WHERE ${isPendingStop} ORDER BY rowid`,
+    )
+    .all()
+    .map((row) => ({ ...row }) as unknown as ReturnType<typeof pendingStops>[number]);
 }
 
 /**
@@ -389,6 +404,26 @@ export function stageReports(db: Db, orderId: string): Map<string, { summary: st
 
 export const unfinished = `result NOT IN ('not_started', 'stopped')
   AND NOT EXISTS (SELECT 1 FROM events WHERE event_id = 'ended:' || attempts.attempt_id)`;
+
+/**
+ * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
+ * is left out: the next wake of its order starts it.
+ */
+export function unfinishedAttempts(
+  db: Db,
+): ({ attemptId: string; terminal: string | null; starterPid: number; runDir: string } &
+  Pick<Ticket, "group" | "groupStarted">)[] {
+  return db
+    .prepare(
+      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, run_dir AS runDir, group_pid AS "group",
+         group_started AS groupStarted
+       FROM attempts WHERE ${unfinished}
+       AND NOT (terminal IS NULL AND EXISTS
+         (SELECT 1 FROM events WHERE events.event_id = attempts.event_id AND settled_at IS NULL))`,
+    )
+    .all()
+    .map((row) => ({ ...row }) as unknown as ReturnType<typeof unfinishedAttempts>[number]);
+}
 
 /** Ends an attempt whose wrapper is gone, unless it wrote the end first. A result it already wrote stays. Says whether it ended it. */
 export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {

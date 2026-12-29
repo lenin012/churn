@@ -3,27 +3,28 @@ import { createHash, randomUUID } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
 import type { AdrNumbering, ModelPart } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
-import { allowanceRefusal, insertAttempt, refuseCancelled, type StartAllowance } from "./db/attempt-claims.ts";
+import { allowanceRefusal, insertAttempt, type StartAllowance } from "./db/attempt-claims.ts";
 import {
-  end, findingsOf, isCharged, isDropped, isPendingStop, latestReview, reviewState, setNotStarted,
-  shownSummary, type StopCause, unfinished,
+  findingsOf, isCharged, isPendingStop, latestReview, reviewState, setNotStarted, shownSummary, type StopCause,
+  unfinished,
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
-import { type Event, nextEvent, settleEvent, wasDecided } from "./db/events.ts";
+import { type Event, nextEvent, wasDecided } from "./db/events.ts";
 import { type DraftFeature, type DraftOrder, isLanding, landingOf, oneOrderFeature } from "./db/features.ts";
 import { type RunResult, runningFullRun } from "./db/full-runs.ts";
 import { homePatchOf } from "./db/home-patches.ts";
 import { alive } from "./db/locks.ts";
 import { foremanRun, type MergeFailure, mergeLives, mergeRefusal, mergeUnderWay, reviewRefusal } from "./db/merges.ts";
 import {
-  block, type BlockCause, insertOrder, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
-  type OwnerAction, type OwnerStep, ownerStep, type Provenance, replyStep, waitsFor, withStep,
+  type BlockCause, insertOrder, isOwnerInput, isWaiting, type Order, orderById, orderRevision, type OwnerAction,
+  type OwnerStep, ownerStep, type Provenance, waitsFor, withStep,
 } from "./db/orders.ts";
-import { isRevision, openRevision, ownerGateRefusal, revisionRefusal } from "./db/owner-gates.ts";
-import { dropResume, isHeld, isSettled, ownerHold, queueResume } from "./db/owner-stops.ts";
+import { openRevision, ownerGateRefusal, revisionRefusal } from "./db/owner-gates.ts";
+import { dropResume, isHeld, ownerHold } from "./db/owner-stops.ts";
 import { addOutbox } from "./db/outbox.ts";
 import { fileProof } from "./db/proofs.ts";
 import { runtimeWait } from "./db/runtime-waits.ts";
+import { addTask } from "./db/tasks.ts";
 import { groupState, lineTickets, occupies, projectedLine, type Ticket } from "./db/test-line.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
@@ -44,6 +45,7 @@ export {
   markStopped, newestAttempt, newestPassedReport, newestPassedRun, orderTitle, type PiRun, recordResult, setAttemptGroup,
   setBaseCommit, setHeadCommit, setLaunched, setNotStarted, setPreTurn, setStarter, setTerminal, settleLost,
   settleNotStarted, settleRejected, settleStopped, settleUnbegun, stageReports, type StopCause, type Usage,
+  pendingStops, unfinishedAttempts,
 } from "./db/attempts.ts";
 export {
   failedChecks, fileProof, findPass, hasPassingProof, type Proof, recordGateRun, recordPass, recordProof, requiredChecks,
@@ -77,11 +79,14 @@ export {
   grantOrder, grantTurn, groupState, joinLine, lineRepos, lineTickets, projectedLine, removeTicket, runnerLives,
   setTicketGroup, type Ticket,
 } from "./db/test-line.ts";
-export { homePatchOf, readyHomePatches } from "./db/home-patches.ts";
+export {
+  approveHomePatch, completeHomePatch, homePatchOf, isLastTask, proposeHomePatch, readyHomePatches,
+} from "./db/home-patches.ts";
+export { addReviewedTask, addTask, blockRejected, REJECTIONS, taskRows } from "./db/tasks.ts";
 export {
   addForemanRun, addMerge, deadMerges, fixStep, foremanRun, hasMerge, mergeDecided, type MergeFailure, type Merger,
   mergeRefusal, mergeUnderWay, newestCheckFailure, recordMergeFailure, removeForemanRun, removeMerge, restartMerge,
-  setMergeChecking, unverified,
+  setMergeChecking, unverified, blockIfIdle, mergeRecord, setMerged, settleUnlessHeld,
 } from "./db/merges.ts";
 export {
   addPendingLanding, addRuntimeWait, dropPendingLanding, dropRuntimeWait, pendingLandings, pendingRuntimeWaits,
@@ -93,40 +98,6 @@ export {
   isFullRunDue, isRepairRequest, optInFullChecks, optOutFullChecks, recoverRun, type RunResult, runningFullRun,
   setPeriodRequest, setRunCommit, setRunGroup, spendLanding, unspentLandings,
 } from "./db/full-runs.ts";
-
-/** The stopped attempts that are not settled, with what is left to end. */
-export function pendingStops(
-  db: Db,
-): ({ attemptId: string; terminal: string | null; starterPid: number } & Pick<Ticket, "group" | "groupStarted">)[] {
-  return db
-    .prepare(
-      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, group_pid AS "group",
-         group_started AS groupStarted
-       FROM attempts WHERE ${isPendingStop} ORDER BY rowid`,
-    )
-    .all()
-    .map((row) => ({ ...row }) as unknown as ReturnType<typeof pendingStops>[number]);
-}
-
-/**
- * Attempts whose wrapper has not written their end. One that an unsettled event claimed, and that has no terminal,
- * is left out: the next wake of its order starts it.
- */
-export function unfinishedAttempts(
-  db: Db,
-): ({ attemptId: string; terminal: string | null; starterPid: number; runDir: string } &
-  Pick<Ticket, "group" | "groupStarted">)[] {
-  return db
-    .prepare(
-      `SELECT attempt_id AS attemptId, terminal, starter_pid AS starterPid, run_dir AS runDir, group_pid AS "group",
-         group_started AS groupStarted
-       FROM attempts WHERE ${unfinished}
-       AND NOT (terminal IS NULL AND EXISTS
-         (SELECT 1 FROM events WHERE events.event_id = attempts.event_id AND settled_at IS NULL))`,
-    )
-    .all()
-    .map((row) => ({ ...row }) as unknown as ReturnType<typeof unfinishedAttempts>[number]);
-}
 
 /** Everything the roster shows, newest work order first. */
 export function rosterRows(db: Db) {
@@ -314,339 +285,6 @@ export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
     if (!changes) return;
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)").run(
       requestId, JSON.stringify({ order }), at);
-  });
-}
-
-export function taskRows(db: Db, orderId: string): { role: string; state: string }[] {
-  return db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n").all(orderId)
-    .map((row) => ({ ...row }) as { role: string; state: string });
-}
-
-/** `homeCommit` is the approved commit of the project home that the merge landed under. */
-export function setMerged(db: Db, orderId: string, commit: string | null, homeCommit: string | null = null) {
-  transaction(db, () => {
-    const at = now();
-    const { repo, state } = orderById(db, orderId);
-    db.prepare(
-      `UPDATE orders SET state = 'merged', reason = NULL, owner_action = NULL, merged_commit = ?, landed_home_commit = ?,
-         updated_at = ?
-       WHERE order_id = ?`,
-    ).run(commit, homeCommit, at, orderId);
-    // With no commit nothing landed, so nothing is announced as merged.
-    if (commit !== null && state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
-    db.prepare("UPDATE full_check_landings SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
-      .run(at, orderId, commit);
-    db.prepare(
-      "UPDATE pending_runtime_updates SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL",
-    ).run(at, orderId, commit);
-    // A merge that dies during the clean-up is started once more too.
-    db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
-    // The roster counts how long the foreman has been deciding from this, which must not include the wait.
-    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ?)")
-      .run(at, orderId);
-    // The merge ends the holds until this order, which are not marked released.
-    const held = db
-      .prepare(
-        `SELECT order_id FROM holds JOIN orders USING (order_id)
-         WHERE until = ? AND released_at IS NULL AND ${isUnfinished}`,
-      )
-      .all(orderId);
-    for (const { order_id } of held) {
-      db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, order_id!);
-      queueResume(db, order_id as string);
-    }
-  });
-}
-
-/**
- * Whether every other task of the attempt's order asks for no more work. In an order whose patch is reviewed, a task of
- * `reviewRole` asks for none, because it reads what this attempt makes.
- */
-export function isLastTask(db: Db, attemptId: string, reviewRole?: string): boolean {
-  return !db
-    .prepare(
-      `SELECT 1 FROM tasks JOIN attempts this ON this.order_id = tasks.order_id AND this.task_id != tasks.task_id
-       WHERE this.attempt_id = ? AND NOT ${isSettled}
-       AND NOT (tasks.role IS ? AND EXISTS
-         (SELECT 1 FROM home_patches WHERE home_patches.order_id = tasks.order_id AND reviewed = 1))`,
-    )
-    .get(attemptId, reviewRole ?? null);
-}
-
-/**
- * Passes the attempt that made the patch and ends its order as merged, in one step and with no commit. A task added
- * since the patch was made leaves the order open, for that task's attempt to make another.
- */
-export function completeHomePatch(db: Db, attemptId: string, patchPath: string) {
-  transaction(db, () => {
-    if (isDropped(db, attemptId)) return;
-    if (isLastTask(db, attemptId)) {
-      const orderId = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!.order_id as string;
-      db.prepare("UPDATE home_patches SET attempt_id = ?, patch_path = ?, ready_at = ? WHERE order_id = ?")
-        .run(attemptId, patchPath, now(), orderId);
-      setMerged(db, orderId, null);
-    }
-    end(db, attemptId, true);
-  });
-}
-
-/**
- * Passes the attempt that made a patch for review, and leaves its order open. The patch replaces any earlier one, and
- * nothing is offered until a review approves it.
- */
-export function proposeHomePatch(db: Db, attemptId: string, path: string, tree: string) {
-  transaction(db, () => {
-    if (isDropped(db, attemptId)) return;
-    db.prepare(
-      `UPDATE home_patches SET attempt_id = ?1, proposed_path = ?2, tree = ?3, patch_path = NULL, ready_at = NULL
-       WHERE order_id = (SELECT order_id FROM attempts WHERE attempt_id = ?1)`,
-    ).run(attemptId, path, tree);
-    end(db, attemptId, true);
-  });
-}
-
-/**
- * Passes the review that approved `change`, offers the proposed patch, and ends its order as merged, with no commit. It
- * refuses a change that is not the proposal. As in `completeHomePatch`, a task added meanwhile leaves the order open.
- */
-export function approveHomePatch(db: Db, attemptId: string, change: string) {
-  transaction(db, () => {
-    if (isDropped(db, attemptId)) return;
-    const { order_id: orderId, base_commit: base, tree } = db
-      // `attempts` has a `base_commit` of its own.
-      .prepare(
-        `SELECT order_id, home_patches.base_commit, tree FROM home_patches JOIN attempts USING (order_id)
-         WHERE attempts.attempt_id = ?`,
-      )
-      .get(attemptId)!;
-    if (tree === null || change !== `home:${base}:${tree}`) {
-      throw new Error(`the reviewed change ${change} is not the proposed patch of ${orderId}`);
-    }
-    db.prepare("UPDATE attempts SET reviewed_change = ? WHERE attempt_id = ?").run(change, attemptId);
-    if (isLastTask(db, attemptId)) {
-      db.prepare("UPDATE home_patches SET patch_path = proposed_path, ready_at = ? WHERE order_id = ?")
-        .run(now(), orderId!);
-      setMerged(db, orderId as string, null);
-    }
-    end(db, attemptId, true);
-  });
-}
-
-/** What the memory page of a merged work order needs beyond `orderHistory`. */
-export function mergeRecord(db: Db, orderId: string) {
-  return transaction(db, () => {
-    const order = db.prepare("SELECT merged_commit, updated_at FROM orders WHERE order_id = ?").get(orderId)!;
-    return {
-      commit: order.merged_commit as string,
-      // Not the time of the page, so that a second run of the same merge gives the same page.
-      mergedAt: order.updated_at as string,
-      events: db
-        .prepare("SELECT event_id, kind, payload FROM events WHERE order_id = ? ORDER BY rowid")
-        .all(orderId)
-        .map((row): Event => ({
-          eventId: row.event_id as string,
-          kind: row.kind as Event["kind"],
-          payload: JSON.parse(row.payload as string),
-        })),
-    };
-  });
-}
-
-/**
- * An open order with nothing running, no event waiting, and work or a failed merge left would stand still for ever. With
- * `review`, of a factory with a review stage, so would one that may not merge for want of an approval (ADR 0049), and
- * with `gate`, of a lane with an owner gate, one for want of the owner's (ADR 0083).
- */
-export function blockIfIdle(db: Db, orderId: string, reason: string, review = false, gate = false): boolean {
-  return transaction(db, () => {
-    if (ownerHold(db, orderId)) return false;
-    const unapproved = revisionRefusal(db, orderId, review) !== undefined ||
-      (review && reviewRefusal(db, orderId) !== undefined) ||
-      ownerGateRefusal(db, orderId, gate) !== undefined;
-    const idle = db
-      .prepare(
-        `SELECT 1 FROM orders o WHERE order_id = ?1 AND state = 'open'
-         AND NOT EXISTS (SELECT 1 FROM events WHERE order_id = ?1 AND settled_at IS NULL)
-         AND NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND state = 'running')
-         AND NOT EXISTS (SELECT 1 FROM queued_starts WHERE order_id = ?1)
-         AND (?2 OR NOT EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1)
-           OR EXISTS (SELECT 1 FROM tasks WHERE order_id = ?1 AND NOT ${isSettled})
-           OR (SELECT kind FROM events WHERE order_id = ?1 ORDER BY rowid DESC LIMIT 1) = 'merge_failed')`,
-      )
-      .get(orderId, Number(unapproved));
-    if (idle) block(db, orderId, reason, replyStep(orderId));
-    return Boolean(idle);
-  });
-}
-
-/**
- * Settles a handled event and blocks the order if that leaves it idle, in one step. A held order keeps the event, for
- * the wake after its release.
- */
-export function settleUnlessHeld(
-  db: Db,
-  orderId: string,
-  eventId: string,
-  reason: string,
-  { review, gate }: { review: boolean; gate: boolean },
-): { held: true } | { held: false; blocked: boolean } {
-  return transaction(db, () => {
-    if (ownerHold(db, orderId)) return { held: true };
-    settleEvent(db, eventId);
-    return { held: false, blocked: blockIfIdle(db, orderId, reason, review, gate) };
-  });
-}
-
-/** Adds a waiting task and returns its number. */
-export function addTask(
-  db: Db,
-  orderId: string,
-  task: { role: string; brief: string; checks: string[]; stage?: string },
-): number {
-  return transaction(db, () => {
-    refuseCancelled(db, orderId);
-    const n = Number(db.prepare("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM tasks WHERE order_id = ?").get(orderId)!.n);
-    const at = now();
-    db.prepare(
-      `INSERT INTO tasks (task_id, order_id, n, role, brief, state, checks, stage, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)`,
-    ).run(`${orderId}#${n}`, orderId, n, task.role, task.brief, JSON.stringify(task.checks), task.stage ?? null, at, at);
-    return n;
-  });
-}
-
-/**
- * `addTask` for the foreman of a factory with a review stage (ADR 0049), where one event may be asked again. A request
- * that was already met gives the task that met it. `verifyRole` is the tester-fixer's: it works on the order that lands
- * a feature, and elsewhere only fixes a check that a merge failed.
- */
-export function addReviewedTask(
-  db: Db,
-  orderId: string,
-  task: { role: string; brief: string; checks: string[]; stage?: string },
-  { reviewRole, verifyRole, eventId }: { reviewRole: string; verifyRole?: string; eventId: string },
-): { n: number; role: string; added: boolean } | { refused: string } {
-  return transaction(db, () => {
-    const found = (row: Record<string, SQLOutputValue>) => ({ n: row.n as number, role: row.role as string, added: false });
-    const add = () => ({ n: addTask(db, orderId, task), role: task.role, added: true });
-    const landing = isLanding(db, orderId);
-    const whole = oneOrderFeature(db, orderId);
-    if (whole) {
-      const refused = endingRefusal(db, orderId, task.role, whole, eventId);
-      if (refused) return { refused };
-      const unfinished = db
-        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND state != 'passed' AND NOT ${isSettled}`)
-        .get(orderId, task.role);
-      return unfinished && [whole.reviewer, whole.verifier].includes(task.role) ? found(unfinished) : add();
-    }
-
-    if (task.role === verifyRole) {
-      const unfinished = db
-        .prepare(`SELECT n, role FROM tasks WHERE order_id = ? AND role = ? AND NOT ${isSettled} ORDER BY n`)
-        .get(orderId, task.role);
-      if (unfinished) return found(unfinished);
-      const kind = eventKind(db, eventId);
-      if (landing) {
-        if (kind === "merge_failed" || kind === "input" || kind === "revision") return add();
-        return { refused: `another ${task.role} task needs a failed merge or the owner's word` };
-      }
-      const failure = db
-        .prepare(
-          `SELECT event_id, json_extract(payload, '$.cause') AS cause FROM events
-           WHERE order_id = ? AND kind = 'merge_failed' ORDER BY rowid DESC LIMIT 1`,
-        )
-        .get(orderId);
-      if (failure?.cause === "check" && (kind === "input" || failure.event_id === eventId)) return add();
-      return { refused: `the ${task.role} only fixes a check that the newest merge failed` };
-    }
-    if (landing) return { refused: `only the ${verifyRole ?? "verifier"} works on the order that lands a feature` };
-
-    if (task.role !== reviewRole) {
-      // Only a revision's event has `revisesAfter`, so for any other this finds nothing.
-      const revised = db
-        .prepare(
-          `SELECT n, role FROM tasks WHERE order_id = ? AND role != ?
-           AND n > (SELECT json_extract(payload, '$.revisesAfter') FROM events WHERE event_id = ?) ORDER BY n LIMIT 1`,
-        )
-        .get(orderId, reviewRole, eventId);
-      if (revised) return found(revised);
-      const fix = db
-        .prepare(
-          `SELECT later.n, later.role FROM attempts JOIN tasks reviewed USING (task_id, order_id)
-           JOIN tasks later ON later.order_id = reviewed.order_id AND later.n > reviewed.n
-           WHERE attempts.order_id = ? AND 'ended:' || attempt_id = ? AND reviewed_change IS NOT NULL
-           AND outcome = 'changes_requested' AND later.role != ? ORDER BY later.n LIMIT 1`,
-        )
-        .get(orderId, eventId, reviewRole);
-      return fix ? found(fix) : add();
-    }
-
-    if (openRevision(db, orderId)?.missing === "work") {
-      return { refused: "the owner sent the change back, and a review needs a task that revised it" };
-    }
-    const tasks = db
-      .prepare(`SELECT n, role, state, ${isSettled} AS settled FROM tasks WHERE order_id = ? ORDER BY n`)
-      .all(orderId);
-    const unfinishedReview = tasks.find((t) => t.role === reviewRole && t.state !== "passed");
-    if (unfinishedReview) return found(unfinishedReview);
-    if (!tasks.length) return { refused: "the work order has no task to review" };
-    const unpassed = tasks.find((t) => !t.settled);
-    if (unpassed) return { refused: `task ${unpassed.n} is ${unpassed.state}, and a review needs every task to have passed` };
-
-    const covered = db
-      .prepare(
-        `SELECT 1 FROM attempts JOIN tasks USING (task_id, order_id)
-         WHERE order_id = ? AND reviewed_change IS NOT NULL AND n = ?`,
-      )
-      .get(orderId, tasks.at(-1)!.n!);
-    // The owner may want another reading, and a failed merge may have found the approval stale.
-    const asksAgain = db
-      .prepare(
-        `SELECT 1 FROM events WHERE event_id = ?
-         AND (${isOwnerInput} AND json_extract(payload, '$.answer') IS NULL
-           OR kind = 'merge_failed' AND json_extract(payload, '$.cause') = 'review')`,
-      )
-      .get(eventId);
-    if (covered && !asksAgain) {
-      return { refused: "the latest review already read the newest task; add another review after another task" };
-    }
-    return add();
-  });
-}
-
-/** The kind of an event, where a revision, and an input that is not the owner's word, are each a kind of their own. */
-function eventKind(db: Db, eventId: string): string | undefined {
-  const row = db.prepare("SELECT kind, json_extract(payload, '$.delegated') AS delegated FROM events WHERE event_id = ?")
-    .get(eventId);
-  if (!row) return undefined;
-  if (row.delegated !== null) return "delegated";
-  return isRevision(db, eventId) ? "revision" : (row.kind as string);
-}
-
-/** The rejection of an order, counted since the owner's last input, that blocks it (ADR 0049). */
-export const REJECTIONS = 3;
-
-/**
- * If the event ended a review that asked for changes once too often, blocks the order with its findings and settles the
- * event, and returns the reason. It is one step, so that a killed wake never asks the model about that event.
- */
-export function blockRejected(db: Db, orderId: string, eventId: string): string | undefined {
-  return transaction(db, () => {
-    const review = db
-      .prepare(
-        `SELECT summary, findings, outcome FROM attempts WHERE order_id = ? AND 'ended:' || attempt_id = ?
-         AND reviewed_change IS NOT NULL AND outcome != 'approve'`,
-      )
-      .get(orderId, eventId);
-    const tooLarge = review?.outcome === TOO_LARGE;
-    if (!review || (!tooLarge && reviewState(db, orderId).rejections < REJECTIONS)) return undefined;
-    const why = tooLarge
-      ? "the review says that its findings do not fit one task. Its findings"
-      : `the review asked for changes ${REJECTIONS} times. Its latest findings`;
-    const reason = `${why}:\n\n${shownSummary(review)}`;
-    block(db, orderId, reason, replyStep(orderId));
-    settleEvent(db, eventId);
-    return reason;
   });
 }
 
@@ -2160,36 +1798,6 @@ export function previousAttempt(db: Db, attemptId: string) {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
   });
-}
-
-/** Why the foreman may not add this task to a one-order feature now, or nothing if it may. */
-function endingRefusal(
-  db: Db,
-  orderId: string,
-  role: string,
-  { reviewer, verifier }: { reviewer: string; verifier: string },
-  eventId: string,
-): string | undefined {
-  const reviewed = Boolean(latestReview(db, orderId));
-  const kind = eventKind(db, eventId);
-  const asked = kind === "input";
-  const unpassed = () => db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND role NOT IN (?, ?) AND NOT ${isSettled}`)
-    .get(orderId, reviewer, verifier);
-  if (role === reviewer) {
-    if (reviewed && !asked) return `a feature gets one review, and its report goes to one ${verifier} task`;
-    const task = unpassed();
-    return task && `task ${task.n} is ${task.state}, and a review needs every task to have passed`;
-  }
-  if (role === verifier) {
-    if (!reviewed) return `the ${verifier} works after the review of the whole change`;
-    const newest = db.prepare("SELECT role, state FROM tasks WHERE order_id = ? ORDER BY n DESC LIMIT 1").get(orderId)!;
-    if (newest.role === verifier && newest.state === "passed" && !asked && kind !== "revision" && kind !== "merge_failed") {
-      return `another ${verifier} task needs a failed merge or the owner's word`;
-    }
-    return undefined;
-  }
-  if (reviewed && !asked) return `after the review, only the ${verifier} works on this order: its findings go there`;
-  return undefined;
 }
 
 /** What the newest completed review of the order said, and the commit that it read. */
