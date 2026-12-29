@@ -306,7 +306,7 @@ x-churn:
 
 An order whose draft needs ADRs then gets one number for each, above those on the default branch and those already given. Its planner's and implementer's briefs name the numbers. A cancelled order's numbers are not given again. Without the key, nothing is reserved.
 
-**To turn it on,** run `churn update` first if you have a runtime release, because an older runtime refuses the key. Then land the key with your own `churn merge`, or with `churn home approve` for a project home. Churn's own factory does not declare it yet: the owner turns it on in a separate change after the next `churn update`.
+**To turn it on,** run `churn update` first if you have a runtime release, because an older runtime refuses the key. Then land the key with your own `churn merge`, or with `churn home approve` for a project home. Churn's own factory declares it.
 
 ### Layered checks
 

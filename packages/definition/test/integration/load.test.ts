@@ -102,6 +102,16 @@ test("this repository's definition declares the spiker", async () => {
   assert.equal(roles.implementer!.permissions.unlisted, "deny");
 });
 
+test("this repository's definition declares ADR numbering", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  assert.deepEqual(result.definition.adrNumbering, {
+    directory: "docs/adr",
+    filenamePattern: "^(\\d{4})-.+\\.md$",
+  });
+});
+
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]

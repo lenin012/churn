@@ -44,6 +44,10 @@ x-churn:
     - "**/*.pem"
   layeredChecks:
     enabled: true
+  # Hand in reserves the numbers of an order's ADRs (ADR 0098).
+  adrNumbering:
+    directory: docs/adr
+    filenamePattern: '^(\d{4})-.+\.md$'
   # Checks run in the hc core's shell, whose default node may be too old.
   # A check's level is the first gate that runs all of it: an ordinary merge runs all but `full` (ADR 0084), and of a
   # `full` check with `runFiles` the files that the landing changes (ADR 0094).
