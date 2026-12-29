@@ -345,10 +345,10 @@ Only for a request made with `--assume-defaults` does Churn take a default of th
 - Tests: `packages/cli/test/unit/curator-defaults.test.ts`, `packages/cli/test/unit/request-defaults.test.ts`, `packages/cli/test/integration/curate-requests.test.ts`, `packages/cli/test/integration/curate.test.ts`
 
 ### orders-55
-In a factory that declares ADR numbering, Hand in reserves for each ADR that a draft says it needs the next number above the highest on the default branch and the highest ever reserved for the factory; no number is given twice, whatever becomes of its order.
+In a factory that declares ADR numbering, Hand in reserves for each ADR that a draft says it needs the next number above the highest on the default branch and the highest ever reserved for the factory, except that a landing order, a direct order and the order of a lane definition get none; no number is given twice, whatever becomes of its order.
 - ADR: `docs/adr/0098-reserve-adr-numbers-at-hand-in.md`
-- Code: `packages/cli/src/db.ts:1880-1907`, `packages/cli/src/adr-numbers.ts:9-44`, `packages/cli/src/curate.ts:520-525`, `packages/cli/src/start.ts:447-448`
-- Tests: `packages/cli/test/unit/adr-numbers.test.ts`, `packages/cli/test/integration/adr-numbers.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`
+- Code: `packages/cli/src/db.ts:1880-1907`, `packages/cli/src/adr-numbers.ts:9-44`, `packages/cli/src/curate.ts:398-404`, `packages/cli/src/curate.ts:520-525`, `packages/cli/src/curate.ts:541-542`, `packages/cli/src/start.ts:447-448`
+- Tests: `packages/cli/test/unit/adr-numbers.test.ts`, `packages/cli/test/integration/adr-numbers.test.ts`, `packages/cli/test/integration/curate-hand-in.test.ts`; that the order of a lane definition gets none has no test.
 
 ### orders-56
 An agent for which hc shows a terminal without a status is ended once its transcript has rested on a final report, unchanged, for 60 seconds; the attempt keeps that report and records why it ended.
