@@ -11,19 +11,20 @@ import {
   setTaskState, shownSummary, type StopCause, unfinished,
 } from "./db/attempts.ts";
 import { type Db, now, transaction } from "./db/connection.ts";
-import { type Event, newestKind, nextEvent, settleEvent, wasDecided } from "./db/events.ts";
-import {
-  type DraftFeature, type DraftOrder, featureOf, isLanding, landingOf, oneOrderFeature,
-} from "./db/features.ts";
+import { type Event, nextEvent, settleEvent, wasDecided } from "./db/events.ts";
+import { type DraftFeature, type DraftOrder, isLanding, landingOf, oneOrderFeature } from "./db/features.ts";
+import { homePatchOf } from "./db/home-patches.ts";
 import { alive, startTime } from "./db/locks.ts";
+import { foremanRun, type MergeFailure, mergeLives, mergeRefusal, mergeUnderWay, reviewRefusal } from "./db/merges.ts";
 import {
   block, type BlockCause, insertOrder, isOwnerInput, isUnfinished, isWaiting, type Order, orderById, orderRevision,
   type OwnerAction, type OwnerStep, ownerStep, type Provenance, replyStep, waitsFor, withStep,
 } from "./db/orders.ts";
 import { isRevision, openRevision, ownerGateRefusal, revisionRefusal } from "./db/owner-gates.ts";
-import { dropResume, HELD, heldRefusal, isHeld, isSettled, ownerHold, queueResume } from "./db/owner-stops.ts";
+import { dropResume, heldRefusal, isHeld, isSettled, ownerHold, queueResume } from "./db/owner-stops.ts";
 import { addAttemptOutbox, addOutbox } from "./db/outbox.ts";
 import { fileProof } from "./db/proofs.ts";
+import { groupState, lineTickets, occupies, projectedLine, type Ticket } from "./db/test-line.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
 import type { LaneDefinitionDraft, OrderDraft, TakenDefault } from "./draft.ts";
@@ -72,6 +73,16 @@ export {
   type Event, type GateInput, nextEvent, originEvent, recordDecision, settleEvent, wasDecided,
 } from "./db/events.ts";
 export { alive, lock, locked, startTime } from "./db/locks.ts";
+export {
+  grantOrder, grantTurn, groupState, joinLine, lineRepos, lineTickets, projectedLine, removeTicket, runnerLives,
+  setTicketGroup, type Ticket,
+} from "./db/test-line.ts";
+export { homePatchOf, readyHomePatches } from "./db/home-patches.ts";
+export {
+  addForemanRun, addMerge, deadMerges, fixStep, foremanRun, hasMerge, mergeDecided, type MergeFailure, type Merger,
+  mergeRefusal, mergeUnderWay, newestCheckFailure, recordMergeFailure, removeForemanRun, removeMerge, restartMerge,
+  setMergeChecking, unverified,
+} from "./db/merges.ts";
 
 /** Inserts the attempt, and its order and task if they are new. */
 export function claimAttempt(
@@ -288,15 +299,6 @@ export function rosterRows(db: Db) {
   );
 }
 
-/** The step of a merge that stopped for a reason to be fixed, for whoever asked for it. */
-export function fixStep(orderId: string, by: Merger): OwnerStep {
-  const next =
-    by === "owner"
-      ? `Fix what stopped the merge, then run \`churn merge ${orderId}\``
-      : `Fix what stopped the merge, or describe how in a file, then run \`churn say ${orderId} --text-file <file>\``;
-  return { action: { kind: "fix" }, next };
-}
-
 /**
  * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
  * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
@@ -398,344 +400,6 @@ export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
     db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)").run(
       requestId, JSON.stringify({ order }), at);
   });
-}
-
-/** Who gives the command to merge. */
-export type Merger = "owner" | "foreman";
-
-/** Why a merge that a worker can fix did not land. */
-export type MergeFailure =
-  | { cause: "conflict"; files: string[] }
-  | { cause: "check"; commit: string; checks: { name: string; logPath: string }[] }
-  // The change is not the one that the latest review approved, or `why` says what differs from the owner's approval.
-  | { cause: "review"; why?: string };
-
-/** The order's newest merge that failed a check, however many events came after it. */
-export function newestCheckFailure(db: Db, orderId: string): MergeFailure | undefined {
-  const row = db
-    .prepare(
-      `SELECT payload FROM events WHERE order_id = ? AND kind = 'merge_failed'
-       AND json_extract(payload, '$.cause') = 'check' ORDER BY rowid DESC LIMIT 1`,
-    )
-    .get(orderId);
-  return row && JSON.parse(row.payload as string);
-}
-
-export interface Ticket {
-  seq: number;
-  orderId: string;
-  pid: number;
-  started: string | null;
-  /** The process group of the runner's newest check, and when its leader started. */
-  group: number | null;
-  groupStarted: string | null;
-  /** NULL for a diagnostic. A final merge has the class of the layered checks switch when it was asked. */
-  merge: "fifo" | "priority" | null;
-  granted: number;
-  /** How many merges were granted the turn while this diagnostic was the oldest one waiting. */
-  mergesAhead: number;
-}
-
-export const runnerLives = ({ pid, started }: Ticket) => started !== null && startTime(pid) === started;
-
-/**
- * What is left of the ticket's group: `led` if its recorded leader is there, `unled` if it may run without that proof,
- * and `ended` if nothing of it runs. No process gets the id of a group that exists, so a process of that id with
- * another start time proves that the recorded group has ended.
- */
-export function groupState({ group, groupStarted }: Pick<Ticket, "group" | "groupStarted">):"led" | "unled" | "ended" {
-  if (group === null || !alive(-group)) return "ended";
-  const started = groupStarted === null ? undefined : startTime(group);
-  if (started === undefined) return "unled";
-  return started === groupStarted ? "led" : "ended";
-}
-
-/** Whether the ticket is still in the line: its runner lives, or something of its check may still run. */
-const occupies = (ticket: Ticket) => runnerLives(ticket) || groupState(ticket) !== "ended";
-
-/** The tickets of the repository, in the order they joined. */
-export function lineTickets(db: Db, repo: string): Ticket[] {
-  const columns = `seq, order_id AS orderId, pid, started, group_pid AS "group", group_started AS groupStarted,
-    "merge", granted, merges_ahead AS mergesAhead`;
-  return db.prepare(`SELECT ${columns} FROM test_line WHERE repo = ? ORDER BY seq`).all(repo) as unknown as Ticket[];
-}
-
-/** How many merges may go ahead of the oldest waiting diagnostic. */
-const MERGES_AHEAD = 2;
-
-/** A group proves a turn too, for a ticket of the code before `granted`. */
-const hasTurn = (ticket: Ticket) => Boolean(ticket.granted) || ticket.group !== null;
-
-/**
- * The order in which these tickets, given in the order they joined, get the turn if no other joins: the holder, then
- * merges and diagnostics, each in the order they joined. A priority merge goes first until `MERGES_AHEAD` went ahead
- * of the diagnostic; any other merge goes first if it joined first.
- */
-export function grantOrder(tickets: Ticket[]): Ticket[] {
-  const line = tickets.filter(hasTurn);
-  const merges = tickets.filter((ticket) => !hasTurn(ticket) && ticket.merge);
-  const diagnostics = tickets.filter((ticket) => !hasTurn(ticket) && !ticket.merge);
-  let ahead = diagnostics[0]?.mergesAhead ?? 0;
-  while (merges.length && diagnostics.length) {
-    const mergeFirst =
-      merges[0]!.merge === "priority" ? ahead < MERGES_AHEAD : merges[0]!.seq < diagnostics[0]!.seq;
-    line.push(mergeFirst ? merges.shift()! : diagnostics.shift()!);
-    ahead = mergeFirst ? ahead + 1 : (diagnostics[0]?.mergesAhead ?? 0);
-  }
-  return [...line, ...merges, ...diagnostics];
-}
-
-/** The tickets that hold a place in the repository's line, in the order of their turns. */
-export const projectedLine = (db: Db, repo: string) => grantOrder(lineTickets(db, repo).filter(occupies));
-
-/** Gives the ticket the turn, if it is the next to have it. Says whether it has it. */
-export function grantTurn(db: Db, repo: string, seq: number): boolean {
-  return transaction(db, () => {
-    const [next, ...rest] = projectedLine(db, repo);
-    if (next?.seq !== seq) return false;
-    if (next.granted) return true;
-    db.prepare("UPDATE test_line SET granted = 1 WHERE seq = ?").run(seq);
-    const waiting = next.merge && rest.find((ticket) => !ticket.merge && !hasTurn(ticket));
-    if (waiting) db.prepare("UPDATE test_line SET merges_ahead = merges_ahead + 1 WHERE seq = ?").run(waiting.seq);
-    return true;
-  });
-}
-
-export function lineRepos(db: Db): string[] {
-  return db.prepare("SELECT DISTINCT repo FROM test_line").all().map((row) => row.repo as string);
-}
-
-/** The ticket of this runner for the order, which it gets at the back of the line if it has none. */
-export function joinLine(
-  db: Db,
-  { orderId, repo, pid, merge }: { orderId: string; repo: string; pid: number; merge?: Ticket["merge"] },
-): number {
-  const started = startTime(pid) ?? null;
-  return transaction(db, () => {
-    const found = db
-      .prepare("SELECT seq FROM test_line WHERE repo = ? AND order_id = ? AND pid = ? AND started IS ?")
-      .get(repo, orderId, pid, started);
-    if (found) return found.seq as number;
-    const added = db.prepare(`INSERT INTO test_line (repo, order_id, pid, started, "merge") VALUES (?, ?, ?, ?, ?)`)
-      .run(repo, orderId, pid, started, merge ?? null);
-    return Number(added.lastInsertRowid);
-  });
-}
-
-/** Throws if the ticket is gone, so that no check runs outside the line. */
-export function setTicketGroup(db: Db, seq: number, group: number) {
-  const { changes } = db
-    .prepare("UPDATE test_line SET group_pid = ?, group_started = ? WHERE seq = ?")
-    .run(group, startTime(group) ?? null, seq);
-  if (!changes) throw new Error(`no ticket ${seq} in the test line`);
-}
-
-export function removeTicket(db: Db, seq: number) {
-  db.prepare("DELETE FROM test_line WHERE seq = ?").run(seq);
-}
-
-/** A row without a start time was written by the earlier code. */
-const mergeLives = (pid: number, started: string | null) => (started === null ? alive(pid) : startTime(pid) === started);
-
-/** The live merge process of the order. This process is left out, so that a merge does not refuse itself. */
-export function mergeUnderWay(
-  db: Db,
-  orderId: string,
-): { askedAt: string; doing: "waiting" | "checking"; by: Merger } | undefined {
-  const row = db.prepare("SELECT pid, started, asked_at, doing, asked_by FROM merges WHERE order_id = ?").get(orderId);
-  if (!row || row.pid === process.pid || !mergeLives(row.pid as number, row.started as string | null)) return undefined;
-  return { askedAt: row.asked_at as string, doing: row.doing as "waiting" | "checking", by: row.asked_by as Merger };
-}
-
-/**
- * Why the reviews do not allow a merge. Whether the change is still the approved one is for the merge to see. A later
- * attempt that committed nothing new leaves the approval in place.
- */
-function reviewRefusal(db: Db, orderId: string): string | undefined {
-  if (isLanding(db, orderId)) return undefined;
-  const whole = oneOrderFeature(db, orderId);
-  if (whole) return unverified(db, orderId, whole.verifier);
-  const review = latestReview(db, orderId);
-  if (!review) return "the change has no review";
-  if (review.outcome !== "approve") return "the latest review asked for changes";
-  const later = db
-    .prepare(
-      `SELECT 1 FROM attempts WHERE order_id = ? AND result != 'not_started'
-       AND (base_commit IS NULL OR head_commit IS NULL OR head_commit != base_commit)
-       AND rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?)`,
-    )
-    .get(orderId, review.attemptId);
-  return later && "a task ran after the latest review";
-}
-
-/**
- * Why the order may not be merged, or nothing if it may. `review` says that the factory has a review stage; a caller
- * without the definition leaves it out, and the merge itself refuses. `gate` says that the order's lane has an owner
- * gate; an order that waited at one needs its approval either way.
- */
-export function mergeRefusal(
-  db: Db,
-  orderId: string,
-  by: Merger,
-  review = false,
-  { gate = false } = {},
-): string | undefined {
-  const { state } = orderById(db, orderId);
-  if (homePatchOf(db, orderId)) return "the work order returns a patch of the project home, which only you apply";
-  // The foreman's role tells it to block the order when a tool refuses, so this one tells it to stop.
-  if (mergeUnderWay(db, orderId)) return `a merge is already under way${by === "foreman" ? ". Stop now." : ""}`;
-  if (state !== "open" && !(by === "owner" && state === "blocked")) return `the work order is ${state}`;
-  if (by === "foreman" && newestKind(db, orderId) === "merge_failed") {
-    return "the merge failed, and only a later event allows another";
-  }
-  if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ?").get(orderId)) return "the work order has no task";
-  const task = db.prepare(`SELECT n, state FROM tasks WHERE order_id = ? AND NOT ${isSettled} ORDER BY n`).get(orderId);
-  if (task) return `task ${task.n} is ${task.state}`;
-  const unrevised = revisionRefusal(db, orderId, review);
-  if (unrevised) return unrevised;
-  const unapproved = review ? reviewRefusal(db, orderId) : undefined;
-  if (unapproved) return unapproved;
-  const ungated = ownerGateRefusal(db, orderId, gate);
-  if (ungated) return ungated;
-  // Last, so that it defers only a merge that would otherwise happen.
-  if (ownerHold(db, orderId)) return `${heldRefusal(orderId)}${by === "foreman" ? ". Stop now." : ""}`;
-  return undefined;
-}
-
-/** Whether the foreman asked for a merge on this event and was not refused. */
-export function mergeDecided(db: Db, eventId: string): boolean {
-  return Boolean(
-    db
-      .prepare(
-        // A refusal for the owner's hold only defers the decision.
-        `SELECT 1 FROM decisions WHERE event_id = ? AND tool = 'merge' AND NOT voided AND NOT is_error
-         AND (result NOT LIKE 'refused:%' OR result LIKE 'refused: ${HELD}%')`,
-      )
-      .get(eventId),
-  );
-}
-
-/**
- * Makes a failed merge an event of the order, and reopens it. Returns false, and writes nothing, when the order has had
- * `cap` of them since the owner's last input.
- */
-export function recordMergeFailure(db: Db, orderId: string, failure: MergeFailure, cap: number): boolean {
-  return transaction(db, () => {
-    const { n } = db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM events WHERE order_id = ?1 AND kind = 'merge_failed'
-         AND rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE order_id = ?1 AND ${isOwnerInput}), 0)`,
-      )
-      .get(orderId)!;
-    if (Number(n) >= cap) return false;
-    db.prepare("INSERT INTO events (event_id, order_id, kind, payload, created_at) VALUES (?, ?, 'merge_failed', ?, ?)").run(
-      `merge_failed:${randomUUID()}`, orderId, JSON.stringify(failure), now());
-    const { repo, state } = orderById(db, orderId);
-    db.prepare("UPDATE orders SET state = 'open', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
-      .run(now(), orderId);
-    if (state === "blocked") addOutbox(db, "order.reopened", { repo, id: orderId, state: "open" });
-    return true;
-  });
-}
-
-/** The class of a merge's ticket, fixed when the merge is asked: only layered checks give it priority. */
-const mergeClass = (layered: boolean) => (layered ? "priority" : "fifo");
-
-/**
- * Starts a merge process and records it, or returns why not. With `leftover`, a merged order is not refused. A killed
- * merge leaves its row, which the next one replaces.
- */
-export function addMerge(
-  db: Db,
-  orderId: string,
-  by: Merger,
-  start: () => number | undefined,
-  { leftover = false, review = false, gate = false, layered = false } = {},
-): string | undefined {
-  // The new process opens the database, which takes the write lock, so it waits there until its row is committed. Two
-  // callers at once wait for each other in the same way.
-  return transaction(db, () => {
-    const refusal = mergeRefusal(db, orderId, by, review, { gate });
-    if (refusal && (!leftover || mergeUnderWay(db, orderId))) return refusal;
-    const pid = start();
-    if (pid === undefined) throw new Error("the merge process did not start");
-    db.prepare(
-      "INSERT OR REPLACE INTO merges (order_id, pid, started, asked_at, doing, asked_by) VALUES (?, ?, ?, ?, 'waiting', ?)",
-    ).run(orderId, pid, startTime(pid) ?? null, now(), by);
-    // The place in line is the order of asking, not of when the process gets to run. A slice lands without the line.
-    if (!featureOf(db, orderId)) {
-      joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
-    }
-    return undefined;
-  });
-}
-
-/** The orders whose merge was killed: its process is dead, and it did not remove its row. */
-export function deadMerges(db: Db): { orderId: string; slug: string; repo: string }[] {
-  return db
-    .prepare("SELECT order_id AS orderId, slug, repo, pid, started FROM merges JOIN orders USING (order_id)")
-    .all()
-    .filter((row) => !mergeLives(row.pid as number, row.started as string | null))
-    .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, repo: row.repo as string }));
-}
-
-/**
- * Starts a dead merge once more, for the same asker, and blocks the order when that one has died too. A merge that died
- * before its checks does not count. Says whether it blocked an open order.
- */
-export function restartMerge(
-  db: Db,
-  orderId: string,
-  start: (by: Merger) => number | undefined,
-  { layered = false } = {},
-): boolean {
-  // Read again under the write lock, so that of two callers only one starts a process.
-  return transaction(db, () => {
-    const row = db.prepare("SELECT pid, started, doing, asked_by, restarted FROM merges WHERE order_id = ?").get(orderId);
-    if (!row || mergeLives(row.pid as number, row.started as string | null)) return false;
-    if (row.restarted) {
-      db.prepare("DELETE FROM merges WHERE order_id = ?").run(orderId);
-      const reason = "merge: the merge process died, and so did the one started in its place";
-      return block(db, orderId, reason, fixStep(orderId, row.asked_by as Merger));
-    }
-    const pid = start(row.asked_by as Merger);
-    if (pid === undefined) throw new Error("the merge process did not start");
-    db.prepare("UPDATE merges SET pid = ?, started = ?, doing = 'waiting', restarted = ? WHERE order_id = ?")
-      .run(pid, startTime(pid) ?? null, Number(row.doing === "checking"), orderId);
-    // At the back of the line. The dead runner's ticket stays until nothing of its check runs.
-    if (!featureOf(db, orderId)) {
-      joinLine(db, { orderId, repo: orderById(db, orderId).repo, pid, merge: mergeClass(layered) });
-    }
-    return false;
-  });
-}
-
-export function hasMerge(db: Db, orderId: string, pid: number): boolean {
-  return Boolean(db.prepare("SELECT 1 FROM merges WHERE order_id = ? AND pid = ?").get(orderId, pid));
-}
-
-export function setMergeChecking(db: Db, orderId: string, pid: number) {
-  db.prepare("UPDATE merges SET doing = 'checking' WHERE order_id = ? AND pid = ?").run(orderId, pid);
-}
-
-export function removeMerge(db: Db, orderId: string, pid: number) {
-  db.prepare("DELETE FROM merges WHERE order_id = ? AND pid = ?").run(orderId, pid);
-}
-
-/** A killed wake leaves its row, which the next one replaces. */
-export function addForemanRun(db: Db, orderId: string) {
-  db.prepare("INSERT OR REPLACE INTO foreman_runs (order_id, pid, asked_at) VALUES (?, ?, ?)").run(orderId, process.pid, now());
-}
-
-export function removeForemanRun(db: Db, orderId: string) {
-  db.prepare("DELETE FROM foreman_runs WHERE order_id = ? AND pid = ?").run(orderId, process.pid);
-}
-
-/** The live foreman run of the order. */
-export function foremanRun(db: Db, orderId: string): { askedAt: string } | undefined {
-  const row = db.prepare("SELECT pid, asked_at FROM foreman_runs WHERE order_id = ?").get(orderId);
-  if (!row || !alive(row.pid as number)) return undefined;
-  return { askedAt: row.asked_at as string };
 }
 
 export function taskRows(db: Db, orderId: string): { role: string; state: string }[] {
@@ -1069,38 +733,6 @@ export function setMerged(db: Db, orderId: string, commit: string | null, homeCo
       queueResume(db, order_id as string);
     }
   });
-}
-
-/**
- * The patch of a project home that the order returns, if it is such an order. `patch` is what the owner is offered.
- * `proposed` and `tree` are the newest patch of a `reviewed` order and the tree that it gives.
- */
-export function homePatchOf(db: Db, orderId: string) {
-  const row = db
-    .prepare("SELECT base_commit, patch_path, reviewed, proposed_path, tree FROM home_patches WHERE order_id = ?")
-    .get(orderId);
-  return row && {
-    base: row.base_commit as string,
-    patch: row.patch_path as string | null,
-    reviewed: row.reviewed === 1,
-    proposed: row.proposed_path as string | null,
-    tree: row.tree as string | null,
-  };
-}
-
-/** The finished patches of project homes, the oldest first. */
-export function readyHomePatches(db: Db) {
-  return db
-    .prepare(
-      `SELECT order_id AS orderId, repo, title, base_commit AS base, patch_path AS patch, ready_at AS readyAt, reviewed, tree
-       FROM home_patches JOIN orders USING (order_id)
-       WHERE state = 'merged' AND patch_path IS NOT NULL ORDER BY ready_at, order_id`,
-    )
-    .all()
-    .map((row) => ({ ...row, reviewed: row.reviewed === 1 })) as unknown as {
-      orderId: string; repo: string; title: string; base: string; patch: string; readyAt: string; reviewed: boolean;
-      tree: string | null;
-    }[];
 }
 
 /**
@@ -2919,20 +2551,6 @@ export function previousAttempt(db: Db, attemptId: string) {
     attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
     sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
   });
-}
-
-/** Why a one-order feature may not merge: its one review, and then the tester-fixer's pass, must have happened. */
-export function unverified(db: Db, orderId: string, verifier: string): string | undefined {
-  const review = latestReview(db, orderId);
-  if (!review) return "the change has no review";
-  const last = db
-    .prepare(
-      `SELECT role, tasks.state FROM attempts JOIN tasks USING (task_id, order_id)
-       WHERE order_id = ? AND result != 'not_started'
-       AND attempts.rowid > (SELECT rowid FROM attempts WHERE attempt_id = ?) ORDER BY attempts.rowid DESC LIMIT 1`,
-    )
-    .get(orderId, review.attemptId);
-  return last?.role === verifier && last.state === "passed" ? undefined : `the ${verifier} has not passed since the review`;
 }
 
 /** Why the foreman may not add this task to a one-order feature now, or nothing if it may. */
