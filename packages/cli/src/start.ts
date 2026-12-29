@@ -195,6 +195,12 @@ export interface Factory {
 export const newestPlan = (db: Db, orderId: string, { roles }: FactoryDefinition) =>
   newestPassedRun(db, orderId, Object.values(roles).filter((role) => role.kind === "spec").map((role) => role.name));
 
+/** The review that a repeat review's brief shows, if the next review of the order is one. */
+export function previousReview(db: Db, orderId: string) {
+  const previous = oneOrderFeature(db, orderId) ? undefined : reviewReport(db, orderId);
+  return previous && (previous.outcome === "changes_requested" || openRevision(db, orderId)) ? previous : undefined;
+}
+
 /**
  * The definition of the repository and the user config, after checking that the account may run there. `pin` is that of
  * `sourceFor`. Without `wt`, nothing is written: the merge target is not compared with the default branch. With `lane`,
@@ -434,8 +440,8 @@ export async function launchAttempt(
       if (reviewed) section += wholeReviewSection(reviewed, revisions);
     }
     if (reviewing) {
-      const previous = whole ? undefined : reviewReport(db, orderId);
-      if (previous && (previous.outcome === "changes_requested" || openRevision(db, orderId))) {
+      const previous = previousReview(db, orderId);
+      if (previous) {
         // Without the commit there is no baseline, and none is guessed.
         const read = previous.commit && (await wtDriver.resolve(worktree.path, previous.commit));
         const diff = read ? fixDiff(worktree.path, read, base) : undefined;

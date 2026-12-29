@@ -19,10 +19,12 @@ An attempt's tokens are those of the messages of its main conversation ([0064](0
 **Changes to earlier decisions.**
 
 - [0064](0064-record-attempt-usage-for-timing.md): counts no longer come only from the transcript, and subagents are counted.
-- [0100](0100-record-factory-run-usage-and-landed-lines.md): a run that used several models has parts, while `model` stays that of the main conversation. Its objection to one row for each model, a child table, does not apply to a JSON column.
+- [0100](0100-record-factory-run-usage-and-landed-lines.md): a run that used several models has parts, while `model` stays that of the main conversation. If only one end of a launch is split by model, the attempt has no parts, and no `model` either when that end names another one. Its objection to one row for each model, a child table, does not apply to a JSON column.
 - [0101](0101-report-local-list-price-equivalents.md): a run may be priced by parts.
 
 **Kept:** the settlement transaction, the privacy rule, exact model rates and offline reports.
+
+**Delegated spending ([0080](0080-bound-delegated-spending.md)).** The settlement of a worker's launch now receives these tokens too. That has no effect while no launch has a price bound; once one has, the fuller count is what it settles on.
 
 ## Consequences
 

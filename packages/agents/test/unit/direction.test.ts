@@ -423,6 +423,21 @@ test("gives totals that are not split by model without parts", async () => {
   const added = (await readSettlement(path, from))!;
   assert.deepEqual(added.tokens, counts(30, 4, 6, 8));
   assert.equal(added.modelParts, undefined);
+  assert.equal(added.model, "claude-sonnet-9");
+});
+
+test("names no model for an unsplit total that may hold another model's tokens", async () => {
+  const total = (...of: number[]) => ({ type: "cost-state", ...modelCounts(of) });
+  const split = (...of: number[]) => costState({ "claude-sonnet-9": of, "claude-haiku-9": [1, 0, 0, 1] });
+  for (const [before, after] of [[total(1, 0, 0, 1), split(60, 8, 12, 16)], [split(1, 0, 0, 1), total(60, 8, 12, 16)]]) {
+    const path = transcript(jsonl(before!));
+    const from = statSync(path).size;
+    appendFileSync(path, jsonl(spent("b", 20, 5), after!));
+    const result = (await readSettlement(path, from))!;
+    assert.equal(result.lowerBound, false);
+    assert.equal(result.modelParts, undefined);
+    assert.equal(result.model, undefined);
+  }
 });
 
 test("reads the direction of a transcript with totals as before", async () => {

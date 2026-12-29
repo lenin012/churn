@@ -32,7 +32,7 @@ import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, reviewRole, verifyRole } from "./review.ts";
 import {
-  type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, terminalName, testForemanPi,
+  type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, previousReview, terminalName, testForemanPi,
 } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
@@ -233,12 +233,15 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const directions = role === reviewRole(factory.definition) ? undefined : ownerDirections(db, order.orderId);
     // `launchAttempt` shows these reports in their own sections, so their stage sections only link to them.
     const kind = factory.definition.roles[role]?.kind;
-    const plan = role === reviewRole(factory.definition) || (kind === "verify" && !isLanding(db, order.orderId))
+    const reviewing = role === reviewRole(factory.definition);
+    const plan = reviewing || (kind === "verify" && !isLanding(db, order.orderId))
       ? newestPlan(db, order.orderId, factory.definition)
       : undefined;
-    const reviewRun = whole && kind === "verify"
-      ? reviewReport(db, order.orderId)?.runDir
-      : findings ? attempt.findingsRunDir : undefined;
+    const reviewRun = reviewing
+      ? previousReview(db, order.orderId)?.runDir
+      : whole && kind === "verify"
+        ? reviewReport(db, order.orderId)?.runDir
+        : findings ? attempt.findingsRunDir : undefined;
     const held = [plan?.runDir, reviewRun].filter((dir) => dir !== undefined);
     const evidence = ownChecks(factory.shared, factory.definition).length || hasOwnerGate(order, factory.definition)
       ? evidenceDir(paths, order)

@@ -27,6 +27,10 @@ const blueprint = `      start: { to: plan }
         finish: { worker: tester-fixer, prompt: Finish., x-churn: { checks: [typecheck, test] }, to: end }
 `;
 
+// A second stage of the same reviewer.
+const rechecked = blueprint.replace(/^ {8}review:\n[\s\S]*?(?=^ {8}finish:)/m,
+  (review) => review + review.replace("review:", "recheck:"));
+
 makeRepo({
   ".factory/factory.yaml": `schemaVersion: "0.2.0"
 name: test
@@ -54,6 +58,11 @@ x-churn:
       blueprint:
         worker: foreman
 ${blueprint.replace(/^/gm, "  ")}
+    rechecked:
+      goal: Change what needs two kinds of review.
+      blueprint:
+        worker: foreman
+${rechecked.replace(/^/gm, "  ")}
 blueprint:
   worker: foreman
 ${blueprint.replace(/^ {4}/gm, "")}`,
@@ -93,22 +102,26 @@ const withLink = (brief: string, stage: string) =>
   assert.match(brief, new RegExp(`### ${stage}\\n\\nFull result: \\S+attempt-result\\.json`), brief);
 
 /** A foreman that adds a task and starts it, numbering it after the ones before. */
-function foreman(route: (prompt: string) => [role: string, script: string] | "merge" | undefined) {
+function foreman(route: (prompt: string) => [role: string, script: string, stage?: string] | "merge" | undefined) {
   let tasks = 0;
   return (prompt: string): Call[] => {
     const next = route(prompt);
     if (next === "merge") return [["merge", {}]];
     if (!next) return [];
-    return [["add_task", { role: next[0], brief: `Do it.\n\nstub:\n${next[1]}` }], ["start_attempt", { task: ++tasks }]];
+    const [role, script, stage] = next;
+    return [
+      ["add_task", { role, brief: `Do it.\n\nstub:\n${script}`, ...(stage && { stage }) }],
+      ["start_attempt", { task: ++tasks }],
+    ];
   };
 }
 
-function seed(slug: string, script: (prompt: string) => Call[], oneOrder = false) {
+function seed(slug: string, script: (prompt: string) => Call[], { oneOrder = false, lane = "staged" } = {}) {
   model.scripts[slug] = script;
   withDb((db) => {
     const requestId = oneOrder ? createRequest(db, { repo, text: "Add a feature." }) : undefined;
     const { orderId } = createOrder(db, {
-      factory: "t", repo, slug, title: slug, goal: "Add the files.", direct: true, definitionHash: "h", lane: "staged",
+      factory: "t", repo, slug, title: slug, goal: "Add the files.", direct: true, definitionHash: "h", lane,
     });
     if (requestId) setOneOrderFeature(db, orderId, requestId, { reviewer: "reviewer", verifier: "tester-fixer" });
   });
@@ -154,14 +167,39 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   withLink(fixer, "plan");
 });
 
-test("the tester-fixer of a one-order feature gets the plan and the review once", options, async () => {
+test("a repeat review at another stage of the reviewer holds the previous review once", options, async () => {
+  seed("again", foreman((prompt) => {
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+    if (prompt.includes("Event: attempt again/implementer/1")) {
+      return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested", "review"];
+    }
+    return prompt.includes("(implementer) ended.") ? ["reviewer", "say OUTCOME: approve", "recheck"] : undefined;
+  }), { lane: "rechecked" });
+  await ended("again/reviewer/2");
+
+  const brief = briefOf("again/reviewer/2");
+  assert.match(brief, /## Stage: recheck\n/);
+  assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
+  assert.equal(count(brief, "FINDINGS"), 1, brief);
+  withLink(brief, "review");
+});
+
+test("the reviewer and the tester-fixer of a one-order feature get the plan and the review once", options, async () => {
   seed("whole", foreman((prompt) => {
     if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
     if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
     if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
     return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
-  }), true);
+  }), { oneOrder: true });
   await ended("whole/tester-fixer/1");
+
+  const review = briefOf("whole/reviewer/1");
+  assert.equal(count(review, "PLAN-BODY"), 1, review);
+  assert.match(review, /\n## Plan\n\nReport\.\nPLAN-BODY/);
+  withLink(review, "plan");
+  assert.equal(count(review, "WORK-ONE"), 1, review);
 
   const brief = briefOf("whole/tester-fixer/1");
   assert.equal(count(brief, "PLAN-BODY"), 1, brief);

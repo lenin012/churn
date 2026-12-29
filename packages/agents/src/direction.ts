@@ -279,8 +279,12 @@ export async function readSettlement(transcriptPath: string, from = 0): Promise<
       ? splits.reduce((sum, split) =>
           ({ fiveMinutes: sum.fiveMinutes + split.fiveMinutes, oneHour: sum.oneHour + split.oneHour }))
       : direction.cacheLifetimes;
+    // With only one end split, the total may hold tokens of any other model that this end names.
+    const mixed = !spent.parts && (end.parts ?? start.parts)?.some((part) => part.model !== direction.model);
+    const { model, ...rest } = direction;
     return {
-      ...direction,
+      ...rest,
+      ...(model !== undefined && !mixed && { model }),
       tokens: spent.tokens,
       ...(cacheLifetimes && { cacheLifetimes }),
       ...(parts && { modelParts: parts }),
