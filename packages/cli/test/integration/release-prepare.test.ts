@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import { migrations } from "../../src/db.ts";
 import { prepareRelease, resolveCommit, sourceOf } from "../../src/release-prepare.ts";
 import { mainOf, releasesDir, runtimeDir, schemaOf, type Selection } from "../../src/release-state.ts";
+import { DEFINITION_COMMAND } from "../../src/validate-definition.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { commit, extend, select, sourceRepo } from "../release-env.ts";
 
 const FULL = `fixed: { run: "echo full-ran", runFiles: { run: "echo files-ran", files: "**/*.ts" } }`;
+const DEFINITION = `\n    definition: { run: "${DEFINITION_COMMAND}", required: false }`;
 const LANE = `
   lanes:
     docs:
@@ -33,7 +35,8 @@ function factory(check: string, more = "") {
   return { ...files, ".factory/factory.yaml": changed };
 }
 
-const source = sourceRepo(join(root, "source"), factory(FULL, LANE));
+// The loader warns of the guidance file that no role lists, which shows that the definition check read this source.
+const source = sourceRepo(join(root, "source"), { ...factory(FULL, DEFINITION + LANE), "AGENTS.md": "x\n" });
 const good = git(source, "rev-parse", "HEAD");
 const top = join(root, "installation");
 const log = (id: string, name: string) => readFileSync(join(releasesDir(top), id, "logs", name), "utf8");
@@ -86,6 +89,8 @@ test("all checks run in full on a copy of its own, which outlives the source", {
   assert.match(log(release.id, "fixed.log"), /full-ran/);
   assert.doesNotMatch(log(release.id, "fixed.log"), /files-ran/);
   assert.match(log(release.id, "docs:extra.log"), /lane-ran/);
+  assert.equal(log(release.id, "definition.log"),
+    "warning: .factory/../AGENTS.md: no role lists this file as guidance\nThe factory definition is valid.\n");
 
   const runtime = runtimeDir(top, release.id);
   assert.equal(git(runtime, "rev-parse", "HEAD"), good);
@@ -136,9 +141,11 @@ test("`npm ci` keeps the environment, and a declared check sees only what it nam
 });
 
 test("a candidate that only its own loader reads is proven by its checks", { timeout: TEST_LIMIT_MS }, async () => {
-  const newer = sourceRepo(join(root, "newer"), factory(FULL), { ownLoader: true });
+  const newer = sourceRepo(join(root, "newer"), factory(FULL, DEFINITION), { ownLoader: true });
   const release = await prepareRelease(top, newer, extend(newer));
   assert.match(log(release.id, "fixed.log"), /full-ran/);
+  assert.match(log(release.id, "definition.log"), new RegExp(
+    `^the loader of commit ${release.commit.slice(0, 7)} itself read the definition \\(ADR 0106\\): .*newKey: unknown key`));
   assert.match(log(release.id, "definition-info.install.log"), /"protocol":1/);
 
   const yaml = readFileSync(join(newer, ".factory/factory.yaml"), "utf8");

@@ -33,4 +33,6 @@ A factory definition is the `.factory/` folder. With a project home, edit its co
 ### Validation and effect
 
 - The check `definition`, `churn validate-definition`, loads `.factory/` with the running runtime's loader. It runs at the gate. Put each declaration and the files that it names in the same change.
-- With a project home, the workers of an order keep the home commit that the order started on. A change of the definition does not steer the order that makes it: a landing is judged by the definition in force when it lands, and new work gets the new one only after the owner has merged or approved it.
+- With a project home, the workers of an order keep the home commit that the order started on.
+- With the factory in the repository, nothing is pinned: the definition is read from the main checkout. Once a change has landed there, the next worker and the next foreman run of every open order use it. A worker that already runs keeps what it started with.
+- A change of the definition does not steer the order that makes it: a landing is judged by the definition in force when it lands, and new work gets the new one only after the owner has merged or approved it.

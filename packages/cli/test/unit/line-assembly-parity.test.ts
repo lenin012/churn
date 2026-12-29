@@ -37,9 +37,42 @@ test("this repository's line-assembly lane is the starter's, with a level", asyn
   for (const path of prompts) assert.equal(readFileSync(`${root}/${path}`, "utf8"), files[path], path);
 });
 
+const guide = readFileSync(`${root}/docs/ONBOARDING.md`, "utf8");
+const section = guide.split("### Adopt `line-assembly`")[1]!.split("\n## ")[0]!;
+
+test("the guide's lane loads under a manual merge policy with the guide's owner gate, and only with it", async () => {
+  const [plain, gate] = [...section.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)].map(([, yaml]) => yaml!);
+  const indented = (yaml: string, by: number) => yaml.replace(/^(?=.)/gm, " ".repeat(by));
+  const gated = plain!.replace(/^ {8}to:\n {10}- stage: implement\n[\s\S]*?(?=\n {6}merge:\n)/m, () => indented(gate!, 8));
+  assert.notEqual(gated, plain);
+  // No policy is a manual one.
+  const load = (lane: string) => {
+    const yaml = `schemaVersion: "0.2.0"
+name: x
+repositories: [{ owner: x, name: x }]
+workerDefaults: { harness: { type: claude-code, model: sonnet }, runner: mac }
+blueprint:
+  worker: foreman
+  start: { to: work }
+  stages:
+    work: { worker: implementer, prompt: Work., x-churn: { checks: [typecheck] }, to: end }
+x-churn:
+  id: x
+  account: x
+  checks: { typecheck: { run: "true" } }
+  lanes:
+${indented(lane, 4)}`;
+    return loadDefinition({ ...starter, read: async (path) => (path === ".factory/factory.yaml" ? yaml : files[path]) });
+  };
+
+  const refused = await load(plain!);
+  assert.deepEqual(refused.problems.filter(({ level }) => level === "error").map(({ path }) => path),
+    ["/x-churn/lanes/line-assembly/blueprint/stages/review/to/1/stage"]);
+  const { ok, problems } = await load(gated);
+  assert.ok(ok, JSON.stringify(problems));
+});
+
 test("the guide's request holds the starter's goal, prompts and lane", async () => {
-  const guide = readFileSync(`${root}/docs/ONBOARDING.md`, "utf8");
-  const section = guide.split("### Adopt `line-assembly`")[1]!.split("\n## ")[0]!;
   const { goal } = (await loaded(starter)).lanes!["line-assembly"]!;
   assert.ok(section.includes(`Goal: ${goal}`));
   for (const path of prompts) assert.ok(section.includes(`\`${path}\`:\n\n\`\`\`markdown\n${files[path]}\`\`\``), path);

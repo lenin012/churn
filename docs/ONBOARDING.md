@@ -880,6 +880,7 @@ An order takes this lane's route only if the lane is named `line-assembly` and i
 - **Update the runtime first,** with `churn update`. An older runtime runs `churn validate-definition` in a shell and fails the check.
 - **A lane of the same name stays.** Churn never replaces a custom `line-assembly` lane, and its name alone does not give it this route. Ask for a change of that lane, or ask to rename it first and then add this one.
 - **The factory needs a factory-wide check `typecheck`** and the roles `foreman`, `planner`, `implementer` and `reviewer`, as the starter has them.
+- **Look up `x-churn.merge.policy` in `factory.yaml`.** With `manual`, which is also what a missing policy means, only an owner gate may lead to a merge, so the lane needs one to load. The request below asks for it in that case.
 
 **1. In a factory without lanes, add the ordinary lane first.** Once a factory has any lane, ordinary work must name one. Write this to a file, run `churn curate new --repo "$REPO" --text-file <file>`, and approve the change as in step 3 before you go on:
 
@@ -893,9 +894,9 @@ nothing else in the factory.
 **2. Ask for the lane.** Save this as a file, and run `churn curate new --repo "$REPO" --text-file <file>`. A lane definition draft has no field for prompt text or edges, so the request asks the curator to keep them in the draft's outcomes.
 
 ````text
-Add the lane `line-assembly`. It needs no new role and no owner approval stage. Change nothing else in the factory.
+Add the lane `line-assembly`. It needs no new role. It has an owner approval, at the stage `review`, only if `x-churn.merge.policy` is `manual` or not set. Change nothing else in the factory.
 
-Put the YAML below and each of the three prompt files into the outcomes of the draft, word for word.
+Put the YAML that applies and each of the three prompt files into the outcomes of the draft, word for word.
 
 Goal: Change this project's own `.factory/` files, such as its lanes, stages, roles, prompts and checks, and never product code. One request makes one work order, never a feature.
 
@@ -957,6 +958,28 @@ line-assembly:
         to: end
 ```
 
+If `x-churn.merge.policy` is `manual` or not set, the stage `review` has this in place of its `to`:
+
+```yaml
+gates:
+  owner-approval:
+    when: The review approved the change.
+    prompt: Read the diff and the review. Land this change?
+    outputs: "'merge' to land it, or 'revise' with what to change."
+    x-churn: { openOn: [approve], answers: [merge, revise] }
+to:
+  - stage: implement
+    when: >-
+      The review asked for changes, the owner answered 'revise', or a merge failed on a check or a conflict. Then
+      review.
+    x-churn:
+      outcomes: [changes_requested, revise]
+  - stage: merge
+    when: The owner answered 'merge'.
+    x-churn:
+      outcomes: [merge]
+```
+
 `.factory/stages/line-assembly-plan.md`:
 
 ```markdown
@@ -999,6 +1022,8 @@ churn curate hand-in <request id> --lane line-assembly
 ```
 
 Then approve with the same command of your placement: `churn home approve "$REPO"`, or `churn merge <order id>`. A draft that adds, changes or removes a lane is a lane definition: hand it in without `--lane`.
+
+If the lane has the owner gate, an order in the repository stops at it first: answer with `churn say <order id> --text-file <file>`, as its reason says, and after `merge` run `churn merge <order id>`. With a project home the gate does not open, because `churn home approve` is your approval.
 
 ## 9. The subscription's allowance
 
@@ -1131,7 +1156,7 @@ The difference decides what may happen without you.
 | **From the assistant's last message**, also after your edits | external |
 | An answer or a revision | owner: write it yourself. No default is filled in or sent for you. |
 
-A work order drafted from an owner request with no assumptions is handed in by itself, and the factory starts on it. An external draft always waits for **Hand in**.
+In a factory without lanes, a work order drafted from an owner request with no assumptions is handed in by itself, and the factory starts on it. A factory with lanes, such as a new starter, waits for **Hand in**. An external draft always waits for **Hand in**.
 
 ### Direct edits
 

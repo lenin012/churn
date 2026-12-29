@@ -68,7 +68,7 @@ test("a missing prompt and an unknown role fail with the file and path", () => {
   );
   assert.doesNotMatch(prompt.stdout, /is valid/);
 
-  const yaml = files[".factory/factory.yaml"]!.replace("worker: planner", "worker: nobody");
+  const yaml = files[".factory/factory.yaml"]!.replaceAll("worker: planner", "worker: nobody");
   const role = validate(factory("role", { ".factory/factory.yaml": yaml }));
   assert.equal(role.status, 1, role.stderr);
   assert.ok(

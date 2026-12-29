@@ -20,6 +20,7 @@ import { isReleaseSource, readWithOwnLoader, settleRuntimeWait, waitMessage } fr
 import { releasesDir, runtimeDir, schemaOf, writeSelection } from "../../src/release-state.ts";
 import { launchAttempt, loadFactory } from "../../src/start.ts";
 import { pathsForNew } from "../../src/state.ts";
+import { DEFINITION_COMMAND } from "../../src/validate-definition.ts";
 import { eligibleStarts } from "../../src/worker-allowance.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
@@ -486,7 +487,9 @@ function sourceFactory() {
     `git -C ${source} commit -q --allow-empty -m moved; fi; test -e fixed`;
   // No stage runs `gone`, so that a candidate can remove it alone.
   const gone = { run: `echo "gone $(git rev-parse HEAD)" >> ${ledger}`, required: false };
-  const checks = `    fixed: ${JSON.stringify({ run: fixed })}\n    gone: ${JSON.stringify(gone)}\n`;
+  const definition = { run: DEFINITION_COMMAND, required: false };
+  const checks = `    fixed: ${JSON.stringify({ run: fixed })}\n    gone: ${JSON.stringify(gone)}\n` +
+    `    definition: ${JSON.stringify(definition)}\n`;
   const factory = files[".factory/factory.yaml"]!;
   files[".factory/factory.yaml"] = factory.replace(/    fixed: \{ run: .*\}\n/, () => checks);
   assert.notEqual(files[".factory/factory.yaml"], factory);
@@ -598,6 +601,15 @@ test("the owner's merge proves the commit with its own checks, lands it and paus
   assert.equal(sourceMain(), head);
   // `gone` is removed by the commit, and runs as the target declares it.
   assert.deepEqual(ledgerLines(), [`fixed ${head}`, `gone ${head}`]);
+  // The old release refuses the new key, so the definition check passes on what the commit's own loader read.
+  const short = head.slice(0, 7);
+  assert.match(readFileSync(join(paths.order("handed"), "merge", short, "definition.log"), "utf8"),
+    new RegExp(`^the loader of commit ${short} itself read the definition \\(ADR 0106\\): [\\s\\S]*newKey`));
+  assert.deepEqual(
+    db.prepare("SELECT passed, commit_sha FROM proofs WHERE order_id = 't/handed' AND name = 'definition'").all()
+      .map((row) => ({ ...row })),
+    [{ passed: 1, commit_sha: head }],
+  );
   assert.equal(orderById(db, "t/handed").state, "merged", mergeLog("handed"));
   assert.equal(runtimeWait(db, source)!.commit, head);
   assert.ok(runtimeWait(db, source)!.landedAt);
