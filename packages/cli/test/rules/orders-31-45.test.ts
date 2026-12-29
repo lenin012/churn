@@ -233,6 +233,23 @@ test("orders-34 an open order whose tasks are all settled and that lacks nothing
   stays({ ...retired, orderId, state: () => orderById(retired.db, orderId).state });
 });
 
+test("orders-34 an open order with an event newer than its failed merge stays open", (t) => {
+  const newer: ((p: Finished) => void)[] = [
+    (p) => p.pass(p.direct("a")),
+    ({ db, orderId }) => void addInput(db, orderId, "Go on."),
+  ];
+  for (const add of newer) {
+    const p = finished(t);
+    assert.equal(recordMergeFailure(p.db, p.orderId, { cause: "conflict", files: ["a.txt"] }, 9), true);
+    add(p);
+    const kinds = p.all("SELECT kind FROM events WHERE order_id = ? ORDER BY rowid", p.orderId).map(({ kind }) => kind);
+    assert.ok(kinds.includes("merge_failed") && kinds.at(-1) !== "merge_failed", kinds.join(", "));
+    p.settleAll(p.orderId);
+    assert.equal(blockIfIdle(p.db, p.orderId, "nothing was done"), false);
+    assert.equal(p.state(), "open");
+  }
+});
+
 test("orders-34 an order is not blocked while it is held, or an event, a queued start or a task is under way", (t) => {
   const { db, withTask, start, started, settleAll, unsettled } = project(t);
   const { orderId, eventId } = withTask("a");
