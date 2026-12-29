@@ -22,6 +22,8 @@ TypeScript 7 on Node 24 (`.nvmrc`), npm workspaces, ES modules. Turborepo runs t
 
 A package imports another only as the table allows. Anything else needs an ADR.
 
+`packages/cli/src/db.ts` is an index that only re-exports, and callers and tests import from it. The database code is in the modules of `packages/cli/src/db/`: `attempt-claims`, `attempts`, `connection`, `delegation`, `events`, `features`, `full-runs`, `home-patches`, `lead`, `locks`, `merges`, `metrics`, `migrations`, `orders`, `outbox`, `owner-gates`, `owner-stops`, `proofs`, `queue`, `reporting`, `repository-records`, `requests`, `runtime-waits`, `supervision`, `tasks` and `test-line`. They import each other directly and never the index. A new migration goes at the end of `db/migrations.ts`.
+
 ## Commands
 
 Run from the repository root.
