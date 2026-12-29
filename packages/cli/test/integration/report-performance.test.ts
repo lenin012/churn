@@ -39,7 +39,7 @@ type Kind = "standalone" | "one-order" | "sliced";
 type Fate = "recent" | "earlier" | "open" | "cancelled";
 
 /** What the report of the last 30 days must say, counted as the fixture is made. */
-const expected = { landed: 0, changedLines: 0, runs: 0, settled: 0 };
+const expected = { landed: 0, changedLines: 0, runs: 0, settled: 0, firstPass: 0, unknownFirstPass: 0 };
 const size = { groups: 0, orders: 0, attempts: 0, piRuns: 0, commits: BASE_COMMITS };
 
 const stream: string[] = [];
@@ -207,11 +207,16 @@ function record(groups: Group[], sha: (mark: number) => string) {
 
       if (!landed) continue;
       const lines = orders.reduce((sum, order) => sum + order.lines, 0);
+      // Some of each result, and some unknown.
+      const firstPass = n % 5 === 0 ? null : Number(n % 4 !== 1);
       db.prepare(
-        `INSERT INTO default_landings (order_id, attempt_id, target, commit_sha, changed_lines)
-         VALUES (?, ?, 'main', ?, ?)`,
-      ).run(last, orders.at(-1)!.attempts.at(-1)!.id, sha(orders.at(-1)!.head!), lines);
-      if (fate === "recent") expected.changedLines += lines;
+        `INSERT INTO default_landings (order_id, attempt_id, target, commit_sha, changed_lines, first_pass)
+         VALUES (?, ?, 'main', ?, ?, ?)`,
+      ).run(last, orders.at(-1)!.attempts.at(-1)!.id, sha(orders.at(-1)!.head!), lines, firstPass);
+      if (fate !== "recent") continue;
+      expected.changedLines += lines;
+      expected.firstPass += firstPass ?? 0;
+      if (firstPass === null) expected.unknownFirstPass++;
     }
   });
   db.close();
@@ -247,6 +252,12 @@ test("the report has the figures of the fixture, and writes nothing", () => {
   const bytes = readFileSync(database);
   const { overall, usage } = report().found;
   assert.deepEqual([overall.output.landed, overall.output.changedLines], [expected.landed, expected.changedLines]);
+  const known = expected.landed - expected.unknownFirstPass;
+  assert.deepEqual(
+    [overall.firstPassYield, overall.firstPassUnknownGroups, overall.restoredFirstPassGroups,
+      overall.restoredChangedLinesGroups],
+    [Math.round((expected.firstPass / known) * 10_000) / 10_000, expected.unknownFirstPass, 0, 0],
+  );
   assert.equal(usage.window.runs, expected.runs);
   assert.ok(Math.abs(usage.window.listPriceUsd - expected.runs * RUN_USD) < 1e-6, `${usage.window.listPriceUsd}`);
   assert.equal(usage.settledOrders.orders.length, expected.settled);
@@ -369,14 +380,13 @@ test("the time of the command, by phase", (t) => {
   const profiled = report(["--cpu-prof", `--cpu-prof-dir=${profiles}`]);
   const [name] = readdirSync(profiles);
   const found = inclusiveMs(JSON.parse(readFileSync(join(profiles, name!), "utf8")),
-    ["reportOf", "recordsIn", "reportRecords", "lifetimeRuns", "summarize", "changedLinesOf"]);
+    ["reportOf", "recordsIn", "reportRecords", "lifetimeRuns", "summarize"]);
   const of = (key: string) => found[key]!;
   const phases = Object.fromEntries(Object.entries({
     sqlite: of("reportRecords"),
     grouping: of("recordsIn") - of("reportRecords"),
     pricing: of("summarize"),
-    git: of("changedLinesOf"),
-    otherInReportOf: of("reportOf") - of("recordsIn") - of("summarize") - of("changedLinesOf"),
+    otherInReportOf: of("reportOf") - of("recordsIn") - of("summarize"),
     startupAndConfiguration: of("total") - of("reportOf"),
   }).map(([phase, ms]) => [phase, Math.round(ms)]));
   const result = {

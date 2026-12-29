@@ -100,6 +100,17 @@ The profiled run without `--previous` had 364 ms sampled: startup and configurat
 | After, `--days 30 --json` | pending |
 | After, `--days 30 --json --previous` | pending |
 
+## With stored metrics
+
+The report now reads each landing's changed lines and first pass from the database and starts no `git` process to count them ([ADR 0112](adr/0112-record-and-restore-landing-metrics.md), proposed). Git counting now happens only in `churn restore-landings`, so what is said above of `git diff` and `git diff-tree` is about that command. The sections above are historical baselines. The profile no longer has a Git phase.
+
+| Command | Five runs | Median |
+|---|---|---|
+| `report --days 30 --json` | pending | pending |
+| `report --days 30 --json --previous` | pending | pending |
+
+The profiled run without `--previous`: pending.
+
 ## This project's records
 
 These commands only read the project's records. They work on a copy of the database: with the real state directory, `churn`'s dispatch runs the selected release and not the code of the checkout that was called. Run the baseline first, because restoring upgrades the copy to a schema that the baseline cannot read.
@@ -119,7 +130,7 @@ These commands only read the project's records. They work on a copy of the datab
    CHURN_STATE_DIR=<copy> /usr/bin/time -p node <baseline>/packages/cli/src/main.ts report --repo <main checkout> --days 30 --json
    ```
 
-4. Make a checkout of the code to measure, `<after>`, and run `npm ci` in it. From the main checkout, restore the landing times on the copy, which also upgrades it:
+4. Make a checkout of the code to measure, `<after>`, and run `npm ci` in it. From the main checkout, restore what the earlier landings did not record on the copy, which also upgrades it:
 
    ```sh
    cd <main checkout>

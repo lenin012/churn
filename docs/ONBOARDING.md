@@ -687,17 +687,18 @@ A review sends findings back at most twice. The third request for changes since 
 
 `churn report [--repo <path>] [--days <n>] [--previous] [--json]` only reads. It reports one project, as a whole and for each lane, over the last `n` × 24 hours (default 7), and shows `not recorded` (JSON null) where the records cannot prove a value. A group is a feature or a standalone order; it counts in the lane of its final landing order, else of its first order.
 
-- **Landed:** groups with no open or blocked order whose final landing is in the window by its recorded time, or else its [restored](#landing-times) one, not counting slices or home patches apart; a merge with neither time, last updated since the window began, makes this and the changed lines, lead time, time shares and first-pass yield not recorded.
+- **Landed:** groups with no open or blocked order whose final landing is in the window by its recorded time, or else its [restored](#landing-times) one, not counting slices or home patches apart; a merge with neither time, last updated since the window began, makes this and the changed lines, lead time and time shares not recorded.
 - **Cancelled:** groups with no open or blocked order, no final landing and a cancelled order, timed by that order's last update; not recorded if a stopped attempt leaves it uncertain whether the cancellation was in the window.
 - **Open now:** groups with an open or blocked order, whatever their age.
-- **Changed lines:** lines added plus deleted by the landed groups; not recorded if any group's diff cannot be identified.
+- **Changed lines:** lines added plus deleted by the landed groups, each measured from the default branch just before its landing to the commit that landed; not recorded if any landed group has no stored count, observed or [restored](#landing-times).
 - **Lead time:** from Hand in, or from creation for an order with no request, to final landing, as the median (the midpoint of an even count) and the nearest-rank p90; not recorded if a Hand in is unknown.
 - **Time shares:** for each landed group, the union of a measure's intervals clipped to its lead time, summed and divided by the total lead time, so measures may overlap; none is recorded if a Hand in is unknown or the total is 0.
 - **Workers by role:** time with at least one attempt of the role running; not recorded if an attempt has no recorded end.
 - **Merge gate:** time in recorded merge checks only, not the rest of the merge or an owner gate; not recorded if a landed group has none.
 - **Waiting for the owner:** from a block to the owner's input, and from an owner gate's opening to its answer; not recorded for work from before the outbox, an unanswered gate, or a block that ended in another way than an input of the owner or of a grant (a grant adds no wait).
 - **Waiting for a worker, waiting for another order, held:** not recorded, because no complete history is kept.
-- **First-pass yield:** the part of landed groups with no review asking for changes, no failed merge and no retry of a task; not recorded if one group may hide a failed merge, as with a block without an owner gate or work from before the outbox.
+- **First-pass yield:** of the landed groups whose result is known, the part with no review asking for changes or finding the change too large, no failed merge and no retry of a task. The result is stored at the landing, and is unknown where a group may hide a failed merge, as with a block without an owner gate or work from before the outbox. The yield is not recorded only when no result is known.
+- **Counts beside the yield:** `firstPassUnknownGroups` counts the landed groups with no known result, and `restoredFirstPassGroups` and `restoredChangedLinesGroups` those whose result or line count was [restored](#landing-times) and not observed.
 - **Review changes:** for each landed group, the reviews in its whole life that asked for changes or found it too large.
 - **Required findings by kind:** the required findings, counted by the kind that the reviewer recorded, in every review that ended in the window and asked for changes or found the change too large, landed or not; a finding that a repeat review reports again counts again, reviews with no recorded kind are counted apart, and if no review has one, the kinds are not recorded.
 - **Merge failures:** recorded failures in the window by cause; one at the attempts cap or of a direct order only blocks and is missing.
@@ -707,7 +708,19 @@ A review sends findings back at most twice. The third request for changes since 
 
 #### Landing times
 
-Orders that merged before Churn recorded landing events have no landing time. After the update that brings `churn restore-landings`, run it once in the project's repository ([ADR 0110](adr/0110-restore-historical-landing-times.md), proposed). For each group with no open or blocked order whose final landing order is merged, is not a home patch and has no recorded landing time, it checks that the merged commit exists and is on the default branch, and stores the time when that commit was committed. It changes no recorded time, a repeat changes nothing already restored, and a worker may not run it. If the default branch is not known, it writes nothing. It prints one JSON line with `repo` and `restoredLandingTimes`, the number of orders whose time this call restored.
+Earlier landings may lack three facts: the landing time, the changed lines and the first-pass result. Orders that merged before Churn recorded landing events have no landing time, and landings from before the other two were stored show them as unknown. After the update that stores them, run `churn restore-landings` once in the project's repository ([ADR 0110](adr/0110-restore-historical-landing-times.md) and [ADR 0112](adr/0112-record-and-restore-landing-metrics.md), proposed), also if you ran it before. It looks at each group with no open or blocked order whose final landing order is merged and is not a home patch, and fills only what is missing:
+
+- **Time:** where the merged commit exists and is on the default branch, the time when that commit was committed.
+- **Changed lines:** for such a commit, counted from what the attempts recorded of their commits, or else from the commit trailers.
+- **First pass:** worked out from the database's records alone.
+
+It replaces no observed or restored value, a worker may not run it, and if the default branch is not known, it writes nothing. It prints one JSON line with these fields:
+
+- `repo`
+- `restoredLandingTimes`, `restoredChangedLines` and `restoredFirstPass`: the orders whose value this call restored.
+- `unknownChangedLines` and `unknownFirstPass`: the landed groups that still have no value after it.
+
+What stays unknown: a time or line count whose commit is gone or not on the default branch; a line count whose history does not show where the landing started, as after a conflict folded commits into one, a merge commit among them or an empty merge; and a first-pass result where a failed merge may be hidden.
 
 A restored time is an estimate: the commit was made before its checks ran and it landed, so lead times are slightly short. Only the report uses it. In `usage.window` and `previous.usage.window`, `restoredLandingTimes` counts the landings in that window that only a restored time dates, also where the landed count is not recorded. A landing that could not be restored keeps no time: it is counted in `undatedGroups`, and the windows that may hold it have no landed count and no price per landing.
 
@@ -729,7 +742,7 @@ The denominators:
 - **Per landing:** the window's dollars divided by `output.landed`; not recorded if that is 0 or unknown.
 - **Per run (`byRole`):** each average is over the runs of the role that have the value.
 - **Median and p90:** over the landed groups that have the value, dollars and each token kind on its own. A group with no priced run is left out of the dollar figures and of `mostExpensive`; `missingTokenRuns` counts the runs that the token figures leave out.
-- **Per changed line:** the sum of the value divided by the sum of the lines, over the landed groups that have both and a stored count above 0. An order that landed before Churn stored the count has no line figure; `missingLineGroups` counts such groups.
+- **Per changed line:** the sum of the value divided by the sum of the lines, over the landed groups that have both and a stored count above 0. A landed group with no count, neither observed nor [restored](#landing-times), has no line figure; `missingLineGroups` counts such groups.
 
 Each row of `settledOrders.orders` and `mostExpensive` has the `id` of its group, its `title` and an `orderId`. `id` names the group, so for a feature it is a request ID; `orderId` is always a work order, the one that lands the group or else its first, and `churn timing <orderId>` shows the same group.
 
