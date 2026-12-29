@@ -28,7 +28,7 @@ const rejected = JSON.stringify({
 });
 
 const files = foremanFactory();
-files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\n");
+files[".factory/workers/implementer/worker.md"] = worker("custom", "harness:\n  type: claude-code\n  model: sonnet\nx-churn:\n  promptCacheTtl: 5m\n");
 files[".factory/workers/stubbed/worker.md"] = worker("custom");
 makeRepo(files);
 writeFileSync(join(HOME!, ".claude.json"), JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } }));
@@ -36,7 +36,7 @@ const bin = join(root, "bin");
 mkdirSync(bin);
 writeFileSync(
   join(CHURN_CONFIG_DIR!, "config.yaml"),
-  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)} } }\n`,
+  `accounts:\n  personal: { env: { PATH: ${JSON.stringify(`${bin}:${process.env.PATH}`)}, CLAUDE_CODE_PROMPT_CACHE_TTL: 1h } }\n`,
 );
 // The usage probe fails, so that only the cached reading counts.
 writeFileSync(
@@ -45,6 +45,8 @@ writeFileSync(
 const fs = require("fs"), path = require("path");
 const argv = process.argv.slice(2);
 if (argv[0] === "-p") process.exit(1);
+const cache = ["FORCE_PROMPT_CACHING_5M", "CLAUDE_CODE_PROMPT_CACHE_TTL", "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", "ENABLE_PROMPT_CACHING_1H"];
+fs.writeFileSync(${JSON.stringify(join(root, "cache-variables"))}, JSON.stringify(Object.fromEntries(cache.map((name) => [name, process.env[name]]))));
 fs.appendFileSync(${JSON.stringify(join(root, "launches"))}, "launched\\n");
 const dir = path.join(process.env.HOME, ".claude/projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"));
 fs.mkdirSync(dir, { recursive: true });
@@ -108,6 +110,9 @@ test("a direct attempt that the limit rejected keeps its result and holds the wi
 
   const [attempt] = attemptsOf("direct");
   assert.equal(attempt.result, "no_report");
+  assert.deepEqual(json(root, "cache-variables"), { FORCE_PROMPT_CACHING_5M: "1" });
+  assert.equal(json(runDir, "attempt.json").promptCacheTtl, "5m");
+  assert.equal(attempt.prompt_cache_ttl, "5m");
   assert.deepEqual(JSON.parse(attempt.allowance), { window: "session", resetsAt });
   const result = json(runDir, "attempt-result.json");
   assert.equal(result.result, "no_report");

@@ -36,7 +36,15 @@ function executable(program: string, path = ""): string {
   return found;
 }
 
-type LaunchOptions = { account: string; secrets: string[]; harness?: string };
+type LaunchOptions = { account: string; secrets: string[]; harness?: string; promptCacheTtl?: "5m" | "1h" };
+
+/** Claude Code's variables for the prompt cache lifetime, which a worker takes from its role alone (ADR 0108). */
+const CACHE_VARIABLES = [
+  "FORCE_PROMPT_CACHING_5M",
+  "CLAUDE_CODE_PROMPT_CACHE_TTL",
+  "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
+  "ENABLE_PROMPT_CACHING_1H",
+] as const;
 
 /** Variables of the model and its harness, which only the account may set. */
 const AGENT_VARIABLES = /^(ANTHROPIC_|CLAUDE)/;
@@ -181,6 +189,15 @@ export function launchEnvironment(
   if (gated) {
     env.ANTHROPIC_BASE_URL = account.env.ANTHROPIC_BASE_URL!.trim();
     env.ANTHROPIC_AUTH_TOKEN = gatewayToken(config, options.account, secretLimitMs);
+  }
+  // Last, so that no account value or secret overrides it. A caller that names no harness is left as it is.
+  if (!driver && options.harness === "claude-code") {
+    for (const name of CACHE_VARIABLES) delete env[name];
+    if (options.promptCacheTtl === "5m") env.FORCE_PROMPT_CACHING_5M = "1";
+    if (options.promptCacheTtl === "1h") {
+      env.CLAUDE_CODE_PROMPT_CACHE_TTL = "1h";
+      env.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL = "1h";
+    }
   }
   return env;
 }

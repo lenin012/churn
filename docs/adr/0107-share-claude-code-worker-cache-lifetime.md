@@ -1,8 +1,9 @@
 # 0107: A role's prompt cache lifetime covers the whole Claude Code session
 
-- Status: proposed
+- Status: superseded by 0108
 - Date: 2026-12-29
 - Supersedes: [0102](0102-role-prompt-cache-lifetime.md)
+- Superseded by: [0108](0108-set-worker-cache-lifetime-at-launch.md) (proposed)
 
 ## Context
 

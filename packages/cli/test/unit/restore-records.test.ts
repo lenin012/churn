@@ -56,6 +56,21 @@ test("a database from before the columns keeps its rows and gets NULLs", () => {
     { ...db.prepare("SELECT input_tokens, model, harness, model_source FROM attempts").get() },
     { input_tokens: 7, model: null, harness: null, model_source: null },
   );
+  assert.deepEqual({ ...db.prepare("SELECT prompt_cache_ttl FROM attempts").get() }, { prompt_cache_ttl: null });
+  db.close();
+});
+
+test("each attempt keeps the lifetime of its own launch, also in a resumed session", () => {
+  const db = openDb(join(root, "lifetimes.sqlite"));
+  const launched = (resumed: boolean, lifetime?: "5m" | "1h") => {
+    const id = claim(db, "o");
+    setSession(db, id, "s", resumed, "claude-code", lifetime);
+    end(db, id);
+  };
+  launched(false, "5m");
+  launched(true, "1h");
+  launched(true);
+  assert.deepEqual(timingRecords(db).attempts.map((a) => a.promptCacheTtl), ["5m", "1h", null]);
   db.close();
 });
 
@@ -104,6 +119,7 @@ test("a write fills only what is missing, never a total, and a second write chan
     input_tokens: 1, cache_read_tokens: 2, cache_creation_tokens: 3, output_tokens: 4,
   };
   assert.deepEqual(row(db, legacy), written);
+  assert.equal(timingRecords(db).attempts.find((a) => a.attemptId === legacy)!.promptCacheTtl, null);
   const other = { harness: "pi", model: { id: "other", source: "inferred" as const } };
   assert.deepEqual(setRestoredUsage(db, legacy, other), { harness: false, model: false });
   assert.deepEqual(row(db, legacy), written);

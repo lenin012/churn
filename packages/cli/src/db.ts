@@ -702,6 +702,8 @@ export const migrations = [
   // `churn restore-usage` fills earlier attempts.
   `ALTER TABLE attempts ADD COLUMN harness TEXT;
    ALTER TABLE attempts ADD COLUMN model_source TEXT CHECK (model_source IN ('restored', 'inferred'));`,
+  // The prompt cache lifetime requested at an attempt's launch (ADR 0108). NULL is unset or not recorded: no backfill.
+  `ALTER TABLE attempts ADD COLUMN prompt_cache_ttl TEXT CHECK (prompt_cache_ttl IN ('5m', '1h'));`,
 ];
 
 export type Db = DatabaseSync;
@@ -5508,6 +5510,7 @@ export function timingRecords(db: Db) {
     stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
     cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; tokensLowerBound: number | null;
     modelParts: string | null; harness: string | null; modelSource: "restored" | "inferred" | null;
+    promptCacheTtl: "5m" | "1h" | null;
   };
   return transaction(db, () => ({
     orders: all<{
@@ -5545,7 +5548,7 @@ export function timingRecords(db: Db) {
          cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
          model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
          cache_creation_1h_tokens AS cacheCreation1hTokens, tokens_lower_bound AS tokensLowerBound,
-         model_parts AS modelParts, harness, model_source AS modelSource
+         model_parts AS modelParts, harness, model_source AS modelSource, prompt_cache_ttl AS promptCacheTtl
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
     ).map(({ modelParts, ...attempt }) => ({
       ...attempt,
@@ -5629,9 +5632,11 @@ export function reportRecords(db: Db, repo: string) {
   });
 }
 
-export function setSession(db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string) {
-  db.prepare("UPDATE attempts SET session_id = ?, resumed = ?, harness = ? WHERE attempt_id = ?").run(
-    sessionId, Number(resumed), harness, attemptId);
+export function setSession(
+  db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string, promptCacheTtl?: "5m" | "1h",
+) {
+  db.prepare("UPDATE attempts SET session_id = ?, resumed = ?, harness = ?, prompt_cache_ttl = ? WHERE attempt_id = ?")
+    .run(sessionId, Number(resumed), harness, promptCacheTtl ?? null, attemptId);
 }
 
 /** The attempt of the order that ran before this one, leaving out those that did not start and those of `skip`. */
