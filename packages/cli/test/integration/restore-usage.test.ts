@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { commitSource, directorySource, loadDefinition, type Source } from "@churn/definition";
 import { claimAttempt, type Db, migrations, openDb, recordResult, setSession } from "../../src/db.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
@@ -226,6 +227,166 @@ test("two runs at once give the same rows as one", async () => {
   const values = (all: ReturnType<typeof rows>) => all.map((each) => [each.attempt_id, each.harness, each.model,
     each.model_source, each.model_calls, each.cache_creation_5m_tokens, each.cache_creation_1h_tokens]);
   assert.deepEqual(values(rows()), values(alone.rows()));
+});
+
+const identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-C", dir, ...identity, ...args], { encoding: "utf8" }).trim();
+
+const factory = `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: claude-code
+    model: haiku
+  x-churn:
+    guidance: [AGENTS.md]
+x-churn:
+  id: t
+  account: personal
+blueprint:
+  worker: foreman
+  start:
+    to: work
+  stages:
+    work:
+      worker: implementer
+      prompt: Do the work.
+      to: end
+`;
+const worker = (workerRole: string, model?: string) => `---
+description: The ${workerRole} of the test factory.
+workerRole: ${workerRole}
+${model ? `harness:\n  type: claude-code\n  model: ${model}\n` : ""}---
+Do what the brief says.
+`;
+const reviewer = ".factory/workers/reviewer/worker.md";
+
+/** Writes the files, commits everything, and gives the commit. */
+function commitFiles(dir: string, files: Record<string, string>) {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "change");
+  return git(dir, "rev-parse", "HEAD");
+}
+const factoryFiles = {
+  ".factory/factory.yaml": factory,
+  ".factory/workers/foreman/worker.md": worker("foreman"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
+  [reviewer]: worker("custom", "opus"),
+  "AGENTS.md": "one\n",
+};
+
+async function hashOf(source: Source) {
+  const loaded = await loadDefinition({ ...source, defaultBranch: undefined });
+  assert.ok(loaded.ok, JSON.stringify(loaded.problems));
+  return loaded.hash;
+}
+
+interface Past {
+  role?: string;
+  definition: string;
+  base: string;
+  homeCommit?: string;
+  harness?: string;
+  transcriptPath?: string;
+}
+
+/** A legacy attempt whose transcript is gone, with the record that its launch left, if it left one. */
+function past(db: Db, repo: string, runs: string, slug: string, { role = "reviewer", ...rest }: Past | { role?: string },
+  recorded = true) {
+  const id = launch(db, runs, { slug, repo, role });
+  if (!recorded) return id;
+  const runDir = String(db.prepare("SELECT run_dir FROM attempts WHERE attempt_id = ?").get(id)!.run_dir);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ id, role, harness: "claude-code", ...rest }));
+  return id;
+}
+
+const inferredAs = (model: string) => ["claude-code", model, "inferred", null, null, null];
+
+test("without a transcript the model comes from the definition that has the recorded hash, and no other", async () => {
+  const { home, repo, database, restore, rows, row, transcripts } = fixture("history");
+  // Only the attempts of this test.
+  for (const path of transcripts) rmSync(path);
+  rmSync(database);
+  const first = commitFiles(repo, factoryFiles);
+  const firstHash = await hashOf(commitSource(repo, first));
+  const guided = commitFiles(repo, { "AGENTS.md": "two\n" });
+  const guidedHash = await hashOf(commitSource(repo, guided));
+  const later = commitFiles(repo, { [reviewer]: worker("custom", "sonnet") });
+  const laterHash = await hashOf(commitSource(repo, later));
+  // Never committed.
+  writeFileSync(join(repo, reviewer), worker("custom", "claude-fable-5-2"));
+  const workingHash = await hashOf(directorySource(repo));
+
+  const db = openDb(database);
+  const add = (slug: string, record: Past, recorded = true) => past(db, repo, join(home, "past"), slug, record, recorded);
+  const gone = join(home, "gone.jsonl");
+  const old = add("old", { definition: firstHash, base: later, transcriptPath: gone });
+  const guidance = add("guidance", { definition: guidedHash, base: later });
+  const current = add("current", { definition: laterHash, base: later });
+  const fromTarget = add("target", { definition: firstHash, base: "0".repeat(40) });
+  const harnessless = add("harnessless", { definition: firstHash, base: first, harness: undefined });
+  const unknown = add("unknown", { definition: "nope", base: later });
+  const working = add("working", { definition: workingHash, base: later });
+  const unpriced = add("unpriced", { role: "implementer", definition: laterHash, base: later });
+  const missing = add("missing", { definition: firstHash, base: first }, false);
+  const transcriptPath = join(home, "mixed-again.jsonl");
+  writeFileSync(transcriptPath, response("j", "claude-opus-5-6") + response("k", "claude-sonnet-5-6"));
+  const mixed = add("mixed-again", { definition: firstHash, base: first, transcriptPath });
+  db.close();
+
+  assert.deepEqual(restore(), { ...counts(repo, 0, 9, 5), inferredModelRuns: 5 });
+  assert.deepEqual(row(old), inferredAs("claude-opus-5-6"));
+  assert.deepEqual(row(guidance), inferredAs("claude-opus-5-6"));
+  assert.deepEqual(row(current), inferredAs("claude-sonnet-5-6"));
+  assert.deepEqual(row(fromTarget), inferredAs("claude-opus-5-6"));
+  assert.deepEqual(row(harnessless), inferredAs("claude-opus-5-6"));
+  for (const id of [unknown, working, unpriced, mixed]) assert.deepEqual(row(id), unresolved, id);
+  assert.deepEqual(row(missing), [null, null, null, null, null, null]);
+
+  const written = rows();
+  assert.deepEqual(restore(), counts(repo, 0, 0, 5));
+  assert.deepEqual(rows(), written);
+});
+
+test("a home-pinned attempt is inferred from its pinned commit after the approved commit moved on", async () => {
+  const { home, repo, env, database, restore, row, transcripts } = fixture("pinned");
+  for (const path of transcripts) rmSync(path);
+  rmSync(database);
+  const projectHome = join(home, "factory-home");
+  mkdirSync(projectHome);
+  git(projectHome, "init", "-q", "-b", "main");
+  const pin = commitFiles(projectHome, factoryFiles);
+  const definition = await hashOf(commitSource(projectHome, pin));
+  const approved = commitFiles(projectHome, { [reviewer]: worker("custom", "sonnet") });
+  mkdirSync(env.CHURN_CONFIG_DIR, { recursive: true });
+  writeFileSync(join(env.CHURN_CONFIG_DIR, "config.yaml"),
+    `factories:\n  - path: ${repo}\n    home: { path: ${projectHome}, commit: "${approved}" }\n`);
+
+  const db = openDb(database);
+  const add = (slug: string, record: Past) => past(db, repo, join(home, "past"), slug, record);
+  const pinned = add("pinned", { definition, base: "0".repeat(40), homeCommit: pin });
+  // Its record names no commit, and its row does.
+  const fromRow = add("from-row", { definition, base: "0".repeat(40) });
+  db.prepare("UPDATE attempts SET home_commit = ? WHERE attempt_id = ?").run(pin, fromRow);
+  // The pinned commit has another hash, and no other commit is searched.
+  const elsewhere = add("elsewhere", { definition, base: "0".repeat(40), homeCommit: approved });
+  db.close();
+
+  assert.deepEqual(restore(), { ...counts(repo, 0, 3, 1), inferredModelRuns: 2 });
+  assert.deepEqual(row(pinned), inferredAs("claude-opus-5-6"));
+  assert.deepEqual(row(fromRow), inferredAs("claude-opus-5-6"));
+  assert.deepEqual(row(elsewhere), unresolved);
 });
 
 test("a worker, an argument and an option are refused, and nothing is written", () => {

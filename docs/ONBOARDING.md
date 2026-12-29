@@ -718,9 +718,13 @@ A figure marked `partial` leaves out runs without a price (`unpricedRuns`): no r
 Attempts that ran before Churn recorded their model have no price. After the update that brings `churn restore-usage`, run it once in the project's repository ([ADR 0104](adr/0104-restore-historical-usage.md), proposed). It reads each such attempt's own part of its session transcript and fills in the model. It fills the number of model calls and the cache lifetimes too where the transcript's token counts equal the recorded ones. It never changes a token total, and a repeat changes nothing that is already filled in. A worker may not run it. It prints one JSON line:
 
 - `restoredModelRuns`: attempts whose model this call read from a transcript.
-- `inferredModelRuns`: attempts whose model this call took from a declaration; it is always 0.
+- `inferredModelRuns`: attempts whose model this call took from a declaration.
 - `harnessRuns`: attempts whose harness this call filled in.
-- `unresolvedModelRuns`: earlier attempts that still have no model, because the transcript is gone, cannot be read, shows several models, or does not tell which part is the attempt's.
+- `unresolvedModelRuns`: earlier attempts that still have no model.
+
+A model is **inferred** when an attempt has no transcript any more: it is what the attempt's role declared in the exact definition that the launch record names by its hash, found in the project home or in the repository's history. An alias such as `opus` is taken to mean today's model ID. It was not measured, so no call count or cache lifetime is filled in.
+
+An attempt stays unresolved when its transcript exists but cannot be read, shows several models or does not tell which part is the attempt's. Without a transcript, it stays unresolved when it has no launch record, no commit has a definition with that hash, or the role's declared model is not one Churn knows. The first run may take a while, because it searches the history for those definitions.
 
 The bundled price card covers `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol` and `gpt-6-luna`; [its README](../packages/cli/assets/pricing/README.md) gives its source and date. To price other models, or other rates, name a file in LiteLLM's format in your user `config.yaml`. It replaces the bundled card, and nothing is downloaded. `churn timing` uses the same card.
 

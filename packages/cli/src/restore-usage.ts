@@ -3,8 +3,11 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readDirection } from "@churn/agents";
+import { loadUserConfig } from "@churn/definition";
 import { assertAdmitted } from "./admission.ts";
 import { hasRecords, openAsIs, openDb, setRestoredUsage, usageToRestore } from "./db.ts";
+import { definitionFinder } from "./historical-definition.ts";
+import { pricingModel } from "./pricing-model.ts";
 import { type AttemptRecord, mainCheckout } from "./start.ts";
 import { dbDirs } from "./state.ts";
 
@@ -46,21 +49,35 @@ async function modelFrom(row: Row, record: Partial<AttemptRecord>, path: string)
   };
 }
 
-async function foundFor(row: Row) {
+/** The model and harness from the transcript and the record, or else from the role as it was declared at the launch. */
+async function foundFor(row: Row, find: ReturnType<typeof definitionFinder>) {
   const own = await recordIn(row.runDir);
   const record = own?.id === row.attemptId ? own : undefined;
   const path = record?.transcriptPath;
-  return {
-    harness: typeof record?.harness === "string" ? record.harness : undefined,
-    model: row.legacy && path && existsSync(path) ? await modelFrom(row, record!, path) : undefined,
-  };
+  const transcribed = !!path && existsSync(path);
+  let harness = typeof record?.harness === "string" ? record.harness : undefined;
+  let model = row.legacy && transcribed ? await modelFrom(row, record!, path) : undefined;
+  // A transcript that exists never falls back to the role.
+  const infer = row.legacy && !transcribed;
+  if (record && (infer || !(harness ?? row.harness))) {
+    const definition = await find(record, row.homeCommit);
+    const role = definition && Object.hasOwn(definition.roles, record.role!) ? definition.roles[record.role!] : undefined;
+    if (role) {
+      harness ??= role.harness.type;
+      const id = infer ? pricingModel(role.harness) : undefined;
+      if (id) model = { id, source: "inferred" };
+    }
+  }
+  return { harness, model };
 }
 
 export async function restoreUsage(): Promise<void> {
   const repo = mainCheckout(process.cwd());
   await assertAdmitted(repo);
+  const find = definitionFinder(await loadUserConfig(process.env.CHURN_CONFIG_DIR!), repo);
   // By attempt id: a killed move leaves an attempt in two databases.
   const restored = new Set<string>();
+  const inferred = new Set<string>();
   const harnessed = new Set<string>();
   const unresolved = new Set<string>();
   for (const { db: path } of dbDirs()) {
@@ -76,11 +93,11 @@ export async function restoreUsage(): Promise<void> {
       try {
         // Every file is read before the first write, so that no write lock is held meanwhile.
         const found = [];
-        for (const row of usageToRestore(db, repo)) found.push({ id: row.attemptId, ...(await foundFor(row)) });
+        for (const row of usageToRestore(db, repo)) found.push({ id: row.attemptId, ...(await foundFor(row, find)) });
         for (const { id, ...values } of found) {
           const wrote = setRestoredUsage(db, id, values);
           if (wrote.harness) harnessed.add(id);
-          if (wrote.model) restored.add(id);
+          if (wrote.model) (values.model!.source === "inferred" ? inferred : restored).add(id);
         }
         // Asked again, because another call may have restored some meanwhile.
         for (const row of usageToRestore(db, repo)) if (row.legacy) unresolved.add(row.attemptId);
@@ -95,8 +112,8 @@ export async function restoreUsage(): Promise<void> {
   console.log(JSON.stringify({
     repo,
     restoredModelRuns: restored.size,
-    inferredModelRuns: 0,
+    inferredModelRuns: inferred.size,
     harnessRuns: harnessed.size,
-    unresolvedModelRuns: [...unresolved].filter((id) => !restored.has(id)).length,
+    unresolvedModelRuns: [...unresolved].filter((id) => !restored.has(id) && !inferred.has(id)).length,
   }));
 }
