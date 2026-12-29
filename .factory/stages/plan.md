@@ -1,1 +1,1 @@
-Write a plan for the work item. For each step give the files to change and the command that shows it works. End with what is out of scope.
+Write a plan for the work item in numbered steps. For each step name the files to change and, separately, the files only to read, each with the functions, types or named sections that matter in it. A line range may be added to such a name, but never replaces it. If you looked somewhere and ruled it out, say where and why in one or two lines. Give the command that shows each step works. End with what is out of scope.
