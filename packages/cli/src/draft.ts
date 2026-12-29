@@ -550,17 +550,20 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
 export function groundOrder(order: OrderDraft, repo: string, rules: Rules): string[] {
   const { problems, inside, exists, isFile } = grounding(order, repo);
   const draft = order.lane_definition;
-  // A project home's definition is not in the code repository, so a lane definition's paths are looked up in the facts.
-  const declared = draft && rules.definition && new Set(rules.definition.files.map((path) => normalize(path)));
+  // A project home's definition is not in the code repository, so the paths of a lane definition, and the `.factory/`
+  // paths of any draft, are looked up in the facts.
+  const facts = rules.definition && new Set(rules.definition.files.map((path) => normalize(path)));
+  const declared = (path: string) => (draft || normalize(path).startsWith(".factory/") ? facts : undefined);
   for (const path of order.scope.change) {
     if (!inside("scope.change", path)) continue;
-    if (!declared) isFile("scope.change", path);
-    else if (!declared.has(normalize(path))) {
+    const files = declared(path);
+    if (!files) isFile("scope.change", path);
+    else if (!files.has(normalize(path))) {
       problems.push(`The path "${path}" in scope.change is not a file in the repository.`);
     }
   }
   for (const path of order.scope.add) {
-    if (inside("scope.add", path) && (declared ? declared.has(normalize(path)) : exists(path))) {
+    if (inside("scope.add", path) && (declared(path)?.has(normalize(path)) ?? exists(path))) {
       problems.push(`The path "${path}" in scope.add already exists.`);
     }
   }

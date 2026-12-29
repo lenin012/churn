@@ -25,6 +25,7 @@ import { firstPassOf } from "./landing-first-pass.ts";
 import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
+import { isLineAssembly } from "./line-assembly.ts";
 import { writeMemory } from "./memory.ts";
 import { orderGit } from "./order-git.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
@@ -575,12 +576,24 @@ async function land(
         throw ownerMerge(why, order, target, [...new Set(changed)], head);
       }
     }
+    // By the definition in force, not the candidate's, so that a change cannot take itself off the shipped route.
+    const shipped = isLineAssembly(definition, order.lane);
+    if (shipped) {
+      const outside = (await wtDriver.changedPaths(worktree.path, pinned)).filter((path) => !path.startsWith(".factory/"));
+      if (outside.length) {
+        throw new Error(`lane "${order.lane}" changes only .factory/, and this also changes ${outside.join(", ")}`);
+      }
+    }
     if (by === "foreman") {
       // The patterns are the main checkout's, so a branch cannot loosen them.
       const changed = await protectedChanges(worktree.path, pinned, definition.protectedPaths);
       if (changed.length) {
         const why = `changes protected paths ${changed.join(", ")}; only the owner merges it`;
         throw ownerMerge(why, order, target, [...new Set(changed)], head);
+      }
+      if (shipped) {
+        const why = `changes the factory definition in lane "${order.lane}"; only the owner merges it`;
+        throw ownerMerge(why, order, target, [], head);
       }
       if (workOf(db, order.orderId)) {
         const refusal = landingRefusal(db, order.orderId, () => authorityFrom(order.repo, factory.config, definition),

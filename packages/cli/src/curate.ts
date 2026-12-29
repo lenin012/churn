@@ -1,7 +1,7 @@
 // `churn curate`: a request from the owner, and the curator's run on it (ADR 0032).
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, normalize } from "node:path";
 import type { FactoryDefinition } from "@churn/contracts";
 import { factoryId, LaneError, laneDefinition, resolveLane } from "@churn/definition";
 import { type StatePaths, statePaths } from "@churn/journal";
@@ -21,6 +21,7 @@ import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "
 import { highestAdrNumber } from "./adr-numbers.ts";
 import { adrsOf, type FeatureDraft, operationProblem, type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
 import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
+import { isLineAssembly, LINE_ASSEMBLY } from "./line-assembly.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
 import { REPAIR_LANE } from "./periodic-full-checks.ts";
@@ -481,6 +482,18 @@ function featureOfDraft(
   return { title, target, brief, landing: { title: name, slug: slugOf(name), goal, brief: task, ...verify, files } };
 }
 
+/** Refuses a draft that the shipped `line-assembly` route cannot take as one standalone order on `.factory/`. */
+function assertLineAssemblyDraft(requestId: string, { kind, order }: RequestRow["entries"][number]) {
+  const refuse = (why: string) => {
+    throw new LaneError(`lane "${LINE_ASSEMBLY}" takes one work order on .factory/, and request ${requestId} ${why}`);
+  };
+  if (kind === "feature") refuse("drafts a feature");
+  const draft = order as OrderDraft;
+  if (draft.kind === "spike") refuse("drafts a spike");
+  const outside = [...draft.scope.change, ...draft.scope.add].filter((path) => !normalize(path).startsWith(".factory/"));
+  if (outside.length) refuse(`names ${outside.join(", ")} in its scope`);
+}
+
 /** What `churn curate hand-in` prints. */
 export interface HandedIn {
   request: string;
@@ -553,6 +566,12 @@ export async function handInDraft(
     }
     const proposed = repair ? REPAIR_LANE : lane ?? ((draft.order ?? draft.feature) as OrderDraft | FeatureDraft).lane;
     const chosen = resolveLane(definition, proposed);
+    if (isLineAssembly(definition, chosen)) {
+      // Thrown inside the transaction, so that the draft stays.
+      assertLineAssemblyDraft(requestId, draft);
+      const home = homeCommit !== null;
+      return handIn(db, requestId, { ...made, lane: chosen, homePatch: home, reviewedPatch: home }, ordersOf);
+    }
     const routed = laneDefinition(definition, chosen);
     const reviewer = reviewRole(routed);
     const verifier = reviewer ? verifyRole(routed) : undefined;

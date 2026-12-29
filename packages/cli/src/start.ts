@@ -23,7 +23,7 @@ import {
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { assertProposal, exportHome, homeSection, patchFixDiff } from "./home-patch.ts";
-import { definitionReference, isLineAssembly } from "./line-assembly.ts";
+import { assertNotLineAssembly, definitionReference, isLineAssembly } from "./line-assembly.ts";
 import { orderGit } from "./order-git.ts";
 import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
@@ -648,6 +648,7 @@ export async function start(options: StartOptions): Promise<void> {
     throw new Error(`work order "${order}" is in ${stored}, not in lane "${options.lane}"`);
   }
   const lane = existing ? existing.lane : resolveLane(whole.definition, options.lane);
+  assertNotLineAssembly(whole.definition, lane);
   const factory = { ...whole, definition: laneDefinition(whole.definition, lane) };
   const { definition, hash, homeCommit } = factory;
   const { role } = await trustedAdapter(factory, options.role, repo);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FactoryDefinition } from "@churn/contracts";
-import type { LaneDefinitionDraft } from "../../src/draft.ts";
+import { groundOrder, type LaneDefinitionDraft, type OrderDraft, type Rules } from "../../src/draft.ts";
 import { laneEditProblem } from "../../src/merge.ts";
 
 // Only the lanes and the factory-wide checks are compared.
@@ -45,6 +45,31 @@ for (const [name, operation, before, after, expected] of cases) {
     else assert.equal(problem, undefined);
   });
 }
+
+test("an ordinary draft finds its .factory/ files in the definition facts alone", () => {
+  // A folder with neither file, as a code repository whose definition is in a project home.
+  const repo = import.meta.dirname;
+  const order = (change: string[], add: string[] = []): OrderDraft => ({
+    title: "Change a prompt", kind: "chore", need: "It is wrong.", evidence: [],
+    outcome: [{ id: "o1", text: "It is right." }],
+    acceptance: [{ outcome: "o1", check: "inspect", where: "stages/plan.md", shows: "it" }],
+    scope: { change, add, leave: [] }, decisions: { follows: [], needs_adr: null }, assumptions: [], decided: [],
+  });
+  const rules: Rules = {
+    mustAsk: [], publicNames: [], answers: "", exists: () => false,
+    definition: { lanes: {}, roles: {}, checks: [], files: [".factory/stages/plan.md"] },
+  };
+  assert.deepEqual(groundOrder(order([".factory/stages/plan.md"], [".factory/stages/new.md"]), repo, rules), []);
+  assert.deepEqual(groundOrder(order([".factory/stages/gone.md", "gone.ts"], [".factory/stages/plan.md"]), repo, rules), [
+    'The path ".factory/stages/gone.md" in scope.change is not a file in the repository.',
+    'The path "gone.ts" in scope.change is not a file in the repository.',
+    'The path ".factory/stages/plan.md" in scope.add already exists.',
+  ]);
+  const { definition, ...without } = rules;
+  assert.deepEqual(groundOrder(order([".factory/stages/plan.md"]), repo, without), [
+    'The path ".factory/stages/plan.md" in scope.change is not a file in the repository.',
+  ]);
+});
 
 test("a landed edit is judged only by what it left", () => {
   assert.equal(laneEditProblem(proposal("add"), withDocs, withDocs, true), undefined);

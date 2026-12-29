@@ -13,6 +13,7 @@ import { startRun } from "./curate.ts";
 import { currentState } from "./supervision-state.ts";
 import { releaseEnded, replyAuthority } from "./delegation.ts";
 import { leadDetached, wakeDetached, wakeWork } from "./detach.ts";
+import { assertNotLineAssembly } from "./line-assembly.ts";
 import { assertPi, assertPiSignIn } from "./pi.ts";
 import { finishStop } from "./reconcile.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -41,6 +42,7 @@ export async function order(options: {
   assertPi(config, definition);
   // An adaptation of the home changes the factory itself, so no lane takes it.
   const lane = options.homePatch ? null : resolveLane(definition, options.lane);
+  assertNotLineAssembly(definition, lane);
 
   const paths = pathsForNew(repo, definition.id);
   const db = openDb(paths.db);
