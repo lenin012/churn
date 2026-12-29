@@ -76,8 +76,8 @@ test("a new feature is one work order with one plan, one implementer session, on
   assert.equal(timing.status, 0, timing.stderr);
   const [measured] = JSON.parse(timing.stdout).timings;
   assert.deepEqual(
-    [measured.id, measured.kind, measured.title, measured.orders, measured.changedLines],
-    [requestId, "feature", "Both parts", ["t/both-parts"], 2],
+    [measured.id, measured.kind, measured.title, measured.orders, measured.changedLines, measured.firstPass],
+    [requestId, "feature", "Both parts", ["t/both-parts"], 2, true],
   );
   const counts = Object.entries(measured.roles as Record<string, { runs: number; sessions: number }>)
     .map(([role, { runs, sessions }]) => [role, runs, sessions]);

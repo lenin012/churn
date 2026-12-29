@@ -92,9 +92,6 @@ export function repoFile(repo: string, path: string): Buffer | undefined {
   }
 }
 
-/** By repository, id and commit, because `measure` runs git. */
-const measured = new Map<string, ReturnType<typeof measure>>();
-
 /** The ten newest landings. */
 function landedOf(records: Records[], now: number) {
   const landings = records.flatMap((records) =>
@@ -108,9 +105,7 @@ function landedOf(records: Records[], now: number) {
     .sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))
     .slice(0, 10)
     .map(({ group, records, id, repo, commit, at }) => {
-      const key = `${repo}\n${id}\n${commit}`;
-      let timing = measured.get(key);
-      if (!timing) measured.set(key, (timing = measure(group, records, now)));
+      const timing = measure(group, records, now);
       const implementer = timing.roles.implementer;
       const cold = implementer?.cold?.runs ?? 0;
       const resumed = implementer?.resumed?.runs ?? 0;

@@ -1,16 +1,8 @@
-// The lines that a landing changed, as the Git history of its repository shows them.
+// The lines that a landing changed, as the Git history of its repository shows them. Only the restore asks Git.
 import { execFileSync } from "node:child_process";
 import type { Records } from "./timing.ts";
 
 type Attempts = Records["attempts"];
-
-/**
- * The lines that the feature or order changed, as it landed: from below its own commits at the top of `commit` to
- * `commit`. Null when its commits do not show where it starts, as after a conflict folded some of them into one.
- */
-export function changedLines(repo: string, commit: string, slugs: Set<string>, attempts: Attempts): number | null {
-  return changedLinesOf(repo, [{ commit, slugs, attempts }])[0]!;
-}
 
 export interface Landing { commit: string; slugs: Set<string>; attempts: Attempts }
 
@@ -19,11 +11,6 @@ const linesOf = (numstat: string[]) => numstat.reduce((lines, row) => {
   return lines + (Number(added) || 0) + (Number(removed) || 0);
 }, 0);
 
-/** `changedLines` of each landing, by its commit trailers alone, as the readers count it. */
-export function changedLinesOf(repo: string, landings: Landing[]): (number | null)[] {
-  return countLandings(repo, landings, { trailersOnly: true }).map((counted) => counted?.lines ?? null);
-}
-
 /** The lines of a landing, the commit that they were counted from, and what showed that commit. */
 export interface Counted { lines: number; base: string; source: "attempt_ranges" | "trailers" }
 
@@ -31,9 +18,7 @@ export interface Counted { lines: number; base: string; source: "attempt_ranges"
  * Counts each landing with a few `git` processes for all of them together. It starts from the ranges that the attempts
  * recorded, or else from the trailers, and gives null where neither shows the target just before the landing.
  */
-export function countLandings(
-  repo: string, landings: Landing[], { trailersOnly = false } = {},
-): (Counted | null)[] {
+export function countLandings(repo: string, landings: Landing[]): (Counted | null)[] {
   const git = (args: string[], input = "") => execFileSync("git", ["-C", repo, ...args],
     { encoding: "utf8", input, maxBuffer: Infinity, stdio: ["pipe", "pipe", "ignore"] });
   type Entry = { sha: string; parent: string | undefined; merge: boolean; body: string };
@@ -87,7 +72,7 @@ export function countLandings(
         base = entry.sha;
         break;
       }
-      if (entry.merge && !trailersOnly) return null;
+      if (entry.merge) return null;
       landed.add(trailer[2]!);
       if (!entry.parent) break;
       entry = entryOf(entry.parent);
@@ -99,7 +84,7 @@ export function countLandings(
     try {
       const top = entryOf(commit);
       const committed = attempts.filter((a) => a.headCommit && a.headCommit !== a.baseCommit);
-      const recorded = trailersOnly ? null : rangeBase(top, slugs, committed);
+      const recorded = rangeBase(top, slugs, committed);
       const base = recorded ?? trailerBase(top, slugs, committed);
       const source: Counted["source"] = recorded ? "attempt_ranges" : "trailers";
       return base ? { pair: [top.sha, base] as [head: string, base: string], source } : null;

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,7 @@ import {
 } from "../../src/dashboard-line.ts";
 import {
   addRuntimeWait, createOrder, type Db, dropRuntimeWait, migrations, openDb, recordGateRun, runtimeWait,
-  setRuntimeWaitLanded,
+  setDefaultLanding, setRestoredMetric, setRuntimeWaitLanded,
 } from "../../src/db.ts";
 import { show } from "../dashboard-dom.ts";
 
@@ -149,26 +148,28 @@ test("an unknown landing time and missing measures are null", async () => {
     { mergedAt: null, floorMinutes: null, gateMinutes: null, changedLines: null, tokens: null, missingTokenRuns: 0, runs: null });
 });
 
+test("a value restored between two reads shows", async () => {
+  isolate();
+  const db = openDb(database());
+  const orderId = seed(db, "/nowhere/restored", "restored", 5);
+  assert.equal((await readFloor()).landed[0]!.changedLines, null);
+  assert.ok(setRestoredMetric(db, orderId, {
+    commit: "commit-restored", metric: "changed_lines", value: 0, source: "trailers", base: null, target: null,
+  }));
+  db.close();
+  assert.equal((await readFloor()).landed[0]!.changedLines, 0);
+});
+
 test("a landing has the measures that were recorded", async () => {
   isolate();
-  const repo = checkout();
-  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
-  const commit = (lines: number, message: string) => {
-    write(join(repo, "a"), "line\n".repeat(lines));
-    git("add", "a");
-    git("commit", "-q", "-m", message);
-    return git("rev-parse", "HEAD");
-  };
-  git("init", "-q", "-b", "main");
-  git("config", "user.name", "test");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "commit.gpgsign", "false");
-  const base = commit(1, "base");
-  const head = commit(4, "change a\n\nWork order measured, attempt measured/implementer/1.");
+  const repo = "/nowhere/measured";
+  const [base, head] = ["base", "commit-measured"];
 
   const db = openDb(database());
   const orderId = seed(db, repo, "measured", 40);
-  db.prepare("UPDATE orders SET merged_commit = ? WHERE order_id = ?").run(head, orderId);
+  setDefaultLanding(db, orderId, {
+    attemptId: "a", target: "main", commit: head!, homeCommit: null, changedLines: 3, firstPass: true,
+  });
   // resumed, fresh input, cache read, cache creation, output. Two are cold, and the second has no token data.
   const recorded = [[0, 100, 800, 100, 50], [0, null, null, null, null], [1, 10, 900, 40, 20]];
   for (const [i, usage] of recorded.entries()) {

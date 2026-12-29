@@ -1,14 +1,15 @@
 // `churn report`: what one project produced in a window of time. It only reads.
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
-import { firstPassOf, SAME } from "./landing-first-pass.ts";
-import { changedLinesOf, type Landing } from "./landing-history.ts";
+import { SAME } from "./landing-first-pass.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
-import { covered, defaultLandingOf, finalLanding, type Interval, timingGroups, titleOf } from "./timing.ts";
+import {
+  covered, defaultLandingOf, finalLanding, type Interval, landingMetrics, timingGroups, titleOf,
+} from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
@@ -124,7 +125,6 @@ function measuresOf(group: Group, orderId: string, start: number, end: number) {
     gate: group.gates.length ? within(group.gates.map((g): Interval => [ms(g.startedAt), ms(g.endedAt)])) : null,
     waiting: waits && within(waits),
     reviews,
-    firstPass: firstPassOf(group),
   };
 }
 
@@ -186,29 +186,22 @@ function closureOf(group: Group, from: number, to: number) {
   const attempts = group.attempts.filter((a) => a.result !== "not_started");
   const inWindow = (at: string) => ms(at) >= from && ms(at) < to;
   const { open, final, merged, landing, at, ...found } = landingIn(orders, from, to);
-  let landed: (ReturnType<typeof measuresOf> & { changedLines: number | null; leadMs: number | null }) | undefined;
-  /** What Git is asked for `changedLines`, which `reportOf` fills for all landings together. */
-  let toCount: (Landing & { at: number }) | undefined;
+  let landed: (ReturnType<typeof measuresOf> & ReturnType<typeof landingMetrics> & { leadMs: number | null }) | undefined;
   if (landing && at !== undefined && found.inWindow) {
     const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
     const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
     landed = {
       // An unknown lead leaves every share unknown, whatever its start is taken to be.
       ...measuresOf(group, landing.orderId, lead >= 0 ? at - lead : at, at),
-      changedLines: null,
+      ...landingMetrics(landing),
       leadMs: lead >= 0 ? lead : null,
     };
-    if (landing.mergedCommit) {
-      toCount = { at, commit: landing.mergedCommit, slugs: new Set(orders.map((order) => order.slug)), attempts };
-    }
   }
   return {
     id: group.key,
     title: titleOf(orders),
     orderId: (final ?? orders[0]!).orderId,
     runs: group.runs,
-    toCount,
-    storedLines: landed ? landing!.landedLines : null,
     lane: (final ?? orders[0]!).lane,
     open,
     landed,
@@ -235,7 +228,7 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
   const share = (times: (number | null)[]) =>
     total && !times.includes(null) ? rounded(times.reduce<number>((sum, time) => sum + time!, 0) / total) : null;
   const roles = [...new Set(landed.flatMap((group) => [...group.roles.keys()]))].sort();
-  const passes = landed.map((group) => group.firstPass);
+  const passes = landed.flatMap((group) => group.firstPass ?? []);
   const results = groups.flatMap((group) => group.results);
   const reviews = groups.flatMap((group) => group.reviewKinds);
   const required = reviews.flat();
@@ -266,9 +259,11 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
       waitingForOrder: null,
       held: null,
     },
-    firstPassYield: undated || !passes.length || passes.includes(null)
-      ? null
-      : rounded(passes.filter(Boolean).length / passes.length),
+    // Of the known results of the landings dated into the window.
+    firstPassYield: passes.length ? rounded(passes.filter(Boolean).length / passes.length) : null,
+    firstPassUnknownGroups: landed.length - passes.length,
+    restoredFirstPassGroups: landed.filter((group) => group.restoredFirstPass).length,
+    restoredChangedLinesGroups: landed.filter((group) => group.restoredChangedLines).length,
     rework: {
       reviewChangesByOrder: landed.map(({ orderId, reviews }) => ({ orderId, count: reviews })),
       requiredFindingsByKind: reviews.length && !required.length ? null : tally(required),
@@ -294,16 +289,12 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const groups = histories.map((group) => closureOf(group, from, to));
-  // Newest first, so that one reading of the history holds most of the older landings.
-  const counting = groups.flatMap(({ landed, toCount }) => (landed && toCount ? [{ ...toCount, landed }] : []))
-    .sort((a, b) => b.at - a.at);
-  changedLinesOf(repo, counting).forEach((lines, i) => { counting[i]!.landed.changedLines = lines; });
   const runs = firstOfEach(found.flatMap((records) => records.runs),
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
   const overall = summaryOf(groups);
   const settled = groups.filter((group) => group.landed || group.cancelled === true)
-    .map(({ id, title, orderId, landed, storedLines, runs }) =>
-      ({ id, title, orderId, landed: !!landed, changedLines: storedLines, runs }));
+    .map(({ id, title, orderId, landed, runs }) =>
+      ({ id, title, orderId, landed: !!landed, changedLines: landed?.changedLines ?? null, runs }));
   const undatedGroups = groups.filter((group) => group.undated || group.cancelled === null).length;
   const fullRuns = firstOfEach(found.flatMap((records) => records.fullRuns), (run) => run.runId)
     .filter((run) => ms(run.askedAt) >= from && ms(run.askedAt) < to)
@@ -311,7 +302,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const lanes = [...new Set(groups.map((group) => group.lane))]
     .sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
   const starts = reworkStarts(histories);
-  /** Only the usage of the window before, so it asks Git nothing. */
+  /** Only the usage of the window before. */
   const before = () => {
     const start = from - (to - from);
     const found = histories.map((group) => landingIn(group.orders, start, from));

@@ -77,7 +77,7 @@ export interface SettledGroup {
   /** The order whose merge lands the group, else its first. */
   orderId: string;
   landed: boolean;
-  /** As stored when it landed; NULL for a cancelled group, and where no count was stored. */
+  /** Observed, else restored; NULL for a cancelled group, and where neither has a count. */
   changedLines: number | null;
   runs: Run[];
 }

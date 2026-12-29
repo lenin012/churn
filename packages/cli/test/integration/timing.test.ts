@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addPiRun, createOrder, type Db, openDb, recordGateRun } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb, recordGateRun, setDefaultLanding } from "../../src/db.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-timing-")));
@@ -79,6 +79,9 @@ db.prepare("INSERT INTO requests (request_id, repo, text, state, runner_pid, cre
 order(db, "one", 0, [oneAgain, 12]);
 order(db, "two", 0, [two, 14]);
 order(db, "land", 0, [fix, 40]);
+setDefaultLanding(db, "t/land", {
+  attemptId: "a", target: "main", commit: fix, homeCommit: null, changedLines: 11, firstPass: true,
+});
 db.prepare(
   `INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
    VALUES ('req', ?, 'Both things', 'churn-feature/both', '{}', ?, 't/land')`,
@@ -155,6 +158,7 @@ const feature = {
   gateMinutes: 6,
   peakWorkers: 2,
   changedLines: 11,
+  firstPass: true,
   usage: { ...usage(implementerTokens, 2, 2, 1), cacheReadShare: 0.872 },
   lifetime: {
     runs: 6,
@@ -227,6 +231,7 @@ test("the text says what the JSON says", () => {
   final gate      6 min
   peak workers    2
   changed lines   11
+  first pass      yes
   usage           110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 2 runs without data); 2 refused calls (partial: 1 run without data)
   cache reads     87.2 % of input tokens
   lifetime        6 runs with intake and foreman; 1115 fresh input + 1700 cache read + 140 cache creation + 175 output tokens (partial: 2 runs without data)
@@ -246,7 +251,7 @@ test("without an id it lists the project, and tells missing data from none", () 
   assert.ok(timings.every((t: object) => !("attempts" in t)));
   const [, old, busy] = timings;
   assert.equal(old.gateMinutes, null);
-  assert.equal(old.changedLines, null);
+  assert.deepEqual([old.changedLines, old.firstPass], [null, null]);
   assert.equal(busy.state, "open");
   assert.equal(busy.roles.implementer.running, 1);
   assert.deepEqual(old.usage, { ...usage(tokens(0, 0, 0, 5), 0), cacheReadShare: null });
@@ -260,7 +265,7 @@ test("without an id it lists the project, and tells missing data from none", () 
   assert.match(printed, /cold +no runs\n +resumed +no runs\n +unclassified +1 run/);
   assert.match(printed, /usage +tokens unavailable; refused calls unavailable\n +cache reads +share unavailable/);
   assert.match(printed, /handoffs +6 min, final gate included\n +final gate +unavailable: not recorded/);
-  assert.match(printed, /1 still running[\s\S]+final gate +none yet[\s\S]+changed lines +not landed/);
+  assert.match(printed, /1 still running[\s\S]+final gate +none yet[\s\S]+changed lines +not landed\n +first pass +not landed/);
 });
 
 test("the card that the config names changes the price, and a bad one fails by name", (t) => {
@@ -339,6 +344,17 @@ test("restored and inferred models and the 1-hour rate are said, in timing as in
   );
   assert.match(churn("t/restored"),
     /^  list price +\$8\.00; models: 0 recorded, 1 restored, 1 inferred; 2 runs with cache creation priced at the 1-hour rate; API/m);
+});
+
+test("false and 0 are values of a landing, apart from unknown", () => {
+  for (const [lines, pass, printed] of [[0, 0, ["0", "no"]], [null, null, ["unavailable", "unavailable"]]] as const) {
+    const db = openDb(database);
+    db.prepare("UPDATE default_landings SET changed_lines = ?, first_pass = ? WHERE order_id = 't/land'").run(lines, pass);
+    db.close();
+    const [timing] = timingsOf(churn("req", "--json"));
+    assert.deepEqual([timing.changedLines, timing.firstPass], [lines, pass === null ? null : false]);
+    assert.match(churn("req"), new RegExp(`changed lines +${printed[0]}\n +first pass +${printed[1]}\n`));
+  }
 });
 
 test("an unknown id is refused", () => {

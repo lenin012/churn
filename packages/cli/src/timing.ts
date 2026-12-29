@@ -1,6 +1,5 @@
 // `churn timing`: where the time of a feature or of a standalone work order went. It only reads.
 import { openDbForReading, timingRecords } from "./db.ts";
-import { changedLines } from "./landing-history.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { lifetimeRuns, summarize, usdText, wrongLifetime } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
@@ -75,6 +74,20 @@ export function defaultLandingOf(group: Orders) {
   return done && final?.state === "merged" && !final.homePatch ? final : undefined;
 }
 
+/**
+ * The metrics of the landing: what it observed, else what `churn restore-landings` found (ADR 0112). Null is unknown,
+ * and 0 and false are values.
+ */
+export function landingMetrics(landing: Orders[number] | undefined) {
+  const firstPass = landing?.firstPass ?? landing?.restoredFirstPass ?? null;
+  return {
+    changedLines: landing?.landedLines ?? landing?.restoredLines ?? null,
+    firstPass: firstPass === null ? null : Boolean(firstPass),
+    restoredChangedLines: landing !== undefined && landing.landedLines === null && landing.restoredLines !== null,
+    restoredFirstPass: landing !== undefined && landing.firstPass === null && landing.restoredFirstPass !== null,
+  };
+}
+
 /** The title of a group: its feature's, or else its only order's. */
 export const titleOf = (group: Orders) => group[0]!.featureTitle ?? group[0]!.title;
 
@@ -120,7 +133,7 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
   const gates = records.gates.filter((gate) => ids.has(gate.orderId)).map((gate): Interval =>
     [Date.parse(gate.startedAt), Date.parse(gate.endedAt)]);
   const busy = [...workers, ...gates].map(([from, to]): Interval => [Math.max(from, started), Math.min(to, ended)]);
-  const landing = finalLanding(orders);
+  const { changedLines, firstPass } = landingMetrics(defaultLandingOf(orders));
 
   return {
     id: first!.featureId ?? first!.orderId,
@@ -134,9 +147,8 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
     // Null is "not recorded" of what has merged, and "none yet" of the rest.
     gateMinutes: gates.length ? minutes(covered(gates)) : null,
     peakWorkers: peak(workers),
-    changedLines: state === "merged" && landing?.mergedCommit
-      ? changedLines(landing.repo, landing.mergedCommit, new Set(orders.map((order) => order.slug)), attempts)
-      : null,
+    changedLines,
+    firstPass,
     usage: { ...usage, cacheReadShare: cacheReadShare(usage.tokens) },
     // Unlike `usage`, with the curator and foreman runs.
     lifetime: summarize(lifetimeRuns(orders, records), card),
@@ -241,6 +253,7 @@ function text(t: Timing): string {
     row("final gate", t.gateMinutes !== null ? `${t.gateMinutes} min` : merged ? "unavailable: not recorded" : "none yet"),
     row("peak workers", String(t.peakWorkers)),
     row("changed lines", t.changedLines !== null ? String(t.changedLines) : merged ? "unavailable" : "not landed"),
+    row("first pass", t.firstPass !== null ? (t.firstPass ? "yes" : "no") : merged ? "unavailable" : "not landed"),
     row("usage", usageText(t.usage)),
     row("cache reads", t.usage.cacheReadShare !== null
       ? `${(t.usage.cacheReadShare * 100).toFixed(1)} % of input tokens`

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { addPiRun, createOrder, openDb, transaction } from "../../src/db.ts";
-import { changedLinesOf } from "../../src/landing-history.ts";
+import { countLandings } from "../../src/landing-history.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const results = fileURLToPath(new URL("../../../../node_modules/.cache/", import.meta.url));
@@ -303,9 +303,10 @@ test("the lines of many landings together are those of a `git diff` for each", (
   const landings = wanted.map(({ slug, head }) => ({
     commit: head, slugs: new Set([slug]),
     attempts: [{ attemptId: `${slug}/0`, baseCommit: "base", headCommit: head }] as Parameters<
-      typeof changedLinesOf
+      typeof countLandings
     >[1][number]["attempts"],
   }));
+  const linesOf = (of: typeof landings) => countLandings(dir, of).map((counted) => counted?.lines ?? null);
   landings.splice(2, 0, { commit: "0".repeat(40), slugs: new Set(["gone"]), attempts: [] });
   const trace = join(root, "diffs.trace");
   for (const [renames, algorithm] of [[], ["false", "histogram"], ["copies", "patience"]]) {
@@ -317,21 +318,21 @@ test("the lines of many landings together are those of a `git diff` for each", (
     separate.splice(2, 0, null);
     rmSync(trace, { force: true });
     process.env.GIT_TRACE = trace;
-    const together = changedLinesOf(dir, landings);
+    const together = linesOf(landings);
     delete process.env.GIT_TRACE;
     assert.deepEqual(together, separate, `${renames} ${algorithm}`);
     const commands = readFileSync(trace, "utf8");
     assert.match(commands, /built-in: git diff-tree --stdin/);
     assert.doesNotMatch(commands, /built-in: git diff --numstat/);
-    assert.equal(changedLinesOf(dir, landings.slice(0, 1))[0], separate[0]);
+    assert.equal(linesOf(landings.slice(0, 1))[0], separate[0]);
   }
 
   // A setting that no option of `diff-tree` reproduces leaves each diff to `git diff`.
-  const last = changedLinesOf(dir, landings);
+  const last = linesOf(landings);
   git("config", "diff.ignoreSubmodules", "all");
   rmSync(trace, { force: true });
   process.env.GIT_TRACE = trace;
-  assert.deepEqual(changedLinesOf(dir, landings), last);
+  assert.deepEqual(linesOf(landings), last);
   delete process.env.GIT_TRACE;
   assert.doesNotMatch(readFileSync(trace, "utf8"), /built-in: git diff-tree/);
 });

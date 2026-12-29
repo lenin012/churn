@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { addPiRun, createOrder, type Db, openDb } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb, setDefaultLanding, setRestoredMetric } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
@@ -115,6 +115,16 @@ const request = (db: Db, id: string, handedIn: number, state = "handed_in", of =
 const link = (db: Db, slug: string, requestId: string) =>
   db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)").run(`t/${slug}`, requestId);
 
+/** What the landing of a merged order observed, and what a restore found of it. */
+const stored = (db: Db, slug: string, commit: string, changedLines: number | null, firstPass: boolean | null) =>
+  setDefaultLanding(db, `t/${slug}`, {
+    attemptId: "a", target: "main", commit, homeCommit: null, changedLines, firstPass,
+  });
+const restoredValue = (db: Db, slug: string, commit: string, metric: "changed_lines" | "first_pass", value: number) =>
+  assert.ok(setRestoredMetric(db, `t/${slug}`, {
+    commit, metric, value, source: "group_records", base: null, target: null,
+  }));
+
 const db = openDb(database);
 order(db, "solo", { merged: [solo!, 10] });
 attempt(db, "solo", 1, solo!);
@@ -141,6 +151,12 @@ order(db, "whole", { lane: "code", merged: [whole!, 50] });
 db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES ('t/whole', 'whole', 'r', 'v')")
   .run();
 attempt(db, "whole", 11, whole!);
+stored(db, "solo", solo!, null, true);
+restoredValue(db, "solo", solo!, "changed_lines", 3);
+stored(db, "docs", docs!, 5, null);
+stored(db, "land", land!, 7, false);
+stored(db, "whole", whole!, 6, null);
+restoredValue(db, "whole", whole!, "first_pass", 1);
 order(db, "patch", { homePatch: true, state: "merged", updated: 20 });
 order(db, "busy");
 order(db, "old", { lane: "docs", created: -500_000, state: "blocked" });
@@ -152,6 +168,7 @@ order(db, "unhanded", { repo: "/unknown", merged: ["x", 10] });
 link(db, "unhanded", "draft");
 order(db, "undated", { repo: "/undated", lane: "docs", merged: ["x"], updated: 20 });
 order(db, "dated", { repo: "/undated", merged: ["x", 30] });
+for (const slug of ["unhanded", "dated"]) stored(db, slug, "x", null, true);
 // Work and checks that would have shares if the totals could be known.
 for (const slug of ["unhanded", "undated", "dated"]) {
   attempt(db, slug, 0, null, { to: 15, started: true });
@@ -195,6 +212,7 @@ ownerGate(db, "pending", 5, null);
 for (const slug of ["clean", "twice", "resumed", "reviewed", "retried", "unmerged"]) {
   const lane = ["clean", "twice", "resumed"].includes(slug) ? "good" : "bad";
   order(db, slug, { repo: "/yield", lane, merged: ["x", 90] });
+  stored(db, slug, "x", null, lane === "good");
 }
 attempt(db, "clean", 1, null, { started: true });
 blocked(db, "clean", 5, 8);
@@ -216,6 +234,7 @@ for (const [slug, lane] of [["kinds-a", "a"], ["kinds-landed", "b"], ["kinds-ope
   ["kinds-d", "d"]] as const) {
   order(db, slug, { repo: "/kinds", lane, merged: slug === "kinds-landed" ? ["x", 40] : undefined });
 }
+stored(db, "kinds-landed", "x", null, false);
 const firstFindings = ["- required [missing-test] a.ts:1: x", "- required [wrong-behavior] new: a.ts:2: y",
   "- note: a.ts:3: z", "- fixed [outside-plan] a.ts:4: w", "- required [style] a.ts:5: v"].join("\n");
 for (const [slug, task, minute, outcome, summary] of [
@@ -466,6 +485,14 @@ order(db, "restored", { repo: "/restored" });
   db.prepare(`UPDATE attempts SET harness = ?, model_source = ?, cache_creation_5m_tokens = ?,
     cache_creation_1h_tokens = ? WHERE attempt_id = ?`).run(harness, source, five, hour, id);
 });
+
+// A repository that lacks the commit that its landing names, for a test that watches what Git is asked.
+const bare = join(root, "bare");
+mkdirSync(bare);
+execFileSync("git", ["-C", bare, "init", "-q", "-b", "main"]);
+const missing = "0".repeat(40);
+order(db, "missing", { repo: bare, merged: [missing, 10] });
+stored(db, "missing", missing, 9, false);
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -481,7 +508,14 @@ const summary = (landed: number | null, openNow: number, changedLines: number | 
   p90: number | null, cancelled: number | null = 0) =>
   ({ output: { landed, cancelled, openNow, changedLines }, leadTime: { medianSeconds: median, p90Seconds: p90 } });
 /** A summary without the measures that have their own tests. */
-const basic = ({ timeShares, firstPassYield, rework, ownerBlocks, ...rest }: Record<string, unknown>) => rest;
+const basic = ({
+  timeShares, firstPassYield, firstPassUnknownGroups, restoredFirstPassGroups, restoredChangedLinesGroups, rework,
+  ownerBlocks, ...rest
+}: Record<string, unknown>) => rest;
+/** The yield, the landings with no known result, and those with a restored result and restored lines. */
+type Passes = [number | null, number, number, number];
+const passes = (found: ReturnType<typeof full>): Passes =>
+  [found.firstPassYield, found.firstPassUnknownGroups, found.restoredFirstPassGroups, found.restoredChangedLinesGroups];
 const full = (of: string, from = 0, to = 200) => reportOf(of, ms(from), ms(to)).overall;
 const overall = (of: string, from: number, to: number) => basic(full(of, from, to));
 const output = (of: string, from: number, to: number) => full(of, from, to).output;
@@ -495,11 +529,9 @@ test("time shares are of the lead time, clipped to it, and each measure may over
 
 test("a wait or a run that the records cannot bound gives no share", () => {
   for (const of of ["/direct", "/failed", "/pending", "/early"]) {
-    const { timeShares, firstPassYield, rework } = full(of);
+    const { timeShares, rework } = full(of);
     assert.equal(timeShares.waitingForOwner, null, of);
     assert.equal(timeShares.mergeGate, null, of);
-    // A failed merge is known to be one; the others may hide one, or are clean.
-    assert.equal(firstPassYield, of === "/failed" ? 0 : of === "/pending" ? 1 : null, of);
     assert.deepEqual(rework.reviewChangesByOrder, [{ orderId: `t/${of.slice(1)}`, count: 0 }]);
   }
   assert.deepEqual(full("/direct").timeShares.workersByRole, { implementer: null });
@@ -852,6 +884,28 @@ test("standalone orders and features count once each, by lane", () => {
       { lane: "docs", ...summary(1, 1, 5, 1200, 1200) },
     ],
   });
+  assert.deepEqual([found.overall, ...found.lanes].map(passes),
+    [[0.6667, 1, 1, 1], [1, 0, 0, 1], [0.5, 0, 1, 0], [null, 1, 0, 0]]);
+});
+
+test("a report and a timing read the stored metrics, and ask Git for no history or diff", () => {
+  const bin = join(root, "shim");
+  mkdirSync(bin);
+  const log = join(root, "git.log");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const path = { PATH: `${bin}:${env.PATH}` };
+
+  const found = reportJson(["--days", "100000"], bare, path);
+  assert.deepEqual([found.overall.output.changedLines, found.overall.firstPassYield], [9, 0]);
+  const timed = run(["timing", "--json"], bare, path);
+  assert.equal(timed.status, 0, timed.stderr);
+  const [timing] = JSON.parse(timed.stdout).timings;
+  assert.deepEqual([timing.changedLines, timing.firstPass], [9, false]);
+
+  const asked = readFileSync(log, "utf8");
+  assert.ok(asked, "the shim ran");
+  assert.doesNotMatch(asked, /(^| )(log|diff|diff-tree|config|merge-base)( |$)/m);
 });
 
 test("a landing at the start of the window counts, and one at its end does not", () => {
@@ -888,7 +942,8 @@ test("an undated landing that may be in the window leaves its scopes without tot
   const measured = [inside.overall, ...inside.lanes, full("/undated", 21, 100)]
     .map(({ timeShares, firstPassYield }) => ({ timeShares, firstPassYield }));
   assert.deepEqual(measured, [
-    { timeShares: { workersByRole: { implementer: null }, ...none }, firstPassYield: null },
+    // The yield is of the dated landings, whatever an undated one may add to the window.
+    { timeShares: { workersByRole: { implementer: null }, ...none }, firstPassYield: 1 },
     { timeShares: some, firstPassYield: 1 },
     { timeShares: { workersByRole: {}, ...none }, firstPassYield: null },
     { timeShares: some, firstPassYield: 1 },
@@ -931,13 +986,13 @@ const fullRuns = [run_("passed", 0, "passed"), run_("failed", 40, "failed"), run
 
 /** A whole summary of the fixture's repository from minute 0 to 100. */
 function expected(output: number[], lead: number, p90: number, share: number, ids: string[], reported: number,
-  old: boolean) {
+  old: boolean, [firstPassYield, firstPassUnknownGroups, restoredFirstPassGroups, restoredChangedLinesGroups]: Passes) {
   const [landed, openNow, changedLines] = output;
   return {
     output: { landed, cancelled: 0, openNow, changedLines },
     leadTime: { medianSeconds: lead, p90Seconds: p90 },
     timeShares: { workersByRole: { implementer: share }, mergeGate: null, waitingForOwner: null, ...unrecorded },
-    firstPassYield: null,
+    firstPassYield, firstPassUnknownGroups, restoredFirstPassGroups, restoredChangedLinesGroups,
     rework: {
       reviewChangesByOrder: ids.map((id) => ({ orderId: `t/${id}`, count: 0 })),
       requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
@@ -958,11 +1013,11 @@ test("the whole report, and its full runs", () => {
     repo,
     from: at(0),
     to: at(100),
-    overall: expected([4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true),
+    overall: expected([4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true, [0.6667, 1, 1, 1]),
     lanes: [
-      { lane: null, ...expected([1, 1, 3], 600, 600, 0.1, ["solo"], 1, false) },
-      { lane: "code", ...expected([2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false) },
-      { lane: "docs", ...expected([1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true) },
+      { lane: null, ...expected([1, 1, 3], 600, 600, 0.1, ["solo"], 1, false, [1, 0, 0, 1]) },
+      { lane: "code", ...expected([2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false, [0.5, 0, 1, 0]) },
+      { lane: "docs", ...expected([1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true, [null, 1, 0, 0]) },
     ],
     fullRuns,
   });
@@ -972,7 +1027,7 @@ test("the whole report, and its full runs", () => {
 
 /** The text of `expected`, with the same arguments. */
 function section(title: string, output: number[], lead: number, p90: number, share: number, ids: string[],
-  reported: number, old: boolean) {
+  reported: number, old: boolean, [yielded, unknown, restored, restoredLines]: Passes) {
   const [landed, openNow, changedLines] = output;
   return `
 ${title}
@@ -992,7 +1047,10 @@ ${title}
     waitingForWorker: not recorded
     waitingForOrder: not recorded
     held: not recorded
-  firstPassYield: not recorded
+  firstPassYield: ${yielded ?? "not recorded"}
+  firstPassUnknownGroups: ${unknown}
+  restoredFirstPassGroups: ${restored}
+  restoredChangedLinesGroups: ${restoredLines}
   rework:
     reviewChangesByOrder:
 ${ids.map((id) => `      - orderId: t/${id}, count: 0`).join("\n")}
@@ -1016,10 +1074,10 @@ test("the text has every value of the report", () => {
   const printed = reportText(reportOf(repo, ms(0), ms(100))).replace(/\nUsage\n[\s\S]*?\n(?=\nProject\n)/, "");
   assert.equal(printed, [
     `repo: ${repo}\nfrom: ${at(0)}\nto: ${at(100)}\n`,
-    section("Project", [4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true),
-    section("no lane", [1, 1, 3], 600, 600, 0.1, ["solo"], 1, false),
-    section("Lane code", [2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false),
-    section("Lane docs", [1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true),
+    section("Project", [4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true, [0.6667, 1, 1, 1]),
+    section("no lane", [1, 1, 3], 600, 600, 0.1, ["solo"], 1, false, [1, 0, 0, 1]),
+    section("Lane code", [2, 0, 13], 2100, 2400, 0.0286, ["land", "whole"], 4, false, [0.5, 0, 1, 0]),
+    section("Lane docs", [1, 1, 5], 1200, 1200, 0.05, ["docs"], 1, true, [null, 1, 0, 0]),
     `\nfullRuns:\n${runs.join("\n")}`,
   ].join(""));
 });
@@ -1091,9 +1149,9 @@ test("without records the report is empty, and creates no state", () => {
     overall: {
       ...summary(0, 0, 0, null, null),
       timeShares: { workersByRole: {}, mergeGate: null, waitingForOwner: null, ...unrecorded },
-      firstPassYield: null,
+      firstPassYield: null, firstPassUnknownGroups: 0, restoredFirstPassGroups: 0, restoredChangedLinesGroups: 0,
       rework: {
-        reviewChangesByOrder: [], requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
+        reviewChangesByOrder: [],requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
         mergeFailuresByCause: {}, attemptsByResult: {}, abnormalAttemptsByResult: {},
       },
       ownerBlocks: { topKinds: [], unknownKindCount: 0, blockedNow: [] },
