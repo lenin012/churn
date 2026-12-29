@@ -285,43 +285,33 @@ x-churn:
             prompt:
               file: stages/layout-implement.md
             x-churn:
-              checks: [typecheck, unit]
-            to:
-              - stage: render
-                when: After any implementation. Render, then review.
-                x-churn:
-                  outcomes: [done]
-
-          render:
-            worker: layout-renderer
-            inputs: The plan, and the evidence directory.
-            outputs: The captured screens, and any that are blank or wrong.
-            prompt:
-              file: stages/layout-render.md
-            x-churn:
-              checks: [design]
+              checks: [typecheck, unit, design]
             to:
               - stage: review
-                when: The screens were captured. After a landing that failed on stale evidence, render, then review.
+                when: After any implementation, go directly to review.
                 x-churn:
                   outcomes: [done]
 
           review:
             worker: reviewer
-            inputs: The plan, the screenshots and their mockups, and the diff.
-            outputs: Findings, each with a screen and a region.
+            inputs: The plan, its mockups and the diff. There are no screenshots.
+            outputs: Findings, by screen and region where they concern a screen, and that no screenshots were reviewed.
             prompt:
               file: stages/layout-review.md
             gates:
               owner-look:
-                when: The visual review approved every screen.
-                prompt: Compare each screenshot with its mockup. Land this change?
+                when: The review approved the change.
+                prompt: >-
+                  No screenshot was taken or reviewed. Inspect each changed screen against its mockup, as the plan's
+                  `screens` block pairs them, in your own Herdr app, or explicitly permit the driver to capture the
+                  screens there for this session. Land this change?
                 outputs: "'merge' to land it, or 'revise' with what to change."
                 x-churn: { openOn: [approve], answers: [merge, revise] }
             to:
               - stage: implement
                 when: >-
-                  The review asked for changes, or the owner answered 'revise'. Then render, then review.
+                  The review asked for changes, or the owner answered 'revise'. Then a new review, and after its
+                  approval a new reply of the owner.
                 x-churn: { outcomes: [changes_requested, revise] }
               - stage: merge
                 when: The owner answered 'merge'.
