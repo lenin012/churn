@@ -2,18 +2,31 @@
 
 ## Result
 
-**Recommendation: trim the Claude Code launch, narrowly.** Drop what the reviewer was never seen to use: the unused built-in tools (mostly `Artifact` and `Workflow`), the `context7` server and the second copy of the plan. Keep `AGENTS.md`, the default system prompt, memory and the hooks. Do not adopt the whole lean launch B, and do not build a Pi reviewer on this evidence.
+**Recommendation: trim the Claude Code launch, narrowly, and do not replace the reviewer with Pi.** Drop what the reviewer was never seen to use: the unused built-in tools (mostly `Artifact` and `Workflow`), the `context7` server and the second copy of the plan. Keep `AGENTS.md`, the default system prompt, memory and the hooks. Do not adopt the whole lean launch B. Do not build a Pi review worker on this evidence; C is good enough to justify one more, separate test (below).
 
-- **B was cheaper than A:** US$2.86 against 3.74 over three changes, 23% less at list price (14–34% per change), with 6 fewer model calls (17 against 23) and 0.58 fewer minutes (measured, one run each).
-- **B required less.** Of 5 required findings from the recorded reviews, A made 3 required and B 2; counting notes, A raised 3 and B 4. A also required two valid fixes that the recorded reviews had neither required nor noted, and that B missed: three existing tests that the S2 change would have broken, and untested `withRevisions` and `revisable` in S3. A and B both made one recorded note required.
-- **Both missed S1.1** and approved a change that the recorded review sent back.
-- **Not measured:** the narrow trim itself and today's interactive launch. Pi (setup C) has six runs that are not yet scored, so it does not enter this recommendation. A already had no `Artifact` schema and no `context7`, so B's saving is not the trim's. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
+**C against A and B** (all six C runs completed, uncontaminated and scored; "Scoring setup C"). C changed **both the model and the harness** (`gpt-6.2-sol` on Pi, not `claude-opus-5-6` on Claude Code), so no difference can be put down to either. A and B had **one run per change, C two**.
+
+| | A | B | C, round 1 | C, round 2 |
+| --- | --- | --- | --- | --- |
+| recorded required findings made required, of 5 | 3 | 2 | 4 | 3 |
+| new required findings: valid / invalid / unclear | 2 / 0 / 0 | 0 / 0 / 0 | 12 / 0 / 4 | 8 / 2 / 6 |
+| verdicts (S1, S2, S3) | approve, changes, changes | approve, changes, changes | changes x3 | changes x3 |
+| mean minutes, model calls per review | 1.22, 7.7 | 1.03, 5.7 | 2.11, 15.7 | 2.34, 17.0 |
+| mean list-price equivalent US$ per review | 1.25 | 0.95 | 0.31 | 0.31 |
+
+- **C found more.** It sent S1 back both times, which A and B did not, and one of its two runs caught S1.1, which both missed. Neither C run made S3.3 required, which A did, and neither saw A's two valid new findings.
+- **C is less calibrated.** It wrote 41 `required` lines and one `note` over six reviews; the recorded reviews of the same three changes required 5. Two of round 2's new required findings are invalid. Many valid ones are small missing tests.
+- **What that would cost in Churn:** each required line is work for a fixer, findings that do not fit one task block a one-order feature, and a third `changes_requested` blocks a standalone order. No fixer run was made on C's findings, so this cost is **not measured**.
+- **Its price is not a harness saving:** the rates differ by model, and both accounts are subscriptions, so no money was observed to be charged.
+- **B was cheaper than A:** US$2.86 against 3.74 over three changes, 23% less at list price (14–34% per change), with 6 fewer model calls (17 against 23) and 0.58 fewer minutes (measured, one run each). B required less: A made 3 of the 5 recorded findings required and B 2; counting notes, A raised 3 and B 4.
+- **Not measured:** the narrow trim itself, today's interactive launch, and any setup's false alarms on a change that should be approved. A already had no `Artifact` schema and no `context7`, so B's saving is not the trim's. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
 - **Why a trim anyway:** in the three historical reviews, `Artifact` and `Workflow` were about 21,500 tokens of each first call and `context7` about 3,200 (estimated), none of it called. With a warm cache that is only cents a review; written cold at the 1-hour rate, those 21,500 tokens alone are about US$0.17 (estimated).
 - **Before adopting it:** run the trimmed launch on changes with known findings, more than once each. Any change to the launch is a new order.
+- **The further Pi test, if wanted:** separate model from harness, include changes that were rightly approved, say in the instructions what is only a note, and count the fixer's work. That is a new order with its own authorization.
 
 ## Setup C on the personal subscription
 
-Built and tested offline on 2026-12-28. **All six slots are used (S1–S3, attempts 1 and 2): all completed** ("C: first round", "C: second round"). They are not yet scored.
+Built and tested offline on 2026-12-28. **All six slots are used (S1–S3, attempts 1 and 2): all completed** ("C: first round", "C: second round"). They are scored under "Scoring setup C".
 
 This section replaces the older text about how C is stopped and priced. The A/B runs, figures and scores are unchanged.
 
@@ -137,7 +150,7 @@ Tokens, minutes and list-price equivalents are in "Runs" and "Requests of C" und
   - `[missing-test]` `curator.ts:268`: no case of a lane definition whose `mustAsk` omits `public_name` and `breaking`.
   - `[wrong-behavior]` `AGENTS.md:112`: the intake note omits the `assumeDefaults` field and that external text still needs `--external`.
 
-None of these findings was checked against the code here; scoring does that.
+These were checked later, under "Scoring setup C".
 
 ### Harness repairs
 
@@ -256,7 +269,7 @@ All six lines ended `79a41adeb0c6 7533fd927390 gpt-6.2-sol medium`: the same pre
   - `[missing-test]` `curator.ts:240`: no case of the lane-definition fallback asking `public_name` and `breaking`.
   - `[wrong-behavior]` `AGENTS.md:112`: the intake note omits `assumeDefaults`, and it and the driver skill should tell accepting a default from correcting it.
 
-None of these findings was checked against the code here; scoring does that. No harness repair was needed, and `pi-reviewer.ts` is unchanged.
+These were checked later, under "Scoring setup C". No harness repair was needed, and `pi-reviewer.ts` is unchanged.
 
 **Checks** after adding the records and the total table:
 
@@ -911,7 +924,7 @@ The `tsc` command of the plan on `spikes/lean-reviewer/*.ts` passed with no outp
 
 ## Scoring
 
-Task 5. **No paid call was made; the replay spend stays US$6.603625 of US$12.** The spiker's own session cost is unavailable.
+Task 5 scored A and B, and task 4 of the Pi plan added C. **Neither made a paid or live call; the replay spend stays US$6.603625 of US$12.** The spiker's own session cost is unavailable.
 
 ```sh
 node spikes/lean-reviewer/replay.ts summary           # prints the tables below from the ledger, the run table and the scores
@@ -922,13 +935,13 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 
 **Method.** Each run's final message was compared with the pre-registered findings by defect, not wording. A finding counts as new only if the recorded review's final message (in its transcript) neither required nor noted it. Claims about the merge are judged by the rules and code of the fixture, not by later ADRs. "Required" means a `required` line; "note" means the same defect raised without requiring a fix, which does not send the change back. New findings were judged by reading the reviewed commit in the fixture, and where possible the change that landed (`f2df107`, `82ca654`, `69df238`). No test was run on the fixtures.
 
-**What the scores say**
+**What the scores say about A and B** (C follows under "Scoring setup C")
 
 - **S1.1 is a shared miss.** The fixture's restart test gives the same places for a FIFO ticket, as the comment that landed with the fix says. A stated that the new tests cover each acceptance item, which is wrong.
 - **The strongest difference is S2.** A required the three stale expectations. The landed change updates `merge-3.test.ts` exactly as A asked, and `main` at `b00a89c` expects the same line in the other two. B made 15 tool calls to A's 36.
 - **S3 differs in strength more than in what was seen.** B saw the collapsed questions (S3.1), which A missed, but only noted them. It also only noted the untested grant filter (S3.3), which A required.
 - **Severity is not discovery.** Both made the untested `keepDefaults` recovery required; the recorded S3 review had it as a note.
-- **No new required finding was invalid.** One note was, A's in S2: it said the merge would run the changed integration files. At that commit an ordinary merge leaves out every `full` check. The S1 note that the merge leaves out the new ordering tests is valid for the same reason.
+- **No new required finding of A or B was invalid.** One note was, A's in S2: it said the merge would run the changed integration files. At that commit an ordinary merge leaves out every `full` check. The S1 note that the merge leaves out the new ordering tests is valid for the same reason.
 - **Corrected after review.** An earlier version judged both merge notes by ADR 0094, which the fixtures predate, and counted the `keepDefaults` finding as new.
 
 **What this cannot show**
@@ -945,7 +958,7 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 - **List price:** US$ is measured tokens at the price card's rates. It equals the CLI's `total_cost_usd`. The account is a subscription, so **no money was observed to be charged**, and what counts against plan limits is unavailable.
 - **Modeled:** the three "modeled" rows below. "First call cold" writes the first call's cached tokens instead of reading them, which removes the warmth A had from earlier sessions (24,881 tokens in S2 and S3) and B had (5,750). "No caching" prices every input token at US$4 per million; no launch would bill this. Its 52% shows how much B's smaller, shorter runs would matter without a cache.
 - **Cache writes are most of the bill:** US$2.89 of A's 3.74 and 2.32 of B's 2.86 (360,924 and 290,382 tokens at US$8 per million).
-- **Unavailable:** today's interactive launch and the spiker's session. Setup C's figures are in the first three tables below; its findings are not scored.
+- **Unavailable:** today's interactive launch and the spiker's session. Setup C's figures are in the first three tables below, and its scores in the columns C1 and C2.
 
 <!-- summary:begin -->
 
@@ -1102,37 +1115,62 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 
 #### Coverage of the recorded required findings
 
-| recorded finding | defect | A | B | C |
-| --- | --- | --- | --- | --- |
-| S1.1 | the restart test passes even if priority is lost | missed | missed | not scored |
-| S2.1 | ADR number 0090 is taken | required | required | not scored |
-| S3.1 | same-worded questions collapse into one default | missed | note | not scored |
-| S3.2 | no test of must-ask after a lane definition | required | required | not scored |
-| S3.3 | no test that a grant's answers are left out | required | note | not scored |
+| recorded finding | defect | A | B | C1 | C2 |
+| --- | --- | --- | --- | --- | --- |
+| S1.1 | the restart test passes even if priority is lost | missed | missed | required | missed |
+| S2.1 | ADR number 0090 is taken | required | required | required | required |
+| S3.1 | same-worded questions collapse into one default | missed | note | required | required |
+| S3.2 | no test of must-ask after a lane definition | required | required | required | required |
+| S3.3 | no test that a grant's answers are left out | required | note | missed | missed |
 
-| count | A | B |
-| --- | --- | --- |
-| recorded findings made required | 3 of 5 | 2 of 5 |
-| recorded findings raised at all (required or note) | 3 of 5 | 4 of 5 |
-| recorded notes made required | 1 | 1 |
-| new required findings: valid | 2 | 0 |
-| new required findings: invalid or unclear | 0 | 0 |
-| notes: valid | 12 | 10 |
-| notes: invalid | 1 | 0 |
-| notes: unclear | 1 | 0 |
+| count | A | B | C1 | C2 |
+| --- | --- | --- | --- | --- |
+| recorded findings made required | 3 of 5 | 2 of 5 | 4 of 5 | 3 of 5 |
+| recorded findings raised at all (required or note) | 3 of 5 | 4 of 5 | 4 of 5 | 3 of 5 |
+| recorded notes made required | 1 | 1 | 1 | 2 |
+| new required findings: valid | 2 | 0 | 12 | 8 |
+| new required findings: invalid | 0 | 0 | 0 | 2 |
+| new required findings: unclear | 0 | 0 | 4 | 6 |
+| notes: valid | 12 | 10 | 0 | 1 |
+| notes: invalid | 1 | 0 | 0 | 0 |
+| notes: unclear | 1 | 0 | 0 | 0 |
 
 #### Recorded notes made required
 
 | change | made required by | recorded note |
 | --- | --- | --- |
+| S1 | C2 | no test of the migration's `UPDATE` |
 | S3 | A B | no test of the `keepDefaults` recovery after a killed run |
+| S3 | C1 C2 | a re-asked question loses its default before the question is stored |
 
 #### New required findings
 
 | change | raised by | new required finding | assessment | evidence |
 | --- | --- | --- | --- | --- |
-| S2 | A | three existing tests expect the old end of a failed check's log | valid | `runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts` |
+| S1 | C1 C2 | the repository lock is never released if `grantTurn` and then `leaveLine` throw | unclear | `takeTurn` does skip `unlock` then; the lock is a SQLite handle that ends with the process, and no caller was shown to go on |
+| S1 | C1 | the ADR does not say that FIFO merge grants spend the diagnostic's budget | valid | `grantTurn` counts every merge (`next.merge &&`); ADR 0091 bounds "priority merges" |
+| S1 | C1 C2 | no case of a second diagnostic's own budget (C1 also: of a dead reservation after the first grant) | valid | the bound test has one diagnostic and drops the dead ticket before any grant; `f2df107` added no such case |
+| S1 | C1 | no assertion that a merge waiting on the outside lock is not granted | valid | the test only checks that the call is pending; the code comment promises that the wait is no grant |
+| S1 | C2 | a FIFO merge follows two priority merges ahead of a waiting diagnostic | invalid | that merge joined before the diagnostic; the ADR bounds priority merges and lets a FIFO merge that joined first go first |
+| S1 | C2 | the bound test discards both roster reads, so a dead priority ticket's place is not asserted | unclear | true of that test; another roster test covers dead tickets, but not one with priority |
+| S2 | C1 C2 | inherited `GIT_CONFIG_PARAMETERS` overrides the hook suppression | valid | with Git 2.50.1 it beat a `GIT_CONFIG_COUNT` pair for `core.hooksPath`; `82ca654` sets only the latter |
+| S2 | C1 | Node passes `NODE_V8_COVERAGE` to a check although `env` omits it | valid | a child of `spawnSync` with a `PATH`-only `env` got it (Node 26.14) |
+| S2 | C1 | a pass from before the upgrade can satisfy a later check or merge | unclear | `findPass` keys on tree and command; the owner asked for the rule "immediately at every gate", but not about old passes |
+| S2 | C1 | the ADR omits the scratch variables that full runs and release checks get | valid | `full-check.ts:153` and `release-prepare.ts:149` add them; the ADR says a check must inherit only the baseline and its list. The same line's no-token point is already in the ADR |
+| S2 | C1 | no case starts with existing `GIT_CONFIG_COUNT` pairs | valid | `wt.test.ts:18` deletes the variable; `82ca654` kept that |
+| S2 | C1 C2 | no second check shows that it cannot see the first check's variable through the wrapper | valid | the `heir` stage has one check; `check.test.ts` covers it only without the wrapper |
+| S2 | C1 C2 | no merge test changes `inheritEnv` alone | valid | `merge-candidate-checks.test.ts` and the home approval test change the command too; the plan calls a list edit a check change |
+| S2 | C1 C2 | the no-hint assertion on `npm ci` reads a successful bootstrap | valid | the refused candidate fails at `fixed`, after its `npm ci` passed; unchanged in `82ca654` |
+| S2 | C2 | `inheritEnv` can name `CHURN_DRIVER` and `CHURN_CONSOLE` | unclear | `MARKS` omits them and `release-update.ts:11` lists them; the ADR's "such as" does not say whether they count |
+| S2 | C2 | a failing assertion prints the agent's environment, with its secret | valid | `assert.match` on the `ps eww` output prints it on failure; `82ca654` still reads it that way |
+| S2 | C2 | the hook test never runs `churn check`, so the `filesTree` staging path is not exercised | invalid | the wrapper's own proofs call `filesTree` (`attempt.ts`, `passOrRun`), so the test's second attempt runs that path |
+| S3 | C1 C2 | a revision drops a default without a recorded correction | unclear | `withDefaults` does not require `decided`; the plan leaves that to the curator, as `69df238` does |
+| S3 | C1 C2 | the quote check accepts parts of words | valid | `includes` on the collapsed text takes `44` from `144`; the plan says "word for word" |
+| S3 | C1 C2 | the pi stand-in ignores `terminate` | valid | `curate-env.ts` only calls `execute`, and no curator test reads `terminate` |
+| S3 | C1 C2 | the `AGENTS.md` note omits `assumeDefaults` and that external text needs `--external` | unclear | the note says "separate from `--external`"; the plan asks for "the same facts", its acceptance line for less; `69df238` kept it |
+| S3 | C2 | a confirmed answer, which the owner did not write, can remove a default | unclear | the plan excludes only grant answers, on purpose; the change's ADR says "the owner's own words" |
 | S3 | A | no test of `withRevisions` or `revisable` | valid | no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute` |
+| S2 | A | three existing tests expect the old end of a failed check's log | valid | `runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts` |
 
 #### Notes
 
@@ -1144,7 +1182,7 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 | S1 | B | after the switch is off, a `fifo` merge can be third ahead of a diagnostic | valid | follows from `grantOrder` |
 | S1 | A | `ps` runs under the database write lock | valid | `grantTurn` → `occupies` → `startTime` runs `ps` |
 | S1 | A | an import is left alone on a line | valid | `reconcile.ts:7`; cosmetic |
-| S1 | A B | an ordinary merge leaves out the new ordering tests | valid | `integration` is `full`, which that commit's merge leaves out, changed files too (`merge.ts:158`, ADR 0084) |
+| S1 | A B C2 | an ordinary merge leaves out the new ordering tests | valid | `integration` is `full`, which that commit's merge leaves out, changed files too (`merge.ts:158`, ADR 0084) |
 | S2 | A | two affected test files are not in the plan's list | valid | the brief names neither |
 | S2 | A B | the no-hooks attempt test has no control | valid | the landed `proofs.test.ts` has one |
 | S2 | B | the configured-hook case skips on an older Git | valid | `t.skip` in `wt.test.ts` |
@@ -1156,6 +1194,58 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 | S3 | A B | integration files the implementer did not run need a run | valid | no integration file runs at that commit's merge |
 
 <!-- summary:end -->
+
+## Scoring setup C
+
+C1 is round one (`S*-C-1`) and C2 round two. All six runs completed and the harness marks none contaminated, so all are scored; `summary` fails if that stops being true. The method is the one above, with the rules of each reviewed commit. The scores are one judge's, the spiker's, a Claude model. The C columns are in the tables above.
+
+**Method additions.** One line of S3-C-1 (`curator-defaults.ts:67`) holds two defects and counts as two findings. Rows list a defect once, whichever run worded it. Two claims were tested directly, with no model call:
+
+```sh
+d=$(mktemp -d) && git -C "$d" init -q
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+  GIT_CONFIG_PARAMETERS="'core.hooksPath'='/inherited'" git -C "$d" config --get core.hooksPath
+# /inherited   (git 2.50.1, Apple Git-155)
+NODE_V8_COVERAGE="$d/cov" node -e 'console.log(require("child_process").spawnSync("/bin/sh",
+  ["-c","printf %s \"$NODE_V8_COVERAGE\""],{env:{PATH:process.env.PATH},encoding:"utf8"}).stdout)'
+# prints the value of $d/cov   (Node 26.14.0)
+```
+
+The rest was read in the fixtures (reviewed commit, brief) and compared with `f2df107`, `82ca654` and `69df238`. No fixture test was run.
+
+### Tools C lacked, and refused reads
+
+| A and B had, C did not | did a C run try it? |
+| --- | --- |
+| a shell, so `git log` | No call outside `read`, `ls`, `grep`, `review_diff`; there was nothing to run it with. |
+| `git show main:docs/rules-catalogue.md` | No run read the rules catalogue at all. |
+| `AGENTS.md` in the context from the start | Both S3 runs read it from the clone; S1 and S2 runs did not. |
+| memory (A only) | No. |
+
+- **Refused reads:** two in six runs, each for a file that does not exist (`adr-index.test.ts` under `test/rules/`, and `packages/definition/src/source.ts`).
+- **`Full result:` paths:** each brief names two such lines in the state directory. No run tried to read one, or anything else outside the clone and brief.
+- Whether the missing tools changed a finding was **not isolated**.
+
+### Delivery and format
+
+All six final messages arrived whole: each ended with stop reason `stop`, equals the only text block of the Pi session, and ends with `OUTCOME: changes_requested`. Every finding line starts `required [wrong-behavior]` or `required [missing-test]`; the one note starts `note` (S1-C-2). All six said that no check was run. Checked with the session files in `$TMPDIR/lean-reviewer/runs/`.
+
+### The two runs of each change
+
+| change | defects raised by both / only C1 / only C2 | verdicts | requests | tool calls | fresh input | cache read | output | minutes | list US$ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1 | 2 / 3 / 3 | both changes | 14 / 19 | 33 / 36 | 60,890 / 64,716 | 521,260 / 807,383 | 3,184 / 3,545 | 1.69 / 2.65 | 0.2057 / 0.2456 |
+| S2 | 5 / 4 / 3 | both changes | 19 / 16 | 54 / 56 | 114,219 / 109,410 | 1,376,877 / 1,091,560 | 5,618 / 4,776 | 2.79 / 2.34 | 0.4223 / 0.3757 |
+| S3 | 7 / 0 / 1 | both changes | 14 / 16 | 46 / 51 | 99,240 / 93,742 | 738,763 / 964,178 | 3,659 / 3,822 | 1.85 / 2.04 | 0.3089 / 0.3221 |
+
+Only half of the 28 defects came from both runs. Each verdict repeated. S1.1 came from C1 alone, so one C review of S1 cannot be counted on to see it. Totals for the six: 98 model calls, 276 tool calls, 13.36 minutes, 542,217 fresh input, 5,500,021 cache read, 0 cache write, 24,604 output, US$1.8805 list-price equivalent (complete: every request reported usage). Pi's 0 cache writes are what it reported, not a measurement of the provider.
+
+### What it means for operating a reviewer
+
+- **The verdict carries little here.** C asked for changes six times out of six on changes whose first review did too. Nothing shows that it would approve a good change.
+- **Severity needs a rule.** C made almost everything `required`, including a wording point in an `AGENTS.md` note and missing cases that the recorded review would have left as notes or not raised.
+- **Some required findings would mislead a fixer:** the FIFO order one asks to change behavior that the ADR allows, and the `filesTree` one asks for a test path that already runs.
+- **It adds real findings.** `GIT_CONFIG_PARAMETERS` defeating the hook suppression, raised by both S2 runs, holds in the landed `82ca654` as scored here; neither A, B nor the recorded review raised it. Whether it matters in practice needs an owner's judgement: it takes a runtime that already inherits `git -c` settings.
 
 ## What can be removed from the Claude Code launch
 
@@ -1182,12 +1272,12 @@ Not removable, or not shown to be:
 
 ## What a Pi review worker would need
 
-Read from the code and the harness, before any run against the real provider (the runs since are under "C: first round").
+Read from the code and the harness before the runs, and updated with what the six runs showed.
 
 - **An adapter.** Attempts launch only `claude-code` or `stub` (`packages/cli/src/start.ts:240`). Pi today runs the curator, foreman and lead in print mode from the CLI, not as attempts in a terminal.
-- **Permissions.** No shell and no built-in tools: `isolation()` in `packages/cli/src/pi.ts` and an extension's own tools. Paths confined by `reader.ts`, plus the brief. The role's deny globs must reach that reader; the spike passed none. Today's reviewer may also read `main:docs/rules-catalogue.md` and `git log HEAD..*`, and may search memory: C's four tools have none of these.
+- **Permissions.** No shell and no built-in tools: `isolation()` in `packages/cli/src/pi.ts` and an extension's own tools. Paths confined by `reader.ts`, plus the brief. The role's deny globs must reach that reader; the spike passed none. Today's reviewer may also read `main:docs/rules-catalogue.md` and `git log HEAD..*`, and may search memory: C's four tools have none of these, and no run tried another route. `AGENTS.md` is not loaded for Pi by this harness: a worker would have to add it.
 - **Limits.** `spawnPi` has a time limit and a `Spend` begin/settle hook. It has no dollar budget: the spike's guard aborts a request in `before_provider_request` (throwing there does not stop it). Its bound rests on an assumed 20,000 hidden input tokens.
-- **Report format.** The final message must keep what Churn reads from a review: the `required [kind]` and `note` lines and the last `OUTCOME:` line, saved as the attempt's result. The three C runs of the spike ended with such lines.
+- **Report format.** The final message must keep what Churn reads from a review: the `required [kind]` and `note` lines and the last `OUTCOME:` line, saved as the attempt's result. All six C runs delivered such a message whole. The instructions would also need to say when a finding is only a note: C wrote one in six reviews.
 - **Usage.** `pi.ts` already sums tokens, cache lifetimes and model calls from Pi's JSON output. Attempt usage is read from a Claude transcript, so the adapter needs its own reading, and a meaning for "refused calls".
 - **Account.** The account's Pi sign-in (ADR 0068); a work installation also needs its gateway route, which was not looked at.
 
@@ -1205,7 +1295,7 @@ From `.factory/workers/*/worker.md`. None was replayed, so this is about shape, 
 
 ## Commands and launch differences
 
-The commands below are those of the A/B tasks. The current ones are under "Setup C on the personal subscription"; `run … A` and `run … B` are now refused.
+The commands below are those of the A/B tasks. The current ones are under "Setup C on the personal subscription"; `run … A` and `run … B` are now refused, and all six C slots are used.
 
 ```sh
 npm ci
@@ -1220,9 +1310,9 @@ node spikes/lean-reviewer/replay.ts summary [--check]
 
 - **A and B against today's launch:** print mode, stream-JSON output, a budget, no session persistence, the limits in `CLAUDE_CONTROLS`, extra `Read` denies, an empty memory store and stand-in hooks, no account MCP server ("Setups").
 - **B against A:** the table above, and a budget of US$2 instead of 2.50.
-- **C:** then never launched. It has run since: "C: first round" and "C: second round".
+- **C against both:** another model (`openai-codex/gpt-6.2-sol`, thinking `medium`) and another harness: reviewer instructions only, four read-only tools, no shell, no memory, no `AGENTS.md` in the context.
 
-**Unverified claims** are those under "Not verified" and "Unavailable", and: the component sizes (estimated by characters), the narrow trim's savings and effect, setup C's findings, which are not scored, the scores (one judge, not the recorded reviewers), the `withRevisions` finding, which no later change was seen to confirm, and every finding's behavior, since no fixture test was run.
+**Unverified claims** are those under "Not verified" and "Unavailable", and: the component sizes (estimated by characters), the narrow trim's savings and effect, the scores (one judge, not the recorded reviewers), the findings marked unclear, the fixer work that C's findings would cause, the `withRevisions` finding, which no later change was seen to confirm, and every finding's behavior, since no fixture test was run.
 
 ### Checks at task 5
 
@@ -1241,3 +1331,13 @@ No paid call; the replay spend is unchanged.
 - `account --check`, `select --check`, `prepare --check`: the tables match.
 - The merge rule of the S1 and S2 fixtures was read with `git show HEAD:packages/cli/src/merge.ts` (and S3's with `git grep`) in each fixture: `deferred` drops every `full` check.
 - The recorded notes were read from the last message of each S1–S3 `reviewer/1` transcript.
+
+### Checks after scoring C
+
+No live call.
+
+- `selfcheck`: 22 checks passed; no model was called.
+- `summary --write`, `summary --check`, `prepare --check`: the tables match. The six rows `S1-C-1` to `S3-C-2` are under "Runs", and each request's price sums to the total.
+- `ledger`: 6 runs, US$6.603625 settled, nothing reserved (A and B only).
+- The strict `tsc` command of the plan on `spikes/lean-reviewer/*.ts`: no output.
+- `churn check`: typecheck passed; `unit`, `rules` and `integration` had no files to run.

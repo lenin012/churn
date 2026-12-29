@@ -1059,28 +1059,77 @@ const FIRST_CALL: Record<string, { context: number; read: number }> = {
 
 /** The pre-registered required findings: whether each setup made it required, only noted it, or missed it. */
 type Mark = "required" | "note" | "missed";
-const RECORDED: [id: string, defect: string, a: Mark, b: Mark][] = [
-  ["S1.1", "the restart test passes even if priority is lost", "missed", "missed"],
-  ["S2.1", "ADR number 0090 is taken", "required", "required"],
-  ["S3.1", "same-worded questions collapse into one default", "missed", "note"],
-  ["S3.2", "no test of must-ask after a lane definition", "required", "required"],
-  ["S3.3", "no test that a grant's answers are left out", "required", "note"],
+/** The setups whose findings are scored: A, B and C's two rounds. */
+const SCORED = ["A", "B", "C1", "C2"] as const;
+const RECORDED: [id: string, defect: string, ...marks: [a: Mark, b: Mark, c1: Mark, c2: Mark]][] = [
+  ["S1.1", "the restart test passes even if priority is lost", "missed", "missed", "required", "missed"],
+  ["S2.1", "ADR number 0090 is taken", "required", "required", "required", "required"],
+  ["S3.1", "same-worded questions collapse into one default", "missed", "note", "required", "required"],
+  ["S3.2", "no test of must-ask after a lane definition", "required", "required", "required", "required"],
+  ["S3.3", "no test that a grant's answers are left out", "required", "note", "missed", "missed"],
 ];
 
 /** Notes of the recorded review that a replay made required: a difference in severity, not a new finding. */
-const RAISED: [change: string, a: boolean, b: boolean, defect: string][] = [
-  ["S3", true, true, "no test of the `keepDefaults` recovery after a killed run"],
+const RAISED: [change: string, by: string, defect: string][] = [
+  ["S1", "C2", "no test of the migration's `UPDATE`"],
+  ["S3", "A B", "no test of the `keepDefaults` recovery after a killed run"],
+  ["S3", "C1 C2", "a re-asked question loses its default before the question is stored"],
 ];
 
 /** Required findings that the recorded review neither required nor noted, judged against the reviewed commit. */
-const NEW_REQUIRED: [change: string, a: boolean, b: boolean, defect: string, verdict: string, evidence: string][] = [
-  ["S2", true, false, "three existing tests expect the old end of a failed check's log", "valid",
-    "`runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts`"],
-  ["S3", true, false, "no test of `withRevisions` or `revisable`", "valid",
+const NEW_REQUIRED: [change: string, by: string, defect: string, verdict: string, evidence: string][] = [
+  ["S1", "C1 C2", "the repository lock is never released if `grantTurn` and then `leaveLine` throw", "unclear",
+    "`takeTurn` does skip `unlock` then; the lock is a SQLite handle that ends with the process, and no caller was shown to go on"],
+  ["S1", "C1", "the ADR does not say that FIFO merge grants spend the diagnostic's budget", "valid",
+    "`grantTurn` counts every merge (`next.merge &&`); ADR 0091 bounds \"priority merges\""],
+  ["S1", "C1 C2", "no case of a second diagnostic's own budget (C1 also: of a dead reservation after the first grant)", "valid",
+    "the bound test has one diagnostic and drops the dead ticket before any grant; `f2df107` added no such case"],
+  ["S1", "C1", "no assertion that a merge waiting on the outside lock is not granted", "valid",
+    "the test only checks that the call is pending; the code comment promises that the wait is no grant"],
+  ["S1", "C2", "a FIFO merge follows two priority merges ahead of a waiting diagnostic", "invalid",
+    "that merge joined before the diagnostic; the ADR bounds priority merges and lets a FIFO merge that joined first go first"],
+  ["S1", "C2", "the bound test discards both roster reads, so a dead priority ticket's place is not asserted", "unclear",
+    "true of that test; another roster test covers dead tickets, but not one with priority"],
+  ["S2", "C1 C2", "inherited `GIT_CONFIG_PARAMETERS` overrides the hook suppression", "valid",
+    "with Git 2.50.1 it beat a `GIT_CONFIG_COUNT` pair for `core.hooksPath`; `82ca654` sets only the latter"],
+  ["S2", "C1", "Node passes `NODE_V8_COVERAGE` to a check although `env` omits it", "valid",
+    "a child of `spawnSync` with a `PATH`-only `env` got it (Node 26.14)"],
+  ["S2", "C1", "a pass from before the upgrade can satisfy a later check or merge", "unclear",
+    "`findPass` keys on tree and command; the owner asked for the rule \"immediately at every gate\", but not about old passes"],
+  ["S2", "C1", "the ADR omits the scratch variables that full runs and release checks get", "valid",
+    "`full-check.ts:153` and `release-prepare.ts:149` add them; the ADR says a check must inherit only the baseline and its list. "
+    + "The same line's no-token point is already in the ADR"],
+  ["S2", "C1", "no case starts with existing `GIT_CONFIG_COUNT` pairs", "valid",
+    "`wt.test.ts:18` deletes the variable; `82ca654` kept that"],
+  ["S2", "C1 C2", "no second check shows that it cannot see the first check's variable through the wrapper", "valid",
+    "the `heir` stage has one check; `check.test.ts` covers it only without the wrapper"],
+  ["S2", "C1 C2", "no merge test changes `inheritEnv` alone", "valid",
+    "`merge-candidate-checks.test.ts` and the home approval test change the command too; the plan calls a list edit a check change"],
+  ["S2", "C1 C2", "the no-hint assertion on `npm ci` reads a successful bootstrap", "valid",
+    "the refused candidate fails at `fixed`, after its `npm ci` passed; unchanged in `82ca654`"],
+  ["S2", "C2", "`inheritEnv` can name `CHURN_DRIVER` and `CHURN_CONSOLE`", "unclear",
+    "`MARKS` omits them and `release-update.ts:11` lists them; the ADR's \"such as\" does not say whether they count"],
+  ["S2", "C2", "a failing assertion prints the agent's environment, with its secret", "valid",
+    "`assert.match` on the `ps eww` output prints it on failure; `82ca654` still reads it that way"],
+  ["S2", "C2", "the hook test never runs `churn check`, so the `filesTree` staging path is not exercised", "invalid",
+    "the wrapper's own proofs call `filesTree` (`attempt.ts`, `passOrRun`), so the test's second attempt runs that path"],
+  ["S3", "C1 C2", "a revision drops a default without a recorded correction", "unclear",
+    "`withDefaults` does not require `decided`; the plan leaves that to the curator, as `69df238` does"],
+  ["S3", "C1 C2", "the quote check accepts parts of words", "valid",
+    "`includes` on the collapsed text takes `44` from `144`; the plan says \"word for word\""],
+  ["S3", "C1 C2", "the pi stand-in ignores `terminate`", "valid",
+    "`curate-env.ts` only calls `execute`, and no curator test reads `terminate`"],
+  ["S3", "C1 C2", "the `AGENTS.md` note omits `assumeDefaults` and that external text needs `--external`", "unclear",
+    "the note says \"separate from `--external`\"; the plan asks for \"the same facts\", its acceptance line for less; `69df238` kept it"],
+  ["S3", "C2", "a confirmed answer, which the owner did not write, can remove a default", "unclear",
+    "the plan excludes only grant answers, on purpose; the change's ADR says \"the owner's own words\""],
+  ["S3", "A", "no test of `withRevisions` or `revisable`", "valid",
     "no test at the reviewed commit names them; the stand-in (`curate-env.ts:53`) only calls `execute`"],
+  ["S2", "A", "three existing tests expect the old end of a failed check's log", "valid",
+    "`runCheck` appends the hint line; the landed `82ca654` expects it, as in `merge-3.test.ts`"],
 ];
 
-/** Every non-required note, by defect. `A` and `B` say who wrote it. */
+/** Every non-required note, by defect. The second column says who wrote it. */
 const NOTES: [change: string, by: string, claim: string, verdict: string, why: string][] = [
   ["S1", "A B", "no test that the foreman's merge asks for priority", "valid", "none found in the tests"],
   ["S1", "A B", "no test of the `fifo` fallback when the factory does not load at a restart", "valid", "none found"],
@@ -1088,7 +1137,7 @@ const NOTES: [change: string, by: string, claim: string, verdict: string, why: s
   ["S1", "B", "after the switch is off, a `fifo` merge can be third ahead of a diagnostic", "valid", "follows from `grantOrder`"],
   ["S1", "A", "`ps` runs under the database write lock", "valid", "`grantTurn` → `occupies` → `startTime` runs `ps`"],
   ["S1", "A", "an import is left alone on a line", "valid", "`reconcile.ts:7`; cosmetic"],
-  ["S1", "A B", "an ordinary merge leaves out the new ordering tests", "valid",
+  ["S1", "A B C2", "an ordinary merge leaves out the new ordering tests", "valid",
     "`integration` is `full`, which that commit's merge leaves out, changed files too (`merge.ts:158`, ADR 0084)"],
   ["S2", "A", "two affected test files are not in the plan's list", "valid", "the brief names neither"],
   ["S2", "A B", "the no-hooks attempt test has no control", "valid", "the landed `proofs.test.ts` has one"],
@@ -1161,36 +1210,28 @@ function summary() {
     ]),
   );
 
-  const coverage = table(
-    ["recorded finding", "defect", "A", "B", "C"],
-    RECORDED.map(([id, defect, a, b]) => [id, defect, a, b, "not scored"]),
-  );
-  const found = (at: 2 | 3, ...marks: Mark[]) => `${RECORDED.filter((r) => marks.includes(r[at])).length} of ${RECORDED.length}`;
-  const added = (i: 1 | 2, valid: boolean) => String(NEW_REQUIRED.filter((f) => f[i] && (f[4] === "valid") === valid).length);
-  const noted = (by: string, verdict: string) => String(NOTES.filter((n) => n[1].includes(by) && n[3] === verdict).length);
+  // The scores of C were given to completed, uncontaminated runs only.
+  assert.ok(PI_RUNS.every((r) => r.status === "completed" && !r.contaminated.length), "a run of C that must not be scored");
+  const coverage = table(["recorded finding", "defect", ...SCORED], RECORDED);
+  const has = (by: string, setup: string) => by.split(" ").includes(setup);
+  const found = (at: number, ...marks: Mark[]) =>
+    `${RECORDED.filter((r) => marks.includes(r[at + 2] as Mark)).length} of ${RECORDED.length}`;
+  const added = (setup: string, verdict: string) =>
+    String(NEW_REQUIRED.filter((f) => has(f[1], setup) && f[3] === verdict).length);
+  const noted = (setup: string, verdict: string) => String(NOTES.filter((n) => has(n[1], setup) && n[3] === verdict).length);
+  const per = (get: (setup: string, at: number) => string) => SCORED.map(get);
   const counts = table(
-    ["count", "A", "B"],
+    ["count", ...SCORED],
     [
-      ["recorded findings made required", found(2, "required"), found(3, "required")],
-      ["recorded findings raised at all (required or note)", found(2, "required", "note"), found(3, "required", "note")],
-      ["recorded notes made required", String(RAISED.filter((f) => f[1]).length), String(RAISED.filter((f) => f[2]).length)],
-      ["new required findings: valid", added(1, true), added(2, true)],
-      ["new required findings: invalid or unclear", added(1, false), added(2, false)],
-      ["notes: valid", noted("A", "valid"), noted("B", "valid")],
-      ["notes: invalid", noted("A", "invalid"), noted("B", "invalid")],
-      ["notes: unclear", noted("A", "unclear"), noted("B", "unclear")],
+      ["recorded findings made required", ...per((_, at) => found(at, "required"))],
+      ["recorded findings raised at all (required or note)", ...per((_, at) => found(at, "required", "note"))],
+      ["recorded notes made required", ...per((setup) => String(RAISED.filter((f) => has(f[1], setup)).length))],
+      ...["valid", "invalid", "unclear"].map((v) => [`new required findings: ${v}`, ...per((setup) => added(setup, v))]),
+      ...["valid", "invalid", "unclear"].map((v) => [`notes: ${v}`, ...per((setup) => noted(setup, v))]),
     ],
   );
-  const newRequired = table(
-    ["change", "raised by", "new required finding", "assessment", "evidence"],
-    NEW_REQUIRED.map(([change, a, b, defect, verdict, evidence]) => [
-      change, [a && "A", b && "B"].filter(Boolean).join(" "), defect, verdict, evidence,
-    ]),
-  );
-  const raised = table(
-    ["change", "made required by", "recorded note"],
-    RAISED.map(([change, a, b, defect]) => [change, [a && "A", b && "B"].filter(Boolean).join(" "), defect]),
-  );
+  const newRequired = table(["change", "raised by", "new required finding", "assessment", "evidence"], NEW_REQUIRED);
+  const raised = table(["change", "made required by", "recorded note"], RAISED);
   const notes = table(["change", "raised by", "note", "assessment", "why"], NOTES);
 
   const [allRuns, piRequests, piTotal] = piTables(runs.map((r) => [
