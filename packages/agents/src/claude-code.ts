@@ -160,6 +160,8 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     ...(role.promptCacheTtl && { promptCacheTtl: role.promptCacheTtl, subagentPromptCacheTtl: role.promptCacheTtl }),
     env: {
       CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
+      // Otherwise a `cd` in one Bash command moves the later ones.
+      CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1",
       BASH_DEFAULT_TIMEOUT_MS: shellTimeout,
       BASH_MAX_TIMEOUT_MS: shellTimeout,
     },

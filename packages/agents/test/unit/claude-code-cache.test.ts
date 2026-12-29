@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import type { Role } from "@churn/contracts";
 import { sandbox } from "../helpers.ts";
@@ -21,6 +21,34 @@ const role: Role = {
 };
 
 const removed = ["Artifact", "Workflow", "ScheduleWakeup", "AskUserQuestion", "ReportFindings", "ListAgents"];
+
+test("fresh and resumed launches of every role return Bash to the worktree after each command", async () => {
+  const writer: Role = { ...role, kind: "implement", permissions: { ...role.permissions, access: "write" } };
+  const withOptions = (base: Role): Role => ({
+    ...base,
+    promptCacheTtl: "1h",
+    permissions: { ...base.permissions, unlisted: "auto" },
+    limits: { minutes: 5 },
+    hooks: [{ format: "claude-code", path: ".factory/hooks", events: { Stop: [] } }],
+  });
+
+  for (const base of [role, writer]) {
+    for (const variant of [base, withOptions(base)]) {
+      const { request, adapter } = sandbox(variant);
+      const env = () => JSON.parse(readFileSync(join(request.runDir, "settings.json"), "utf8")).env;
+
+      const fresh = await adapter.prepare(request);
+      assert.ok(fresh.argv.includes("--session-id"));
+      assert.equal(env().CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, "1");
+
+      mkdirSync(dirname(fresh.transcriptPath!), { recursive: true });
+      writeFileSync(fresh.transcriptPath!, "");
+      const resumed = await adapter.prepare({ ...request, message: "continue" });
+      assert.ok(resumed.argv.includes("--resume"));
+      assert.equal(env().CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR, "1");
+    }
+  }
+});
 
 test("a launch leaves out unused features, and a cache request changes only the two cache settings", async () => {
   const { request, adapter } = sandbox(role);
