@@ -1,15 +1,17 @@
-// A lane's own checks are told of their order's evidence, and no other check is (ADR 0083). Then this repository's lane
-// `studio-layout`, with a stand-in for its capture. The real hc, wt and git, a fake model, and stub workers.
+// A lane's own checks are told of their order's evidence, and no other check is (ADR 0083). Then the lane
+// `studio-layout`, with and without its render, and a stand-in for its capture. The real hc, wt and git, a fake model,
+// and stub workers.
 import {
   CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, finished, git, hc, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, started,
   TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { Lane } from "@churn/contracts";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { addInput, createOrder, createRequest, type Db, finishRequest, openDb, settleEvent } from "../../src/db.ts";
 import type { OrderDraft } from "../../src/draft.ts";
@@ -32,12 +34,71 @@ const failingFixed = join(root, "fail-fixed");
 
 const source = fileURLToPath(new URL("../../../..", import.meta.url));
 const real = (file: string) => readFileSync(join(source, file), "utf8");
-const studio = /^    studio-layout:\n[\s\S]*?(?=^    \S|^\S)/m.exec(real(".factory/factory.yaml"))![0];
+
+// Asking wt for the default branch would write to this repository's git config.
+const live = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
+assert.deepEqual(live.problems, []);
+assert.ok(live.ok);
+const design = live.definition.lanes!["studio-layout"]!.checks.design!.run;
+
 const stages = ["plan", "implement", "render", "review"];
 
 /**
+ * The lane `studio-layout`, with or without its render. It is not read from `.factory/`: both routes must run on either
+ * side of the edit that takes the render out of this repository's lane.
+ */
+function studioLane(render: boolean): string {
+  const prompt = (stage: string) => `{ file: stages/layout-${stage}.md }`;
+  const rendering = `          render:
+            worker: layout-renderer
+            prompt: ${prompt("render")}
+            x-churn: { checks: [design] }
+            to: review
+`;
+  return `    studio-layout:
+      goal: Change the look of Studio.
+      checks:
+        design: { run: ${run(design)}, level: merge, timeoutMinutes: 5 }
+      blueprint:
+        worker: foreman
+        start: { to: plan }
+        stages:
+          plan:
+            worker: planner
+            prompt: ${prompt("plan")}
+            to: implement
+          implement:
+            worker: implementer
+            prompt: ${prompt("implement")}
+            x-churn: { checks: [typecheck, unit${render ? "" : ", design"}] }
+            to: ${render ? "render" : "review"}
+${render ? rendering : ""}          review:
+            worker: reviewer
+            prompt: ${prompt("review")}
+            gates:
+              owner-look:
+                when: The review approved the change.
+                prompt: Look at each changed screen. Land this change?
+                outputs: "'merge' to land it, or 'revise' with what to change."
+                x-churn: { openOn: [approve], answers: [merge, revise] }
+            to:
+              - stage: implement
+                when: The review asked for changes, or the owner answered 'revise'.
+                x-churn: { outcomes: [changes_requested, revise] }
+              - stage: merge
+                when: The owner answered 'merge'.
+                x-churn: { outcomes: [merge] }
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into main and remove its worktree.
+            x-churn: { action: merge }
+            to: end
+`;
+}
+
+/**
  * The factory-wide `fixed`, `typecheck` and `unit`; `design`, which needs evidence, and `late` of `ui`; `smoke` of the
- * sibling `other`; and this repository's `studio-layout`.
+ * sibling `other`; and `studio-layout` with its render.
  */
 function factory(smoke = "smoke"): Record<string, string> {
   const lanes = `  lanes:
@@ -67,13 +128,11 @@ function factory(smoke = "smoke"): Record<string, string> {
   const yaml = files[".factory/factory.yaml"]!
     .replace(/fixed: \{ run: .*\}/, () => fixed)
     .replace("checks: [fixed]", "checks: [fixed, typecheck, unit]")
-    .replace("\nblueprint:\n", () => `\n${lanes}${studio}blueprint:\n`);
+    .replace("\nblueprint:\n", () => `\n${lanes}${studioLane(true)}blueprint:\n`);
   return {
     ...files,
     ".factory/factory.yaml": yaml,
-    ...Object.fromEntries(stages.map((stage) => [
-      `.factory/stages/layout-${stage}.md`, real(`.factory/stages/layout-${stage}.md`),
-    ])),
+    ...Object.fromEntries(stages.map((stage) => [`.factory/stages/layout-${stage}.md`, `Do the ${stage} stage.\n`])),
     ".factory/workers/writer/worker.md": worker("custom"),
     ".factory/workers/layout-renderer/worker.md": worker("custom"),
     ".factory/workers/reviewer/worker.md": worker("review"),
@@ -239,23 +298,35 @@ test("a sibling lane's changed check sees neither variable", options, async () =
   ]);
 });
 
-test("this repository declares its lanes beside its own blueprint", async () => {
-  // Asking wt for the default branch would write to this repository's git config.
-  const loaded = await loadDefinition({ ...directorySource(source), defaultBranch: undefined });
-  assert.deepEqual(loaded.problems, []);
-  assert.ok(loaded.ok);
-  const { lanes, stages, checks } = loaded.definition;
+/** The exact route of `studio-layout`: with a `render` stage, or without one. */
+function assertStudioRoute({ start, stages }: Lane) {
+  const render = "render" in stages;
+  assert.equal(start, "plan");
+  assert.deepEqual(
+    Object.values(stages).map(({ name, role, checks, to }) =>
+      [name, role, checks, to.map((edge) => [edge.to, edge.outcomes])]),
+    [
+      ["plan", "planner", [], [["implement", ["done"]]]],
+      ["implement", "implementer", render ? ["typecheck", "unit"] : ["typecheck", "unit", "design"],
+        [[render ? "render" : "review", ["done"]]]],
+      ...(render ? [["render", "layout-renderer", ["design"], [["review", ["done"]]]]] : []),
+      ["review", "reviewer", [], [["implement", ["changes_requested", "revise"]], ["merge", ["merge"]]]],
+      ["merge", "foreman", [], [["end", ["done"]]]],
+    ],
+  );
+  const { name, openOn, answers } = stages.review!.gate!;
+  assert.deepEqual([name, openOn, answers], ["owner-look", ["approve"], ["merge", "revise"]]);
+}
+
+test("this repository declares its lanes beside its own blueprint", () => {
+  const { lanes, stages, checks } = live.definition;
   assert.deepEqual(Object.keys(lanes!), ["build", "architecture", "integration", "studio-layout", "rules-testing"]);
   const lane = lanes!["studio-layout"]!;
-  assert.equal(lane.start, "plan");
-  assert.deepEqual(Object.values(lane.stages).map((stage) => [stage.name, stage.role, stage.checks]), [
-    ["plan", "planner", []],
-    ["implement", "implementer", ["typecheck", "unit"]],
-    ["render", "layout-renderer", ["design"]],
-    ["review", "reviewer", []],
-    ["merge", "foreman", []],
-  ]);
-  assert.deepEqual(lane.stages.review!.gate!.answers, ["merge", "revise"]);
+  assertStudioRoute(lane);
+  // The layout check tells the route by these two prompts.
+  const prompt = (stage: string) => existsSync(join(source, `.factory/stages/layout-${stage}.md`));
+  assert.ok(prompt("review"));
+  assert.equal(prompt("render"), "render" in lane.stages);
   assert.deepEqual(Object.keys(lane.checks), [...Object.keys(checks), "design"]);
   assert.deepEqual(Object.keys(stages), ["plan", "implement", "spike", "review", "finish", "merge"]);
 });
@@ -301,9 +372,10 @@ function capture(slug: string, shot: number) {
 
 /**
  * The foreman takes the lane's route; the reviewer gives these verdicts in turn. With `rerender`, a failed merge gets a
- * new render, after which the foreman does nothing until the owner says something.
+ * new render, after which the foreman does nothing until the owner says something. Without `render`, the review follows
+ * the implementation.
  */
-function script(slug: string, verdicts: string[], { rerender = false } = {}) {
+function script(slug: string, verdicts: string[], { rerender = false, render = true } = {}) {
   let failed = false;
   let tasks = 0;
   let shots = 0;
@@ -313,21 +385,21 @@ function script(slug: string, verdicts: string[], { rerender = false } = {}) {
   ];
   const implement = () =>
     start("implementer", `write herdr-app/mods/${slug}-${tasks}.js const screen = ${tasks};\nsay Built.\\nOUTCOME: done`);
+  const review = () => start("reviewer", `say Seen.\\nOUTCOME: ${verdicts.shift()}`);
   model.scripts[slug] = (prompt) => {
     if (prompt.includes("a new work order")) {
       return start("planner", "say The plan.\\n```screens\\nhome = mockups/home.png\\n```\\nOUTCOME: done");
     }
     if (prompt.includes('the owner answered "revise"')) return implement();
     if (prompt.includes("(planner) ended.") || prompt.includes("(reviewer) ended.")) return implement();
+    if (!render) return prompt.includes("(implementer) ended.") ? review() : [];
     const remerge = rerender && prompt.includes("the merge failed:");
     failed ||= remerge;
     if (prompt.includes("(implementer) ended.") || remerge) {
       capture(slug, ++shots);
       return start("layout-renderer", "say Captured.\\nOUTCOME: done");
     }
-    if (failed ? prompt.includes("the owner says:") : prompt.includes("(layout-renderer) ended.")) {
-      return start("reviewer", `say Seen.\\nOUTCOME: ${verdicts.shift()}`);
-    }
+    if (failed ? prompt.includes("the owner says:") : prompt.includes("(layout-renderer) ended.")) return review();
     return [];
   };
 }
@@ -423,4 +495,60 @@ test("the lane runs from a hand-in to the owner's look, and lands only what the 
     rows("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, landed),
     ["design", "fixed", "typecheck", "unit"].map((name) => ({ name, passed: 1 })),
   );
+});
+
+// Last: it takes the render out of the lane on `main`.
+test("without a render, the owner looks after the review, and only an approved change lands", options, async () => {
+  const file = join(repo, ".factory/factory.yaml");
+  const before = readFileSync(file, "utf8");
+  const after = before.replace(studioLane(true), () => studioLane(false));
+  assert.notEqual(after, before);
+  writeFileSync(file, after);
+  git(repo, "rm", "-q", ".factory/stages/layout-render.md");
+  git(repo, "commit", "-q", "-am", "no render");
+  const loaded = await loadDefinition({ ...directorySource(repo), defaultBranch: undefined });
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  assertStudioRoute(loaded.definition.lanes!["studio-layout"]!);
+
+  const slug = "renderless";
+  const manifest = join(evidence(slug), "manifest.json");
+  script(slug, ["approve", "approve"], { render: false });
+  order(slug, "studio-layout");
+  assert.equal(churn(["wake", `t/${slug}`]).status, 0);
+  await gate(slug, 1);
+  const round = ["implementer", "reviewer"];
+  assert.deepEqual(rolesOf(slug), ["planner", ...round]);
+  assert.equal(existsSync(manifest), false);
+  const [old] = codes(slug);
+  const reason = rows("SELECT reason FROM orders WHERE slug = ?", slug)[0]!.reason as string;
+  for (const part of ["No evidence was recorded.", `\n  merge ${old}\n`, `\n  revise ${old} `]) {
+    assert.ok(reason.includes(part), `${part} in:\n${reason}`);
+  }
+
+  assert.equal(say(slug, `revise ${old}\nMove it left.`).status, 0);
+  await gate(slug, 2);
+  assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round]);
+  const code = codes(slug)[1]!;
+  assert.notEqual(code, old);
+  const target = git(repo, "rev-parse", "main");
+  assert.equal(say(slug, `merge ${old}`).status, 1);
+  assert.equal(git(repo, "rev-parse", "main"), target);
+
+  // Without the wake that would go on by itself.
+  using((db) => settleEvent(db, addInput(db, `t/${slug}`, `merge ${code}`)));
+  writeFileSync(failingFixed, "");
+  assert.equal(await merge(slug), "blocked");
+  assert.equal(git(repo, "rev-parse", "main"), target);
+  rmSync(failingFixed);
+
+  assert.equal(await merge(slug), "merged");
+  const landed = git(repo, "rev-parse", "main");
+  assert.notEqual(landed, target);
+  assert.deepEqual(
+    rows("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY name", `t/${slug}`, landed),
+    ["design", "fixed", "typecheck", "unit"].map((name) => ({ name, passed: 1 })),
+  );
+  assert.deepEqual(rolesOf(slug), ["planner", ...round, ...round]);
+  assert.equal(existsSync(manifest), false);
 });
