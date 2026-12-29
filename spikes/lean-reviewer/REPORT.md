@@ -11,6 +11,122 @@
 - **Why a trim anyway:** in the three historical reviews, `Artifact` and `Workflow` were about 21,500 tokens of each first call and `context7` about 3,200 (estimated), none of it called. With a warm cache that is only cents a review; written cold at the 1-hour rate, those 21,500 tokens alone are about US$0.17 (estimated).
 - **Before adopting it:** run the trimmed launch on changes with known findings, more than once each. Any change to the launch is a new order.
 
+## Setup C on the personal subscription
+
+Built and tested offline on 2026-12-28. **No model call was made, and no C run has been made.** The six slots are unused, and the offline preflight of the real installation passes.
+
+This section replaces the older text about how C is stopped and priced. The A/B runs, figures and scores are unchanged.
+
+### Authorization
+
+Six fresh C reviews (S1–S3, twice each) on the personal Pi subscription, model `openai-codex/gpt-6.2-sol` only. No API credit or per-use billing. C has no budget, reservation, ledger entry, or cost or usage stop. US$ figures for C are list-price equivalents, not charges.
+
+### Billing: the owner's statement, not a check
+
+The owner states that these six runs use the same personal Pi `openai-codex/gpt-6.2-sol` route as the curator and foreman, are not paid by use and incur no per-run charge. The harness takes that statement for the billing question, records it in each `result.json` as `billingAttestation`, and verifies only which route it applies to.
+
+**Not checked:** a zero credit balance, disabled automatic top-up, or any other account setting. Pi 1.11.0 reports none of them before a request: a search of its `pi-ai/dist`, `pi-coding-agent/dist/{core,modes,extensions}` and docs for `wham`, `x-codex-`, `has_credits`, `credits_balance`, `chatgpt_plan` and `plan_type` found only `plan_type`, read from an error response. `runtime-credentials.js` was not read (a deny rule covers its name). There is no balance lookup, quota gate or spending check.
+
+One thing can contradict the statement after a request: its response headers. If `x-codex-plan-type` names a plan that is not personal, or `x-codex-credits-has-credits` or `x-codex-credits-unlimited` is `true`, the run sends nothing more and is `refused` with `routeContradiction`, and every later slot and `preflight` refuses until the owner has been asked. That first request has already been sent by then. Missing headers say nothing and permit nothing. Whether the provider still sends these headers is not verified.
+
+Offline preflight of the real installation, with the network denied by the operating system:
+
+```sh
+/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(allow network-outbound (remote ip "localhost:*"))' \
+  node spikes/lean-reviewer/replay.ts preflight
+```
+
+```
+"mayRun": true,
+"refusal": null,
+"modelRequests": 0,
+"fixtures": {
+  "S1": "verified: HEAD ea2dfc04d5, change 6e612011b7c8, clean, brief 2ca4614c1e36",
+  "S2": "verified: HEAD 5d81501d75, change 2807b5f97f62, clean, brief b89bd447039b",
+  "S3": "verified: HEAD 4e44b66ef1, change ce9daad59fd0, clean, brief 344801e3ba52"
+},
+"piVersion": "1.11.0",
+"modelListed": true,
+"route": { "provider": "openai-codex", "model": "gpt-6.2-sol", "baseUrl": "https://chatgpt.com/backend-api",
+  "registered": [], "status": "stored", "usingOAuth": true, "subscription": true, "apiKeyAuth": false,
+  "signedWith": "OAuth", "plan": "prolite" }
+```
+
+### The route checks
+
+`routeProblem` in `pi-reviewer.ts` refuses unless all hold, from Pi's own `ctx.model` and `ctx.modelRegistry`:
+
+- provider `openai-codex`, model `gpt-6.2-sol`, base URL exactly `https://chatgpt.com/backend-api`, and no other endpoint named by the sign-in
+- no extension overrides the provider
+- `getProviderAuthStatus` says `stored`, `isUsingOAuth` is true, `getProviderAuth` signs with `OAuth`, the provider takes no API key, and its OAuth has `isSubscription`
+- the sign-in's plan claim is `plus`, `prolite`, `pro` or `promax`. The real claim is `prolite`. The Codex source, [`codex-rs/protocol/src/auth.rs`](https://raw.githubusercontent.com/openai/codex/main/codex-rs/protocol/src/auth.rs) on `main`, read on 2026-12-28 by a fetch agent, names `prolite` "Pro" and does not count it among workspace accounts.
+- no earlier response contradicted the owner's statement
+
+Also before a request: the payload names that model, has no `service_tier` and offers exactly `read`, `ls`, `grep`, `review_diff`.
+
+Pi only logs a hook's error and sends the request anyway, so a refusal calls `ctx.abort()`, and a second gate does not depend on that: the extension replaces `fetch`, which lets one request through for each approval, only to `…/codex/responses` and only signed with the approved token. It also allows the sign-in renewal at `https://auth.openai.com/oauth/token`, refuses redirects and disables `WebSocket`. It does not cover `node:http` or `node:net`; Pi's Codex transport uses `fetch` with `transport: sse` (read in its source).
+
+The harness itself:
+
+- takes the sign-in only from `~/.pi/agent/auth.json`, and refuses a link or hard link shared with `~/.pi/agent-work` or one that leads elsewhere. It never reads it.
+- gives Pi a mode-0700 directory with a link to it and its own `settings.json`, and only `HOME`, `USER`, `TMPDIR`, `LANG`, `PATH` and `LEAN_PI`
+- removes that directory only while `auth.json` in it is still the link. Pi 1.11.0's `auth-storage.js` writes the file in place, so a renewed sign-in goes through the link (read in source; no renewal was exercised).
+- verifies HEAD, `main`, change identity, a clean tree and the brief's hash before and after a run
+
+### Commands
+
+```sh
+npm ci
+node spikes/lean-reviewer/replay.ts selfcheck          # offline; needs macOS sandbox-exec and the installed Pi
+node spikes/lean-reviewer/replay.ts preflight          # every check but the model request; uses no slot
+node spikes/lean-reviewer/replay.ts run S1 C 1         # S1-S3, attempt 1 or 2; a live model run
+node spikes/lean-reviewer/replay.ts ledger             # A/B only
+node spikes/lean-reviewer/replay.ts summary --check    # A/B and the scores
+```
+
+A slot is `runs/<change>-C-<n>` in the scratch directory, made once. Its `result.json` holds the status (`completed`, `refused`, `failed` or `stuck`), minutes, fixture checks, route, Pi version, prompt hashes, requests, tool calls and refusals, usage and stop reason of each request, the list-price equivalent, contamination and the final message. Each request is priced by itself; one without usage makes the total `partial`. A run is stopped only after 30 minutes. `run … A` and `run … B` are refused; their launch code is in git at `87776ba`.
+
+### Checks
+
+`node spikes/lean-reviewer/replay.ts selfcheck`. Every Pi process in it runs under the sandbox above, with a made-up sign-in in a temporary home.
+
+```
+ok - the barrier that the Pi runs below are under lets no connection leave this host
+ok - the historical ledger is whole, a damaged copy is refused, and A/B's tables are unchanged
+ok - A, B, S4 and a third attempt are refused and take no slot
+ok - the recorded fixtures of S1 to S3 are read from REPORT.md
+ok - a missing sign-in and one linked to a work installation are refused
+ok - a sign-in that is no longer the link is left in place
+ok - every uncertainty about the route is refused
+ok - the gate lets one approved, signed request out and nothing else
+ok - the file tools refuse everything outside the clone and the brief
+ok - four requests go out on a verified route, with four tools and no spending decision
+ok - a used slot is refused and its record stays
+ok - the live endpoint's own settings pass the preflight, which sends nothing and takes no slot
+ok - an answer that reports credits stops the run and every later slot
+ok - an API key, stored or given, and a plan that is not personal are refused
+ok - another endpoint, provider or model is refused
+ok - the gate still sends nothing when the refusal does not abort Pi's request
+ok - fixture drift refuses before Pi starts, and the refusal is recorded
+ok - a request without usage leaves a partial total, and each request is priced by itself
+ok - an unexpected tool or a changed clone is contamination; no OUTCOME is a failure
+ok - a stuck run is ended and recorded, its unanswered request without usage
+ok - nothing that looks like a credential is kept
+21 checks passed; no model was called.
+```
+
+- `churn check`: passed; the branch has no test file for it to run.
+- `ledger`: `6 runs; US$6.603625 settled, US$0.000000 still reserved, US$5.396375 of US$12 left.`
+- `summary --check` and `prepare --check`: the tables match.
+- `tsc --noEmit --target es2024 --module nodenext --strict --allowImportingTsExtensions --erasableSyntaxOnly --verbatimModuleSyntax --skipLibCheck --types node spikes/lean-reviewer/*.ts`: no output.
+
+### Not verified
+
+- Anything against the real provider: that it accepts these requests, the usage it reports, its headers, and a sign-in renewal.
+- The model that the provider actually serves. The guard checks the model that Pi selected and names in the request; Pi 1.11.0's Codex transport does not set `responseModel`.
+- Which ChatGPT account the sign-in belongs to, and which sign-in the curator and foreman use. The harness checks that it is the OAuth sign-in in `~/.pi/agent`, not shared with `~/.pi/agent-work`, with a personal plan claim. A copy of a work sign-in placed there would pass if its plan claim were personal.
+- Whether the account holds credits or has automatic top-up on.
+
 ## Owner instructions
 
 Given for this order, and binding on tasks 5 and 6. They replace the plan's stop rule and the earlier "A and B are blocked".
@@ -467,6 +583,8 @@ It listed `openai` and `openai-codex` models, `openai-codex/gpt-6.2-sol` among t
 
 ### How Pi is stopped
 
+**Superseded for setup C** by "Setup C on the personal subscription": the predicted-cost guard is gone. The text below records what task 3 built.
+
 The extension prices each request before it is sent: the payload's bytes plus 20,000 as input tokens, all at the dearest input rate, plus 128,000 output tokens. It calls `ctx.abort()` if that and the run's spend so far pass the run's US$6 reservation. An approved request that reports no usage is counted at that worst case, and leaves the whole reservation open.
 
 Shown against a local stub, with a made-up sign-in: an aborted request does not reach the provider, and the second request is not sent once the first one's usage leaves too little. Pi only logs an exception in `before_provider_request` and sends the request, so every refusal is `ctx.abort()`. This model declares its tools in `additional_tools` items inside `input`, not in `tools`; the guard reads both and requires exactly the four.
@@ -481,6 +599,8 @@ What the bound rests on:
 Bytes overstate tokens about threefold, so the guard may stop a long review early. Above about 250,000 bytes the long-context rates apply to the worst case.
 
 ### The stop rule
+
+**Superseded for setup C**, which has no cost stop. It still describes how the A and B rows of the ledger were reserved.
 
 **Changed in task 4** (see "Runs"): total exposure may not pass US$12, the US$15 allowance below is gone, and C is blocked.
 
@@ -584,6 +704,8 @@ Rates for all six, US$ per million: input 4, cache read 0.20, 1-hour write 8, ou
 "Refused" counts the run's permission denials; all six were `Bash` searches. Every run ended with result `success`; none was partial or retried. The token, call and refusal figures come from each run's `output.jsonl` and `result.json`; minutes are the harness's wall clock.
 
 ### Blocked: setup C (S1–S3, three runs)
+
+**Superseded:** the cost bound no longer blocks C. For what C now requires, see "Setup C on the personal subscription".
 
 No Pi request was sent to the real provider, so C's tokens, calls, minutes and cost are **unavailable**.
 
@@ -817,6 +939,8 @@ From `.factory/workers/*/worker.md`. None was replayed, so this is about shape, 
 - **Already on Pi:** `curator`, `foreman`, `lead`.
 
 ## Commands and launch differences
+
+The commands below are those of the A/B tasks. The current ones are under "Setup C on the personal subscription"; `run … A` and `run … B` are now refused.
 
 ```sh
 npm ci

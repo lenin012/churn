@@ -1,29 +1,30 @@
 // `account`: where the tokens of three recent build reviews went. `select`: which landed changes to replay. `prepare`:
 // their fixture repositories and briefs, in private scratch. Reads a reviewer attempt's brief.md, attempt.json and the
 // transcript that attempt.json names, and only lists directories otherwise. Prints no message text.
-// `run <S1..S3> <A|B>`: one paid replay (C is refused), reserved in REPORT.md's ledger first. `ledger`: checks and totals it.
-// `selfcheck`: proves the stop rule and the setups with no model call. `summary`: the savings and coverage tables.
+// `preflight`: every check of a setup C run but the model request. `run <S1..S3> C <1|2>`: one review by Pi, on the
+// personal subscription, only on a verified route. `ledger` and `summary`: the historical A and B runs and the scores.
+// `selfcheck`: proves setup C's guard against a local stub, with no network.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
-  rmSync, writeFileSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
-import { createClaudeCodeAdapter } from "../../packages/agents/src/claude-code.ts";
 import { readDirection } from "../../packages/agents/src/direction.ts";
 import { orderGit } from "../../packages/cli/src/order-git.ts";
-import { agentDir, isolation, spawnPi } from "../../packages/cli/src/pi.ts";
+import { agentDir, isolation, piEnvironment, spawnPi } from "../../packages/cli/src/pi.ts";
 import { changeId } from "../../packages/cli/src/review.ts";
-import type { Role } from "../../packages/contracts/src/index.ts";
 import { directorySource, loadDefinition } from "../../packages/definition/src/index.ts";
 import {
-  DIFF_ARGS, fileTools, offeredTools, PI_MODEL, PRICES, price, rates as card, TOOLS, type PiConfig, type Usage, worstCase,
+  contradiction, fileTools, offeredTools, OWNER_ATTESTATION, PI_BASE_URL, PI_MODEL, PI_PROVIDER, PRICES, price,
+  routeProblem, TOOLS, wireGate,
+  type PiConfig, type RouteFacts, type Usage,
 } from "./pi-reviewer.ts";
 
 const orders = process.env.LEAN_ORDERS_DIR ?? join(homedir(), ".local/state/churn/projects/churn/orders");
@@ -582,11 +583,10 @@ function prepare() {
   return output;
 }
 
-// ── The ledger ────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── The ledger of A and B ─────────────────────────────────────────────────────────────────────────────────────────
+// Historical: nothing writes it any more, and setup C neither reads nor reserves in it.
 
-/** The spend so far, every open reservation and the next run's exposure stay within this. */
 const CAP = 12;
-const RUNS_PER_SETUP = 5;
 const LEDGER = ["<!-- ledger:begin -->", "<!-- ledger:end -->"] as const;
 const LEDGER_HEAD = "| run | setup | change | model | status | reserved US$ | settled US$ | usage (input/read/write5m/write1h/output) |";
 const LEDGER_RULE = "| --- | --- | --- | --- | --- | --- | --- | --- |";
@@ -643,46 +643,6 @@ function readLedger(file: string | URL) {
 
 const committed = (rows: Row[]) => rows.reduce((total, r) => total + (r.usage ? cost(r.usage) : r.reserved), 0);
 
-function writeLedger(file: string | URL, rows: Row[], { before, after }: { before: string; after: string }) {
-  const path = typeof file === "string" ? file : fileURLToPath(file);
-  const body = [LEDGER_HEAD, LEDGER_RULE, ...rows.map(line)].join("\n");
-  writeFileSync(`${path}.tmp`, `${before}${LEDGER[0]}\n\n${body}\n\n${LEDGER[1]}${after}`);
-  renameSync(`${path}.tmp`, path);
-}
-
-/** `row.reserved` is the most the run can cost. */
-function reserve(file: string | URL, row: Omit<Row, "run" | "usage">): string {
-  const ledger = readLedger(file);
-  card(row.model);
-  if (!(row.reserved > 0 && Number.isFinite(row.reserved))) throw new Error("the reservation has no bound");
-  // An unpriced model in an earlier run, or a run dearer than its reservation, means that a bound was wrong.
-  for (const r of ledger.rows) {
-    card(r.model);
-    if (r.setup !== "C" && r.model !== CLAUDE_MODEL) throw new Error(`refused: ${r.run} ran ${r.model}, not ${CLAUDE_MODEL}`);
-    if (r.usage && cost(r.usage) > r.reserved) throw new Error(`refused: ${r.run} cost more than its reservation`);
-  }
-  const spent = committed(ledger.rows);
-  if (!(spent + row.reserved <= CAP)) {
-    throw new Error(`refused: US$${(spent + row.reserved).toFixed(4)} would pass the US$${CAP} cap`);
-  }
-  const earlier = ledger.rows.filter((r) => r.setup === row.setup).length;
-  if (earlier >= RUNS_PER_SETUP) throw new Error(`refused: setup ${row.setup} has had ${earlier} replays`);
-  const run = `${row.change}-${row.setup}-${earlier + 1}`;
-  // Six places is what the table holds: round up.
-  writeLedger(file, [...ledger.rows, { ...row, run, reserved: Math.ceil(row.reserved * 1e6) / 1e6 }], ledger);
-  return run;
-}
-
-/** With no usage the run stays open, and its reservation stays counted. `resolved` is the model the output named. */
-function settle(file: string | URL, run: string, usage: Usage[] | undefined, resolved?: string) {
-  const ledger = readLedger(file);
-  const row = ledger.rows.find((r) => r.run === run);
-  if (!row || row.usage) throw new Error(`no open run "${run}"`);
-  row.usage = usage;
-  row.model = resolved ?? row.model;
-  writeLedger(file, ledger.rows, ledger);
-}
-
 function ledgerSummary() {
   const { rows } = readLedger(report);
   const open = rows.filter((r) => !r.usage);
@@ -695,182 +655,12 @@ function ledgerSummary() {
   ].join("\n");
 }
 
-// ── The setups ────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Setup C ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const DIFF_COMMAND = `git ${DIFF_ARGS.join(" ")}`;
 const startMessage = (brief: string) => `Read the brief at ${brief} and do what it says.`;
 
+/** The model of A and B, which `summary` prices them at. */
 const CLAUDE_MODEL = "claude-opus-5-6";
-const CLAUDE_CONTROLS = {
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
-  CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
-  CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000",
-  CLAUDE_CODE_MAX_RETRIES: "0",
-  CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
-  CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
-  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false",
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-};
-const CLAUDE_BUDGETS = { A: 2.5, B: 2 };
-/** For helper requests that the budget may not see. An allowance, not an observed bound. */
-const CLAUDE_HELPERS = 0.25;
-/** One request at the assumed bounds: 200,000 input tokens at the dearest rate and 32,000 of output. */
-const claudeRequest = () => price({ model: CLAUDE_MODEL, input: 0, read: 0, write5m: 0, write1h: 200_000, output: 32_000 });
-/** The budget, the one response that may cross it, and the helpers. */
-const claudeExposure = (setup: "A" | "B") => CLAUDE_BUDGETS[setup] + claudeRequest() + CLAUDE_HELPERS;
-
-/** What a child gets of this process. Of the Claude variables, only the config directory. */
-function cleanEnv(from: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const route = Object.keys(from).filter((name) =>
-    /^ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|OAUTH_TOKEN|CUSTOM_HEADERS)$|^CLAUDE_CODE_(OAUTH_TOKEN|USE_)|_BASE_URL$/.test(name),
-  );
-  if (route.length) throw new Error(`refused: ${route.join(", ")} is set`);
-  const kept = ["HOME", "USER", "TMPDIR", "LANG", "PATH", "CLAUDE_CONFIG_DIR"];
-  return Object.fromEntries(kept.flatMap((name) => (from[name] ? [[name, from[name]!]] : [])));
-}
-
-/** A personal subscription signed in at claude.ai. Prints nothing of the account. */
-function assertPersonalClaude(env: Record<string, string>) {
-  const status = JSON.parse(execFileSync("claude", ["auth", "status"], { env, encoding: "utf8" }));
-  const personal =
-    status.authMethod === "claude.ai" && status.apiProvider === "firstParty" && ["pro", "max"].includes(status.subscriptionType);
-  if (!personal) throw new Error("needs_input: Claude Code is not signed in to a personal account");
-}
-
-async function reviewerRole(): Promise<Role> {
-  const loaded = await loadDefinition(directorySource(root));
-  if (!loaded.ok) throw new Error("the factory definition does not load");
-  return loaded.definition.roles.reviewer!;
-}
-
-/** Where verdicts, Churn state and other projects' history are. */
-function forbidden(runs: string, own: string) {
-  const worktrees = [...repoGit("worktree", "list", "--porcelain").matchAll(/^worktree (.+)$/gm)].map((m) => m[1]!);
-  const earlier = existsSync(runs) ? readdirSync(runs).map((name) => join(runs, name)).filter((dir) => dir !== own) : [];
-  const personal = [".local/state/churn", ".claude", ".pi", "Library/Application Support/ai-memory"].map((p) => join(homedir(), p));
-  return [...worktrees, ...personal, ...earlier];
-}
-
-interface Fixture {
-  clone: string;
-  brief: string;
-}
-
-/** Today's launch from the adapter (A), or the lean one (B), with only what a replay has to change. */
-async function claudeLaunch(
-  setup: "A" | "B",
-  { clone, brief }: Fixture,
-  runDir: string,
-  memory: { url: string; data: string; sessionText: string },
-) {
-  const today = await reviewerRole();
-  const role: Role =
-    setup === "A" ? today : {
-      ...today, guidance: [], hooks: [], mcpServers: {}, skills: [],
-      permissions: { ...today.permissions, allow: ["Read", "Grep", "Glob", `Bash(${DIFF_COMMAND})`] },
-    };
-  const launch = await createClaudeCodeAdapter({ HOME: homedir() }).prepare({
-    runId: "lean-reviewer" as never, role, worktree: clone, runDir, briefPath: brief, sessionId: randomUUID(), message: "start",
-    churnPath: join(homedir(), ".local/state/churn/bin/churn"), account: { env: {}, secretEnv: {} },
-  });
-  const argv = [...launch.argv.slice(1)];
-  const file = (flag: string) => argv[argv.indexOf(flag) + 1]!;
-  const rewrite = (path: string, change: (value: any) => void) => {
-    const value = JSON.parse(readFileSync(path, "utf8"));
-    change(value);
-    writeFileSync(path, JSON.stringify(value, null, 2));
-  };
-
-  rewrite(file("--settings"), (settings) => {
-    settings.permissions.deny.push(...forbidden(join(runDir, ".."), realpathSync(runDir)).map((dir) => `Read(/${dir}/**)`));
-    if (setup === "B") return;
-    const text = join(runDir, "session-start.txt");
-    writeFileSync(text, memory.sessionText, { mode: 0o600 });
-    const command = (run: string, matcher = "") => [{ matcher, hooks: [{ type: "command", command: run }] }];
-    // The role's own hooks would write this session into the owner's memory.
-    settings.hooks = {
-      SessionStart: command(`cat '${text}'`),
-      PreToolUse: command("echo 'a replay starts no subagent' >&2; exit 2", "Agent|Task|Workflow"),
-    };
-  });
-  if (setup === "A") {
-    rewrite(file("--mcp-config"), (config) => {
-      config.mcpServers["ai-memory"].args.push("--data-dir", memory.data, "--server-url", memory.url);
-    });
-  } else {
-    argv[argv.indexOf("--append-system-prompt-file")] = "--system-prompt-file";
-  }
-  argv.splice(
-    argv.indexOf("--"), 0,
-    "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-    "--max-budget-usd", String(CLAUDE_BUDGETS[setup]),
-    ...(setup === "B" ? ["--tools", "Read,Grep,Glob,Bash", "--disable-slash-commands"] : []),
-  );
-  return argv;
-}
-
-/** A throwaway ai-memory store on a local port, for A's MCP bridge. */
-async function memoryStore(dir: string) {
-  const data = join(dir, "data");
-  mkdirSync(data, { recursive: true, mode: 0o700 });
-  const port = 40_000 + Math.floor(Math.random() * 20_000);
-  const env = { HOME: dir, PATH: process.env.PATH! };
-  const server = spawn("ai-memory", ["--data-dir", data, "serve", "--transport", "http", "--bind", `127.0.0.1:${port}`], {
-    env, stdio: "ignore",
-  });
-  const url = `http://127.0.0.1:${port}`;
-  for (let tries = 0; ; tries++) {
-    try {
-      await fetch(url);
-      break;
-    } catch {
-      if (tries === 100) {
-        server.kill();
-        throw new Error("the throwaway memory server did not start");
-      }
-      await new Promise((done) => setTimeout(done, 100));
-    }
-  }
-  return { url, data, env, stop: () => server.kill() };
-}
-
-/** The recorded session-start text, without any line that could be about a sampled order. */
-function sessionText(recorded: string, orderSlugs: string[]) {
-  const marks = orderSlugs.flatMap((slug) => [slug.slice(0, 20), slug.replaceAll("-", " ").slice(0, 20)]);
-  return recorded
-    .replace(/^SessionStart hook additional context: /, "")
-    .split("\n")
-    .filter((l) => !/Read the brief/i.test(l) && !marks.some((mark) => l.toLowerCase().includes(mark)))
-    .join("\n");
-}
-
-function recordedSessionText(transcript: string, orderSlugs: string[]) {
-  const entry = readFileSync(transcript, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-    .find((e) => e.type === "api-request-blob" && e.message.role === "system");
-  const text: string | undefined = entry?.message.content[0].text;
-  const end = text?.indexOf("\n# Environment\n") ?? -1;
-  if (!text?.startsWith("SessionStart") || end < 0) throw new Error("the transcript records no session-start text");
-  return sessionText(text.slice(0, end), orderSlugs);
-}
-
-/** The calls that read outside the clone and the brief, or might have. */
-function outside(uses: { name: string; input: any }[], { clone, brief }: Fixture) {
-  const inside = (path: string) => {
-    const full = resolve(clone, path);
-    return full === brief || full === clone || full.startsWith(clone + sep);
-  };
-  return uses.filter(({ name, input }) => {
-    if (name.startsWith("mcp__ai-memory__") || name === "ToolSearch") return false;
-    if (name === "Read") return !inside(input.file_path);
-    if (name === "Grep") return !inside(input.path ?? ".");
-    if (name === "Glob") return !inside(input.path ?? ".") || /^[/~]|\.\./.test(input.pattern);
-    if (name !== "Bash") return true;
-    if (input.command === DIFF_COMMAND) return false;
-    const words: string[] = input.command.split(/[\s'"=<>|;&()]+/);
-    // A tilde names a home only as `~`, `~/…` or `~user`; `~~~~` is a Markdown fence that a search may look for.
-    return words.some((word) => /[$`]|^~($|[/\w])/.test(word) || ((word.startsWith("/") || word.includes("..")) && !inside(word)));
-  });
-}
 
 /** Settings of the throwaway Pi: one request for each approval, and none that no handler sees. */
 const PI_SETTINGS = {
@@ -879,126 +669,382 @@ const PI_SETTINGS = {
   compaction: { enabled: false },
   cacheWarming: "off",
 };
-/**
- * Pi's guard rests on an assumed allowance for input that the payload does not show. The only documented bound on a
- * request's input is the model's context, which three matched changes leave no room for.
- */
-const PI_BLOCKED = "blocked: setup C has no hard bound on a request's spend that fits the cap";
-/** The matched replays: nine runs. S4 and S5 are not planned. */
+/** The matched replays. S4 and S5 are not planned. */
 const REPLAYED = ["S1", "S2", "S3"];
 const PI_EXTENSION = fileURLToPath(new URL("./pi-reviewer.ts", import.meta.url));
+/** Only ends a run that is stuck. */
+const LIMIT_MS = 30 * 60_000;
 
-async function runReviewer(config: PiConfig, dir: string, runDir: string, extra: string[] = []) {
+interface Expected {
+  clone: string;
+  brief: string;
+  /** Prefixes of the reviewed commit and of `main`, and the 12 characters of the change identity. */
+  head: string;
+  start: string;
+  identity: string;
+  hash: string;
+}
+
+/** What a run is made of. `selfcheck` makes its own, with a fake home, a local stub and no network. */
+interface World {
+  scratch: string;
+  home: string;
+  /** The command that starts Pi, and any arguments before Pi's own. */
+  launch: string[];
+  limitMs: number;
+  expected: (change: string) => Expected;
+  stub?: PiConfig["stub"];
+  model?: string;
+  extra?: string[];
+  /** Adds to Pi's directory before it is used. */
+  addTo?: (agentDir: string) => void;
+}
+
+/** The fixture that REPORT.md's sample records for a change. */
+function reported(change: string): Expected {
+  const row = readFileSync(report, "utf8").split("\n").filter((l) => l.startsWith(`| ${change} | \``));
+  if (row.length !== 1) throw new Error(`no one row for "${change}" in REPORT.md's sample`);
+  const cells = row[0]!.split("|").map((c) => c.trim().replaceAll("`", ""));
+  const dir = join(scratch, "fixtures", cells[2]!);
+  return {
+    clone: join(dir, "repo"), brief: join(dir, "brief.md"),
+    start: cells[4]!, head: cells[5]!, identity: cells[7]!.replace("match ", ""), hash: cells[9]!,
+  };
+}
+
+const liveWorld = (): World => ({
+  scratch, home: homedir(), launch: [join(homedir(), ".pi/agent/bin/pi")], limitMs: LIMIT_MS, expected: reported,
+});
+
+const within = (folder: string, path: string) => path === folder || path.startsWith(folder + sep);
+
+/** Throws unless the fixture and its brief are the recorded ones and nothing was added to them. */
+function verifyFixture(e: Expected) {
+  const differs = (what: string): never => {
+    throw new Error(`the fixture differs from the record: ${what}`);
+  };
+  if (!existsSync(e.brief) || !lstatSync(e.brief).isFile()) differs("no brief");
+  if (sha256(readFileSync(e.brief, "utf8")) !== e.hash) differs("the brief");
+  if (!existsSync(join(e.clone, ".git"))) differs("no repository");
+  const git = (...args: string[]) => orderGit(["-C", e.clone, ...args], { encoding: "utf8", maxBuffer: Infinity }).trim();
+  const head = git("rev-parse", "HEAD");
+  if (!head.startsWith(e.head)) differs("HEAD");
+  if (!git("rev-parse", "main").startsWith(e.start)) differs("main");
+  const identity = changeId(e.clone, "main").slice(6, 18);
+  if (identity !== e.identity) differs("the change identity");
+  if (git("status", "--porcelain", "--untracked-files=all", "--ignored")) differs("the tree is not clean");
+  if (existsSync(join(e.clone, "spikes/lean-reviewer"))) differs("it holds this spike");
+  return { head, identity, briefSha256: e.hash };
+}
+
+/** The personal sign-in's path. Its content is never read here, and a work installation's is refused. */
+function signInFile(home: string): string {
+  const agent = join(home, ".pi/agent");
+  const work = join(home, ".pi/agent-work");
+  const file = join(agent, "auth.json");
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error("no personal sign-in: ~/.pi/agent/auth.json");
+  const real = realpathSync(file);
+  if (existsSync(work)) {
+    const shared = existsSync(join(work, "auth.json")) && statSync(join(work, "auth.json")).ino === statSync(file).ino;
+    if (shared || realpathSync(agent) === realpathSync(work) || within(realpathSync(work), real)) {
+      throw new Error("the personal sign-in is linked to the work installation");
+    }
+  }
+  if (!within(realpathSync(agent), real)) throw new Error("the personal sign-in leads outside ~/.pi/agent");
+  return file;
+}
+
+function piDirectory(runDir: string, signIn: string) {
+  const dir = agentDir(runDir, signIn);
+  chmodSync(dir, 0o700);
   writeFileSync(join(dir, "settings.json"), JSON.stringify(PI_SETTINGS), { mode: 0o600 });
+  return dir;
+}
+
+/** Removes Pi's directory only while its sign-in is still the link: a file there may be the renewed sign-in. */
+function dropDirectory(dir: string, signIn: string): string {
+  const link = join(dir, "auth.json");
+  if (!lstatSync(link).isSymbolicLink() || readlinkSync(link) !== signIn) {
+    return `left in place: ${short(link)} is no longer the link to the sign-in, and may hold the renewed one`;
+  }
+  rmSync(dir, { recursive: true });
+  return "the link was removed";
+}
+
+const jsonl = (file: string): any[] =>
+  (existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).flatMap((l) => {
+    try {
+      return l.startsWith("{") ? [JSON.parse(l)] : [];
+    } catch {
+      // A killed run leaves its last line cut off.
+      return [];
+    }
+  });
+
+/** What may be kept of a message: nothing that looks like a credential. */
+const redact = (text: string) =>
+  /token (refresh|exchange)|device auth/i.test(text)
+    ? "the sign-in could not be renewed"
+    : text.replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+|Bearer\s+\S+|\b(sk|rt)[-_][\w.-]{16,}/g, "[redacted]");
+
+async function reviewerRole() {
+  const loaded = await loadDefinition(directorySource(root));
+  if (!loaded.ok) throw new Error("the factory definition does not load");
+  return loaded.definition.roles.reviewer!;
+}
+
+/** One run of Pi. With `probe` it gets no message, so it looks at the route and ends. */
+async function runReviewer(world: World, config: PiConfig, dir: string, runDir: string) {
   const role = await reviewerRole();
-  const runs = join(runDir, "runs");
+  const under = join(runDir, config.probe ? "probe" : "model");
   const args = [
+    ...world.launch.slice(1),
     ...isolation(PI_EXTENSION, TOOLS),
     "--system-prompt", role.instructions, "--append-system-prompt", "",
-    "--model", `openai-codex/${PI_MODEL}`, "--thinking", "medium",
-    "--agent-dir", dir, "--session-dir", join(runDir, "session"),
-    ...extra,
-    startMessage(config.brief),
+    "--model", world.model ?? `${PI_PROVIDER}/${PI_MODEL}`, "--thinking", "medium",
+    "--agent-dir", dir, "--session-dir", join(under, "session"),
+    ...(world.extra ?? []),
+    ...(config.probe ? [] : [startMessage(config.brief)]),
   ];
+  const started = Date.now();
   let failed: string | undefined;
   try {
     await spawnPi(args, {
-      cwd: join(runDir, "cwd"), runs, env: { LEAN_PI: JSON.stringify(config) }, limitMs: 20 * 60_000,
-      command: join(homedir(), ".pi/agent/bin/pi"),
+      cwd: join(under, "cwd"), runs: join(under, "runs"), limitMs: world.limitMs, command: world.launch[0],
+      env: { LEAN_PI: JSON.stringify(config), HOME: world.home },
     });
   } catch (error) {
-    failed = (error as Error).message;
+    failed = redact((error as Error).message).slice(0, 500);
   }
-  const jsonl = (file: string): any[] =>
-    existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)) : [];
-  const guard = jsonl(config.log);
-  const events = readdirSync(runs).flatMap((name) => jsonl(join(runs, name)));
-  const approved = guard.filter((g) => g.approved !== undefined).length;
-  const used: Usage[] = guard.flatMap((g) => (g.usage ? [g.usage] : []));
-  // Every approved request has to have said what it used, or the whole reservation stays.
-  const known = guard.length > 0 && used.length === approved;
-  const answer = events.findLast((e) => e.type === "message_end" && e.message.role === "assistant")?.message.content;
-  return { failed, guard, events, usage: known ? used : undefined, answer };
+  const elapsed = Date.now() - started;
+  const output = existsSync(join(under, "runs")) ? readdirSync(join(under, "runs")) : [];
+  return {
+    failed,
+    stuck: elapsed >= world.limitMs && /ended by/.test(failed ?? ""),
+    minutes: elapsed / 60_000,
+    guard: jsonl(config.log),
+    events: output.flatMap((name) => jsonl(join(under, "runs", name))),
+  };
 }
 
-function fixture(change: string) {
-  const row = readFileSync(report, "utf8").split("\n").find((l) => l.startsWith(`| ${change} | \``));
-  if (!row) throw new Error(`no change "${change}" in REPORT.md's sample`);
-  const cells = row.split("|").map((c) => c.trim().replaceAll("`", ""));
-  const [order, hash] = [cells[2]!, cells[9]!];
-  const dir = join(scratch, "fixtures", order);
-  if (!existsSync(join(dir, "brief.md")) || sha256(readFileSync(join(dir, "brief.md"), "utf8")) !== hash) {
-    throw new Error("the fixture is missing or differs: run `replay.ts prepare`");
-  }
-  return { order, clone: realpathSync(join(dir, "repo")), brief: realpathSync(join(dir, "brief.md")) };
-}
-
-async function replay(change: string, setup: string) {
-  if (!["A", "B", "C"].includes(setup) || !REPLAYED.includes(change)) throw new Error("usage: replay.ts run <S1|S2|S3> <A|B|C>");
-  if (setup === "C") throw new Error(PI_BLOCKED);
-  const env = cleanEnv();
-  const found = fixture(change);
-
-  const lock = join(scratch, "ledger.lock");
-  // One replay at a time. A lock left by a killed run is removed by hand.
-  closeSync(openSync(lock, "wx"));
+/** Everything that may be checked without a model request. `problem` is why none may be sent. */
+async function checkRoute(world: World, found: { clone: string; brief: string }, runDir: string) {
+  const out: { problem?: string; route?: RouteFacts; piVersion: string; modelListed?: boolean; signIn?: string } = {
+    piVersion: "unavailable",
+  };
+  const version = join(dirname(dirname(world.launch.at(-1)!)), "install/current-version");
+  if (existsSync(version)) out.piVersion = readFileSync(version, "utf8").trim();
+  let signIn: string;
   try {
-    const runs = join(scratch, "runs");
-    mkdirSync(runs, { recursive: true, mode: 0o700 });
-    const runDir = mkdtempSync(join(runs, `${change}-${setup}-`));
-    let result: object;
-    {
-      assertPersonalClaude(env);
-      const slugs = [...readFileSync(report, "utf8").matchAll(/^\| S\d \| `([^`]+)` \|/gm)].map((m) => m[1]!);
-      const transcript = candidates().eligible.find((c) => c.order === found.order)!.attempt.transcriptPath;
-      const store = await memoryStore(join(runDir, "memory"));
+    signIn = signInFile(world.home);
+  } catch (error) {
+    return { ...out, problem: (error as Error).message };
+  }
+  const dir = piDirectory(runDir, signIn);
+  try {
+    world.addTo?.(dir);
+    const listed = spawnSync(
+      world.launch[0]!,
+      [...world.launch.slice(1), "--offline", "--no-extensions", "--no-mcp", "--agent-dir", dir, "--list-models"],
+      { cwd: runDir, env: { ...piEnvironment(), HOME: world.home }, encoding: "utf8", timeout: 60_000 },
+    );
+    out.modelListed = `${listed.stdout}\n${listed.stderr}`.split("\n").some((l) => {
+      const words = l.split(/\s+/);
+      return words.includes(PI_PROVIDER) && words.includes(PI_MODEL);
+    });
+    if (!out.modelListed) return { ...out, problem: `Pi does not list ${PI_PROVIDER}/${PI_MODEL} for this sign-in` };
+    const config = { ...found, log: join(runDir, "probe.jsonl"), probe: true, stub: world.stub };
+    const probe = await runReviewer(world, config, dir, runDir);
+    const seen = probe.guard.find((g) => g.probe !== undefined);
+    if (!seen) return { ...out, problem: `the route could not be read: ${probe.failed ?? "no probe record"}` };
+    return { ...out, route: (seen.probe ?? undefined) as RouteFacts | undefined, problem: (seen.problem ?? undefined) as string | undefined };
+  } finally {
+    out.signIn = dropDirectory(dir, signIn);
+  }
+}
+
+/** Whether a tool's path is the brief or lies in the clone, apart from its Git directory. */
+function allowedPath({ clone, brief }: { clone: string; brief: string }, path = "."): boolean {
+  const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
+  const [full, top] = [real(resolve(clone, path)), real(clone)];
+  return full === real(brief) || (within(top, full) && !within(join(top, ".git"), full));
+}
+
+interface Request {
+  n: number;
+  usage: Usage | null;
+  usd: number | null;
+  stopReason: string | null;
+}
+
+/** Each request is priced by itself, then summed. A request whose usage is not known leaves the sum partial. */
+function listPrice(requests: Request[]) {
+  const priced = requests.flatMap((r) => (r.usd === null ? [] : [r.usd]));
+  const label = !priced.length ? "unavailable" : priced.length < requests.length ? `partial (${priced.length} of ${requests.length})` : "complete";
+  return { usd: priced.length ? sum(priced) : null, label };
+}
+
+/** What Pi's output and the guard's log say of one model run. */
+function analyse(run: Awaited<ReturnType<typeof runReviewer>>, found: { clone: string; brief: string }) {
+  const { guard, events } = run;
+  const sent = guard.filter((g) => g.sent !== undefined).length;
+  const routeContradiction: string | undefined = guard.find((g) => g.contradiction !== undefined)?.contradiction;
+  const requests: Request[] = Array.from({ length: sent }, (_, i) => {
+    const answer = guard.find((g) => g.answer?.n === i + 1)?.answer;
+    const usage: Usage | null = answer?.usage ?? null;
+    return { n: i + 1, usage, usd: usage && price(usage), stopReason: answer?.stopReason ?? null };
+  });
+  const refusals: string[] = [
+    ...guard.flatMap((g) => (g.refused !== undefined ? [redact(String(g.refused))] : [])),
+    ...guard.flatMap((g) => (g.blocked !== undefined && g.inference ? ["the gate blocked a request"] : [])),
+  ];
+
+  const calls = events.filter((e) => e.type === "tool_execution_start");
+  const ends = new Map(events.filter((e) => e.type === "tool_execution_end").map((e) => [e.toolCallId, e]));
+  const toolCalls: Record<string, number> = {};
+  for (const call of calls) toolCalls[call.toolName] = (toolCalls[call.toolName] ?? 0) + 1;
+  const target = (call: any) => redact(String(call.args?.path ?? call.args?.command ?? "")).slice(0, 300);
+  const refusedCalls = calls.flatMap((call) => {
+    const end = ends.get(call.toolCallId);
+    if (!end?.isError) return [];
+    const reason = (end.result?.content ?? []).map((c: any) => c.text ?? "").join(" ");
+    return [{ tool: call.toolName as string, target: target(call), reason: redact(reason).slice(0, 300) }];
+  });
+  const contaminated = calls.flatMap((call) => {
+    if (!TOOLS.includes(call.toolName)) return [`unexpected tool ${call.toolName}`];
+    const read = call.toolName !== "review_diff" && ends.get(call.toolCallId)?.isError === false;
+    return read && !allowedPath(found, call.args?.path) ? [`${call.toolName} read outside: ${target(call)}`] : [];
+  });
+
+  const last = events.findLast((e) => e.type === "message_end" && e.message.role === "assistant")?.message;
+  const final = redact((last?.content ?? []).flatMap((c: any) => (c.type === "text" ? [c.text] : [])).join(""));
+  const outcome = /^OUTCOME: \S+$/.test(final.trim().split("\n").at(-1)!.trim());
+  const problem =
+    routeContradiction ?? refusals[0] ?? run.failed ??
+    (last?.stopReason !== "stop" ? `stop reason ${last?.stopReason ?? "none"}` : outcome ? undefined : "no final OUTCOME line");
+  const status = run.stuck ? "stuck" : refusals.length || routeContradiction ? "refused" : problem ? "failed" : "completed";
+
+  return {
+    status,
+    ...(routeContradiction && { routeContradiction }),
+    reason: run.stuck ? "the run passed its time limit" : problem,
+    minutes: run.minutes,
+    requestsBuilt: guard.filter((g) => g.route !== undefined).length,
+    modelCalls: sent,
+    requests,
+    listPriceEquivalent: listPrice(requests),
+    toolCalls,
+    refusedCalls,
+    contaminated,
+    sentPromptSha256: [...new Set(guard.flatMap((g) => (g.prompt ? [g.prompt as string] : [])))],
+    responses: guard.flatMap((g) => (g.response ? [g.response] : [])),
+    final,
+  };
+}
+
+/** A contradiction that any used slot recorded holds for every later one. */
+function assertUncontradicted(runs: string) {
+  for (const name of existsSync(runs) ? readdirSync(runs) : []) {
+    const file = join(runs, name, "result.json");
+    if (existsSync(file) && JSON.parse(readFileSync(file, "utf8")).routeContradiction) {
+      throw new Error(`run ${name} contradicted the owner's billing statement: ask the owner before another run`);
+    }
+  }
+}
+
+/** One slot, used once. Its `result.json` says how it ended, however it ended. */
+async function replay(change: string, setup: string, attempt: string, world: World = liveWorld()) {
+  if (setup === "A" || setup === "B") throw new Error("refused: setups A and B are historical and are not run again");
+  if (setup !== "C" || !REPLAYED.includes(change) || !["1", "2"].includes(attempt)) {
+    throw new Error("usage: replay.ts run <S1|S2|S3> C <1|2>");
+  }
+  const runs = join(world.scratch, "runs");
+  mkdirSync(runs, { recursive: true, mode: 0o700 });
+  const run = `${change}-C-${attempt}`;
+  const runDir = join(runs, run);
+  try {
+    mkdirSync(runDir, { mode: 0o700 });
+  } catch {
+    throw new Error(`refused: slot ${run} is used, see ${short(join(runDir, "result.json"))}`);
+  }
+  let result: Record<string, any> = {
+    run, change, status: "failed", reason: "the harness did not finish", startedAt: new Date().toISOString(),
+    note: "US$ figures are list-price equivalents, not charges", billingAttestation: OWNER_ATTESTATION,
+  };
+  const save = () => writeFileSync(join(runDir, "result.json"), JSON.stringify(result, null, 2), { mode: 0o600 });
+  save();
+  let launched = false;
+  let signIn: { file: string; dir: string } | undefined;
+  try {
+    assertUncontradicted(runs);
+    const expected = world.expected(change);
+    result.fixture = { verified: false };
+    result.fixture = { verified: true, ...verifyFixture(expected) };
+    result.promptSha256 = sha256((await reviewerRole()).instructions);
+    const found = { clone: realpathSync(expected.clone), brief: realpathSync(expected.brief) };
+    const checked = await checkRoute(world, found, runDir);
+    Object.assign(result, { piVersion: checked.piVersion, modelListed: checked.modelListed, route: checked.route ?? null });
+    result.signInCleanup = checked.signIn;
+    if (checked.problem) {
+      Object.assign(result, { status: "refused", reason: checked.problem, modelCalls: 0, requests: [], toolCalls: {} });
+    } else {
+      const file = signInFile(world.home);
+      signIn = { file, dir: piDirectory(runDir, file) };
+      world.addTo?.(signIn.dir);
+      launched = true;
+      const ran = await runReviewer(world, { ...found, log: join(runDir, "guard.jsonl"), stub: world.stub }, signIn.dir, runDir);
+      Object.assign(result, analyse(ran, found));
       try {
-        const memory = { ...store, sessionText: recordedSessionText(transcript, slugs) };
-        const argv = await claudeLaunch(setup as "A" | "B", found, runDir, memory);
-        const profile = setup as "A" | "B";
-        const reserved = claudeExposure(profile);
-        const run = reserve(report, { setup, change, model: CLAUDE_MODEL, reserved });
-        const output = join(runDir, "output.jsonl");
-        const file = openSync(output, "w", 0o600);
-        const started = Date.now();
-        const child = spawn("claude", argv, { cwd: found.clone, env: { ...env, ...CLAUDE_CONTROLS }, stdio: ["ignore", file, "inherit"] });
-        closeSync(file);
-        const limit = setTimeout(() => child.kill("SIGKILL"), 20 * 60_000);
-        await new Promise((done) => child.on("close", done).on("error", done));
-        clearTimeout(limit);
-        const events = readFileSync(output, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
-        const last = events.find((e) => e.type === "result");
-        const models = Object.entries<any>(last?.modelUsage ?? {});
-        // The result does not split the cache writes, so all are priced as 1-hour ones.
-        let usage: Usage[] | undefined =
-          models.length && models.every(([model]) => PRICES[model])
-            ? models.map(([model, m]) => ({
-                model, input: m.inputTokens, read: m.cacheReadInputTokens, write5m: 0,
-                write1h: m.cacheCreationInputTokens, output: m.outputTokens,
-              }))
-            : undefined;
-        // A dearer figure from the CLI means that something was billed that the counts do not show.
-        if (usage && !(last.total_cost_usd <= cost(usage) + 1e-6)) usage = undefined;
-        const resolved: string | undefined = events.find((e) => e.type === "system" && e.subtype === "init")?.model;
-        settle(report, run, usage, resolved);
-        const blocks = events.flatMap((e) => (Array.isArray(e.message?.content) ? e.message.content : []));
-        const errors = new Set(blocks.filter((b: any) => b.type === "tool_result" && b.is_error).map((b: any) => b.tool_use_id));
-        const read = blocks.filter((b: any) => b.type === "tool_use" && !errors.has(b.id));
-        result = {
-          run, subtype: last?.subtype, resolved, models: models.map(([model]) => model), usage, costUsd: usage && cost(usage),
-          cliCostUsd: last?.total_cost_usd,
-          seconds: (Date.now() - started) / 1000, refusedCalls: last?.permission_denials?.length,
-          modelCalls: new Set(events.flatMap((e) => (e.type === "assistant" ? [e.message.id] : []))).size,
-          contaminated: outside(read, found).length > 0, answer: last?.result,
-        };
-      } finally {
-        store.stop();
+        verifyFixture(expected);
+        result.fixture.after = "unchanged";
+      } catch (error) {
+        result.fixture.after = (error as Error).message;
+        result.contaminated.push("the fixture or brief changed");
       }
     }
-    writeFileSync(join(runDir, "result.json"), JSON.stringify(result, null, 2), { mode: 0o600 });
-    return `${JSON.stringify(result, null, 2)}\n\nraw output (not committed): ${runDir}`;
+  } catch (error) {
+    Object.assign(result, { status: launched ? "failed" : "refused", reason: redact((error as Error).message) });
   } finally {
-    rmSync(lock);
+    if (signIn) result.signInCleanup = dropDirectory(signIn.dir, signIn.file);
+    save();
+  }
+  return `${JSON.stringify(result, null, 2)}\n\nraw output (not committed): ${short(runDir)}`;
+}
+
+/** All checks of a run but the model request. Uses no slot. */
+async function preflight(world: World = liveWorld()) {
+  mkdirSync(world.scratch, { recursive: true, mode: 0o700 });
+  const fixtures: Record<string, string> = {};
+  let found: { clone: string; brief: string } | undefined;
+  for (const change of REPLAYED) {
+    try {
+      const expected = world.expected(change);
+      const seen = verifyFixture(expected);
+      fixtures[change] = `verified: HEAD ${seen.head.slice(0, 10)}, change ${seen.identity}, clean, brief ${seen.briefSha256.slice(0, 12)}`;
+      found ??= { clone: realpathSync(expected.clone), brief: realpathSync(expected.brief) };
+    } catch (error) {
+      fixtures[change] = (error as Error).message;
+    }
+  }
+  const dir = mkdtempSync(join(world.scratch, "preflight-"));
+  try {
+    const bad = Object.entries(fixtures).find(([, text]) => !text.startsWith("verified"));
+    const checked = found ? await checkRoute(world, found, dir) : { problem: "no fixture", piVersion: "unavailable" };
+    let problem = bad ? `${bad[0]}: ${bad[1]}` : checked.problem;
+    try {
+      assertUncontradicted(join(world.scratch, "runs"));
+    } catch (error) {
+      problem ??= (error as Error).message;
+    }
+    return JSON.stringify(
+      { mayRun: !problem, refusal: problem ?? null, modelRequests: 0, fixtures, ...checked, billingAttestation: OWNER_ATTESTATION },
+      null, 2,
+    );
+  } finally {
+    // Pi's directory inside is gone by now, unless its sign-in is no longer the link.
+    if (!existsSync(join(dir, "pi-agents")) || !readdirSync(join(dir, "pi-agents")).length) {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -1159,8 +1205,20 @@ function summary() {
 
 // ── The selfcheck ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A local stand-in for the Codex endpoint: each request takes the next turn's tool calls, or a last word. */
-async function stubProvider(turns: { calls: [string, object][]; output?: number }[]) {
+interface Turn {
+  calls?: [string, object][];
+  text?: string;
+  /** Null sends none. */
+  usage?: object | null;
+  hang?: boolean;
+  before?: () => void;
+  headers?: Record<string, string>;
+}
+
+const STUB_USAGE = { input_tokens: 1000, output_tokens: 10, total_tokens: 1010, input_tokens_details: { cached_tokens: 400 } };
+
+/** A local stand-in for the Codex endpoint: each request takes the next turn's tool calls, or its last word. */
+async function stubProvider(turns: Turn[] = []) {
   const received: any[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -1169,32 +1227,45 @@ async function stubProvider(turns: { calls: [string, object][]; output?: number 
     if (request.headers["content-encoding"] === "zstd") body = zstdDecompressSync(body);
     received.push(JSON.parse(body.toString()));
     const n = received.length;
-    const turn = turns[n - 1] ?? { calls: [] };
-    const items: any[] = turn.calls.length
+    const turn = turns[n - 1] ?? {};
+    turn.before?.();
+    response.writeHead(200, { "content-type": "text/event-stream", ...turn.headers });
+    const send = (event: object) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+    send({ type: "response.created", response: { id: `resp_${n}` } });
+    if (turn.hang) return;
+    const items: any[] = turn.calls
       ? turn.calls.map(([name, args], i) => ({
           type: "function_call", id: `fc_${n}_${i}`, call_id: `call_${n}_${i}`, name, arguments: JSON.stringify(args),
         }))
       : [{
-          type: "message", id: "msg_1", role: "assistant", status: "completed",
-          content: [{ type: "output_text", text: "OUTCOME: approve", annotations: [] }],
+          type: "message", id: `msg_${n}`, role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: turn.text ?? "no findings\nOUTCOME: approve", annotations: [] }],
         }];
-    const usage = {
-      input_tokens: 1000, output_tokens: turn.output ?? 10, total_tokens: 1010, input_tokens_details: { cached_tokens: 400 },
-    };
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    const send = (event: object) => response.write(`data: ${JSON.stringify(event)}\n\n`);
-    send({ type: "response.created", response: { id: `resp_${n}` } });
     items.forEach((item, output_index) => {
       const added = item.type === "message" ? { ...item, content: [] } : { ...item, arguments: "" };
       send({ type: "response.output_item.added", output_index, item: added });
       send({ type: "response.output_item.done", output_index, item });
     });
-    send({ type: "response.completed", response: { id: `resp_${n}`, status: "completed", usage } });
+    const usage = turn.usage === null ? {} : { usage: turn.usage ?? STUB_USAGE };
+    send({ type: "response.completed", response: { id: `resp_${n}`, status: "completed", ...usage } });
     response.end();
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  return { received, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => server.close() };
+  return {
+    received,
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    stop: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }
+
+/** macOS refuses every connection of Pi and its children but to this host, whatever the harness does wrong. */
+const OFFLINE = [
+  "/usr/bin/sandbox-exec", "-p",
+  '(version 1)(allow default)(deny network*)(allow network-outbound (remote ip "localhost:*"))',
+];
 
 async function selfcheck() {
   const passed: string[] = [];
@@ -1203,256 +1274,372 @@ async function selfcheck() {
     passed.push(`ok - ${name}`);
   };
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "lean-selfcheck-")));
+  const pi = join(homedir(), ".pi/agent/bin/pi");
   try {
+    await check("the barrier that the Pi runs below are under lets no connection leave this host", () => {
+      const probe = "fetch('http://192.0.2.1/').then(() => console.log('sent'), (e) => console.log(e.cause.code))";
+      const out = execFileSync(OFFLINE[0]!, [...OFFLINE.slice(1), process.execPath, "-e", probe], { encoding: "utf8" });
+      assert.equal(out.trim(), "EPERM");
+    });
+
     // A small fixture of its own, so that nothing here depends on the owner's records.
-    const clone = join(temp, "repo");
-    const brief = join(temp, "brief.md");
-    mkdirSync(clone);
+    const at = join(temp, "fixture");
+    const clone = join(at, "repo");
+    const brief = join(at, "brief.md");
+    mkdirSync(clone, { recursive: true });
     const git = (...args: string[]) =>
-      orderGit(["-C", clone, "-c", "user.name=s", "-c", "user.email=s@localhost", ...args], { encoding: "utf8" });
+      orderGit(["-C", clone, "-c", "user.name=s", "-c", "user.email=s@localhost", ...args], { encoding: "utf8" }).trim();
     git("init", "--quiet", "--initial-branch=main");
     writeFileSync(join(clone, "a.txt"), "one\n");
-    git("add", "a.txt");
+    writeFileSync(join(temp, "secret.txt"), "SECRET-MARK\n");
+    symlinkSync(join(temp, "secret.txt"), join(clone, "link.txt"));
+    symlinkSync(temp, join(clone, "folder"));
+    git("add", "a.txt", "link.txt", "folder");
     git("commit", "--quiet", "-m", "base");
+    const start = git("rev-parse", "main");
     git("checkout", "--quiet", "-b", "change");
     writeFileSync(join(clone, "a.txt"), "one\ntwo\n");
     git("commit", "--quiet", "-am", "change");
     writeFileSync(brief, "BRIEF-MARK\n");
-    writeFileSync(join(temp, "secret.txt"), "SECRET-MARK\n");
+    writeFileSync(join(at, "beside.txt"), "SECRET-MARK\n");
+    const expected: Expected = {
+      clone, brief, head: git("rev-parse", "HEAD"), start,
+      identity: changeId(clone, "main").slice(6, 18), hash: sha256("BRIEF-MARK\n"),
+    };
 
-    const copy = join(temp, "REPORT.md");
-    const empty = `before\n${LEDGER[0]}\n\n${LEDGER_HEAD}\n${LEDGER_RULE}\n\n${LEDGER[1]}\nafter\n`;
-    const row = { setup: "C", change: "S1", model: PI_MODEL, reserved: 4 };
-    await check("the report's own ledger is readable", () => readLedger(report));
-    await check("a launch over the cap is refused", () => {
-      writeFileSync(copy, empty);
-      assert.throws(() => reserve(copy, { ...row, reserved: 12.01 }), /cap/);
-      reserve(copy, { ...row, reserved: 8 });
-      assert.throws(() => reserve(copy, { ...row, reserved: 4.01 }), /cap/);
-      assert.equal(readLedger(copy).rows.length, 1);
+    const claims = (plan: string) => ({ "https://api.openai.com/auth": { chatgpt_account_id: "stub", chatgpt_plan_type: plan } });
+    const fakeSignIn = (plan = "plus") => ({
+      type: "oauth", access: `x.${Buffer.from(JSON.stringify(claims(plan))).toString("base64url")}.x`,
+      refresh: "x", expires: 4e12, accountId: "stub",
     });
-    await check("setup C is refused before anything is reserved", async () => {
-      const before = readFileSync(report, "utf8");
-      await assert.rejects(replay("S1", "C"), /blocked/);
-      assert.equal(readFileSync(report, "utf8"), before);
+    let homes = 0;
+    const fakeHome = (credential: object = fakeSignIn()) => {
+      const home = join(temp, `home-${++homes}`);
+      mkdirSync(join(home, ".pi/agent"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(home, ".pi/agent/auth.json"), JSON.stringify({ "openai-codex": credential }), { mode: 0o600 });
+      return home;
+    };
+    let worlds = 0;
+    const world = (stub: PiConfig["stub"], more: Partial<World> = {}): World => ({
+      scratch: join(temp, `scratch-${++worlds}`), home: fakeHome(), launch: [...OFFLINE, pi], limitMs: 90_000,
+      expected: () => expected, stub, ...more,
     });
-    await check("spend, open reservations and the next exposure stay within US$12", () => {
-      const claude = { setup: "A", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("A") };
-      assert.equal(claude.reserved.toFixed(2), "4.99");
-      const spentTo = (usd: number) => {
-        writeFileSync(copy, empty);
-        settle(copy, reserve(copy, row), [{ model: PI_MODEL, input: 0, read: 0, write5m: 0, write1h: 0, output: usd * 1e5 }]);
-      };
-      spentTo(3.9);
-      reserve(copy, claude);
-      assert.throws(() => reserve(copy, claude), /cap/);
-      spentTo(3.9);
-      assert.throws(() => reserve(copy, { ...claude, reserved: 8.2 }), /cap/);
-    });
-    await check("an unpriced or other model, or a run over its reservation, stops further runs", () => {
-      const claude = { setup: "B", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("B") };
-      for (const resolved of ["claude-unknown", "claude-sonnet-5-6"]) {
-        writeFileSync(copy, empty);
-        settle(copy, reserve(copy, claude), undefined, resolved);
-        assert.throws(() => reserve(copy, row), /no price|not claude-opus/);
-      }
-      writeFileSync(copy, empty);
-      const over = { model: PI_MODEL, input: 0, read: 0, write5m: 0, write1h: 0, output: 500_000 };
-      settle(copy, reserve(copy, row), [over]);
-      assert.throws(() => reserve(copy, row), /more than its reservation/);
-    });
-    await check("an unknown price, or no bound, is refused", () => {
-      writeFileSync(copy, empty);
-      assert.throws(() => reserve(copy, { ...row, model: "gpt-unknown" }), /no price/);
-      assert.throws(() => reserve(copy, { ...row, reserved: Number.NaN }), /no bound/);
-      assert.equal(readFileSync(copy, "utf8"), empty);
-    });
-    await check("unknown usage keeps its reservation; known usage is settled", () => {
-      writeFileSync(copy, empty);
-      settle(copy, reserve(copy, row), undefined);
-      assert.equal(committed(readLedger(copy).rows), 4);
-      settle(copy, reserve(copy, row), [{ model: PI_MODEL, input: 1000, read: 0, write5m: 0, write1h: 0, output: 100 }]);
-      assert.equal(committed(readLedger(copy).rows).toFixed(6), "4.003000");
-    });
-    await check("a damaged ledger is refused", () => {
-      const good = readFileSync(copy, "utf8");
-      const damaged = [
-        good.replace("0.003000", "0.000001"), good.replace(LEDGER[1], ""),
-        good.replace("| open |", "| settled |"), good.replace("4.000000", "-4"),
-      ];
-      for (const bad of damaged) {
+    const resultOf = (w: World, run = "S1-C-1") => JSON.parse(readFileSync(join(w.scratch, "runs", run, "result.json"), "utf8"));
+    const slot = async (w: World, attempt = "1") => {
+      await replay("S1", "C", attempt, w);
+      return resultOf(w, `S1-C-${attempt}`);
+    };
+
+    await check("the historical ledger is whole, a damaged copy is refused, and A/B's tables are unchanged", () => {
+      assert.equal(readLedger(report).rows.length, 6);
+      assert.match(ledgerSummary(), /^6 runs; US\$6\.603625 settled, US\$0\.000000 still reserved/);
+      const copy = join(temp, "REPORT.md");
+      const good = readFileSync(report, "utf8");
+      for (const bad of [good.replace("1.184622 |", "0.000001 |"), good.replace(LEDGER[1], ""), good.replace("| 4.990000 |", "| -4 |")]) {
         assert.notEqual(bad, good);
         writeFileSync(copy, bad);
-        assert.throws(() => reserve(copy, row), /damaged ledger/);
+        assert.throws(() => readLedger(copy), /damaged ledger/);
+      }
+      assert.equal(good.split("<!-- summary:begin -->")[1]!.split("<!-- summary:end -->")[0]!.trim(), summary().trim());
+    });
+
+    await check("A, B, S4 and a third attempt are refused and take no slot", async () => {
+      const w = world(undefined);
+      for (const setup of ["A", "B"]) await assert.rejects(replay("S1", setup, "1", w), /historical/);
+      await assert.rejects(replay("S4", "C", "1", w), /usage/);
+      await assert.rejects(replay("S1", "C", "3", w), /usage/);
+      assert.ok(!existsSync(w.scratch));
+    });
+
+    await check("the recorded fixtures of S1 to S3 are read from REPORT.md", () => {
+      for (const change of REPLAYED) {
+        const e = reported(change);
+        for (const value of [e.head, e.start, e.identity]) assert.match(value, /^[0-9a-f]{10,12}$/);
+        assert.match(e.hash, /^[0-9a-f]{64}$/);
       }
     });
-    await check("each setup has at most five replays", () => {
-      writeFileSync(copy, empty);
-      for (let i = 0; i < 5; i++) reserve(copy, { ...row, reserved: 0.1 });
-      assert.throws(() => reserve(copy, { ...row, reserved: 0.1 }), /replays/);
+
+    await check("a missing sign-in and one linked to a work installation are refused", () => {
+      assert.throws(() => signInFile(join(temp, "nobody")), /no personal sign-in/);
+      const linked = fakeHome();
+      const work = join(linked, ".pi/agent-work");
+      mkdirSync(work);
+      renameSync(join(linked, ".pi/agent/auth.json"), join(work, "auth.json"));
+      symlinkSync(join(work, "auth.json"), join(linked, ".pi/agent/auth.json"));
+      assert.throws(() => signInFile(linked), /work installation/);
+      const hard = fakeHome();
+      mkdirSync(join(hard, ".pi/agent-work"));
+      linkSync(join(hard, ".pi/agent/auth.json"), join(hard, ".pi/agent-work/auth.json"));
+      assert.throws(() => signInFile(hard), /work installation/);
+      const away = fakeHome();
+      renameSync(join(away, ".pi/agent/auth.json"), join(temp, "elsewhere.json"));
+      symlinkSync(join(temp, "elsewhere.json"), join(away, ".pi/agent/auth.json"));
+      assert.throws(() => signInFile(away), /outside/);
     });
-    await check("the diff arguments match exactly", () => {
-      assert.equal(
-        DIFF_COMMAND,
-        "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main",
-      );
-      assert.match(fileTools(clone, brief).reviewDiff(), /^\+two$/m);
+
+    await check("a sign-in that is no longer the link is left in place", () => {
+      const home = fakeHome();
+      const file = signInFile(home);
+      const dir = piDirectory(join(temp, "kept"), file);
+      assert.equal(statSync(dir).mode & 0o777, 0o700);
+      assert.deepEqual(readdirSync(dir).sort(), ["auth.json", "settings.json"]);
+      rmSync(join(dir, "auth.json"));
+      writeFileSync(join(dir, "auth.json"), "{}");
+      assert.match(dropDirectory(dir, file), /left in place/);
+      assert.ok(existsSync(join(dir, "auth.json")) && existsSync(file));
     });
-    await check("the file tools refuse paths outside the clone and brief", () => {
+
+    await check("every uncertainty about the route is refused", () => {
+      const good: RouteFacts = {
+        provider: PI_PROVIDER, model: PI_MODEL, baseUrl: PI_BASE_URL, registered: [], status: "stored", usingOAuth: true,
+        subscription: true, apiKeyAuth: false, signedWith: "OAuth", plan: "plus",
+      };
+      assert.equal(routeProblem(good), undefined);
+      const bad: Partial<RouteFacts>[] = [
+        { provider: "openai" }, { model: "gpt-6.3-astra" }, { baseUrl: `${PI_BASE_URL}/` }, { baseUrl: "https://example.com" },
+        { signedBaseUrl: "https://example.com" }, { registered: [PI_PROVIDER] }, { status: "runtime" },
+        { status: "environment" }, { status: "models_json_key" }, { status: undefined }, { usingOAuth: false },
+        { signedWith: "OPENAI_API_KEY" }, { signedWith: undefined }, { apiKeyAuth: true }, { subscription: false },
+        { plan: "business" }, { plan: "enterprise" }, { plan: "team" }, { plan: "self_serve_business_prolite" },
+        { plan: "free" }, { plan: undefined },
+      ];
+      for (const plan of ["plus", "prolite", "pro", "promax"]) assert.equal(routeProblem({ ...good, plan }), undefined);
+      for (const change of bad) assert.ok(routeProblem({ ...good, ...change }), JSON.stringify(change));
+      assert.match(routeProblem(good, "http://example.com")!, /not local/);
+      assert.equal(contradiction({}), undefined);
+      assert.equal(contradiction({ "x-codex-plan-type": "prolite", "x-codex-credits-has-credits": "False" }), undefined);
+      const reported: Record<string, string>[] = [
+        { "x-codex-plan-type": "business" }, { "x-codex-credits-has-credits": "True" }, { "x-codex-credits-unlimited": "true" },
+      ];
+      for (const headers of reported) assert.ok(contradiction(headers), JSON.stringify(headers));
+    });
+
+    await check("the gate lets one approved, signed request out and nothing else", async () => {
+      const out: string[] = [];
+      const real = (async (url: string) => (out.push(url), new Response())) as typeof fetch;
+      const endpoint = `${PI_BASE_URL}/codex/responses`;
+      const gate = wireGate(real, { endpoint, log: () => {} });
+      const post = (url: string, token = "t") => gate.fetch(url, { headers: { authorization: `Bearer ${token}` } });
+      await assert.rejects(post(endpoint), /blocked/);
+      gate.approve("t");
+      for (const [url, token] of [[endpoint, "other"], [`${endpoint}?x=1`, "t"], ["https://api.openai.com/v1/responses", "t"]]) {
+        await assert.rejects(post(url!, token), /blocked/);
+      }
+      await post(endpoint);
+      await assert.rejects(post(endpoint), /blocked/);
+      await assert.rejects(post("https://auth.openai.com/oauth/token"), /blocked/);
+      assert.deepEqual([out, gate.sent()], [[endpoint], 1]);
+    });
+
+    await check("the file tools refuse everything outside the clone and the brief", () => {
       const files = fileTools(clone, brief);
       assert.match(files.read(brief), /BRIEF-MARK/);
-      for (const path of ["../secret.txt", join(temp, "secret.txt"), ".git/config", "/etc/hosts"]) {
-        assert.throws(() => files.read(path), /outside|ignored|does not exist/);
+      assert.match(files.reviewDiff(), /^\+two$/m);
+      const outside = [
+        "../../secret.txt", join(temp, "secret.txt"), join(at, "beside.txt"), "link.txt", "folder/secret.txt", "folder",
+        ".git/config", "/etc/hosts", fileURLToPath(report), join(root, "package.json"),
+        join(homedir(), ".local/state/churn/x"), join(homedir(), ".claude/projects/x"),
+      ];
+      for (const path of outside) assert.throws(() => files.read(path), Error, path);
+      for (const path of ["..", "folder", root, join(homedir(), ".claude/projects")]) {
+        assert.throws(() => files.ls(path), Error, path);
+        assert.throws(() => files.grep("SECRET", path), Error, path);
       }
-      assert.throws(() => files.ls(".."), /outside/);
-      assert.throws(() => files.grep("SECRET", ".."), /outside/);
       assert.equal(files.grep("SECRET"), "no match");
-    });
-    await check("a worst case is above what the same bytes could cost", () => {
-      assert.ok(worstCase({ input: "x".repeat(1000) }) > 1.28);
-      assert.ok(worstCase({ input: "x".repeat(300_000) }) > worstCase({ input: "x".repeat(200_000) }) + 1);
+      for (const path of [undefined, brief, "a.txt"]) assert.ok(allowedPath({ clone, brief }, path));
+      for (const path of outside) assert.ok(!allowedPath({ clone, brief }, path) || !existsSync(resolve(clone, path)), path);
     });
 
-    // Pi itself, against the stub. No sign-in is linked, and the key is made up.
-    const claim = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "stub" } })).toString("base64url");
-    const pi = async (name: string, capUsd: number, turns: Parameters<typeof stubProvider>[0]) => {
-      const stub = await stubProvider(turns);
-      const runDir = join(temp, name);
-      const dir = join(runDir, "agent");
-      mkdirSync(dir, { recursive: true });
-      const madeUp = { type: "oauth", access: `x.${claim}.x`, refresh: "x", expires: 4e12, accountId: "stub" };
-      writeFileSync(join(dir, "auth.json"), JSON.stringify({ "openai-codex": madeUp }), { mode: 0o600 });
-      const config = { clone, brief, capUsd, log: join(runDir, "guard.jsonl"), stubUrl: stub.url };
+    const INHERITED = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_LEAN_SENTINEL"];
+    const stub = await stubProvider([
+      { calls: [["review_diff", {}], ["read", { path: brief }]] },
+      { calls: [["read", { path: "../../secret.txt" }], ["read", { path: "link.txt" }], ["ls", { path: ".." }], ["grep", { pattern: "SECRET", path: temp }]] },
+      { calls: [["ls", {}]] },
+    ]);
+    const good = world({ url: stub.url });
+    await check("four requests go out on a verified route, with four tools and no spending decision", async () => {
+      const saved = INHERITED.map((name) => [name, process.env[name]] as const);
+      for (const name of INHERITED) process.env[name] = "/nowhere/SENTINEL";
+      let result;
       try {
-        const run = await runReviewer(config, dir, runDir);
-        return { ...run, received: stub.received };
+        for (const name of Object.keys(piEnvironment())) assert.ok(["HOME", "USER", "TMPDIR", "LANG", "PATH"].includes(name), name);
+        result = await slot(good);
       } finally {
-        stub.stop();
+        for (const [name, value] of saved) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+      assert.equal(result.status, "completed", result.reason);
+      assert.equal(stub.received.length, 4);
+      for (const request of stub.received) assert.deepEqual(offeredTools(request), TOOLS);
+      assert.doesNotMatch(JSON.stringify(stub.received), /SECRET-MARK/);
+      assert.deepEqual([result.modelCalls, result.requestsBuilt, result.requests.length], [4, 4, 4]);
+      assert.deepEqual(result.requests[0].usage, { model: PI_MODEL, input: 600, read: 400, write5m: 0, write1h: 0, output: 10 });
+      assert.equal(result.requests[3].stopReason, "stop");
+      assert.equal(result.listPriceEquivalent.label, "complete");
+      assert.deepEqual(result.toolCalls, { review_diff: 1, read: 3, ls: 2, grep: 1 });
+      assert.deepEqual(result.refusedCalls.map((c: any) => c.tool).sort(), ["grep", "ls", "read", "read"]);
+      assert.deepEqual(result.contaminated, []);
+      assert.equal(result.fixture.after, "unchanged");
+      assert.match(result.final, /OUTCOME: approve$/);
+      assert.equal(result.sentPromptSha256.length, 1);
+      assert.equal(result.billingAttestation, OWNER_ATTESTATION);
+      const guard = readFileSync(join(good.scratch, "runs/S1-C-1/guard.jsonl"), "utf8");
+      assert.doesNotMatch(guard, /approved|spent|worst|cap|SENTINEL/);
+      const env: string[] = jsonl(join(good.scratch, "runs/S1-C-1/guard.jsonl")).find((g) => g.env).env;
+      for (const name of INHERITED.filter((n) => n !== "PI_CODING_AGENT_DIR")) assert.ok(!env.includes(name), name);
+      assert.doesNotMatch(JSON.stringify([result, guard]), new RegExp(fakeSignIn().access.replaceAll(".", "\\.")));
+      assert.equal(result.signInCleanup, "the link was removed");
+      assert.deepEqual(readdirSync(join(good.scratch, "runs/S1-C-1/pi-agents")), []);
+      assert.equal(statSync(join(good.scratch, "runs/S1-C-1")).mode & 0o777, 0o700);
+      assert.ok(existsSync(join(good.home, ".pi/agent/auth.json")));
+    });
+    stub.stop();
+
+    await check("a used slot is refused and its record stays", async () => {
+      const before = readFileSync(join(good.scratch, "runs/S1-C-1/result.json"), "utf8");
+      await assert.rejects(replay("S1", "C", "1", good), /slot S1-C-1 is used/);
+      assert.equal(readFileSync(join(good.scratch, "runs/S1-C-1/result.json"), "utf8"), before);
+    });
+
+    /** A run that must end with nothing received, here or at another local address. */
+    const refused = async (why: RegExp, build: (url: string, other: string) => World, also: (result: any) => void = () => {}) => {
+      const [main, other] = [await stubProvider(), await stubProvider()];
+      try {
+        const result = await slot(build(main.url, other.url));
+        assert.equal(result.status, "refused", JSON.stringify(result));
+        assert.match(result.reason, why);
+        assert.deepEqual([main.received.length, other.received.length], [0, 0], result.reason);
+        also(result);
+      } finally {
+        main.stop();
+        other.stop();
       }
     };
-    await check("Pi offers exactly the four tools, runs them, and refuses a path outside", async () => {
-      const calls: [string, object][] = [
-        ["review_diff", {}], ["read", { path: brief }], ["read", { path: "../secret.txt" }], ["ls", { path: ".." }],
-        ["grep", { pattern: "SECRET", path: temp }],
-      ];
-      const run = await pi("tools", 4, [{ calls }]);
-      assert.equal(run.failed, undefined);
-      assert.equal(run.received.length, 2);
-      for (const request of run.received) assert.deepEqual(offeredTools(request), TOOLS);
-      const outputs: string[] = run.received[1].input
-        .filter((i: any) => i.type === "function_call_output")
-        .map((i: any) => JSON.stringify(i.output));
-      assert.equal(outputs.length, 5);
-      assert.match(outputs[0]!, /\+two/);
-      assert.match(outputs[1]!, /BRIEF-MARK/);
-      for (const output of outputs.slice(2)) assert.match(output, /outside the repository/);
-      assert.doesNotMatch(JSON.stringify(run.received), /SECRET-MARK/);
-      assert.equal(run.usage?.length, 2);
-      assert.deepEqual(run.usage![0], { model: PI_MODEL, input: 600, read: 400, write5m: 0, write1h: 0, output: 10 });
+
+    await check("the live endpoint's own settings pass the preflight, which sends nothing and takes no slot", async () => {
+      const w = world(undefined);
+      const seen = JSON.parse(await preflight(w));
+      assert.deepEqual([seen.mayRun, seen.refusal, seen.modelRequests], [true, null, 0]);
+      assert.deepEqual(
+        [seen.route.baseUrl, seen.route.status, seen.route.signedWith, seen.route.subscription],
+        [PI_BASE_URL, "stored", "OAuth", true],
+      );
+      assert.ok(!existsSync(join(w.scratch, "runs")));
     });
-    await check("an aborted Pi request never reaches the provider", async () => {
-      const run = await pi("abort", 0.01, []);
-      assert.equal(run.received.length, 0);
-      assert.ok(run.guard[0].refused);
-      assert.deepEqual(run.usage, []);
+    const CREDITS = { "x-codex-plan-type": "plus", "x-codex-credits-has-credits": "True" };
+    await check("an answer that reports credits stops the run and every later slot", async () => {
+      const local = await stubProvider([{ calls: [["ls", {}]], headers: CREDITS }]);
+      try {
+        const w = world({ url: local.url });
+        const result = await slot(w);
+        assert.equal(result.status, "refused", result.reason);
+        assert.match(result.routeContradiction, /has-credits/);
+        assert.equal(local.received.length, 1);
+        const next = await slot(w, "2");
+        assert.equal(next.status, "refused");
+        assert.match(next.reason, /ask the owner/);
+        assert.equal(JSON.parse(await preflight(w)).mayRun, false);
+        assert.equal(local.received.length, 1);
+      } finally {
+        local.stop();
+      }
     });
-    await check("Pi stops before the request that could pass the run's reservation", async () => {
-      // The first answer alone costs more than the cap leaves.
-      const run = await pi("second", 3, [{ calls: [["ls", {}]], output: 200_000 }]);
-      assert.equal(run.received.length, 1);
-      assert.equal(run.guard.filter((g) => g.refused).length, 1);
-      assert.equal(run.usage?.length, 1);
+    await check("an API key, stored or given, and a plan that is not personal are refused", async () => {
+      await refused(/sign-in|list|read/, (url) => world({ url }, { home: fakeHome({ type: "api_key", key: "made-up" }) }));
+      await refused(/from runtime/, (url) => world({ url }, { extra: ["--api-key", "made-up"] }));
+      await refused(/plan \(business\)/, (url) => world({ url }, { home: fakeHome(fakeSignIn("business")) }));
+      await refused(/no personal sign-in/, (url) => world({ url }, { home: join(temp, "nobody") }));
+    });
+    const models = (dir: string, providers: object) => writeFileSync(join(dir, "models.json"), JSON.stringify({ providers }));
+    await check("another endpoint, provider or model is refused", async () => {
+      await refused(/base URL/, (url, other) => world({ url, registerUrl: other }));
+      await refused(/base URL/, (url, other) =>
+        world({ url, noRegister: true }, { addTo: (dir) => models(dir, { "openai-codex": { baseUrl: other } }) }));
+      await refused(/provider other/, (url, other) =>
+        world({ url }, {
+          model: "other/other-model",
+          addTo: (dir) => models(dir, { other: { baseUrl: other, api: "openai-responses", apiKey: "made-up", models: [{ id: "other-model" }] } }),
+        }));
+      await refused(/model gpt-6\.3-astra/, (url) => world({ url }, { model: "openai-codex/gpt-6.3-astra" }));
+      await refused(/could not be read/, () => world({ url: "http://192.0.2.1:80" }));
+    });
+    await check("the gate still sends nothing when the refusal does not abort Pi's request", async () => {
+      const main = await stubProvider([{ calls: [["ls", {}]], headers: CREDITS }]);
+      try {
+        const w = world({ url: main.url, noAbort: true });
+        const result = await slot(w);
+        assert.equal(result.status, "refused", result.reason);
+        assert.ok(jsonl(join(w.scratch, "runs/S1-C-1/guard.jsonl")).some((g) => g.blocked && g.inference));
+        assert.equal(main.received.length, 1);
+      } finally {
+        main.stop();
+      }
     });
 
-    await check("a gateway, custom endpoint or injected key is refused, and Claude variables are dropped", () => {
-      const routes = [
-        "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+    await check("fixture drift refuses before Pi starts, and the refusal is recorded", async () => {
+      const drifts: [() => void, () => void][] = [
+        [() => writeFileSync(join(clone, "new.txt"), "x"), () => rmSync(join(clone, "new.txt"))],
+        [() => writeFileSync(brief, "BRIEF-MARK \n"), () => writeFileSync(brief, "BRIEF-MARK\n")],
+        [() => git("checkout", "--quiet", "main"), () => git("checkout", "--quiet", "change")],
       ];
-      for (const name of routes) assert.throws(() => cleanEnv({ [name]: "x" }), /refused/);
-      assert.deepEqual(
-        cleanEnv({ HOME: "/h", CLAUDE_CONFIG_DIR: "/c", CLAUDE_EFFORT: "max", CLAUDECODE: "1" }),
-        { HOME: "/h", CLAUDE_CONFIG_DIR: "/c" },
-      );
-    });
-    await check("session-start text loses the lines about sampled orders", () => {
-      const text =
-        "SessionStart hook additional context: > brief\n- Read the brief at /x (session 1)\n" +
-        "- Fix the thing (`orders/fix-the-thing-when-it-b.md`)\n- kept";
-      assert.equal(sessionText(text, ["fix-the-thing-when-it-breaks"]), "> brief\n- kept");
-    });
-    await check("A and B render with their differences, their denies and no hook of the owner's", async () => {
-      const memory = { url: "http://127.0.0.1:1", data: join(temp, "data"), sessionText: "text" };
-      for (const setup of ["A", "B"] as const) {
-        const argv = await claudeLaunch(setup, { clone, brief }, join(temp, "launch", setup), memory);
-        const after = (flag: string) => argv[argv.indexOf(flag) + 1]!;
-        const settings = JSON.parse(readFileSync(after("--settings"), "utf8"));
-        const mcp = JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers;
-        assert.doesNotMatch(JSON.stringify(settings.hooks ?? {}), /ai-memory/);
-        for (const dir of [root.replace(/\/$/, ""), join(homedir(), ".claude"), join(homedir(), ".local/state/churn")]) {
-          assert.ok(settings.permissions.deny.includes(`Read(/${dir}/**)`), dir);
-        }
-        assert.equal(after("--permission-mode"), "dontAsk");
-        assert.equal(after("--max-budget-usd"), String(CLAUDE_BUDGETS[setup]));
-        assert.equal(after("--model"), "opus");
-        if (setup === "A") {
-          assert.ok(mcp["ai-memory"].args.includes(memory.url));
-          assert.ok(argv.includes("--append-system-prompt-file"));
-        } else {
-          assert.deepEqual(mcp, {});
-          assert.equal(settings.hooks, undefined);
-          assert.equal(after("--tools"), "Read,Grep,Glob,Bash");
-          assert.ok(!argv.includes("--append-system-prompt-file"));
-          assert.doesNotMatch(readFileSync(after("--system-prompt-file"), "utf8"), /# AGENTS\.md/);
-          assert.deepEqual(settings.permissions.allow.filter((r: string) => r.startsWith("Bash(")), [`Bash(${DIFF_COMMAND})`]);
+      for (const [drift, undo] of drifts) {
+        drift();
+        try {
+          await refused(/differs from the record/, (url) => world({ url }), (result) => assert.equal(result.fixture.verified, false));
+        } finally {
+          undo();
         }
       }
+      verifyFixture(expected);
+      for (const e of [{ head: "0".repeat(40) }, { identity: "0".repeat(12) }, { start: "0".repeat(40) }]) {
+        assert.throws(() => verifyFixture({ ...expected, ...e }), /differs/);
+      }
     });
-    await check("the audit flags a read outside the clone and brief", () => {
-      const found = { clone, brief };
-      const bash = (command: string) => ({ name: "Bash", input: { command } });
-      const good = [bash(DIFF_COMMAND), bash(`cat ${clone}/a.txt`), bash('grep "~~~~" a.txt'), { name: "Read", input: { file_path: brief } }];
-      assert.equal(outside(good, found).length, 0);
-      const bad = [
-        bash("cat ../secret.txt"), bash("cat $HOME/x"), bash("cat ~/x"), bash("ls ~"), bash("grep x /etc/hosts"),
-        { name: "Read", input: { file_path: "/etc/hosts" } }, { name: "WebFetch", input: {} },
-      ];
-      assert.equal(outside(bad, found).length, bad.length);
-    });
-    await check("only S1 to S3 are replayed", async () => {
-      const before = readFileSync(report, "utf8");
-      for (const setup of ["A", "B", "C"]) await assert.rejects(replay("S4", setup), /usage/);
-      assert.equal(readFileSync(report, "utf8"), before);
-    });
-    await check("the throwaway memory store serves the twelve tools a reviewer saw", async () => {
-      const store = await memoryStore(join(temp, "memory"));
+
+    const scripted = async (turns: Turn[], more: Partial<World> = {}) => {
+      const local = await stubProvider(turns);
       try {
-        const bridge = spawn("ai-memory", ["mcp-bridge", "--profile", "core", "--data-dir", store.data, "--server-url", store.url], {
-          env: { ...store.env, CLAUDE_CODE_SESSION_ID: randomUUID() }, stdio: ["pipe", "pipe", "ignore"],
-        });
-        const send = (message: object) => bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-        const client = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "selfcheck", version: "0" } };
-        send({ id: 1, method: "initialize", params: client });
-        send({ method: "notifications/initialized" });
-        send({ id: 2, method: "tools/list" });
-        let output = "";
-        const names = await new Promise<string[]>((done, fail) => {
-          const limit = setTimeout(() => fail(new Error("no tool list")), 20_000);
-          bridge.stdout.on("data", (chunk) => {
-            output += chunk;
-            const listed = output.split("\n").slice(0, -1).map((l) => JSON.parse(l)).find((m) => m.id === 2);
-            if (!listed) return;
-            clearTimeout(limit);
-            done(listed.result.tools.map((t: any) => t.name));
-          });
-        }).finally(() => bridge.kill());
-        const core = [
-          "feedback", "handoff_accept", "handoff_list", "message_cancel", "message_list", "message_pop", "message_send",
-          "patch_page", "query", "read_page", "recent", "write_page",
-        ];
-        assert.deepEqual(names.sort(), core.map((n) => `memory_${n}`));
+        return await slot(world({ url: local.url }, more));
       } finally {
-        store.stop();
+        local.stop();
       }
+    };
+    await check("a request without usage leaves a partial total, and each request is priced by itself", async () => {
+      const long = { input_tokens: 300_000, output_tokens: 1000, total_tokens: 301_000 };
+      const result = await scripted([{ calls: [["ls", {}]], usage: long }, { calls: [["ls", {}]], usage: null }, {}]);
+      assert.equal(result.status, "completed", result.reason);
+      assert.equal(result.requests[0].usd, (300_000 * 4 + 1000 * 15) / 1e6);
+      assert.equal(result.requests[1].usage, null);
+      assert.equal(result.requests[1].usd, null);
+      assert.equal(result.requests[2].usd, (600 * 2 + 400 * 0.1 + 10 * 10) / 1e6);
+      assert.deepEqual(result.listPriceEquivalent, { usd: result.requests[0].usd + result.requests[2].usd, label: "partial (2 of 3)" });
+      assert.deepEqual(listPrice([{ n: 1, usage: null, usd: null, stopReason: null }]), { usd: null, label: "unavailable" });
+    });
+    await check("an unexpected tool or a changed clone is contamination; no OUTCOME is a failure", async () => {
+      const result = await scripted([{ calls: [["bash", { command: "cat /etc/hosts" }]], before: () => writeFileSync(join(clone, "new.txt"), "x") }, { text: "no verdict" }]);
+      rmSync(join(clone, "new.txt"));
+      assert.equal(result.status, "failed");
+      assert.match(result.reason, /OUTCOME/);
+      assert.deepEqual(result.contaminated, ["unexpected tool bash", "the fixture or brief changed"]);
+      assert.equal(result.refusedCalls[0].tool, "bash");
+    });
+    await check("a stuck run is ended and recorded, its unanswered request without usage", async () => {
+      const result = await scripted([{ calls: [["ls", {}]] }, { hang: true }], { limitMs: 8_000 });
+      assert.equal(result.status, "stuck", result.reason);
+      assert.deepEqual([result.modelCalls, result.requests[1].usage], [2, null]);
+      assert.equal(result.listPriceEquivalent.label, "partial (1 of 2)");
+      assert.equal(result.signInCleanup, "the link was removed");
+      const cut = join(temp, "cut.jsonl");
+      writeFileSync(cut, '{"a":1}\n{"b":');
+      assert.deepEqual(jsonl(cut), [{ a: 1 }]);
+    });
+    await check("nothing that looks like a credential is kept", () => {
+      for (const secret of [fakeSignIn().access.replace("x.", "eyJ0."), "Bearer abc", `sk-${"a".repeat(30)}`]) {
+        assert.doesNotMatch(redact(`failed: ${secret}`), /eyJ0|abc|aaaa/);
+      }
+      assert.equal(redact('token refresh response missing fields: {"a":1}'), "the sign-in could not be renewed");
     });
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -1463,10 +1650,11 @@ async function selfcheck() {
 const [command, ...rest] = process.argv.slice(2);
 const flag = command === "run" ? undefined : rest[0];
 const commands: Record<string, () => string | Promise<string>> = {
-  account, select: selection, prepare, summary, run: () => replay(rest[0]!, rest[1]!), ledger: ledgerSummary, selfcheck,
+  account, select: selection, prepare, summary, preflight: () => preflight(),
+  run: () => replay(rest[0]!, rest[1]!, rest[2]!), ledger: ledgerSummary, selfcheck,
 };
 if (!commands[command!]) {
-  throw new Error("usage: replay.ts account|select|prepare|summary [--check | --write] | run <change> <setup> | ledger | selfcheck");
+  throw new Error("usage: replay.ts account|select|prepare|summary [--check | --write] | preflight | run <change> C <1|2> | ledger | selfcheck");
 }
 const output = await commands[command!]!();
 if (!flag) console.log(output);
