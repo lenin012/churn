@@ -3,6 +3,6 @@ platform:
   os: macos
   arch: aarch64
 setupCommands:
-  - 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
+  - '. "$HOME/.nvm/nvm.sh" && nvm use && npm ci'
 x-churn:
   machine: local

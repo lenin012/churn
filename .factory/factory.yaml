@@ -49,35 +49,35 @@ x-churn:
   # `HOME`, and the tests set the rest themselves. Name any other in the check's `inheritEnv`.
   checks:
     install:
-      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm ci'
+      run: '. "$HOME/.nvm/nvm.sh" && nvm use && npm ci'
       level: merge
       timeoutMinutes: 5
       workerDefault: false
     typecheck:
-      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" npm run typecheck'
+      run: '. "$HOME/.nvm/nvm.sh" && nvm use && npm run typecheck'
       level: station
       timeoutMinutes: 5
     unit:
-      run: 'export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"; node scripts/test-layers.mjs placement && node scripts/test-layers.mjs run unit'
+      run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs placement && node scripts/test-layers.mjs run unit'
       level: station
       timeoutMinutes: 5
       runFiles:
         files: "packages/*/test/unit/**/*.test.ts"
-        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files unit'
+        run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs files unit'
     rules:
-      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs run rules'
+      run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs run rules'
       level: station
       timeoutMinutes: 5
       runFiles:
         files: "packages/*/test/rules/**/*.test.ts"
-        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files rules'
+        run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs files rules'
     integration:
-      run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs run integration'
+      run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs run integration'
       level: full
       timeoutMinutes: 25
       runFiles:
         files: "packages/*/test/integration/**/*.test.ts"
-        run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files integration'
+        run: '. "$HOME/.nvm/nvm.sh" && nvm use && node scripts/test-layers.mjs files integration'
   # An order in a lane follows that lane's blueprint, not the one below (ADR 0081).
   lanes:
     build:
@@ -262,7 +262,7 @@ x-churn:
         screen before it lands. Not for other code.
       checks:
         design:
-          run: 'export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"; node --test herdr-app/test/studio-ui.test.js && node herdr-app/test/check-layout.mjs'
+          run: '. "$HOME/.nvm/nvm.sh" && nvm use && node --test herdr-app/test/studio-ui.test.js && node herdr-app/test/check-layout.mjs'
           level: merge
           timeoutMinutes: 5
       blueprint:
