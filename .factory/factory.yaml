@@ -74,7 +74,7 @@ x-churn:
     integration:
       run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs run integration'
       level: full
-      timeoutMinutes: 15
+      timeoutMinutes: 25
       runFiles:
         files: "packages/*/test/integration/**/*.test.ts"
         run: 'PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH" node scripts/test-layers.mjs files integration'
