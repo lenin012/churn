@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { AllowanceRejection, Direction } from "@churn/contracts";
+import type { AdrNumbering, AllowanceRejection, Direction } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
@@ -640,6 +640,17 @@ export const migrations = [
   // A request's opt-in to curator defaults, and the defaults taken for it (ADR 0097).
   `ALTER TABLE requests ADD COLUMN assume_defaults INTEGER NOT NULL DEFAULT 0 CHECK (assume_defaults IN (0, 1));
    ALTER TABLE requests ADD COLUMN taken_defaults TEXT NOT NULL DEFAULT '[]';`,
+  // The ADR numbers that Hand in gave each work order. A row is never deleted when its order ends, so that its number
+  // is not given again (ADR 0098).
+  `CREATE TABLE adr_numbers (
+     order_id TEXT NOT NULL REFERENCES orders,
+     number INTEGER NOT NULL,
+     decision TEXT NOT NULL,
+     directory TEXT NOT NULL,
+     filename_pattern TEXT NOT NULL,
+     reserved_at TEXT NOT NULL,
+     PRIMARY KEY (order_id, number)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1706,6 +1717,21 @@ export interface DraftOrder {
   kind: string;
   need: string;
   files: string[];
+  /** A description of each ADR that the order is to write. */
+  adrs?: string[];
+}
+
+/** An ADR number that Hand in gave a work order, and where the project wanted its file then. */
+export type ReservedAdr = { number: number; decision: string } & AdrNumbering;
+
+export function adrNumbersOf(db: Db, orderId: string): ReservedAdr[] {
+  return db
+    .prepare(
+      `SELECT number, decision, directory, filename_pattern AS filenamePattern FROM adr_numbers
+       WHERE order_id = ? ORDER BY number`,
+    )
+    .all(orderId)
+    .map((row) => ({ ...row }) as unknown as ReservedAdr);
 }
 
 /** What the completion of a feature needs from its draft. */
@@ -1827,6 +1853,8 @@ export function handIn(
     lane?: string | null;
     homePatch?: boolean;
     provenance?: Provenance;
+    /** `highest` is the highest ADR number on the default branch. It is read only for an order that writes an ADR. */
+    adrNumbering?: AdrNumbering & { highest: () => number };
   },
   ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
   featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
@@ -1842,13 +1870,34 @@ export function handIn(
       db.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
         requestId, repo, feature.title, feature.target, JSON.stringify(feature.brief), now());
     }
-    const orders = ordersOf(entries).map(({ id, after, ...order }) => {
+    let highest: number | undefined;
+    const reserveAdrs = (orderId: string, adrs: string[]) => {
+      // A draft that was stored before blank descriptions were refused takes no number for one.
+      const decisions = adrs.filter((decision) => decision.trim());
+      if (!factory.adrNumbering || !decisions.length) return;
+      const { directory, filenamePattern } = factory.adrNumbering;
+      highest ??= factory.adrNumbering.highest();
+      // By the factory and not the repository's path, which a moved checkout changes.
+      const { reserved } = db
+        .prepare("SELECT MAX(number) AS reserved FROM adr_numbers JOIN orders USING (order_id) WHERE factory = ?")
+        .get(factory.id)!;
+      const first = Math.max(highest, Number(reserved ?? 0)) + 1;
+      const insert = db.prepare(
+        `INSERT INTO adr_numbers (order_id, number, decision, directory, filename_pattern, reserved_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      decisions.forEach((decision, index) => {
+        insert.run(orderId, first + index, decision, directory, filenamePattern, now());
+      });
+    };
+    const orders = ordersOf(entries).map(({ id, after, adrs = [], ...order }) => {
       const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
       const { orderId, slug } = insertOrder(db, {
         ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
         homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch, provenance: factory.provenance,
       });
       made.set(id, orderId);
+      reserveAdrs(orderId, adrs);
       if (feature) {
         db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(orderId, requestId, id);
       }
@@ -4227,7 +4276,7 @@ export const recordTables: [table: string, where: string][] = [
   ...["orders", "tasks", "attempts", "proofs", "events"].map((table): [string, string] => [table, isMoved("order_id")]),
   ["decisions", `event_id IN (SELECT event_id FROM events WHERE ${isMoved("order_id")})`],
   ...["queued_starts", "order_dependencies", "holds", "check_passes", "foreman_merges", "merges", "foreman_runs", "test_line",
-    "home_patches"]
+    "home_patches", "adr_numbers"]
     .map((table): [string, string] => [table, isMoved("order_id")]),
   ["gate_runs", isMoved("order_id")],
   ["owner_gates", isMoved("order_id")],

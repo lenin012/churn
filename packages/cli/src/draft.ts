@@ -493,6 +493,10 @@ function unasked(
   return problems;
 }
 
+/** An empty list, or a blank description: neither names an ADR. */
+const namesNoAdr = (needs: string | string[] | null | undefined) =>
+  (Array.isArray(needs) && !needs.length) || adrsOf(needs).some((description) => !collapse(description));
+
 /** Checks what a work order draft and a feature share, and returns what their other checks need. */
 function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decisions">, repo: string) {
   const problems: string[] = [];
@@ -518,7 +522,7 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
   };
 
   const needed = adrsOf(decisions.needs_adr).map(collapse);
-  if ((Array.isArray(decisions.needs_adr) && !needed.length) || needed.includes("")) {
+  if (namesNoAdr(decisions.needs_adr)) {
     problems.push("decisions.needs_adr has an empty list or a blank description; describe each ADR, or use null.");
   }
   for (const description of repeated(needed.filter(Boolean))) {
@@ -651,6 +655,11 @@ export function groundFeature(feature: FeatureDraft, repo: string, rules: Rules)
   const needed = new Set(descriptions(feature.decisions.needs_adr));
   const writers = new Map<string, string[]>();
   for (const { id, needs_adr } of slices) {
+    if (namesNoAdr(needs_adr)) {
+      problems.push(
+        `Slice ${id}'s needs_adr has an empty list or a blank description; name each ADR that it writes, or leave it out.`,
+      );
+    }
     for (const description of descriptions(needs_adr)) {
       writers.set(description, [...(writers.get(description) ?? []), id]);
     }

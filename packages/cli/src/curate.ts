@@ -18,7 +18,8 @@ import {
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
-import { type FeatureDraft, operationProblem, type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
+import { highestAdrNumber } from "./adr-numbers.ts";
+import { adrsOf, type FeatureDraft, operationProblem,type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
 import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
@@ -365,7 +366,8 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
     const { lane, lane_reason, ...shown } = draft;
     const goal = [section("Work order", shown), ...decisionsOf(draft.decided, entries)].join("\n\n");
     const files = [...draft.scope.change, ...draft.scope.add];
-    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [], kind: draft.kind, need: draft.need, files }];
+    const adrs = adrsOf(draft.decisions.needs_adr);
+    return [{ id: "order", title: draft.title, slug: slugOf(draft.title), goal, after: [], kind: draft.kind, need: draft.need, files, adrs }];
   }
   const feature = entry.feature as FeatureDraft;
   return feature.slices.map((slice) => {
@@ -380,7 +382,7 @@ function ordersOf(entries: RequestRow["entries"]): DraftOrder[] {
     const files = [...slice.touches, ...slice.adds];
     return {
       id: slice.id, title: slice.title, slug: slugOf(slice.title), goal, after: slice.after,
-      kind: slice.kind, need: feature.need, files,
+      kind: slice.kind, need: feature.need, files, adrs: adrsOf(slice.needs_adr),
     };
   });
 }
@@ -435,7 +437,7 @@ function wholeFeatureOf(entries: RequestRow["entries"]): DraftOrder[] {
     ...decisionsOf(decided, entries),
   ].join("\n\n");
   const files = [...new Set(slices.flatMap((slice) => [...slice.touches, ...slice.adds]))];
-  return [{ id: "feature", title, slug: slugOf(title), goal, after: [], kind: "feat", need, files }];
+  return [{ id: "feature", title, slug: slugOf(title), goal, after: [], kind: "feat", need, files, adrs: adrsOf(decisions.needs_adr) }];
 }
 
 /**
@@ -515,7 +517,12 @@ export async function handInDraft(
   // Its lane and route are fixed here, in the transaction that makes its orders.
   const make = () => {
     const provenance: Provenance | undefined = automatic ? "automatic_hand_in" : by;
-    const made = { id: definition.id, hash, leadPid, homeCommit, provenance };
+    const numbering = definition.adrNumbering;
+    const adrNumbering = numbering && {
+      ...numbering,
+      highest: () => highestAdrNumber(repo, definition.merge.target, numbering),
+    };
+    const made = { id: definition.id, hash, leadPid, homeCommit, provenance, adrNumbering };
     // No lane is chosen for one already handed in, so that a repeat neither fails nor changes it.
     if (requestById(db, requestId).state !== "drafted") return handIn(db, requestId, made, ordersOf);
     const laneDraft = laneDraftOf(requestEntries(db, requestId));

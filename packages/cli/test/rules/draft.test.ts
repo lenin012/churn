@@ -319,6 +319,8 @@ test("a slice may leave needs_adr out", () => {
 });
 
 const blank = "decisions.needs_adr has an empty list or a blank description; describe each ADR, or use null.";
+const blankSlice =
+  "Slice s1's needs_adr has an empty list or a blank description; name each ADR that it writes, or leave it out.";
 
 const adrCases: [string, FeatureDraft, string][] = [
   ["no slice has it", needing("A store."), 'No slice has "A store." in its needs_adr; add it to the slice that writes that ADR.'],
@@ -337,8 +339,12 @@ const adrCases: [string, FeatureDraft, string][] = [
     needing(null, "A store."),
     'Slice s1 has "A store." in its needs_adr, which decisions.needs_adr does not have.',
   ],
-  ["a blank description", needing("  ", "  "), blank],
+  ["a blank description", needing("  "), blank],
   ["an empty list", needing([]), blank],
+  ["a slice with a blank description", needing(null, "  "), blankSlice],
+  ["a slice with an empty string", needing(null, ""), blankSlice],
+  ["a slice with an empty list", needing(null, []), blankSlice],
+  ["a slice with a blank entry beside its ADR", needing("A store.", ["A store.", " "]), blankSlice],
   ["a description twice", needing(["A store.", "A  store."], "A store."), 'decisions.needs_adr has "A store." twice.'],
 ];
 
