@@ -735,7 +735,7 @@ reporting:
 
 #### Prompt cache lifetime
 
-A factory may ask Claude Code for a prompt cache lifetime, `5m` or `1h`, for all its roles in `factory.yaml` ([ADR 0107](adr/0107-share-claude-code-worker-cache-lifetime.md), proposed):
+A factory may ask Claude Code for a prompt cache lifetime, `5m` or `1h`, for all its roles in `factory.yaml` ([ADR 0108](adr/0108-set-worker-cache-lifetime-at-launch.md), proposed):
 
 ```yaml
 workerDefaults:
@@ -752,12 +752,26 @@ x-churn:
 
 It needs Claude Code v2.1.242 or later. A role with a lifetime writes it to both `promptCacheTtl`, for the main conversation, and `subagentPromptCacheTtl`, for subagents, workflows and helper requests. A role without one writes neither. A role on another harness does not inherit the default. It is a request: only the recorded usage shows what was billed.
 
+A Claude Code worker's launch also sets its environment, because Claude Code ranks these variables above the settings. It removes `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` and `ENABLE_PROMPT_CACHING_1H`, also where an account's `env` or a secret sets them, and then sets:
+
+| Lifetime | Settings | Variables |
+|---|---|---|
+| `5m` | both `"5m"` | `FORCE_PROMPT_CACHING_5M=1` |
+| `1h` | both `"1h"` | `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`, both `1h` |
+| unset | neither | none |
+
+Managed settings may still interfere. Your driver session and checks are not affected.
+
 - **Which to choose:** a five-minute cache write costs less, but a run that pauses for longer has to write its expired context again. Give `1h` to a role that often waits longer than that, such as one that waits on `churn check`.
 - **Leaving it out:** Claude Code then chooses. On a subscription within plan usage, that is one hour for the main conversation.
 - **Turning it on:** if you have a runtime release, run `churn update` first, because an older runtime refuses the key.
 - **Comparing:** after the update, read `usage.window.byRole.<role>.tokens` and the role's list price in a `churn report` window that starts after the change.
 - **Checking one order:** run `churn timing <order>` on a new order. An attempt of a `5m` role should show a positive count for 5 minutes (`cacheCreation5m` with `--json`) and 0 for 1 hour (`cacheCreation1h`), and one of a `1h` role the reverse.
 - **Reading the counts:** `not recorded` is not zero. If the two counts add up to less than the cache creation (`cacheCreation`), the rest has no recorded lifetime. A price at the 5-minute rate proves nothing.
+- **Wrong-lifetime writes:** `churn report` gives, for each role of the window, `wrongLifetimeRuns` and `wrongLifetimeTokens`, and `churn timing` a `cache writes` line under each role. The first counts the attempts that wrote any cache tokens at the lifetime that their launch did not ask for, and the second sums those tokens.
+- **What is not counted:** an attempt is unknown where its launch recorded no lifetime (also every attempt from before the record), where its cache writes have no split, or where part of them is unsplit and none of the rest is at the wrong lifetime.
+- **Reading a zero:** it does not prove that every request complied. Unknown attempts are not counted, and attempts with lower-bound tokens leave requests out.
+- **Watching an update:** after `churn update`, read `churn report --days 1` for the settled attempts launched since. This is your own observation, not a merge check or a stop rule, and it guarantees nothing about helper requests whose lifetime the server controls.
 
 Churn's own factory sets the `5m` default, and `1h` for the tester-fixer and the integration worker, which wait on checks. Before the owner merges a change that sets the key, the selected release must support it: run `churn update` first if it does not.
 
@@ -770,13 +784,13 @@ Nobody sits at a worker's terminal, so every Claude Code worker launch turns off
 | `"promptSuggestionEnabled": false` | hides prompt suggestions | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
 | `"awaySummaryEnabled": false` | writes no session recap | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
 | `"feedbackSurveyRate": 0` | a number, the chance of the survey: `0` keeps it away | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
-| `promptCacheTtl` and `subagentPromptCacheTtl`, `"5m"` or `"1h"` | the role's [prompt cache lifetime](#prompt-cache-lifetime) | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
+| `promptCacheTtl` and `subagentPromptCacheTtl`, `"5m"` or `"1h"`, and the matching cache variables | the role's [prompt cache lifetime](#prompt-cache-lifetime) | [settings-reference](https://code.claude.com/docs/en/settings-reference), [env-vars](https://code.claude.com/docs/en/env-vars) |
 | `"enableArtifact": false` | turns the Artifact tool off, and keeps the `claude-artifacts` server out | [settings-reference](https://code.claude.com/docs/en/settings-reference), [artifacts](https://code.claude.com/docs/en/artifacts#disable-artifacts) |
 | `--disallowedTools Artifact Workflow ScheduleWakeup AskUserQuestion ReportFindings ListAgents` | a bare name removes the definition from the model's context, not only refuses its calls | [cli-reference](https://code.claude.com/docs/en/cli-reference), [permissions](https://code.claude.com/docs/en/permissions) |
 
 - **The artifacts server:** `--strict-mcp-config` alone does not keep it out ([cli-reference](https://code.claude.com/docs/en/cli-reference)). Turning artifacts off does ([artifacts](https://code.claude.com/docs/en/artifacts#disable-artifacts)).
 - **Versions:** the two cache settings and `enableArtifact` need Claude Code v2.1.242 or later. We found no documented minimum for the other controls.
-- **Environment:** the launch adds no environment variable for any of this. `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION`, where set, takes precedence over `promptSuggestionEnabled` ([env-vars](https://code.claude.com/docs/en/env-vars)). A launch drops an inherited one, but an account's `env` or managed settings can still turn suggestions back on.
+- **Environment:** the launch adds environment variables only for the [prompt cache lifetime](#prompt-cache-lifetime). `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION`, where set, takes precedence over `promptSuggestionEnabled` ([env-vars](https://code.claude.com/docs/en/env-vars)). A launch drops an inherited one, but an account's `env` or managed settings can still turn suggestions back on.
 - **Not a role permission:** this is launch behavior under ADRs [0019](adr/0019-roles-render-to-isolated-launches.md) and [0074](adr/0074-account-mcp-servers-for-claude-code-workers.md). A role cannot opt out, even with an `allow` rule. Its permission rules, the role's and the account's MCP servers, and all other tools stay.
 - **What the docs do not say:** whether `--disallowedTools` reaches subagents, or what it does on a resumed session that has already seen a tool. Churn passes it on every launch.
 

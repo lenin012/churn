@@ -1,6 +1,6 @@
 // The `usage` section of `churn report`: what the runs of the project used, and its list price (ADR 0101).
 import { partRuns, type PriceCard } from "./list-price.ts";
-import { type Run, summarize, usdText } from "./run-usage.ts";
+import { type Run, summarize, usdText, wrongLifetime } from "./run-usage.ts";
 
 const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
   "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
@@ -53,6 +53,7 @@ function roleOf(runs: Run[], card: PriceCard) {
     },
     refusedCalls: refusals.length ? refusals.reduce((sum, value) => sum + value, 0) : null,
     missingRefusalRuns: runs.length - refusals.length,
+    ...wrongLifetime(runs),
     perRun: {
       cacheCreation: mean(runs.map((run) => run.cacheCreationTokens)),
       cacheRead: mean(runs.map((run) => run.cacheReadTokens)),

@@ -389,6 +389,22 @@ cached("reviewer", 2, 2, 14, [1, 2, 70, 3]);
 cached("tester-fixer", 3, 1, 15, [1, 2, 80, 3], 80);
 cached("architect", 4, 1, 16);
 
+// Writes against the declared lifetime in `/wrong-lifetimes`, over minutes 10 to 40.
+order(db, "wrong-lifetimes", { repo: "/wrong-lifetimes" });
+([
+  ["implementer", "5m", 100, 60, 40], ["implementer", "5m", 100, 0, 30], ["implementer", "5m", 100, 100, 0],
+  // Ends after the window.
+  ["implementer", "5m", 100, 0, 100, 50],
+  ["tester-fixer", "1h", 80, 50, 30], ["reviewer", "5m", 100, null, null], ["planner", null, 100, 0, 100],
+] as const).forEach(([role, lifetime, total, five, hour, end], index) => {
+  const id = `wrong-lifetimes/${role}/${index + 1}`;
+  const to = end ?? 11 + index;
+  attempt(db, "wrong-lifetimes", to - 1, null, { role, task: index + 1, k: index + 1, to });
+  used(db, id, "claude-sonnet-5-6", [0, 0, total, 0]);
+  db.prepare(`UPDATE attempts SET prompt_cache_ttl = ?, cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ?
+    WHERE attempt_id = ?`).run(lifetime, five, hour, id);
+});
+
 // Attempts split by model in `/split`, and attempts whose tokens are complete, a lower bound or neither in `/bounds`.
 const part = (model: string, input: number) =>
   ({ model, tokens: { input, cacheRead: 0, cacheCreation: 0, output: 0 } });
@@ -571,6 +587,21 @@ test("a role's tokens show the cache lifetimes only where every run recorded the
   assert.match(text, lines("reviewer", "not recorded", "not recorded"));
   assert.match(text, lines("tester-fixer", "80", "not recorded"));
   assert.match(text, /^      architect:\n        runs: 1\n        tokens: not recorded$/m);
+});
+
+test("a role counts the runs and tokens written at the wrong lifetime, in JSON and text", () => {
+  const found = reportOf("/wrong-lifetimes", ms(10), ms(40));
+  const expected = [["implementer", 2, 70], ["planner", 0, 0], ["reviewer", 0, 0], ["tester-fixer", 1, 50]] as const;
+  assert.deepEqual(
+    Object.entries(found.usage.window.byRole).map(([name, some]: [string, any]) =>
+      [name, some.wrongLifetimeRuns, some.wrongLifetimeTokens]),
+    expected,
+  );
+  const text = reportText(found);
+  for (const [name, runs, tokens] of expected) {
+    assert.match(text, new RegExp(
+      `^      ${name}:\n(        .*\n)+?        wrongLifetimeRuns: ${runs}\n        wrongLifetimeTokens: ${tokens}\n`, "m"));
+  }
 });
 
 /** A card whose dollars per million input tokens are these. */

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { openDbForReading, timingRecords } from "./db.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
-import { lifetimeRuns, summarize, usdText } from "./run-usage.ts";
+import { lifetimeRuns, summarize, usdText, wrongLifetime } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 
@@ -124,6 +124,7 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
     const sessions = some.map((a) => a.sessionId);
     return [name, {
       ...group(some),
+      ...wrongLifetime(some),
       // Null sessions: some attempt ran before its session was recorded.
       sessions: sessions.includes(null) ? null : new Set(sessions).size,
       running: some.filter(running).length,
@@ -244,6 +245,8 @@ function text(t: Timing): string {
           ...(role.unmeasured ? [`${role.unmeasured} of unknown length`] : []),
         ].join(", ")),
         sub("usage", usageText(role.usage)),
+        sub("cache writes",
+          `${count(role.wrongLifetimeRuns, "run")} with ${count(role.wrongLifetimeTokens, "token")} at the wrong lifetime`),
       ];
       if (!role.cold || !role.resumed) return lines;
       for (const [label, some] of [["cold", role.cold], ["resumed", role.resumed]] as const) {

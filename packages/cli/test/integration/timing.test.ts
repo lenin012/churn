@@ -107,6 +107,7 @@ db.exec(`UPDATE attempts SET cache_creation_5m_tokens = 30, cache_creation_1h_to
 db.exec(`UPDATE attempts SET model = 'claude-sonnet-5-6' WHERE order_id = 't/one';
   UPDATE attempts SET cache_creation_5m_tokens = 60, cache_creation_1h_tokens = 40
     WHERE attempt_id = 'one/implementer/1'`);
+db.exec(`UPDATE attempts SET prompt_cache_ttl = '5m' WHERE order_id = 't/one' OR attempt_id = 'split/planner/1'`);
 const times = { startedAt: at(0), endedAt: at(1) };
 addPiRun(db, {
   runId: "curator", kind: "curator", requestId: "req", model: "claude-sonnet-5-6",
@@ -141,10 +142,14 @@ const feature = {
     implementer: {
       runs: 3, sessions: null, minutes: 12, running: 0, unmeasured: 0,
       usage: usage(implementerTokens, 2, 1, 1),
+      wrongLifetimeRuns: 1, wrongLifetimeTokens: 40,
       cold: { runs: 1, minutes: 6, usage: usage(tokens(100, 800, 100, 50), 2) },
       resumed: { runs: 1, minutes: 2, usage: usage(tokens(10, 900, 40, 20), 0) },
     },
-    "tester-fixer": { runs: 1, sessions: null, minutes: 8, running: 0, unmeasured: 0, usage: usage(null, 0, 1) },
+    "tester-fixer": {
+      runs: 1, sessions: null, minutes: 8, running: 0, unmeasured: 0, usage: usage(null, 0, 1),
+      wrongLifetimeRuns: 0, wrongLifetimeTokens: 0,
+    },
   },
   handoffMinutes: 18,
   gateMinutes: 6,
@@ -196,6 +201,8 @@ test("a named order lists each attempt, and tells a zero lifetime from one not r
     { id: "split/planner/1", role: "planner", tokens: recorded(1, 2, 30, 30, 0, 4) },
     { id: "split/reviewer/1", role: "reviewer", tokens: recorded(5, 6, 70, null, null, 8) },
   ]);
+  const { planner } = timingsOf(churn("t/split", "--json"))[0].roles;
+  assert.deepEqual([planner.wrongLifetimeRuns, planner.wrongLifetimeTokens], [0, 0]);
   const printed = churn("t/split");
   assert.ok(printed.endsWith(`
   attempts
@@ -209,11 +216,13 @@ test("the text says what the JSON says", () => {
   floor time      40 min
   implementer     12 min in 3 runs
     usage         110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 1 run without data); 2 refused calls (partial: 1 run without data)
-    cold          6 min in 1 run; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; 2 refused calls
+    cache writes  1 run with 40 tokens at the wrong lifetime
+    cold        6 min in 1 run; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; 2 refused calls
     resumed       2 min in 1 run; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; 0 refused calls
     unclassified  1 run, cold or resumed not recorded
   tester-fixer    8 min in 1 run
     usage         tokens unavailable; 0 refused calls
+    cache writes  0 runs with 0 tokens at the wrong lifetime
   handoffs        18 min
   final gate      6 min
   peak workers    2

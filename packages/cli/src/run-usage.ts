@@ -18,7 +18,33 @@ export type Run = RunTokens & {
   outcome: string | null;
   /** 1 where an attempt's tokens are the transcript's alone, so at least what it used (ADR 0103). */
   tokensLowerBound?: number | null;
+  /** The cache lifetime that an attempt's launch asked for (ADR 0108). A curator or foreman run has none. */
+  promptCacheTtl?: "5m" | "1h" | null;
 };
+
+type CacheWrites = Pick<
+  Run,
+  "promptCacheTtl" | "cacheCreationTokens" | "cacheCreation5mTokens" | "cacheCreation1hTokens"
+>;
+
+/**
+ * A run's cache writes against the lifetime that its launch asked for, from the attempt's own counts alone. `unknown`
+ * where those cannot tell, which is not `clean`.
+ */
+export function cacheLifetimeOf(run: CacheWrites): { is: "clean" | "unknown" } | { is: "wrong"; tokens: number } {
+  const { promptCacheTtl, cacheCreationTokens: total, cacheCreation5mTokens: five, cacheCreation1hTokens: hour } = run;
+  if (!promptCacheTtl) return { is: "unknown" };
+  const opposite = (promptCacheTtl === "5m" ? hour : five) ?? 0;
+  if (opposite > 0) return { is: "wrong", tokens: opposite };
+  if (total === null || (five === null && hour === null)) return { is: "unknown" };
+  return { is: (five ?? 0) + (hour ?? 0) >= total ? "clean" : "unknown" };
+}
+
+/** The runs known to have written at the wrong lifetime, and what they wrote at it. */
+export function wrongLifetime(runs: CacheWrites[]) {
+  const wrong = runs.map(cacheLifetimeOf).flatMap((found) => (found.is === "wrong" ? [found.tokens] : []));
+  return { wrongLifetimeRuns: wrong.length, wrongLifetimeTokens: wrong.reduce((sum, tokens) => sum + tokens, 0) };
+}
 
 export function runsOf(records: Pick<Records, "attempts" | "piRuns">): Run[] {
   return [

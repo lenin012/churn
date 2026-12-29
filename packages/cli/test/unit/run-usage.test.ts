@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lifetimeRuns, type Run, summarize } from "../../src/run-usage.ts";
+import { cacheLifetimeOf, lifetimeRuns, type Run, summarize, wrongLifetime } from "../../src/run-usage.ts";
 import type { Records } from "../../src/timing.ts";
 
 test("a split run counts once, names each part without a price, and lacks a model only where a part does", () => {
@@ -40,6 +40,33 @@ test("the model counts add up to the priced runs, and an unpriced run is in none
       found.oneHourRateRuns, found.fiveMinuteRateRuns],
     [6, 2, 1, 2, 1, 2, 0],
   );
+});
+
+const writes = (promptCacheTtl: "5m" | "1h" | null, total: number | null, five: number | null, hour: number | null) =>
+  ({ promptCacheTtl, cacheCreationTokens: total, cacheCreation5mTokens: five, cacheCreation1hTokens: hour });
+
+test("a write at the other lifetime is wrong, also beside writes that are not split", () => {
+  assert.deepEqual(cacheLifetimeOf(writes("5m", 100, 60, 40)), { is: "wrong", tokens: 40 });
+  assert.deepEqual(cacheLifetimeOf(writes("1h", 100, 40, 60)), { is: "wrong", tokens: 40 });
+  assert.deepEqual(cacheLifetimeOf(writes("5m", 100, null, 30)), { is: "wrong", tokens: 30 });
+  assert.deepEqual(cacheLifetimeOf(writes("5m", null, null, 30)), { is: "wrong", tokens: 30 });
+});
+
+test("only a full split at the declared lifetime is clean", () => {
+  assert.deepEqual(cacheLifetimeOf(writes("5m", 100, 100, 0)), { is: "clean" });
+  assert.deepEqual(cacheLifetimeOf(writes("1h", 100, null, 100)), { is: "clean" });
+  for (const run of [
+    writes(null, 100, 0, 100), writes("5m", 100, null, null), writes("5m", null, 100, 0), writes("5m", 100, 60, 0),
+    writes("1h", 100, null, 60),
+  ]) {
+    assert.deepEqual(cacheLifetimeOf(run), { is: "unknown" }, JSON.stringify(run));
+  }
+});
+
+test("a run that two models share counts once, from its own counts", () => {
+  const part = { model: "m", tokens: { input: 0, cacheRead: 0, cacheCreation: 50, output: 0 } };
+  const split = { ...writes("5m", 100, 60, 40), modelParts: [part, part] };
+  assert.deepEqual(wrongLifetime([split, writes("5m", 100, 100, 0)]), { wrongLifetimeRuns: 1, wrongLifetimeTokens: 40 });
 });
 
 test("a request's curator runs count only with its first order, and an attempt that did not start is no run", () => {
