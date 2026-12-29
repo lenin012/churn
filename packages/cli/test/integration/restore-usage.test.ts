@@ -359,6 +359,37 @@ test("without a transcript the model comes from the definition that has the reco
   assert.deepEqual(rows(), written);
 });
 
+test("a definition that only a merged branch had is found, and a broken history leaves only its own attempt", async () => {
+  const { home, repo, database, restore, row, transcripts } = fixture("branches");
+  for (const path of transcripts) rmSync(path);
+  rmSync(database);
+  commitFiles(repo, factoryFiles);
+  // The branch takes its change back, so the merge has the same factory as main.
+  git(repo, "checkout", "-q", "-b", "side");
+  const side = commitFiles(repo, { [reviewer]: worker("custom", "claude-fable-5-2") });
+  const definition = await hashOf(commitSource(repo, side));
+  commitFiles(repo, { [reviewer]: factoryFiles[reviewer]! });
+  git(repo, "checkout", "-q", "main");
+  git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side");
+  const merged = git(repo, "rev-parse", "HEAD");
+  // A commit whose parent is gone.
+  git(repo, "checkout", "-q", "-b", "broken");
+  const parent = commitFiles(repo, { "AGENTS.md": "two\n" });
+  const base = commitFiles(repo, { "AGENTS.md": "three\n" });
+  git(repo, "checkout", "-q", "main");
+  rmSync(join(repo, ".git/objects", parent.slice(0, 2), parent.slice(2)));
+
+  const db = openDb(database);
+  const add = (slug: string, record: Past) => past(db, repo, join(home, "past"), slug, record);
+  const broken = add("broken", { definition, base });
+  const found = add("found", { definition, base: merged });
+  db.close();
+
+  assert.deepEqual(restore(), { ...counts(repo, 0, 2, 1), inferredModelRuns: 1 });
+  assert.deepEqual(row(broken), unresolved);
+  assert.deepEqual(row(found), inferredAs("claude-fable-5-2"));
+});
+
 test("a home-pinned attempt is inferred from its pinned commit after the approved commit moved on", async () => {
   const { home, repo, env, database, restore, row, transcripts } = fixture("pinned");
   for (const path of transcripts) rmSync(path);

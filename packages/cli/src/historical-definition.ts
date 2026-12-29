@@ -44,11 +44,17 @@ export function definitionFinder(config: UserConfig, repo: string) {
     if (!tips.length) return undefined;
     const guidance = Object.values(first?.definition.roles ?? {}).flatMap((role) => role.guidance.map((g) => g.path));
     // Newest first. The full history, so that a definition that only a merged branch had is not passed over.
-    const commits = execFileSync(
-      "git",
-      ["--literal-pathspecs", "-C", repo, "rev-list", "--full-history", ...tips, "--", ".factory", ...new Set(guidance)],
-      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-    ).split("\n").filter(Boolean);
+    let commits;
+    try {
+      commits = execFileSync(
+        "git",
+        ["--literal-pathspecs", "-C", repo, "rev-list", "--full-history", ...tips, "--", ".factory", ...new Set(guidance)],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] },
+      ).split("\n").filter(Boolean);
+    } catch {
+      // A history with missing objects leaves only this attempt unresolved.
+      return undefined;
+    }
     for (const commit of commits) {
       const loaded = await at(commit);
       if (loaded?.hash === hash) return loaded.definition;
