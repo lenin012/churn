@@ -1,7 +1,8 @@
 # 0102: A factory sets the prompt cache lifetime, and a role may override it
 
-- Status: proposed
+- Status: superseded by 0107
 - Date: 2026-12-28
+- Superseded by: [0107](0107-share-claude-code-worker-cache-lifetime.md) (proposed)
 
 ## Context
 

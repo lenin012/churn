@@ -735,7 +735,7 @@ reporting:
 
 #### Prompt cache lifetime
 
-A factory may ask Claude Code for a prompt cache lifetime, `5m` or `1h`, for all its roles in `factory.yaml` ([ADR 0102](adr/0102-role-prompt-cache-lifetime.md), proposed):
+A factory may ask Claude Code for a prompt cache lifetime, `5m` or `1h`, for all its roles in `factory.yaml` ([ADR 0107](adr/0107-share-claude-code-worker-cache-lifetime.md), proposed):
 
 ```yaml
 workerDefaults:
@@ -750,16 +750,47 @@ x-churn:
   promptCacheTtl: 1h
 ```
 
-It needs Claude Code v2.1.242 or later, and it covers the main conversation only, not subagents. A role on another harness does not inherit the default. It is a request: only the recorded usage shows what was billed.
+It needs Claude Code v2.1.242 or later. A role with a lifetime writes it to both `promptCacheTtl`, for the main conversation, and `subagentPromptCacheTtl`, for subagents, workflows and helper requests. A role without one writes neither. A role on another harness does not inherit the default. It is a request: only the recorded usage shows what was billed.
 
 - **Which to choose:** a five-minute cache write costs less, but a run that pauses for longer has to write its expired context again. Give `1h` to a role that often waits longer than that, such as one that waits on `churn check`.
-- **Leaving it out:** Claude Code then chooses. On a subscription within plan usage, that is one hour.
+- **Leaving it out:** Claude Code then chooses. On a subscription within plan usage, that is one hour for the main conversation.
 - **Turning it on:** if you have a runtime release, run `churn update` first, because an older runtime refuses the key.
 - **Comparing:** after the update, read `usage.window.byRole.<role>.tokens` and the role's list price in a `churn report` window that starts after the change.
 - **Checking one order:** run `churn timing <order>` on a new order. An attempt of a `5m` role should show a positive count for 5 minutes (`cacheCreation5m` with `--json`) and 0 for 1 hour (`cacheCreation1h`), and one of a `1h` role the reverse.
 - **Reading the counts:** `not recorded` is not zero. If the two counts add up to less than the cache creation (`cacheCreation`), the rest has no recorded lifetime. A price at the 5-minute rate proves nothing.
 
 Churn's own factory sets the `5m` default, and `1h` for the tester-fixer and the integration worker, which wait on checks. Before the owner merges a change that sets the key, the selected release must support it: run `churn update` first if it does not.
+
+#### What a Claude Code worker launch leaves out
+
+Nobody sits at a worker's terminal, so every Claude Code worker launch turns off prompt suggestions, the away summary and the feedback survey. It also leaves out six tools that no worker called in 293 sessions, and the built-in `claude-artifacts` MCP server, because tool definitions fill the context.
+
+| Control in the launch | Effect | Docs |
+|---|---|---|
+| `"promptSuggestionEnabled": false` | hides prompt suggestions | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
+| `"awaySummaryEnabled": false` | writes no session recap | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
+| `"feedbackSurveyRate": 0` | a number, the chance of the survey: `0` keeps it away | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
+| `promptCacheTtl` and `subagentPromptCacheTtl`, `"5m"` or `"1h"` | the role's [prompt cache lifetime](#prompt-cache-lifetime) | [settings-reference](https://code.claude.com/docs/en/settings-reference) |
+| `"enableArtifact": false` | turns the Artifact tool off, and keeps the `claude-artifacts` server out | [settings-reference](https://code.claude.com/docs/en/settings-reference), [artifacts](https://code.claude.com/docs/en/artifacts#disable-artifacts) |
+| `--disallowedTools Artifact Workflow ScheduleWakeup AskUserQuestion ReportFindings ListAgents` | a bare name removes the definition from the model's context, not only refuses its calls | [cli-reference](https://code.claude.com/docs/en/cli-reference), [permissions](https://code.claude.com/docs/en/permissions) |
+
+- **The artifacts server:** `--strict-mcp-config` alone does not keep it out ([cli-reference](https://code.claude.com/docs/en/cli-reference)). Turning artifacts off does ([artifacts](https://code.claude.com/docs/en/artifacts#disable-artifacts)).
+- **Versions:** the two cache settings and `enableArtifact` need Claude Code v2.1.242 or later. We found no documented minimum for the other controls.
+- **Environment:** the launch adds no environment variable for any of this. `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION`, where set, takes precedence over `promptSuggestionEnabled` ([env-vars](https://code.claude.com/docs/en/env-vars)). A launch drops an inherited one, but an account's `env` or managed settings can still turn suggestions back on.
+- **Not a role permission:** this is launch behavior under ADRs [0019](adr/0019-roles-render-to-isolated-launches.md) and [0074](adr/0074-account-mcp-servers-for-claude-code-workers.md). A role cannot opt out, even with an `allow` rule. Its permission rules, the role's and the account's MCP servers, and all other tools stay.
+- **What the docs do not say:** whether `--disallowedTools` reaches subagents, or what it does on a resumed session that has already seen a tool. Churn passes it on every launch.
+
+After `churn update`, you can check this on one **new** order with a Sonnet implementer whose lifetime is `5m`. This is your own observation, not a merge check or a factory proof.
+
+1. Run `churn timing <order> --json`. For the implementer's step, expect `cacheCreation5m` above 0 and `cacheCreation1h` equal to 0. `not recorded` is not zero.
+2. Take `transcriptPath` from the attempt's `attempt.json`, and list the tools that the model was sent:
+
+   ```sh
+   jq -r 'select(.type == "api-request-shape") | .shape.tools[]?.name' "<transcriptPath>" | sort -u
+   ```
+
+   Expect none of the six, and no tool of the `claude-artifacts` server. Empty output is not a pass: no request shape was recorded.
+3. If the first fails, report both cache counts. If the second fails, report the full tool list.
 
 ### Ask for a lane
 
