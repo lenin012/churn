@@ -15,6 +15,7 @@ import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn
 import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
+import { type ChangedFiles, changedFiles, changedFilesSection } from "./brief-diff.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
@@ -31,8 +32,8 @@ import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { type Finding, findingsSection } from "./review-findings.ts";
 import {
-  changeId, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, repeatReviewSection, reviewOutcomes,
-  reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
+  changeId, diffSection, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, patchSection,
+  repeatReviewSection, reviewOutcomes, reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
 import { pathsForNew, readDbs } from "./state.ts";
@@ -452,6 +453,10 @@ export async function launchAttempt(
     const revisions = ownerRevisions(db, orderId).map(({ text }) => text);
     /** What a repeat review of a patch compares, and the run directory's copy of the patch that this one reads. */
     let proposal: { home: string; commit: string; tree: string; patch: string } | undefined;
+    const previous = reviewing ? previousReview(db, orderId) : undefined;
+    // Without the commit there is no baseline, and none is guessed.
+    const read = !reviewedPatch && previous?.commit ? await wtDriver.resolve(worktree.path, previous.commit) : undefined;
+    let listed: ChangedFiles | undefined;
     if (reviewedPatch) {
       const { base: commit, proposed, tree } = reviewedPatch;
       if (!proposed || !tree) throw new Error(`cannot review ${orderId}: it has no proposed patch of the home`);
@@ -461,32 +466,36 @@ export async function launchAttempt(
       copyFileSync(proposed, proposal.patch);
       const plan = newestPlan(db, orderId, definition)?.summary;
       const diff = readFileSync(proposal.patch, "utf8");
-      section += reviewSections({ goal, plan, target: commit, diff, patch: true });
+      section += reviewSections({ goal, plan, change: patchSection(commit, diff) });
     } else if (reviewing || role.kind === "verify") {
-      const diff = await wtDriver.diff(worktree.path, target);
-      if (landing && role.kind === "verify") {
-        const slices = landing.slices.map((slice) =>
+      const feature = role.kind === "verify" ? landing : undefined;
+      const what = feature ? "feature" : "change of this work order";
+      // A tester-fixer has its findings or failed checks, and a repeat review with a baseline has the earlier findings and
+      // the fix: they open the files that they need. Every other review reads the whole diff.
+      if (role.kind === "verify" || (previous?.findings && read)) listed = changedFiles(worktree.path, target, base);
+      const change = listed
+        ? changedFilesSection(what, target, listed)
+        : diffSection(what, target, await wtDriver.diff(worktree.path, target));
+      if (feature) {
+        const slices = feature.slices.map((slice) =>
           ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
-        section += featureSections({ brief: landing.brief, slices, target, diff });
+        section += featureSections({ brief: feature.brief, slices, change });
       } else {
-        section += reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, target, diff });
+        section += reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, change });
       }
       const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
       if (reviewed) section += wholeReviewSection(reviewed, revisions);
     }
     if (reviewing) {
-      const previous = previousReview(db, orderId);
       if (previous && proposal) {
         // The commit of the code never moves here, so the trees of the two patches are compared.
-        const read = latestReview(db, orderId)!.change.split(":")[2]!;
+        const tree = latestReview(db, orderId)!.change.split(":")[2]!;
         const earlier = join(previous.runDir, "home.patch");
-        const diff = patchFixDiff({ ...proposal, earlier, read }, runDir);
-        section += repeatReviewSection({ ...previous, commit: read, head: proposal.tree, diff, patch: true });
+        const diff = patchFixDiff({ ...proposal, earlier, read: tree }, runDir);
+        section += repeatReviewSection({ ...previous, commit: tree, head: proposal.tree, diff, patch: true });
       } else if (previous) {
-        // Without the commit there is no baseline, and none is guessed.
-        const read = previous.commit && (await wtDriver.resolve(worktree.path, previous.commit));
         const diff = read ? fixDiff(worktree.path, read, base) : undefined;
-        section += repeatReviewSection({ ...previous, head: base, diff });
+        section += repeatReviewSection({ ...previous, head: base, diff, listed: Boolean(listed) });
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) section += ownerRevisionSection(revisions);
@@ -525,6 +534,12 @@ export async function launchAttempt(
       account,
       home: factory.home,
       namesFilesOf: named.length ? named : undefined,
+      // A file with its own diff in the brief has no command.
+      fileDiffs: listed && {
+        from: listed.from,
+        to: listed.to,
+        paths: listed.files.filter((file) => file.diff === undefined).map((file) => file.path),
+      },
     });
     const record: AttemptRecord = {
       id,

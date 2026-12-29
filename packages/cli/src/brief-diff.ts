@@ -54,7 +54,7 @@ export interface ChangedFiles {
 /** What changed from where `head` left `target`. */
 export function changedFiles(worktree: string, target: string, head: string): ChangedFiles {
   const git = (...args: string[]) =>
-    orderGit(["-C", worktree, "--literal-pathspecs", ...args], { encoding: "utf8", maxBuffer: Infinity });
+    orderGit(["--literal-pathspecs", "-C", worktree, ...args], { encoding: "utf8", maxBuffer: Infinity });
   const from = git("merge-base", target, "HEAD").trim();
   const diff = (...args: string[]) => git("diff", "--no-ext-diff", "--no-textconv", "--no-color", ...args);
   const files = parseChangedFiles(

@@ -41,10 +41,8 @@ test("slices land on the feature branch, and the proved whole feature lands on m
       assert.ok(brief.includes(part), `${title}: ${part}`);
     }
   }
-  assert.deepEqual(brief.match(/^diff --git .*$/gm), [
-    "diff --git a/proof-one b/proof-one",
-    "diff --git a/proof-two b/proof-two",
-  ]);
+  assert.doesNotMatch(brief, /diff --git/);
+  assert.deepEqual(brief.split("## Changed files")[1]!.match(/(?<=^- `)[^`]+(?=`: )/gm), ["proof-one", "proof-two"]);
 
   const candidate = orderOf(landing).merged_commit!;
   assert.equal(mainHead(), candidate);

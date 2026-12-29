@@ -165,7 +165,57 @@ test("review, cold implementer and tester-fixer briefs of a standalone order hol
   const fixer = briefOf("alone/tester-fixer/1");
   assert.equal(count(fixer, "PLAN-BODY"), 1, fixer);
   withLink(fixer, "plan");
+
+  // A first review reads the whole diff. A repeat with a baseline, and the tester-fixer, get the changed files.
+  assert.match(first, /\n## Diff\n/);
+  assert.doesNotMatch(first, /## Changed files/);
+  for (const brief of [repeat, fixer]) {
+    assert.doesNotMatch(brief, /## Diff\n/);
+    assert.match(brief, /## Changed files\n/);
+  }
+  const [whole, fix] = repeat.split("## The fix diff");
+  const [read, head] = ["alone/reviewer/1", "alone/reviewer/2"].map((id) =>
+    rows(`SELECT base_commit FROM attempts WHERE attempt_id = '${id}'`)[0]!.base_commit!);
+  // The records of the earlier review.
+  assert.match(repeat, /"text": "As the summary says\."/);
+  assert.match(whole!, /\n- `fixed`: \+1 -0\n- `more`: \+1 -0\n- `need-repair`: \+1 -0\n/);
+  assert.match(whole!, new RegExp(`from the commit \`[0-9a-f]{40}\` to \`${head}\``));
+  assert.match(whole!, /\ngit --no-pager --literal-pathspecs .+ diff .+ -- <path>\n/);
+  assert.doesNotMatch(whole!, /diff --git/);
+  assert.match(fix!, new RegExp(`The diff from \`${read}\` to \`${head}\``));
+  assert.deepEqual(fix!.match(/^diff --git .*$/gm), ["diff --git a/more b/more"]);
 });
+
+// What an earlier review left decides whether the next one gets the changed files or the whole diff.
+for (const [slug, change, baseline] of [
+  ["gone", `base_commit = '${"1".repeat(40)}'`, false],
+  ["legacy", "findings = NULL", true],
+] as const) {
+  test(`a repeat review of a ${slug} report reads the whole diff`, options, async () => {
+    seed(slug, foreman((prompt) => {
+      if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
+      if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
+      if (prompt.includes("The review asked for changes")) {
+        // Before the repeat review is added, so before its brief is written.
+        withDb((db) => db.exec(`UPDATE attempts SET ${change} WHERE attempt_id = '${slug}/reviewer/1'`));
+        return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+      }
+      return prompt.includes("(implementer) ended.")
+        ? ["reviewer", ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
+          "stub reviewer/2:", "say OUTCOME: approve"].join("\n")]
+        : undefined;
+    }));
+    await ended(`${slug}/reviewer/2`);
+
+    const brief = briefOf(`${slug}/reviewer/2`);
+    assert.match(brief, /\n## Diff\n/);
+    assert.doesNotMatch(brief, /## Changed files/);
+    assert.match(brief, /## The previous review\n[\s\S]+^FINDINGS/m);
+    // A legacy report keeps its text without finding ids, and its commit still gives the fix diff.
+    assert.equal(brief.includes('"text": "As the summary says."'), !baseline, brief);
+    assert.equal(brief.includes("The fix diff is unavailable"), !baseline, brief);
+  });
+}
 
 test("a repeat review at another stage of the reviewer holds the previous review once", options, async () => {
   seed("again", foreman((prompt) => {

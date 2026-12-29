@@ -373,7 +373,9 @@ test("a rejected change is fixed, read again, approved, and merged by the forema
   assert.ok(repeated.includes("Finding 1."), repeated);
   assert.ok(repeated.includes(`It read the commit \`${json(firstRun, "attempt.json").base}\`.`), repeated);
   const [whole, fix] = repeated.split("## The fix diff");
-  for (const file of ["b/loop-1", "b/loop-2"]) assert.ok(whole!.includes(file), file);
+  // The whole change is listed, not pasted.
+  for (const file of ["loop-1", "loop-2"]) assert.ok(whole!.includes(`\n- \`${file}\`: +1 -0\n`), whole);
+  assert.doesNotMatch(whole!, /diff --git/);
   assert.ok(fix!.includes("b/loop-2"), fix);
   assert.ok(!fix!.includes("b/loop-1"), fix);
 });

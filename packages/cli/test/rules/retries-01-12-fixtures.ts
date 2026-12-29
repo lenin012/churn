@@ -81,6 +81,8 @@ function git(args: string[]): string {
   if (command === "diff" && rest.some((arg) => arg.endsWith("...HEAD"))) return identityDiff(rest);
   // How many lines an attempt changed, and what a fix changed.
   if (command === "diff" || command === "ls-files" || command === "log") return "";
+  // Where the branch left its target, for the changed files of a brief.
+  if (command === "merge-base") return `${"0".repeat(40)}\n`;
   if (command === "rev-parse") return `${rest[0] === "HEAD" ? worktree.head : "tree"}\n`;
   if (command === "status") {
     // Without the flag, the owner's Git configuration may hide them.
