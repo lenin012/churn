@@ -437,6 +437,32 @@ test("an account's servers reach read and write roles of different projects, wit
   }
 });
 
+const removedTools = ["Artifact", "Workflow", "ScheduleWakeup", "AskUserQuestion", "ReportFindings", "ListAgents"];
+const filtered = (argv: string[]) => {
+  const flag = argv.indexOf("--disallowedTools");
+  return argv.slice(flag + 1, flag + 1 + removedTools.length);
+};
+
+test("takes the unused tools out of a launch and keeps the role's permissions, servers, skills, and todo tools", async () => {
+  const allow = [...full.permissions.allow, "AskUserQuestion"];
+  const as: Role = { ...full, permissions: { ...full.permissions, allow } };
+  const { argv, settings, mcp } = await launched(as, accountA);
+
+  assert.deepEqual(filtered(argv), removedTools);
+  assert.ok(settings.permissions.allow.includes("AskUserQuestion"));
+  assert.deepEqual(settings.permissions.deny.filter((rule: string) => removedTools.includes(rule)), []);
+  assert.deepEqual(mcp.mcpServers, {
+    docs: { type: "http", url: "https://example.com/mcp" },
+    local: { command: "node", args: ["s.mjs"] },
+  });
+  assert.deepEqual((await launched({ ...as, mcpServers: {} }, accountA)).mcp.mcpServers, {
+    docs: { type: "http", url: "https://a.example.test/mcp", headers: { "X-Team": "a" } },
+    local: { command: "node", args: ["a.mjs"], env: { A: "b" } },
+  });
+  assert.ok(argv.includes("--plugin-dir"));
+  assert.equal(settings.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, "1");
+});
+
 test("an account's servers change no permission mode and lift no deny", async () => {
   for (const unlisted of ["auto", "ask"] as const) {
     for (const access of ["read", "write"] as const) {
@@ -672,6 +698,8 @@ test("resumes exactly when the transcript exists", async () => {
   // A session that another role started is given this role's instructions.
   const other = await adapter.prepare({ ...request, message: "next", renderPrompt: true });
   assert.equal(other.argv[other.argv.indexOf("--system-prompt-snapshot") + 1], "off");
+
+  for (const { argv } of [first, second, next, other]) assert.deepEqual(filtered(argv), removedTools);
 });
 
 test("finds the transcript under the account's folder, through a symlink, and when the name is hashed", async () => {

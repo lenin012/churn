@@ -17,6 +17,9 @@ const alwaysDenied = [
   ),
 ];
 
+// A bare name in `--disallowedTools` removes the definition from the model's context. Not a role permission.
+const removedTools = ["Artifact", "Workflow", "ScheduleWakeup", "AskUserQuestion", "ReportFindings", "ListAgents"];
+
 const messages: Record<LaunchMessage, (brief: string) => string> = {
   start: (brief) => `Read the brief at ${brief} and do what it says.`,
   report: (brief) => `You have not reported yet. Read ${brief} again, finish your work, and end your final message as it says.`,
@@ -149,7 +152,12 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     permissions: rules,
     autoMemoryEnabled: false,
     disableBundledSkills: true,
-    ...(role.promptCacheTtl && { promptCacheTtl: role.promptCacheTtl }),
+    promptSuggestionEnabled: false,
+    awaySummaryEnabled: false,
+    feedbackSurveyRate: 0,
+    // Also keeps out the `claude-artifacts` server, which `--strict-mcp-config` lets in.
+    enableArtifact: false,
+    ...(role.promptCacheTtl && { promptCacheTtl: role.promptCacheTtl, subagentPromptCacheTtl: role.promptCacheTtl }),
     env: {
       CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
       BASH_DEFAULT_TIMEOUT_MS: shellTimeout,
@@ -186,6 +194,7 @@ function render(request: LaunchRequest, runDir: string, brief: string, configDir
     "--settings", settings,
     "--mcp-config", mcp,
     "--strict-mcp-config",
+    "--disallowedTools", ...removedTools,
     "--append-system-prompt-file", instructions,
     ...(role.skills.length ? ["--plugin-dir", plugin] : []),
   ];
