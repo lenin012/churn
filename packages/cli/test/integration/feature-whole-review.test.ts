@@ -3,9 +3,10 @@ import {
   rows, testProofs, withDb,
 } from "../feature-landing-env.ts";
 import { git, repo, root, churn, until } from "../env.ts";
-import { drained, merging, pending, waking } from "../wait-state.ts";
+import { interruptPush } from "../git-fault.ts";
+import { pending, waking } from "../wait-state.ts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -177,33 +178,6 @@ async function approved(slug: string, kind: "standalone" | "one-order feature") 
   assert.equal(orderOf(slug).state, "open", orderOf(slug).reason);
 }
 
-/**
- * `churn merge`, killed as git reaches `phase` of the update of main. An exit in `prepared` aborts the update. With
- * `wt`, only the `wt step push` child dies, and the merge lives to see it fail.
- */
-async function killedMerge(slug: string, phase: "prepared" | "committed", victim: "merge" | "wt" = "merge") {
-  const hook = join(repo, ".git/hooks/reference-transaction");
-  // The brackets keep awk from matching its own arguments.
-  const command = victim === "wt" ? `churn-${slug} [s]tep push` : `main.ts merge-run t\\/${slug}$`;
-  writeFileSync(
-    hook,
-    `#!/bin/sh\n[ "$1" = ${phase} ] && grep -q ' refs/heads/main$' || exit 0\nrm "$0"\n` +
-      `ps -ax -o pid=,command= | awk '/${command}/ { print $1 }' | xargs kill -9\n` +
-      (phase === "prepared" ? "exit 1\n" : ""),
-  );
-  chmodSync(hook, 0o700);
-  try {
-    const result = churn(["merge", `t/${slug}`]);
-    assert.equal(result.status, 0, result.stderr);
-    await until(() => !existsSync(hook) && !merging(`t/${slug}`), "the merge to be killed");
-    await drained(`${repo}.churn-${slug} step push`);
-  } finally {
-    rmSync(hook, { force: true });
-    // wt may have left the main checkout half updated.
-    git(repo, "reset", "-q", "--hard");
-  }
-}
-
 async function reconciled(slug: string) {
   const result = churn(["reconcile"]);
   assert.equal(result.status, 0, result.stderr);
@@ -219,7 +193,7 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
     test(`a ${kind} merge killed after main moves is finished by reconcile, target ${target}`, options, async () => {
       const slug = `${name}-${target}`;
       await approved(slug, kind);
-      await killedMerge(slug, "committed");
+      await interruptPush(slug, { moment: "after" });
       const tip = branchHead(slug);
       assert.equal(mainHead(), tip);
       assert.equal(orderOf(slug).state, "open");
@@ -254,7 +228,7 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
 test("a fast-forward that fails after main moved keeps its record for the next merge", options, async () => {
   const slug = "push-died";
   await approved(slug, "standalone");
-  await killedMerge(slug, "committed", "wt");
+  await interruptPush(slug, { moment: "after", victim: "wt" });
   await blocked(slug);
   const tip = branchHead(slug);
   assert.equal(mainHead(), tip);
@@ -275,7 +249,7 @@ for (const [slug, gone] of [["aborted", false], ["renamed", true]] as const) {
   test(`a merge killed before main moves takes the guarded path again${since}`, options, async () => {
     await approved(slug, "standalone");
     const main = mainHead();
-    await killedMerge(slug, "prepared");
+    await interruptPush(slug, { moment: "before" });
     const tip = branchHead(slug);
     assert.equal(mainHead(), main);
     assert.equal(orderOf(slug).state, "open");
