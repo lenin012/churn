@@ -37,13 +37,21 @@ const evidence = {
   minItems: 1,
   description: "What the repository shows that bears on the need.",
 };
+const needsAdr = (description: string) => ({
+  anyOf: [{ type: "string" }, { type: "null" }, { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 }],
+  description,
+});
 const decisions = object({
   follows: { type: "array", items: { type: "string" }, description: 'Numbers of the ADRs this work must obey, such as "0030".' },
-  needs_adr: {
-    anyOf: [{ type: "string" }, { type: "null" }],
-    description: "A decision that no ADR covers, or one this would change, else null.",
-  },
+  needs_adr: needsAdr(
+    "A decision that no ADR covers, or one this would change. null means none, a string means one ADR, and a list means one ADR per entry.",
+  ),
 });
+
+/** One description for each ADR that `needs` asks for. */
+export function adrsOf(needs: string | string[] | null | undefined): string[] {
+  return needs === null || needs === undefined ? [] : typeof needs === "string" ? [needs] : needs;
+}
 const decisionKind = {
   type: "string",
   enum: Object.keys(KINDS),
@@ -102,6 +110,22 @@ export const orderDraft = object({
   decisions,
   assumptions,
   decided,
+});
+
+const sliceProperties = {
+  id: text("s1, s2, and so on."),
+  title,
+  kind,
+  change: text("What this slice changes."),
+  outcome: text("One thing that is true after it merges and false before."),
+  proof: object({ check, where, shows }, "How the factory proves the outcome."),
+  touches: paths("Existing files it changes."),
+  adds: paths("Files it creates."),
+  after: { type: "array", items: { type: "string" }, description: "Ids of the slices that must merge first." },
+};
+const slice = object({
+  ...sliceProperties,
+  needs_adr: needsAdr("The descriptions from decisions.needs_adr that this slice writes, copied from there."),
 });
 
 const list = (properties: Record<string, object>, description: string) => ({
@@ -184,7 +208,7 @@ export interface OrderDraft {
   outcome: { id: string; text: string }[];
   acceptance: { outcome: string; check: "test" | "command" | "inspect"; where: string; shows: string }[];
   scope: { change: string[]; add: string[]; leave: string[] };
-  decisions: { follows: string[]; needs_adr: string | null };
+  decisions: { follows: string[]; needs_adr: string | string[] | null };
   assumptions: { field: string; text: string; kind: keyof typeof KINDS }[];
   decided: { field: string; text: string }[];
 }
@@ -212,17 +236,7 @@ export const featureDraft = object({
   decided,
   slices: {
     type: "array",
-    items: object({
-      id: text("s1, s2, and so on."),
-      title,
-      kind,
-      change: text("What this slice changes."),
-      outcome: text("One thing that is true after it merges and false before."),
-      proof: object({ check, where, shows }, "How the factory proves the outcome."),
-      touches: paths("Existing files it changes."),
-      adds: paths("Files it creates."),
-      after: { type: "array", items: { type: "string" }, description: "Ids of the slices that must merge first." },
-    }),
+    items: { ...slice, required: slice.required.filter((key) => key !== "needs_adr") },
     minItems: 2,
     description: "The slices, in the order they merge.",
   },
@@ -241,6 +255,7 @@ export interface FeatureDraft
     touches: string[];
     adds: string[];
     after: string[];
+    needs_adr?: string | string[] | null;
   }[];
 }
 
@@ -502,6 +517,14 @@ function grounding({ evidence, decisions }: Pick<OrderDraft, "evidence" | "decis
     problems.push(`ADR ${name.split("-")[0]} is superseded${by ? ` by ${by}` : ""}; do not rely on it.`);
   };
 
+  const needed = adrsOf(decisions.needs_adr).map(collapse);
+  if ((Array.isArray(decisions.needs_adr) && !needed.length) || needed.includes("")) {
+    problems.push("decisions.needs_adr has an empty list or a blank description; describe each ADR, or use null.");
+  }
+  for (const description of repeated(needed.filter(Boolean))) {
+    problems.push(`decisions.needs_adr has "${description}" twice.`);
+  }
+
   for (const { file, quote } of evidence) {
     if (!inside("evidence.file", file) || !isFile("evidence.file", file)) continue;
     const adr = adrs.find((name) => normalize(file) === `docs/adr/${name}`);
@@ -622,6 +645,26 @@ export function groundFeature(feature: FeatureDraft, repo: string, rules: Rules)
   });
   for (const [path, ids] of added) {
     if (ids.length > 1) problems.push(`Slices ${ids.join(" and ")} both add ${path}.`);
+  }
+
+  const descriptions = (needs: string | string[] | null | undefined) => adrsOf(needs).map(collapse).filter(Boolean);
+  const needed = new Set(descriptions(feature.decisions.needs_adr));
+  const writers = new Map<string, string[]>();
+  for (const { id, needs_adr } of slices) {
+    for (const description of descriptions(needs_adr)) {
+      writers.set(description, [...(writers.get(description) ?? []), id]);
+    }
+  }
+  for (const description of needed) {
+    if (writers.has(description)) continue;
+    problems.push(`No slice has "${description}" in its needs_adr; add it to the slice that writes that ADR.`);
+  }
+  for (const [description, ids] of writers) {
+    if (!needed.has(description)) {
+      problems.push(`Slice ${ids[0]} has "${description}" in its needs_adr, which decisions.needs_adr does not have.`);
+    } else if (ids.length > 1) {
+      problems.push(`The needs_adr of slices ${ids.join(" and ")} has "${description}"; give each ADR to one slice, once.`);
+    }
   }
 
   const texts = [

@@ -20,6 +20,13 @@ export interface FactoryDefinition {
   stages: Record<string, Stage>;
   suites: Record<string, BenchSuite>;
   lanes?: Record<string, Lane>; // named blueprints beside the implicit one; absent when none is declared
+  adrNumbering?: AdrNumbering; // absent when not declared
+}
+
+/** Where the project keeps its ADRs. `filenamePattern` has one capture group, the decimal number. */
+export interface AdrNumbering {
+  directory: string;
+  filenamePattern: string;
 }
 
 export interface Lane {

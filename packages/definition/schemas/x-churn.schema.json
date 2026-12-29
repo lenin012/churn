@@ -45,6 +45,15 @@
           "additionalProperties": false,
           "properties": { "enabled": { "type": "boolean" }, "fullEveryMerges": { "$ref": "#/$defs/count" } }
         },
+        "adrNumbering": {
+          "type": "object",
+          "required": ["directory", "filenamePattern"],
+          "additionalProperties": false,
+          "properties": {
+            "directory": { "$ref": "#/$defs/text" },
+            "filenamePattern": { "$ref": "#/$defs/text" }
+          }
+        },
         "lanes": {
           "type": "object",
           "minProperties": 1,

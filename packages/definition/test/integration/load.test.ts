@@ -158,6 +158,8 @@ const piDefaults = inFactory("    type: claude-code\n    model: sonnet\n", "    
 
 type Case = [name: string, edit: (files: Files) => Files, file: string, path: string];
 
+const numbering = (value: string) => inFactory("  id: churn\n", `  id: churn\n  adrNumbering: ${value}\n`);
+
 const stage = "/blueprint/stages";
 const review = `${stage}/review`;
 const gate = `${review}/gates/merge_approval/x-churn`;
@@ -200,6 +202,21 @@ const cases: Case[] = [
   // Rule 7 (uniqueness is in user-config.test.ts) and the account's presence.
   ["a bad id", inFactory("id: churn\n", "id: Software-Factory\n"), "factory.yaml", "/x-churn/id"],
   ["no account", inFactory("  account: personal\n", ""), "factory.yaml", "/x-churn/account"],
+  // ADR numbering.
+  ["ADR numbering with a missing key", numbering("{ directory: docs/adr }"), "factory.yaml", "/x-churn/adrNumbering/filenamePattern"],
+  ["ADR numbering with an unknown key", numbering("{ directory: docs/adr, filenamePattern: '(1)', width: 4 }"), "factory.yaml", "/x-churn/adrNumbering/width"],
+  ...["/docs/adr", "docs/adr/", "../adr"].map((directory): Case => [
+    `the ADR directory ${directory}`,
+    numbering(`{ directory: ${directory}, filenamePattern: '(1)' }`),
+    "factory.yaml",
+    "/x-churn/adrNumbering/directory",
+  ]),
+  ...["(", "\\d+", "(\\d+)-(.+)"].map((pattern): Case => [
+    `the ADR filename pattern ${pattern}`,
+    numbering(`{ directory: docs/adr, filenamePattern: '${pattern}' }`),
+    "factory.yaml",
+    "/x-churn/adrNumbering/filenamePattern",
+  ]),
   // The curator (ADR 0032).
   ["a curator on claude-code", withCurator("type: pi", "type: claude-code"), "workers/curator/worker.md", "/harness/type"],
   ["a curator that inherits claude-code", withCurator("  type: pi\n", ""), "workers/curator/worker.md", "/harness/type"],
@@ -448,7 +465,13 @@ test("the curator's rules load, and each has its own default", async () => {
   assert.deepEqual(await rules("{ mustAsk: [] }"), { mustAsk: [], publicNames: [] });
 });
 
-test("a curator on pi loads", async () => {
+test("ADR numbering loads as written, and a factory without it gains no key", async () => {
+  const d = await definitionOf(numbering("{ directory: docs/adr, filenamePattern: '^(\\d{4})-.+\\.md$' }")(example));
+  assert.deepEqual(d.adrNumbering, { directory: "docs/adr", filenamePattern: "^(\\d{4})-.+\\.md$" });
+  assert.equal(Object.hasOwn(await definitionOf(example), "adrNumbering"), false);
+});
+
+test("a curator on pi loads",async () => {
   const role = (await definitionOf(addCurator(example))).roles.curator!;
   assert.equal(role.kind, "curator");
   assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });

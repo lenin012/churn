@@ -290,7 +290,65 @@ test("a feature's assumption of a kind the owner decides", () => {
   ]);
 });
 
-const slicePlaces: [string, (draft: FeatureDraft) => void][] = [
+const needing = (needs: string | string[] | null, ...slices: (string | string[] | null)[]) => {
+  const draft = structuredClone(feature);
+  draft.decisions.needs_adr = needs;
+  slices.forEach((value, index) => (draft.slices[index]!.needs_adr = value));
+  return draft;
+};
+
+test("a work order may need no ADR, one, or a list of them", () => {
+  for (const needs_adr of [null, "A store.", ["A store.", "A cache."]]) {
+    const order = structuredClone(good);
+    order.decisions.needs_adr = needs_adr;
+    assert.deepEqual(problems(order), []);
+  }
+});
+
+test("a feature's ADRs may be on one slice or split over slices", () => {
+  assert.deepEqual(groundFeature(needing("A store.", "A  store. "), repo, none), []);
+  assert.deepEqual(groundFeature(needing(["A store.", "A cache."], "A cache.", ["A store."]), repo, none), []);
+});
+
+test("a slice may leave needs_adr out", () => {
+  const { required, properties } = (featureDraft as any).properties.slices.items;
+  assert.ok(properties.needs_adr);
+  assert.equal(required.includes("needs_adr"), false);
+  assert.equal(Object.hasOwn(feature.slices[0]!, "needs_adr"), false);
+  assert.deepEqual(groundFeature(feature, repo, none), []);
+});
+
+const blank = "decisions.needs_adr has an empty list or a blank description; describe each ADR, or use null.";
+
+const adrCases: [string, FeatureDraft, string][] = [
+  ["no slice has it", needing("A store."), 'No slice has "A store." in its needs_adr; add it to the slice that writes that ADR.'],
+  [
+    "two slices have it",
+    needing("A store.", "A store.", "A store."),
+    'The needs_adr of slices s1 and s2 has "A store."; give each ADR to one slice, once.',
+  ],
+  [
+    "one slice has it twice",
+    needing("A store.", ["A store.", "A store."]),
+    'The needs_adr of slices s1 and s1 has "A store."; give each ADR to one slice, once.',
+  ],
+  [
+    "the feature does not have it",
+    needing(null, "A store."),
+    'Slice s1 has "A store." in its needs_adr, which decisions.needs_adr does not have.',
+  ],
+  ["a blank description", needing("  ", "  "), blank],
+  ["an empty list", needing([]), blank],
+  ["a description twice", needing(["A store.", "A  store."], "A store."), 'decisions.needs_adr has "A store." twice.'],
+];
+
+for (const [name, draft, expected] of adrCases) {
+  test(`a feature's ADR: ${name}`, () => {
+    assert.deepEqual(groundFeature(draft, repo, none), [expected]);
+  });
+}
+
+const slicePlaces:[string, (draft: FeatureDraft) => void][] = [
   ["a feature's title", (f) => (f.title = "Add ERR_NEW")],
   ["a slice's title", (f) => (f.slices[1]!.title = "Add ERR_NEW")],
   ["a slice's change", (f) => (f.slices[1]!.change = "Throw ERR_NEW.")],

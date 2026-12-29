@@ -99,6 +99,22 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
       report("factory.yaml", `/x-churn/curator/publicNames/${index}`, (error as Error).message);
     }
   });
+  const adrNumbering = xchurn.adrNumbering;
+  if (adrNumbering) {
+    const at = "/x-churn/adrNumbering";
+    // No empty part refuses an absolute path and a trailing slash.
+    if (adrNumbering.directory.split("/").some((part: string) => ["", ".", ".."].includes(part)))
+      report("factory.yaml", `${at}/directory`, "must be a directory path from the repository root, such as docs/adr");
+    try {
+      new RegExp(adrNumbering.filenamePattern);
+      // The empty alternative always matches, so the match has one entry per group.
+      const groups = new RegExp(`${adrNumbering.filenamePattern}|`).exec("")!.length - 1;
+      if (groups !== 1)
+        report("factory.yaml", `${at}/filenamePattern`, `needs one capture group, the number; it has ${groups}`);
+    } catch (error) {
+      report("factory.yaml", `${at}/filenamePattern`, (error as Error).message);
+    }
+  }
 
   if (failed()) return { ok: false, problems };
   const definition: FactoryDefinition = {
@@ -123,6 +139,7 @@ export async function loadDefinition(source: Source): Promise<LoadResult> {
     stages,
     suites,
     ...(lanes && { lanes }),
+    ...(adrNumbering && { adrNumbering }),
   };
   return { ok: true, definition, hash: hashDefinition(definition), problems };
 }

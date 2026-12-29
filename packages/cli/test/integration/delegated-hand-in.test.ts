@@ -378,6 +378,7 @@ test("a draft is compared with the grant's criteria, paths and proofs", () => {
   assert.equal(judge({}, ["a.ts"]), "owner");
   assert.equal(judge({ outcome: [] }), "correct");
   assert.equal(judge({ decisions: { follows: [], needs_adr: "a store" } }), "owner");
+  assert.equal(judge({ decisions: { follows: [], needs_adr: ["a", "b"] } }), "owner");
   assert.equal(judge({ assumptions: [{ field: "title", text: "N", kind: "public_name" }] }), "owner");
   assert.equal(judge({ scope: undefined }), "owner");
 
