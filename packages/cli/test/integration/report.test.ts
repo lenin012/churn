@@ -1151,7 +1151,7 @@ test("without records the report is empty, and creates no state", () => {
       timeShares: { workersByRole: {}, mergeGate: null, waitingForOwner: null, ...unrecorded },
       firstPassYield: null, firstPassUnknownGroups: 0, restoredFirstPassGroups: 0, restoredChangedLinesGroups: 0,
       rework: {
-        reviewChangesByOrder: [],requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
+        reviewChangesByOrder: [], requiredFindingsByKind: {}, reviewsWithoutRecordedKinds: 0,
         mergeFailuresByCause: {}, attemptsByResult: {}, abnormalAttemptsByResult: {},
       },
       ownerBlocks: { topKinds: [], unknownKindCount: 0, blockedNow: [] },

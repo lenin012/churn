@@ -31,7 +31,8 @@ A report no longer depends on the repository's history. The costs:
 
 - Some values stay unknown.
 - The schema version rises, so a rollback to the previous release needs its backup ([0082](0082-installations-run-owner-selected-releases.md)).
-- A commit made by hand at the bottom of a branch cannot be told from the target.
+- A commit without a trailer inside an attempt's recorded range, which is not the commit that an attempt ended at, may be the attempt's own or the target's. It leaves the changed lines unknown.
+- After a rebase at the merge only the trailers are left. There, a commit made by hand at the bottom of a branch cannot be told from the target, so its lines are missing from the restored count.
 
 ## Alternatives considered
 

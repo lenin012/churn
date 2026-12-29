@@ -311,9 +311,9 @@ test("the lines of many landings together are those of a `git diff` for each", (
 
   // Oldest first, so that a later landing is not in the history that is already read.
   const wanted = [...found, found[1]!];
-  const landings = wanted.map(({ slug, head }) => ({
+  const landings = wanted.map(({ slug, base, head }) => ({
     commit: head, slugs: new Set([slug]),
-    attempts: [{ attemptId: `${slug}/0`, baseCommit: "base", headCommit: head }] as Parameters<
+    attempts: [{ attemptId: `${slug}/0`, baseCommit: base, headCommit: head }] as Parameters<
       typeof countLandings
     >[1][number]["attempts"],
   }));

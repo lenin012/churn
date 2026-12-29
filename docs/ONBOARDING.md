@@ -720,7 +720,7 @@ It replaces no observed or restored value, a worker may not run it, and if the d
 - `restoredLandingTimes`, `restoredChangedLines` and `restoredFirstPass`: the orders whose value this call restored.
 - `unknownChangedLines` and `unknownFirstPass`: the landed groups that still have no value after it.
 
-What stays unknown: a time or line count whose commit is gone or not on the default branch; a line count whose history does not show where the landing started, as after a conflict folded commits into one, a merge commit among them or an empty merge; and a first-pass result where a failed merge may be hidden.
+What stays unknown: a time or line count whose commit is gone or not on the default branch; a line count whose history does not show where the landing started, as after a conflict folded commits into one, a merge commit among them, a commit in an attempt's range that nothing ties to the work, or an empty merge; and a first-pass result where a failed merge may be hidden.
 
 A restored time is an estimate: the commit was made before its checks ran and it landed, so lead times are slightly short. Only the report uses it. In `usage.window` and `previous.usage.window`, `restoredLandingTimes` counts the landings in that window that only a restored time dates, also where the landed count is not recorded. A landing that could not be restored keeps no time: it is counted in `undatedGroups`, and the windows that may hold it have no landed count and no price per landing.
 

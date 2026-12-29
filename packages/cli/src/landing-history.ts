@@ -50,12 +50,14 @@ export function countLandings(repo: string, landings: Landing[]): (Counted | nul
       base = link.baseCommit;
     }
     if (!links.size || links.size < committed.length) return null;
+    const heads = new Set(committed.map((a) => a.headCommit));
     const passed = new Set<string>();
     let entry = top;
     for (let n = 0; n < 1000 && entry.sha !== base; n++) {
       const trailer = trailerOf(entry);
-      // Another order's commit in the range was on the target before this landing.
-      if (entry.merge || !entry.parent || (trailer && !slugs.has(trailer[1]!))) return null;
+      // Any other commit in the range may have been on the target before this landing.
+      const own = trailer ? slugs.has(trailer[1]!) : heads.has(entry.sha);
+      if (entry.merge || !entry.parent || !own) return null;
       passed.add(entry.sha);
       entry = entryOf(entry.parent);
     }
@@ -64,6 +66,7 @@ export function countLandings(repo: string, landings: Landing[]): (Counted | nul
   /** The commit below the landing's own commits, where each attempt that committed has a trailer on one of them. */
   const trailerBase = (top: Entry, slugs: Set<string>, committed: Attempts): string | null => {
     const landed = new Set<string>();
+    const passed = new Set<string>();
     let entry = top;
     let base: string | undefined;
     for (let n = 0; n < 1000; n++) {
@@ -73,11 +76,15 @@ export function countLandings(repo: string, landings: Landing[]): (Counted | nul
         break;
       }
       if (entry.merge) return null;
+      passed.add(entry.sha);
       landed.add(trailer[2]!);
       if (!entry.parent) break;
       entry = entryOf(entry.parent);
     }
-    return base && landed.size && committed.every((a) => landed.has(a.attemptId)) ? base : null;
+    // Without a trailer, a commit inside an attempt's range is the attempt's own or the target's: nothing tells which.
+    const unclear = !trailerOf(entry) && committed.some((a) =>
+      a.baseCommit && a.baseCommit !== base && passed.has(a.headCommit!) && !passed.has(a.baseCommit));
+    return base && !unclear && landed.size && committed.every((a) => landed.has(a.attemptId)) ? base : null;
   };
   /** The commit, the one below the landing, and what showed it; null when the history does not show them. */
   const rangeOf = ({ commit, slugs, attempts }: Landing) => {
@@ -93,7 +100,7 @@ export function countLandings(repo: string, landings: Landing[]): (Counted | nul
       return null;
     }
   };
-  const one =([head, base]: [string, string]) => {
+  const one = ([head, base]: [string, string]) => {
     try {
       return linesOf(git(["diff", "--numstat", "--no-ext-diff", "--no-textconv", base, head, "--"]).split("\n"));
     } catch {

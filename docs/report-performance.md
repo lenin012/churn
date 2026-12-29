@@ -106,10 +106,12 @@ The report now reads each landing's changed lines and first pass from the databa
 
 | Command | Five runs | Median |
 |---|---|---|
-| `report --days 30 --json` | pending | pending |
-| `report --days 30 --json --previous` | pending | pending |
+| `report --days 30 --json` | 952, 678, 529, 451, 455 ms | 529 ms |
+| `report --days 30 --json --previous` | 494, 494, 452, 603, 956 ms | 494 ms |
 
-The profiled run without `--previous`: pending.
+The profiled run without `--previous` had 720 ms sampled: startup and configuration 508 ms, grouping 131 ms (`lifetimeRuns` 78 ms), SQLite 55 ms, the rest of `reportOf` 25 ms and pricing 2 ms. The fixture's database is now 1,839,104 bytes.
+
+The machine is the same but was busy: its load average was 40 to 54 on 12 CPUs shortly after the run. Startup, which this change does not touch, took more than twice as long as before. So these times cannot be compared with those above, and do not show whether the report became faster; a run on an idle machine is pending.
 
 ## This project's records
 

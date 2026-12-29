@@ -270,19 +270,46 @@ test("changed lines and first pass are restored where the records and the histor
     attemptId: "a", target: "main", commit: observed, homeCommit: null, changedLines: 0, firstPass: false,
   });
 
-  const counts = { unknownChangedLines: 2, unknownFirstPass: 1 };
+  // A commit of the target that the branch was moved onto during the attempt.
+  const start = head();
+  change("eleven", 1);
+  const moved = change("twelve", 1, "moved");
+  order(db, repo, "moved", moved);
+  attempt("moved", start, moved);
+
+  // A commit made by hand, below a merge of the target without a trailer.
+  git(["checkout", "-q", "-b", "folded"]);
+  change("thirteen", 2);
+  git(["checkout", "-q", "main"]);
+  change("fourteen", 1);
+  git(["checkout", "-q", "folded"]);
+  git(["merge", "-q", "--no-ff", "main", "-m", "merge"]);
+  const folded = change("fifteen", 1, "folded");
+  git(["checkout", "-q", "main"]);
+  git(["merge", "-q", "--ff-only", "folded"]);
+  order(db, repo, "folded", folded);
+  attempt("folded", moved, folded);
+
+  // A rebase at the merge left the attempt's own commit out of the history, so only the trailer shows the start.
+  change("sixteen", 1);
+  order(db, repo, "rebased", change("seventeen", 4, "rebased"));
+  attempt("rebased", folded, "2".repeat(40));
+
+  const counts = { unknownChangedLines: 4, unknownFirstPass: 1 };
   assert.deepEqual(restored(), {
-    repo, restoredLandingTimes: 7, restoredChangedLines: 4, restoredFirstPass: 5, ...counts,
+    repo, restoredLandingTimes: 10, restoredChangedLines: 5, restoredFirstPass: 8, ...counts,
   });
   const found = () => rows(db, `SELECT order_id, metric, value, source FROM restored_landing_metrics
     ORDER BY order_id, metric`);
   const lines = (order_id: string, value: number, source = "trailers") =>
     ({ order_id, metric: "changed_lines", value, source });
   assert.deepEqual(found().filter((row) => row.metric === "changed_lines"), [
-    lines("t/ranged", 7, "attempt_ranges"), lines("t/retried", 2), lines("t/ungated", 7), lines("t/whole", 9),
+    lines("t/ranged", 7, "attempt_ranges"), lines("t/rebased", 4), lines("t/retried", 2), lines("t/ungated", 7),
+    lines("t/whole", 9),
   ]);
   assert.deepEqual(found().filter((row) => row.metric === "first_pass").map((row) => [row.order_id, row.value]), [
-    ["t/lost", 1], ["t/merged", 1], ["t/ranged", 1], ["t/retried", 1], ["t/whole", 1],
+    ["t/folded", 1], ["t/lost", 1], ["t/merged", 1], ["t/moved", 1], ["t/ranged", 1], ["t/rebased", 1],
+    ["t/retried", 1], ["t/whole", 1],
   ]);
 
   // Restored values stay too, a false one included, whatever the records say later.
