@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -9,7 +10,7 @@ import {
   claimAttempt, type Claimed, createOrder, fileProof, hasPassingProof, joinLine, lineTickets, openDb, recordProof,
   removeTicket, unstartedAttempt,
 } from "../../src/db.ts";
-import { finished, git, hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, churn, start, started, until, worker } from "../env.ts";
+import { cli, finished, git,hc, json, makeRepo, repo, root, PROJECT_STATE_DIR, churn, start, started, until, worker } from "../env.ts";
 import { mergeRow, orderState } from "../wait-state.ts";
 
 const stage = (name: string, role: string, checks: string) => `    ${name}:
@@ -566,6 +567,42 @@ test("the end of a verifier's attempt runs no test that its worker did not", asy
   assert.equal(done.labels["churn.proofs"], "passed");
   assert.equal(full(), `${before}typecheck\n`);
   assert.deepEqual(proofs("unasked").map((p) => p.name), ["typecheck"]);
+});
+
+test("`churn check` from a folder inside the worktree runs at its root", async () => {
+  const { runDir } = await run("picker", "descendant", "say Nothing.");
+  const record = json(runDir, "attempt.json");
+  const { worktree } = record;
+  // A name of its own for each form, so that no pass serves another.
+  const checks = [
+    { name: "bare", run: "pwd -P" },
+    { name: "named", run: "pwd -P", workerDefault: false },
+    { name: "files", run: "exit 1", workerDefault: false, runFiles: { run: "pwd -P; cat", files: "test/**/*.t" } },
+  ].map((check) => ({ ...check, timeoutMinutes: 1 }));
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ ...record, checks }));
+
+  const checkBelow = (...args: string[]) =>
+    spawnSync(process.execPath, [cli, "check", ...args], {
+      cwd: join(worktree, "test"),
+      env: { ...process.env, CHURN_WORKER: "1", CHURN_ATTEMPT: runDir, CHURN_CHECK_ENV: JSON.stringify(process.env) },
+      encoding: "utf8",
+    });
+  const logOf = (output: RegExp, ...args: string[]) => {
+    const result = checkBelow(...args);
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, output);
+    return readFileSync(/, log (.*)$/m.exec(result.stdout)![1]!, "utf8");
+  };
+  const at = `${realpathSync(worktree)}\n`;
+  assert.equal(logOf(/^bare passed, log .*\n$/), at);
+  assert.equal(logOf(/^named passed, log .*\n$/, "named"), at);
+  const files = logOf(/^files passed on 1 files, log .*\n$/, "files", "test/old.t");
+  assert.ok(files.endsWith(`\n${at}old\n`), files);
+
+  // Names are paths from the root, not from the caller's folder.
+  const refused = checkBelow("files", "old.t");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /files cannot run "old\.t"/);
 });
 
 test("`churn check` works only inside an attempt, and a worker may run nothing else", () => {
