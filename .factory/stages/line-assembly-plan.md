@@ -1,0 +1,3 @@
+Plan the change to this project's own `.factory/` files that the request asks for, using the factory definition reference in your brief. Change no product code; if the request needs a change outside `.factory/`, report `needs_input`.
+
+For each step name the files to change and, separately, the files only to read, and say how to check it: the definition must load, and every role and prompt file that it names must exist. Say which roles' access changes and why, and give each role the least access that its work needs. Drop or weaken no check. Say which running orders the change affects, following the reference on what an open order keeps and what a landing uses. End with what is out of scope.

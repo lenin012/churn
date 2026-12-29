@@ -845,13 +845,14 @@ After `churn update`, you can check this on one **new** order with a Sonnet impl
 
 ### Ask for a lane
 
-A lane is a route of its own that a factory declares. This repository's factory declares five. The starter declares none.
+A lane is a route of its own that a factory declares. This repository's factory declares six. The starter declares two, `build` and `line-assembly`.
 
 - `build` builds an ordinary fix or feature whose change is already known.
 - `studio-layout` changes how Studio looks. You look at each changed screen before it lands.
 - `architecture` assesses an area or a question, and fixes what fits.
 - `integration` writes or repairs integration tests, or fixes what a failed full check shows.
 - `rules-testing` writes the catalogue of the factory's rules, or tests catalogued rules with pure tests. You approve each order before it lands: answer `merge` or `revise`.
+- `line-assembly` changes the factory's own `.factory/`, and never product code. See [Adopt `line-assembly`](#adopt-line-assembly).
 
 **Add, change or remove a lane.** Ask for it like any other work: `churn curate new --repo "$REPO" --text-file <file>`, also in a factory that has no lanes yet. Name the lane that you want to add; the curator asks about a name, goal, route or approval point that it cannot tell. The draft has a preview as its outcomes: the operation, the goal, each stage with its role and checks, the new roles, the added checks and your approval points. For a removal it lists the open and blocked orders in the lane, which cannot land until the lane is back.
 
@@ -867,6 +868,137 @@ To ask for work in a lane, write rough words in a file and run `churn curate new
 **The owner look.** A `studio-layout` order whose review approved is blocked with `reply`. No screenshot was taken or reviewed. Its reason, in `churn roster --json` and under **Needs you**, gives the question and the exact replies. Compare each changed screen with its mockup, as the plan's `screens` block pairs them, in your own Herdr app, or explicitly permit the driver to capture the screens there, for that session only. Write your reply in a file and run `churn say <order id> --text-file <file>`. The first line is `merge <code>` or `revise <code>`, copied from the reason. `revise` needs your directions on the lines below. Any other reply is refused, and `churn merge` does not skip the look. A revision needs a new review and a new reply, with a new code.
 
 **The architecture report.** It lands as `docs/architecture/<order slug>.md`. It holds request text for each larger improvement. Nothing submits these requests: hand in each one yourself.
+
+### Adopt `line-assembly`
+
+`line-assembly` is the lane for changes to the factory itself ([ADR 0116](adr/0116-ship-line-assembly.md), proposed). A new project's starter has it. An existing factory adopts it with the requests below; nothing adds it by itself.
+
+An order takes this lane's route only if the lane is named `line-assembly` and its `definition` check runs exactly `churn validate-definition`. Its planner, implementer and reviewer get a reference on factory definitions. One request makes one work order that changes only `.factory/`, and only your approval lands it.
+
+**Before you start**
+
+- **Update the runtime first,** with `churn update`. An older runtime runs `churn validate-definition` in a shell and fails the check.
+- **A lane of the same name stays.** Churn never replaces a custom `line-assembly` lane, and its name alone does not give it this route. Ask for a change of that lane, or ask to rename it first and then add this one.
+- **The factory needs a factory-wide check `typecheck`** and the roles `foreman`, `planner`, `implementer` and `reviewer`, as the starter has them.
+
+**1. In a factory without lanes, add the ordinary lane first.** Once a factory has any lane, ordinary work must name one. Write this to a file, run `churn curate new --repo "$REPO" --text-file <file>`, and approve the change as in step 3 before you go on:
+
+```text
+Add the lane `build`. Its goal: Do ordinary work on the project's code: a fix or a feature. It follows the same route as
+the blueprint.
+Copy the top-level blueprint exactly: the same stages, roles, inputs, outputs, prompts, checks, edges and gates. Change
+nothing else in the factory.
+```
+
+**2. Ask for the lane.** Save this as a file, and run `churn curate new --repo "$REPO" --text-file <file>`. A lane definition draft has no field for prompt text or edges, so the request asks the curator to keep them in the draft's outcomes.
+
+````text
+Add the lane `line-assembly`. It needs no new role and no owner approval stage. Change nothing else in the factory.
+
+Put the YAML below and each of the three prompt files into the outcomes of the draft, word for word.
+
+Goal: Change this project's own `.factory/` files, such as its lanes, stages, roles, prompts and checks, and never product code. One request makes one work order, never a feature.
+
+Declare it under `x-churn.lanes` in `factory.yaml`. If `x-churn.layeredChecks.enabled` is true, also give the check `definition` the field `level: merge`.
+
+```yaml
+line-assembly:
+  goal: >-
+    Change this project's own `.factory/` files, such as its lanes, stages, roles, prompts and checks, and never
+    product code. One request makes one work order, never a feature.
+  checks:
+    definition:
+      run: churn validate-definition
+      timeoutMinutes: 5
+  blueprint:
+    worker: foreman
+    start:
+      to: plan
+    stages:
+      plan:
+        worker: planner
+        inputs: The request.
+        outputs: A numbered plan with the files to change and how to check each step.
+        prompt:
+          file: stages/line-assembly-plan.md
+        to: implement
+
+      implement:
+        worker: implementer
+        inputs: The plan, and any failed check or review findings.
+        outputs: A short summary of what changed and why.
+        prompt:
+          file: stages/line-assembly-implement.md
+        x-churn:
+          checks: [typecheck, definition]
+        to: review
+
+      review:
+        worker: reviewer
+        inputs: The plan, the implementer's summary and the diff.
+        outputs: Findings, each with a file and line.
+        prompt:
+          file: stages/line-assembly-review.md
+        to:
+          - stage: implement
+            when: The review asked for changes, or a merge failed on a check or a conflict. Then review.
+            x-churn:
+              outcomes: [changes_requested]
+          - stage: merge
+            when: The reviewer approved the change.
+            x-churn:
+              outcomes: [approve]
+
+      merge:
+        worker: foreman
+        prompt: Merge the approved branch into the default branch and remove its worktree.
+        x-churn:
+          action: merge
+        to: end
+```
+
+`.factory/stages/line-assembly-plan.md`:
+
+```markdown
+Plan the change to this project's own `.factory/` files that the request asks for, using the factory definition reference in your brief. Change no product code; if the request needs a change outside `.factory/`, report `needs_input`.
+
+For each step name the files to change and, separately, the files only to read, and say how to check it: the definition must load, and every role and prompt file that it names must exist. Say which roles' access changes and why, and give each role the least access that its work needs. Drop or weaken no check. Say which running orders the change affects, following the reference on what an open order keeps and what a landing uses. End with what is out of scope.
+```
+
+`.factory/stages/line-assembly-implement.md`:
+
+```markdown
+Carry out the plan, using the factory definition reference in your brief. Edit only this project's `.factory/` files, where the reference or your brief says they are, and never product code. If this is a later attempt, fix the reported problem first and change nothing else. If the plan is wrong, report `failed` and say why.
+
+Keep the definition loadable: every role and prompt file that it names exists, in the same change. Give each role the least access that its work needs. Drop or weaken no check.
+
+If the result is a patch of the project home, run no check. Otherwise check with exactly `churn check`; run no test. The `definition` check runs at the merge, not in `churn check`. Say in your report which running orders the change affects.
+```
+
+`.factory/stages/line-assembly-review.md`:
+
+```markdown
+Review the whole change to the factory definition against the factory definition reference in your brief.
+
+These are required: the change stays in `.factory/`; the definition loads; every role and prompt file that it names exists; each role has the least access that its work needs; no check is dropped or weakened; and the implementer's report says which running orders the change affects, rightly.
+
+Follow your rules for a first or a repeat review. Report `changes_requested` only if a required finding remains, with each finding on its own line. Otherwise report `approve`.
+```
+````
+
+**3. Hand in and approve.** Read the draft that `churn curate list --json` shows. If it lacks a part of your request, or words it differently, say so with `churn curate answer <request id> --text-file <file>`. Then run `churn curate hand-in <request id>`, **without `--lane`**: a lane definition makes one order in no lane. Approve its result as the factory's place requires:
+
+- **With a project home:** `churn home approve "$REPO"`.
+- **In the repository:** `churn merge <order id>`.
+
+**Ongoing edits.** Ask for one change of the factory in each request:
+
+```sh
+churn curate new --repo "$REPO" --text-file <file>
+churn curate hand-in <request id> --lane line-assembly
+```
+
+Then approve with the same command of your placement: `churn home approve "$REPO"`, or `churn merge <order id>`. A draft that adds, changes or removes a lane is a lane definition: hand it in without `--lane`.
 
 ## 9. The subscription's allowance
 
