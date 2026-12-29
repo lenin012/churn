@@ -129,7 +129,7 @@ test("a check that fails the merge goes to the foreman, whose worker is told the
     assert.deepEqual([failure.cause, failure.checks.map((c: { name: string }) => c.name)], ["check", ["fixed"]]);
     assert.match(model.prompts.told!.at(-1)!, /Event: the merge failed: the checks fixed failed/);
     const told = readFileSync(join(attempt().run_dir, "brief.md"), "utf8");
-    assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. From its log:\n[\s\S]*?\n~~~~\nBROKEN-FILE\n~~~~/);
+    assert.match(told, /## The merge failed the check `fixed` on the commit `[0-9a-f]{40}` rebased onto main \(full log: `[^`]+fixed\.log`\)\. From its log:\n[\s\S]*?\n~~~~\nBROKEN-FILE\nchurn: a check gets only a short environment\..*\n~~~~/);
     // A wrapper that is killed before it has set itself up records no end.
     await until(agentRunning(attempt().run_dir), "the agent");
     await hc.kill(attempt().terminal);

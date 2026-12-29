@@ -129,7 +129,7 @@ test("a failed candidate leaves main, and its repair waits in line again and lan
     const told = briefOf(attemptsOf(landing)[1]!.attempt_id!);
     assert.ok(told.includes(`## The merge failed the check \`test\` on the commit \`${failure.commit}\` rebased onto main`));
     assert.ok(told.includes(`(full log: \`${failure.checks[0].logPath}\`)`));
-    assert.match(told, /~~~~\nMISSING-mended\n~~~~/);
+    assert.match(told, /~~~~\nMISSING-mended\nchurn: a check gets only a short environment\..*\n~~~~/);
     const candidate = orderOf(landing).merged_commit!;
     assert.equal(mainHead(), candidate);
     assert.deepEqual(testProofs(landing), [
