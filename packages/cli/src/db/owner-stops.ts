@@ -1,9 +1,11 @@
 // The owner's holds of work orders, and the starts that a release resumes.
 import { randomUUID } from "node:crypto";
-import { markStopped, unfinished } from "./attempts.ts";
+import { isPendingStop, markStopped, unfinished } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
+import { featureOf, isLanding, oneOrderFeature } from "./features.ts";
 import { assertNoCycle, heldForLead } from "./lead.ts";
-import { orderById, waitsFor } from "./orders.ts";
+import { reopenWithInput } from "./owner-gates.ts";
+import { isUnfinished, type Order, orderById, waitsFor } from "./orders.ts";
 
 /** Whether the row `h` of `holds` holds its order: the owner has not released it, and its `until` has not merged. */
 const isEffective = `h.released_at IS NULL
@@ -13,6 +15,63 @@ export const isHeld = `EXISTS (SELECT 1 FROM holds h WHERE h.order_id = orders.o
 /** Starts the refusal of what the owner's hold of an order does not allow. */
 export const HELD = "the owner holds the work order";
 export const heldRefusal = (orderId: string) => `${HELD}: run \`churn release ${orderId}\` to lift the hold`;
+
+/** Whether the row of `tasks` asks for no more work: it passed, or the owner retired it. */
+export const isSettled = `(state = 'passed' OR retired_at IS NOT NULL)`;
+
+/**
+ * Retires a failed task that a later task of its order superseded: it stays failed, counts as settled, and never runs
+ * again. An order that was handed to the foreman gets an input that says so. A refusal changes nothing.
+ */
+export function retireTask(
+  db: Db,
+  orderId: string,
+  n: number,
+  { by, reason, reviewRoles }: { by: string; reason: string; reviewRoles: string[] },
+): { slug: string; retired: { by: string; at: string; reason: string }; event: string | null } {
+  return transaction(db, () => {
+    const why = reason.trim();
+    if (!why) throw new Error("a retirement needs a reason");
+    const { slug, state } = orderById(db, orderId);
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    // A dead merge too, because a reconcile starts it again.
+    if (db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(orderId)) {
+      throw new Error(`work order ${orderId} has a merge that has not ended`);
+    }
+    const task = db
+      .prepare("SELECT task_id, role, state, retired_at FROM tasks WHERE order_id = ? AND n = ?")
+      .get(orderId, n);
+    if (!task) throw new Error(`work order ${orderId} has no task ${n}`);
+    if (task.retired_at !== null) throw new Error(`task ${n} is already retired`);
+    if (task.state !== "failed") throw new Error(`task ${n} is ${task.state}, and only a failed task is retired`);
+    if (reviewRoles.includes(task.role as string)) throw new Error(`task ${n} is a review, which is not retired`);
+    // The first task of a landing order is its tester-fixer's.
+    const first = db.prepare("SELECT role FROM tasks WHERE order_id = ? ORDER BY n LIMIT 1").get(orderId)!;
+    if (isLanding(db, orderId) && task.role === first.role) {
+      throw new Error(`task ${n} is a ${task.role} task of an order that lands a feature, which is not retired`);
+    }
+    if (!db.prepare("SELECT 1 FROM tasks WHERE order_id = ? AND n > ? AND state = 'passed'").get(orderId, n)) {
+      throw new Error(`task ${n} has no later task that passed`);
+    }
+
+    const at = now();
+    // updated_at of the task stays the time of its failure.
+    db.prepare("UPDATE tasks SET retired_by = ?, retired_at = ?, retired_reason = ? WHERE task_id = ?")
+      .run(by, at, why, task.task_id!);
+    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, orderId);
+    const { changes } = db.prepare("DELETE FROM queued_starts WHERE order_id = ? AND n = ?").run(orderId, n);
+    dropResume(db, task.task_id as string);
+
+    const foreman = db.prepare("SELECT 1 FROM events WHERE order_id = ? AND kind = 'input'").get(orderId);
+    const event = foreman
+      ? reopenWithInput(db, orderId,
+          `Task ${n} is retired: ${why}\nIt remains failed, counts as settled, and must not run again.`)
+      : null;
+    // The place of the dropped start may go to a task that a hold stopped.
+    if (changes) queueResume(db, orderId);
+    return { slug, retired: { by, at, reason: why }, event };
+  });
+}
 
 /** The owner's hold that is in effect on the order. */
 export function ownerHold(db: Db, orderId: string): { by: string; at: string; until: string | null } | undefined {
@@ -142,5 +201,161 @@ export function releaseOrder(db: Db, orderId: string): { slug: string; wake: boo
     db.prepare("UPDATE holds SET released_at = ? WHERE order_id = ? AND released_at IS NULL").run(now(), orderId);
     queueResume(db, orderId);
     return { slug, wake: state === "open" && !waitsFor(db, orderId).length && !heldForLead(db, orderId) };
+  });
+}
+
+/**
+ * What a cancel of the order cancels: the unfinished work orders, and the feature that they are, if any. Throws for an
+ * order that cannot be cancelled.
+ */
+export function cancelTargets(db: Db, orderId: string): {
+  feature: { title: string } | null;
+  orders: { orderId: string; slug: string; state: Order["state"] }[];
+} {
+  return transaction(db, () => {
+    const { state, title } = orderById(db, orderId);
+    const found = db
+      .prepare(
+        `SELECT request_id, title, landing_order_id FROM features WHERE landing_order_id = ?1
+         OR request_id = (SELECT feature_id FROM feature_slices WHERE order_id = ?1)`,
+      )
+      .get(orderId);
+    const ids = found
+      ? db
+        .prepare(
+          `SELECT order_id FROM orders WHERE order_id = ?2
+           OR order_id IN (SELECT order_id FROM feature_slices WHERE feature_id = ?1) ORDER BY rowid`,
+        )
+        .all(found.request_id!, found.landing_order_id!)
+        .map((row) => row.order_id as string)
+      : [orderId];
+    const members = ids.map((id) => {
+      const { slug, state } = orderById(db, id);
+      return { orderId: id, slug, state };
+    });
+    const orders = members.filter((member) => member.state === "open" || member.state === "blocked");
+
+    if (state === "merged" && featureOf(db, orderId)) {
+      const next = orders.find((member) => member.orderId === found!.landing_order_id) ?? orders[0];
+      if (next) {
+        throw new Error(
+          `work order ${orderId} is merged; cancel the rest of its feature with \`churn cancel ${next.orderId}\``,
+        );
+      }
+    }
+    if (state === "merged" || state === "cancelled") throw new Error(`work order ${orderId} is ${state}`);
+    // A dead merge too, because a reconcile starts it again.
+    const merging = ids.find((id) => db.prepare("SELECT 1 FROM merges WHERE order_id = ?").get(id));
+    if (merging) throw new Error(`work order ${merging} has a merge that has not ended`);
+
+    const feature = found ? { title: found.title as string } : oneOrderFeature(db, orderId) ? { title } : null;
+    return { feature, orders };
+  });
+}
+
+/**
+ * Cancels a standalone order, or with `confirmed` every unfinished order of a feature, and stops their attempts; the
+ * caller ends what runs for them, and wakes `woken`. A refusal changes nothing. `waiting` holds every cause that still
+ * keeps an order waiting that waited for one of them. `cancelled` is given for a feature.
+ */
+export function cancelOrder(
+  db: Db,
+  orderId: string,
+  { confirmed = false } = {},
+): {
+  slug: string;
+  stopped: string[];
+  woken: { orderId: string; slug: string }[];
+  waiting: { order: string; why: string; next: string | null }[];
+  cancelled?: string[];
+} {
+  return transaction(db, () => {
+    // Under the write lock, so that what is cancelled is what was checked.
+    const { feature, orders } = cancelTargets(db, orderId);
+    if (feature && !confirmed) {
+      throw new Error(
+        `work order ${orderId} is part of a feature, whose cancel must be confirmed: run \`churn cancel ${orderId} --yes\``,
+      );
+    }
+    const { slug } = orderById(db, orderId);
+    const targets = orders.map((order) => order.orderId);
+    const list = JSON.stringify(targets);
+
+    const affected = db
+      .prepare(
+        `SELECT order_id AS orderId, slug, state FROM orders WHERE ${isUnfinished}
+         AND order_id NOT IN (SELECT value FROM json_each(?1))
+         AND (order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on IN (SELECT value FROM json_each(?1)))
+           OR order_id IN
+             (SELECT order_id FROM holds WHERE until IN (SELECT value FROM json_each(?1)) AND released_at IS NULL))
+         ORDER BY rowid`,
+      )
+      .all(list)
+      .map((row) => ({ orderId: row.orderId as string, slug: row.slug as string, state: row.state as Order["state"] }));
+
+    const at = now();
+    const stopped: string[] = [];
+    for (const target of targets) {
+      const running = db.prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${unfinished}`).all(target);
+      for (const { attempt_id } of running) markStopped(db, attempt_id as string, "cancel");
+      stopped.push(...db
+        .prepare(`SELECT attempt_id FROM attempts WHERE order_id = ? AND ${isPendingStop} ORDER BY rowid`)
+        .all(target)
+        .map((row) => row.attempt_id as string));
+      db.prepare("DELETE FROM queued_starts WHERE order_id = ?").run(target);
+      db.prepare("DELETE FROM holds WHERE order_id = ?").run(target);
+      db.prepare("DELETE FROM order_dependencies WHERE order_id = ?").run(target);
+      db.prepare("UPDATE orders SET state = 'cancelled', reason = NULL, owner_action = NULL, updated_at = ? WHERE order_id = ?")
+        .run(at, target);
+    }
+    // After all of them have lost their own waits, so that none of them is marked.
+    for (const target of targets) {
+      // Marked in the same transaction, so that a reconcile finds a waiter whose wake is lost.
+      db.prepare(
+        `UPDATE orders SET lead_wait_cancelled = 1
+         WHERE order_id IN (SELECT order_id FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL)`,
+      ).run(target);
+      db.prepare("DELETE FROM order_dependencies WHERE depends_on = ? AND reason IS NOT NULL").run(target);
+    }
+
+    const woken: { orderId: string; slug: string }[] = [];
+    const waiting: { order: string; why: string; next: string | null }[] = [];
+    for (const order of affected) {
+      const waits = waitsFor(db, order.orderId);
+      const hold = ownerHold(db, order.orderId);
+      const leadRun = heldForLead(db, order.orderId);
+      if (!waits.length && !hold && !leadRun) {
+        if (order.state !== "open") continue;
+        // The roster counts how long the foreman has been deciding from this, which must not include the wait.
+        db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(at, order.orderId);
+        woken.push({ orderId: order.orderId, slug: order.slug });
+        continue;
+      }
+      const wait = (why: string, next: string | null = null) => waiting.push({ order: order.orderId, why, next });
+      for (const dependency of waits) {
+        if (dependency.state !== "cancelled") {
+          wait(`it waits for ${dependency.order}, which is ${dependency.state}`);
+          continue;
+        }
+        const inFeature = featureOf(db, order.orderId) || isLanding(db, order.orderId);
+        const confirm = oneOrderFeature(db, order.orderId) ? " --yes" : "";
+        wait(
+          `it requires ${dependency.order}, which is cancelled: \`churn release\` does not lift this, and the work needs ` +
+            "a replacement or replanning",
+          inFeature
+            ? "replace or replan the dependent work of the feature"
+            : `replan the dependent work: run \`churn cancel ${order.orderId}${confirm}\` and hand in the replacement`,
+        );
+      }
+      if (hold) {
+        const until = hold.until === null ? "" : ` until ${hold.until} merges`;
+        const never = hold.until !== null && targets.includes(hold.until)
+          ? ", which is cancelled and will never merge"
+          : "";
+        wait(`the owner holds it${until}${never}`, `churn release ${order.orderId}`);
+      }
+      if (leadRun && !waits.length && !hold) wait("it waits for a run of the lead");
+    }
+    return { slug, stopped, woken, waiting, ...(feature ? { cancelled: targets } : {}) };
   });
 }
