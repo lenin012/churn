@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createOrder, type Db, openDb, recordGateRun } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb, recordGateRun } from "../../src/db.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-timing-")));
@@ -98,6 +98,18 @@ order(db, "old", 50, [fix, 60]);
 attempt(db, "t/old", "planner", 1, 51, 55, undefined, [0, 0, 0, 0, 5, 0]);
 order(db, "busy", 70);
 attempt(db, "t/busy", "implementer", 1, 71, null);
+db.exec(`UPDATE attempts SET model = 'claude-sonnet-5-6' WHERE order_id = 't/one';
+  UPDATE attempts SET cache_creation_5m_tokens = 60, cache_creation_1h_tokens = 40
+    WHERE attempt_id = 'one/implementer/1'`);
+const times = { startedAt: at(0), endedAt: at(1) };
+addPiRun(db, {
+  runId: "curator", kind: "curator", requestId: "req", model: "claude-sonnet-5-6",
+  tokens: { input: 1000, cacheRead: 0, cacheCreation: 0, output: 100 }, ...times,
+});
+addPiRun(db, {
+  runId: "foreman", kind: "foreman", orderId: "t/land", model: "claude-opus-5-6",
+  tokens: { input: 5, cacheRead: 0, cacheCreation: 0, output: 5 }, ...times,
+});
 db.close();
 
 function churn(...args: string[]) {
@@ -133,10 +145,27 @@ const feature = {
   peakWorkers: 2,
   changedLines: 11,
   usage: { ...usage(implementerTokens, 2, 2, 1), cacheReadShare: 0.872 },
+  lifetime: {
+    runs: 6,
+    tokens: tokens(1115, 1700, 140, 175),
+    listPriceUsd: 0.0045,
+    listPriceUsdByKind: tokens(0.00222, 0.00017, 0.00041, 0.0017),
+    partial: true,
+    unpricedRuns: 3,
+    missingTokenRuns: 2,
+    missingModelRuns: 2,
+    fiveMinuteRateRuns: 1,
+    missingPriceModels: ["claude-opus-5-6"],
+  },
 };
 
-test("a feature counts its slices and landing order once, and any of them names it", () => {
-  for (const id of ["req", "t/one", "t/land"]) assert.deepEqual(JSON.parse(churn(id, "--json")).timings, [feature]);
+/** The timings of the JSON output, with dollars to nine places: they are not rounded there. */
+const timingsOf = (output: string) =>
+  JSON.parse(output, (_, value) => (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(9)) : value))
+    .timings;
+
+test("a feature counts its slices, landing order and curator once, and any of them names it", () => {
+  for (const id of ["req", "t/one", "t/two", "t/land"]) assert.deepEqual(timingsOf(churn(id, "--json")), [feature]);
 });
 
 test("the text says what the JSON says", () => {
@@ -155,11 +184,13 @@ test("the text says what the JSON says", () => {
   changed lines   11
   usage           110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 2 runs without data); 2 refused calls (partial: 1 run without data)
   cache reads     87.2 % of input tokens
+  lifetime        6 runs with intake and foreman; 1115 fresh input + 1700 cache read + 140 cache creation + 175 output tokens (partial: 2 runs without data)
+  list price      $0.0045 (partial: 3 runs without a price); no price for claude-opus-5-6; 1 run with cache creation priced at the 5-minute rate; API list-price equivalent, not a bill
 `);
 });
 
 test("without an id it lists the project, and tells missing data from none", () => {
-  const { timings } = JSON.parse(churn("--json"));
+  const timings = timingsOf(churn("--json"));
   assert.deepEqual(timings.map((t: { id: string }) => t.id), ["req", "t/old", "t/busy"]);
   assert.deepEqual(timings[0], feature);
   const [, old, busy] = timings;
@@ -169,12 +200,35 @@ test("without an id it lists the project, and tells missing data from none", () 
   assert.equal(busy.roles.implementer.running, 1);
   assert.deepEqual(old.usage, { ...usage(tokens(0, 0, 0, 5), 0), cacheReadShare: null });
   assert.deepEqual(busy.usage, { ...usage(null, null, 1, 1), cacheReadShare: null });
+  assert.deepEqual([old.lifetime.tokens, old.lifetime.listPriceUsd, old.lifetime.partial], [tokens(0, 0, 0, 5), null, false]);
+  assert.equal(busy.lifetime.tokens, null);
   const printed = churn();
+  assert.match(printed, /list price +not recorded; API list-price equivalent, not a bill/);
   assert.match(printed, /5 output tokens; 0 refused calls\n +cache reads +share unavailable/);
   assert.match(printed, /cold +no runs\n +resumed +no runs\n +unclassified +1 run/);
   assert.match(printed, /usage +tokens unavailable; refused calls unavailable\n +cache reads +share unavailable/);
   assert.match(printed, /handoffs +6 min, final gate included\n +final gate +unavailable: not recorded/);
   assert.match(printed, /1 still running[\s\S]+final gate +none yet[\s\S]+changed lines +not landed/);
+});
+
+test("the card that the config names changes the price, and a bad one fails by name", (t) => {
+  const card = join(root, "card.json");
+  const config = join(env.CHURN_CONFIG_DIR, "config.yaml");
+  mkdirSync(env.CHURN_CONFIG_DIR, { recursive: true });
+  writeFileSync(config, `reporting: { priceCardPath: ${JSON.stringify(card)} }\n`);
+  t.after(() => rmSync(config));
+  const rate = (input: unknown) => ({
+    input_cost_per_token: input, output_cost_per_token: 0, cache_read_input_token_cost: 0,
+    cache_creation_input_token_cost: 0, cache_creation_input_token_cost_above_1hr: 0,
+  });
+  writeFileSync(card, JSON.stringify({ "claude-sonnet-5-6": rate(1) }));
+  assert.equal(timingsOf(churn("req", "--json"))[0].lifetime.listPriceUsd, 1110);
+  assert.match(churn("req"), /list price +\$1110\.00 /);
+
+  writeFileSync(card, JSON.stringify({ "claude-sonnet-5-6": rate("free") }));
+  const result = spawnSync(process.execPath, [cli, "timing", "req"], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`${card}: claude-sonnet-5-6 input_cost_per_token is not a price`), result.stderr);
 });
 
 test("reading changes nothing", () => {

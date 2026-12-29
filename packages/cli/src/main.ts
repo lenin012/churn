@@ -411,7 +411,7 @@ async function main() {
   } else if (command === "outbox" && values.json) {
     await outbox(values.after, values.repo);
   } else if (command === "timing" && !second) {
-    timing(first, values.json);
+    await timing(first, values.json);
     await warnRefused();
   } else if (
     command === "report" && positionals.length === 1 && values.repo !== "" &&

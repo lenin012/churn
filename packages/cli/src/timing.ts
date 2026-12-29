@@ -1,6 +1,8 @@
 // `churn timing`: where the time of a feature or of a standalone work order went. It only reads.
 import { execFileSync } from "node:child_process";
 import { openDbForReading, timingRecords } from "./db.ts";
+import { bundledCard, configuredCard } from "./list-price.ts";
+import { lifetimeRuns, summarize, usdText } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 
@@ -93,7 +95,7 @@ export const timingGroups = (orders: Orders) => Map.groupBy(orders, (order) => o
 export const finalLanding = (group: Orders) => (group[0]!.featureId ? group.find((order) => order.landing) : group[0]);
 
 /** One feature, its slices and landing order counted together, or one standalone work order. */
-export function measure(orders: Orders, records: Records, now: number) {
+export function measure(orders: Orders, records: Records, now: number, card = bundledCard()) {
   const [first] = orders;
   const ids = new Set(orders.map((order) => order.orderId));
   const states = new Set(orders.map((order) => order.state));
@@ -151,6 +153,8 @@ export function measure(orders: Orders, records: Records, now: number) {
       ? changedLines(landing.repo, landing.mergedCommit, new Set(orders.map((order) => order.slug)), attempts)
       : null,
     usage: { ...usage, cacheReadShare: cacheReadShare(usage.tokens) },
+    // Unlike `usage`, with the curator and foreman runs.
+    lifetime: summarize(lifetimeRuns(orders, records), card),
   };
 }
 
@@ -158,16 +162,34 @@ type Timing = ReturnType<typeof measure>;
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
+const partial = (missing: number, what = "data") =>
+  missing ? ` (partial: ${count(missing, "run")} without ${what})` : "";
+
+const tokensText = (tokens: ReturnType<typeof usageOf>["tokens"], missing: number) =>
+  tokens
+    ? `${tokens.input} fresh input + ${tokens.cacheRead} cache read + ${tokens.cacheCreation} cache creation + ` +
+      `${tokens.output} output tokens${partial(missing)}`
+    : "tokens unavailable";
+
 function usageText({ tokens, refusedCalls, missingTokenRuns, missingRefusalRuns }: ReturnType<typeof usageOf>): string {
-  const partial = (missing: number) => (missing ? ` (partial: ${count(missing, "run")} without data)` : "");
   return [
-    tokens
-      ? `${tokens.input} fresh input + ${tokens.cacheRead} cache read + ${tokens.cacheCreation} cache creation + ` +
-        `${tokens.output} output tokens${partial(missingTokenRuns)}`
-      : "tokens unavailable",
+    tokensText(tokens, missingTokenRuns),
     refusedCalls !== null
       ? `${count(refusedCalls, "refused call")}${partial(missingRefusalRuns)}`
       : "refused calls unavailable",
+  ].join("; ");
+}
+
+function priceText(t: Timing["lifetime"]): string {
+  return [
+    t.listPriceUsd !== null
+      ? `${usdText(t.listPriceUsd)}${t.partial ? partial(t.unpricedRuns, "a price") : ""}`
+      : "not recorded",
+    ...(t.missingPriceModels.length ? [`no price for ${t.missingPriceModels.join(", ")}`] : []),
+    ...(t.fiveMinuteRateRuns
+      ? [`${count(t.fiveMinuteRateRuns, "run")} with cache creation priced at the 5-minute rate`]
+      : []),
+    "API list-price equivalent, not a bill",
   ].join("; ");
 }
 
@@ -207,12 +229,16 @@ function text(t: Timing): string {
     row("cache reads", t.usage.cacheReadShare !== null
       ? `${(t.usage.cacheReadShare * 100).toFixed(1)} % of input tokens`
       : "share unavailable"),
+    row("lifetime", `${count(t.lifetime.runs, "run")} with intake and foreman; ` +
+      tokensText(t.lifetime.tokens, t.lifetime.missingTokenRuns)),
+    row("list price", priceText(t.lifetime)),
   ].join("\n");
 }
 
 /** Without `id`, every feature and standalone order of the current project. With it, the one that it names or is in. */
-export function timing(id: string | undefined, json = false): void {
+export async function timing(id: string | undefined, json = false): Promise<void> {
   const repo = id === undefined ? mainCheckout(process.cwd()) : undefined;
+  const card = await configuredCard();
   const now = Date.now();
   const found = dbDirs().flatMap((paths) => {
     const db = openDbForReading(paths.db);
@@ -221,7 +247,7 @@ export function timing(id: string | undefined, json = false): void {
       const orders = records.orders.filter((order) => repo === undefined || order.repo === repo);
       return [...timingGroups(orders)]
         .filter(([key, group]) => id === undefined || key === id || group.some((order) => order.orderId === id))
-        .map(([, group]) => measure(group, records, now));
+        .map(([, group]) => measure(group, records, now, card));
     } finally {
       db.close();
     }

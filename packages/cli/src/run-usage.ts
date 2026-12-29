@@ -1,0 +1,74 @@
+// What the runs behind features and work orders used, and its list price (ADR 0100, 0101). Workers, curator and foreman.
+import type { TokenCounts } from "@churn/contracts";
+import { type PriceCard, priceOf, type RunTokens } from "./list-price.ts";
+import type { Records } from "./timing.ts";
+
+/** An attempt, or a curator or foreman run. */
+export type Run = RunTokens & { role: string; orderId: string | null; requestId: string | null };
+
+export function runsOf(records: Pick<Records, "attempts" | "piRuns">): Run[] {
+  return [
+    ...records.attempts.filter((a) => a.result !== "not_started").map((a) => ({ ...a, requestId: null })),
+    ...records.piRuns.map((run) => ({ ...run, role: run.kind })),
+  ];
+}
+
+/** The runs of the group's orders, and the curator runs of the requests whose first order the group holds. */
+export function lifetimeRuns(group: Records["orders"], records: Records): Run[] {
+  const orders = new Set(group.map((order) => order.orderId));
+  // Another group may hold a later order of the same request.
+  const requests = new Set(
+    group.flatMap(({ orderId, requestId }) =>
+      requestId !== null && records.orders.find((o) => o.requestId === requestId)!.orderId === orderId ? [requestId] : []),
+  );
+  return runsOf(records).filter((run) => (run.orderId !== null ? orders.has(run.orderId) : requests.has(run.requestId!)));
+}
+
+/** Null is "not recorded": no run has tokens, or none can be priced. */
+export function summarize(runs: Run[], card: PriceCard) {
+  let tokens: TokenCounts | null = null;
+  let byKind: TokenCounts | null = null;
+  let unpricedRuns = 0;
+  let missingTokenRuns = 0;
+  let fiveMinuteRateRuns = 0;
+  const missingPriceModels = new Set<string>();
+  const add = (sum: TokenCounts | null, more: TokenCounts): TokenCounts => ({
+    input: (sum?.input ?? 0) + more.input,
+    cacheRead: (sum?.cacheRead ?? 0) + more.cacheRead,
+    cacheCreation: (sum?.cacheCreation ?? 0) + more.cacheCreation,
+    output: (sum?.output ?? 0) + more.output,
+  });
+  for (const run of runs) {
+    const price = priceOf(run, card);
+    if ("unpriced" in price && price.unpriced === "no tokens") missingTokenRuns++;
+    else {
+      tokens = add(tokens, {
+        input: run.inputTokens!,
+        cacheRead: run.cacheReadTokens!,
+        cacheCreation: run.cacheCreationTokens!,
+        output: run.outputTokens!,
+      });
+    }
+    if ("usd" in price) {
+      byKind = add(byKind, price.usd);
+      if (price.fiveMinuteRate) fiveMinuteRateRuns++;
+    } else {
+      unpricedRuns++;
+      if (price.unpriced === "model not on the card" || price.unpriced === "no rate") missingPriceModels.add(run.model!);
+    }
+  }
+  return {
+    runs: runs.length,
+    tokens,
+    listPriceUsd: byKind && byKind.input + byKind.cacheRead + byKind.cacheCreation + byKind.output,
+    listPriceUsdByKind: byKind,
+    partial: byKind !== null && unpricedRuns > 0,
+    unpricedRuns,
+    missingTokenRuns,
+    missingModelRuns: runs.filter((run) => run.model === null).length,
+    fiveMinuteRateRuns,
+    missingPriceModels: [...missingPriceModels].sort(),
+  };
+}
+
+export const usdText = (usd: number) => `$${usd.toFixed(usd < 1 ? 4 : 2)}`;
