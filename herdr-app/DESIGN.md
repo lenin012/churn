@@ -133,7 +133,7 @@ Cut text with `truncate` and let prose wrap.
 
 ## Screens and mockups
 
-The names are those of the files of `sh herdr-app/test/shots.sh`.
+These are the names that a plan uses.
 
 | Screen | Mockup in `churn-studio-brand/` |
 |---|---|
@@ -159,7 +159,7 @@ those from the rules above.
 A mockup is a picture of the intent, not of the data. Where it draws what Churn cannot know, such as records on
 another machine, the screen says what is true.
 
-## The check
+## The plan's screens and the check
 
 A plan that changes screens names each one with its mockup, in one block:
 
@@ -169,46 +169,6 @@ factory-overview = churn-studio-brand/02 Factory overview.png
 ```
 ````
 
-`node herdr-app/test/check-layout.mjs screens <plan>` prints it. After the screenshots are in an evidence folder as
-`<screen>.png`, `record <plan> <folder>` writes the folder's `manifest.json`. With no argument the script checks the
-color rule and, when `CHURN_EVIDENCE` names the folder and `CHURN_PLAN` the plan, that the evidence is complete and
-still matches the committed `herdr-app` and the mockups.
+The block is for the planner, the reviewer and the owner; no command reads it.
 
-## Capture evidence
-
-`sh herdr-app/test/shots.sh --plan <plan> <evidence dir>` takes the plan's screens and records them. It runs a Herdr
-of its own, as `shots.sh` does for all screens. It refuses a screen that it cannot take, and uncommitted changes under
-`herdr-app`. A run that fails leaves no `manifest.json`, so run it again.
-
-The automated test (`packages/cli/test/integration/studio-layout-evidence.test.ts`) uses a stand-in for the app. Its PNGs prove the
-path from plan to manifest, not the look.
-
-### Native smoke procedure
-
-Run it at the landing of a change to the capture, and record its output apart from the test results, labelled
-**native**.
-
-Needed: macOS with a desktop session, and `herdr-app`, `hc`, `node`, `git` and `rsync` on `PATH`. No Herdr version is
-pinned; record the output of `herdr-app --version`. Quit your own Herdr first, so that nothing else writes its home.
-From the repository root, with `herdr-app` committed:
-
-````sh
-mkdir -p /tmp/studio-smoke
-cat >/tmp/studio-smoke/plan.md <<'EOF'
-```screens
-factory-overview = churn-studio-brand/02 Factory overview.png
-```
-EOF
-touch /tmp/studio-smoke/before
-sh herdr-app/test/shots.sh --plan /tmp/studio-smoke/plan.md /tmp/studio-smoke/evidence
-find "${HERDR_APP_HOME:-$HOME/.config/herdr-app}" -newer /tmp/studio-smoke/before
-````
-
-Look for:
-
-- The run prints `ok      factory-overview.png` and `recorded 1 screens`.
-- `evidence/factory-overview.png` shows the factory panel of Studio with the made-up orders, with no terminals, error
-  or Herdr welcome over it.
-- `evidence/manifest.json` has one item, `factory-overview`, with its mockup, and `source` is the output of
-  `git rev-parse HEAD:herdr-app`.
-- `find` prints nothing: your own Herdr home did not change.
+`test/check-layout.mjs` checks the color rule and takes no argument.

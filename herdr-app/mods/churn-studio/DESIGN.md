@@ -160,19 +160,11 @@ sidebar folds to its rail. The layout lets the factory panel go down to 440.
 
 Against the wide frame: the sidebar is 231, not 279 (drag it), and the filter controls stay, which it does not draw.
 
+A window takes its size from `window.json` in its home at start, so another width means a restart.
+
 ## Without Churn
 
 `churn.studio.summary` is `{ missing: true, at }`, and the bar is the one of the first run.
-
-## Screenshots
-
-`sh herdr-app/test/shots.sh <output folder>` takes every screen, in about five minutes. It starts a Herdr of its own:
-home, sockets, session and Churn folders are in a temporary folder that it removes, and it takes nothing from the
-caller's Herdr, so it never touches the owner's home or window. The window shows on screen while it runs, up to
-3440 x 1330 for `wide.png`. It stages states through `test/churn.sh` and the helper mod `test/poke`; its installed
-copy of the mod shows old records after one minute, not two.
-
-A window takes its size from `window.json` in its home at start, so another width means a restart.
 
 ## Dialogs and popovers
 
@@ -183,7 +175,7 @@ A window takes its size from `window.json` in its home at start, so another widt
   (`churn.studio.result`). If the dialog is closed first, the view shows what
   came of the send.
 - The project switcher reads `churn.studio.summary`, which lists the projects.
-- For screenshots, since a shell cannot click: `churn.studio.new` (a time) opens
+- Set from outside a view: `churn.studio.new` (a time) opens
   New Work, and `churn.studio.show` (`{ at, what }`) opens `projects`, `menu`,
   `guide`, `action` (with `id` and `action`) or `side-menu` (with `space` or
   `machine`).
