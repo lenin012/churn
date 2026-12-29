@@ -275,7 +275,7 @@ function orders(view, t, project, costs, width, cx) {
       : h_flex();
     const title = div().min_w(0).truncate().text_size(13).font_medium().child(name);
     if (!titled) title.text_color(t.muted);
-    line.flex_none().w_full().h(roomy ? 39 : 52).px(16).gap(12).items_center()
+    line.flex_none().w_full().h(roomy ? 38 : 51).px(16).gap(12).items_center()
       .when(open, (el) => el.bg(t.selected))
       .child(icon(settled.landed ? "check-circle" : "x-circle", 15, color))
       .child(roomy
