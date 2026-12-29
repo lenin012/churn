@@ -685,7 +685,7 @@ A review sends findings back at most twice. The third request for changes since 
 
 ### Production report
 
-`churn report [--repo <path>] [--days <n>] [--json]` only reads. It reports one project, as a whole and for each lane, over the last `n` × 24 hours (default 7), and shows `not recorded` (JSON null) where the records cannot prove a value. A group is a feature or a standalone order; it counts in the lane of its final landing order, else of its first order.
+`churn report [--repo <path>] [--days <n>] [--previous] [--json]` only reads. It reports one project, as a whole and for each lane, over the last `n` × 24 hours (default 7), and shows `not recorded` (JSON null) where the records cannot prove a value. A group is a feature or a standalone order; it counts in the lane of its final landing order, else of its first order.
 
 - **Landed:** groups with no open or blocked order whose final landing is recorded in the window, not counting slices or home patches apart; a merge with no recorded landing time, last updated since the window began, makes this and the changed lines, lead time, time shares and first-pass yield not recorded.
 - **Cancelled:** groups with no open or blocked order, no final landing and a cancelled order, timed by that order's last update; not recorded if a stopped attempt leaves it uncertain whether the cancellation was in the window.
@@ -724,6 +724,10 @@ The denominators:
 - **Per run (`byRole`):** each average is over the runs of the role that have the value.
 - **Median and p90:** over the landed groups that have the value, dollars and each token kind on its own. A group with no priced run is left out of the dollar figures and of `mostExpensive`; `missingTokenRuns` counts the runs that the token figures leave out.
 - **Per changed line:** the sum of the value divided by the sum of the lines, over the landed groups that have both and a stored count above 0. An order that landed before Churn stored the count has no line figure; `missingLineGroups` counts such groups.
+
+Each row of `settledOrders.orders` and `mostExpensive` has the `id` of its group, its `title` and an `orderId`. `id` names the group, so for a feature it is a request ID; `orderId` is always a work order, the one that lands the group or else its first, and `churn timing <orderId>` shows the same group.
+
+`--previous` adds `previous`: the window of the same length just before this one. Both windows are half-open, so what happened at the moment that divides them counts only in the current one. `previous` holds its `from`, `to` and `usage.window`, with its own landed count and price per landing; it has no `overall`, lanes or settled orders. Without the flag there is no `previous`.
 
 A figure marked `partial` leaves out runs without a price (`unpricedRuns`): no recorded tokens, no recorded model, a model that the price card lacks (`missingPriceModels`), or no rate for a kind that the run used. Where a run does not say how long its cache creation lives, a Claude Code run is priced at the 1-hour rate ([ADR 0105](adr/0105-disclose-usage-pricing-assumptions.md), proposed), and `oneHourRateRuns` counts it; any other run is priced at the 5-minute rate, and `fiveMinuteRateRuns` counts it. Both are assumptions, not measurements. A run whose harness was not recorded counts as any other, so run `churn restore-usage` to fill it in. `recordedModelRuns`, `restoredModelRuns` and `inferredModelRuns` split the priced runs by how their model is known: recorded when the run ended, or restored from its transcript or inferred from a declaration by `churn restore-usage`. `rework` is the runs of an order that started after its first review that asked for changes, or its first failed merge; it may overlap `failedAttempts`.
 

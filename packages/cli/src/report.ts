@@ -1,12 +1,12 @@
 // `churn report`: what one project produced in a window of time. It only reads.
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
-import { usageSection, usageText } from "./report-usage.ts";
+import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
-import { changedLinesOf, covered, finalLanding, type Interval, type Landing, timingGroups } from "./timing.ts";
+import { changedLinesOf, covered, finalLanding, type Interval, type Landing, timingGroups, titleOf } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
@@ -170,20 +170,34 @@ function blocksOf({ orders, changes, ownerGates }: Group, from: number, to: numb
   return { blockedNow, kinds };
 }
 
-function closureOf(group: Group, from: number, to: number) {
-  const { orders } = group;
-  const attempts = group.attempts.filter((a) => a.result !== "not_started");
-  const inWindow = (at: string) => ms(at) >= from && ms(at) < to;
+/** The group's final landing, and whether it is in the window `[from, to)` or, undated, may be. */
+function landingIn(orders: Records["orders"], from: number, to: number) {
   const open = orders.some((order) => order.state === "open" || order.state === "blocked");
   const final = finalLanding(orders);
   const merged = !open && final?.state === "merged";
   // A home patch lands nothing.
   const landing = merged && !final.homePatch ? final : undefined;
   const at = landing?.mergedAt ? Date.parse(landing.mergedAt) : undefined;
+  return {
+    open,
+    final,
+    merged,
+    landing,
+    at,
+    inWindow: at !== undefined && at >= from && at < to,
+    undated: landing !== undefined && at === undefined && Date.parse(landing.updatedAt) >= from,
+  };
+}
+
+function closureOf(group: Group, from: number, to: number) {
+  const { orders } = group;
+  const attempts = group.attempts.filter((a) => a.result !== "not_started");
+  const inWindow = (at: string) => ms(at) >= from && ms(at) < to;
+  const { open, final, merged, landing, at, ...found } = landingIn(orders, from, to);
   let landed: (ReturnType<typeof measuresOf> & { changedLines: number | null; leadMs: number | null }) | undefined;
   /** What Git is asked for `changedLines`, which `reportOf` fills for all landings together. */
   let toCount: (Landing & { at: number }) | undefined;
-  if (landing && at !== undefined && at >= from && at < to) {
+  if (landing && at !== undefined && found.inWindow) {
     const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
     const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
     landed = {
@@ -198,13 +212,15 @@ function closureOf(group: Group, from: number, to: number) {
   }
   return {
     id: group.key,
+    title: titleOf(orders),
+    orderId: (final ?? orders[0]!).orderId,
     runs: group.runs,
     toCount,
     storedLines: landed ? landing!.landedLines : null,
     lane: (final ?? orders[0]!).lane,
     open,
     landed,
-    undated: landing !== undefined && at === undefined && Date.parse(landing.updatedAt) >= from,
+    undated: found.undated,
     cancelled: open || merged ? false : cancelledIn(orders, attempts, from, to),
     failures: group.events.filter((e) => e.kind === "merge_failed" && inWindow(e.at)).map((e) => String(e.cause)),
     results: group.attempts.filter((a) => a.endedAt && inWindow(a.endedAt)).map((a) => a.result),
@@ -276,8 +292,11 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
   };
 }
 
-/** The report of the repository for the window `[from, to)`, in ms. */
-export function reportOf(repo: string, from: number, to: number, card = bundledCard()) {
+/**
+ * The report of the repository for the window `[from, to)`, in ms. `previous` adds the usage of the window of the same
+ * length that ends at `from`.
+ */
+export function reportOf(repo: string, from: number, to: number, card = bundledCard(), previous = false) {
   // A killed `move-state` leaves copies.
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
@@ -290,13 +309,26 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
   const overall = summaryOf(groups);
   const settled = groups.filter((group) => group.landed || group.cancelled === true)
-    .map(({ id, landed, storedLines, runs }) => ({ id, landed: !!landed, changedLines: storedLines, runs }));
+    .map(({ id, title, orderId, landed, storedLines, runs }) =>
+      ({ id, title, orderId, landed: !!landed, changedLines: storedLines, runs }));
   const undatedGroups = groups.filter((group) => group.undated || group.cancelled === null).length;
   const fullRuns = firstOfEach(found.flatMap((records) => records.fullRuns), (run) => run.runId)
     .filter((run) => ms(run.askedAt) >= from && ms(run.askedAt) < to)
     .sort((a, b) => ms(a.askedAt) - ms(b.askedAt));
   const lanes = [...new Set(groups.map((group) => group.lane))]
     .sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : 1));
+  const starts = reworkStarts(histories);
+  /** Only the usage of the window before, so it asks Git nothing. */
+  const before = () => {
+    const start = from - (to - from);
+    const found = histories.map((group) => landingIn(group.orders, start, from));
+    const landed = found.some((group) => group.undated) ? null : found.filter((group) => group.inWindow).length;
+    return {
+      from: new Date(start).toISOString(),
+      to: new Date(from).toISOString(),
+      usage: { window: usageWindow(runs, starts, landed, start, from, card) },
+    };
+  };
   return {
     repo,
     from: new Date(from).toISOString(),
@@ -304,7 +336,8 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
-    usage: usageSection(runs, histories, overall.output.landed, from, to, card, settled, undatedGroups),
+    usage: usageSection(runs, starts, overall.output.landed, from, to, card, settled, undatedGroups),
+    ...(previous && { previous: before() }),
   };
 }
 
@@ -321,12 +354,15 @@ function textOf(key: string, value: unknown, indent: string): string[] {
   return inner.length ? [`${indent}${key}:`, ...inner] : [`${indent}${key}: none`];
 }
 
-export function reportText({ repo, from, to, overall, lanes, fullRuns, usage }: ReturnType<typeof reportOf>): string {
+export function reportText(
+  { repo, from, to, overall, lanes, fullRuns, usage, previous }: ReturnType<typeof reportOf>,
+): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
   return [
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
     ...usageText(usage),
+    ...(previous ? previousText(previous) : []),
     ...section("Project", overall),
     ...lanes.length
       ? lanes.flatMap(({ lane, ...summary }) => section(lane === null ? "no lane" : `Lane ${lane}`, summary))
@@ -335,13 +371,16 @@ export function reportText({ repo, from, to, overall, lanes, fullRuns, usage }: 
   ].join("\n");
 }
 
-export async function report({ repo, days = "7", json }: { repo?: string; days?: string; json?: boolean }): Promise<void> {
+export async function report(
+  { repo, days = "7", json, previous }: { repo?: string; days?: string; json?: boolean; previous?: boolean },
+): Promise<void> {
   const to = Date.now();
   const count = Number(days);
   const from = to - count * DAY;
-  if (!/^[1-9]\d*$/.test(days) || !Number.isSafeInteger(count) || Number.isNaN(new Date(from).getTime())) {
+  const earliest = previous ? from - count * DAY : from;
+  if (!/^[1-9]\d*$/.test(days) || !Number.isSafeInteger(count) || Number.isNaN(new Date(earliest).getTime())) {
     throw new Error(`--days must be a positive whole number, not "${days}"`);
   }
-  const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to, await configuredCard());
+  const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to, await configuredCard(), previous);
   console.log(json ? JSON.stringify(found) : reportText(found));
 }

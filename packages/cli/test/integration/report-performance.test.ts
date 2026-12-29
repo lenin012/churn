@@ -233,9 +233,9 @@ before(() => {
 });
 
 /** The report of the last 30 days, and how long the command took. */
-function report(extra: string[] = []) {
+function report(extra: string[] = [], options: string[] = []) {
   const started = performance.now();
-  const result = spawnSync(process.execPath, [...extra, cli, "report", "--days", "30", "--json"],
+  const result = spawnSync(process.execPath, [...extra, cli, "report", "--days", "30", "--json", ...options],
     { cwd: repo, env, encoding: "utf8", maxBuffer: Infinity });
   const ms = performance.now() - started;
   assert.equal(result.status, 0, result.stderr);
@@ -358,7 +358,12 @@ function inclusiveMs({ nodes, samples, timeDeltas }: Profile, names: string[]) {
 }
 
 test("the time of the command, by phase", (t) => {
-  const times = Array.from({ length: 5 }, () => Math.round(report().ms));
+  const five = (options: string[] = []) => {
+    const runs = Array.from({ length: 5 }, () => Math.round(report([], options).ms));
+    return { runs, median: runs.toSorted((a, b) => a - b)[2] };
+  };
+  const wallMs = five();
+  const previousWallMs = five(["--previous"]);
   const profiles = join(root, "profile");
   const profiled = report(["--cpu-prof", `--cpu-prof-dir=${profiles}`]);
   const [name] = readdirSync(profiles);
@@ -381,7 +386,8 @@ test("the time of the command, by phase", (t) => {
     node: process.version,
     git: execFileSync("git", ["version"], { encoding: "utf8" }).trim(),
     fixture: { ...size, files: contents.size, databaseBytes: statSync(database).size, ...expected },
-    wallMs: { runs: times, median: times.toSorted((a, b) => a - b)[2] },
+    wallMs,
+    previousWallMs,
     profile: {
       wallMs: Math.round(profiled.ms), sampledMs: Math.round(of("total")), phases,
       lifetimeRunsMs: Math.round(of("lifetimeRuns")),

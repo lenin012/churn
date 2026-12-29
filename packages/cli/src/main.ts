@@ -78,7 +78,7 @@ const usage = `usage:
   churn dashboard [--port <n>]
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
-  churn report [--repo <path>] [--days <n>] [--json]
+  churn report [--repo <path>] [--days <n>] [--previous] [--json]
   churn restore-usage`;
 
 /**
@@ -230,6 +230,7 @@ async function main() {
       from: { type: "string" },
       port: { type: "string" },
       days: { type: "string" },
+      previous: { type: "boolean" },
       continue: { type: "boolean" },
       details: { type: "boolean" },
       rollback: { type: "boolean" },
@@ -263,7 +264,7 @@ async function main() {
     throw new Error(`--side is work or personal, not "${side}"`);
   }
   if (command !== "dashboard" && values.port !== undefined) throw new Error(usage);
-  if (command !== "report" && values.days !== undefined) throw new Error(usage);
+  if (command !== "report" && (values.days !== undefined || values.previous !== undefined)) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
 
@@ -423,9 +424,9 @@ async function main() {
     await warnRefused();
   } else if (
     command === "report" && positionals.length === 1 && values.repo !== "" &&
-    Object.keys(values).every((name) => ["repo", "days", "json"].includes(name))
+    Object.keys(values).every((name) => ["repo", "days", "json", "previous"].includes(name))
   ) {
-    await report({ repo: values.repo, days: values.days, json: values.json });
+    await report({ repo: values.repo, days: values.days, json: values.json, previous: values.previous });
   } else if (command === "restore-usage" && positionals.length === 1 && !Object.keys(values).length) {
     await restoreUsage();
   } else {

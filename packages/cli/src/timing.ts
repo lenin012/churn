@@ -177,6 +177,9 @@ function startedAttempts(orders: Orders, records: Records): Attempts {
   return records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
 }
 
+/** The title of a group: its feature's, or else its only order's. */
+export const titleOf = (group: Orders) => group[0]!.featureTitle ?? group[0]!.title;
+
 /** One feature, its slices and landing order counted together, or one standalone work order. */
 export function measure(orders: Orders, records: Records, now: number, card = bundledCard()) {
   const [first] = orders;
@@ -224,7 +227,7 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
   return {
     id: first!.featureId ?? first!.orderId,
     kind: first!.featureId ? "feature" : "order",
-    title: first!.featureTitle ?? first!.title,
+    title: titleOf(orders),
     orders: orders.map((order) => order.orderId),
     state,
     floorMinutes: minutes(ended - started),

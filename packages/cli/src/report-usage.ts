@@ -15,7 +15,7 @@ export interface OrderHistory {
 }
 
 /** When each order first had to be reworked: a review that asked for changes ended, or a merge failed. */
-function reworkStarts(histories: OrderHistory[]): Map<string, number> {
+export function reworkStarts(histories: OrderHistory[]): Map<string, number> {
   const starts = new Map<string, number>();
   const note = (orderId: string, at: string) =>
     starts.set(orderId, Math.min(starts.get(orderId) ?? Infinity, Date.parse(at)));
@@ -73,6 +73,9 @@ const byName = <T>(runs: Run[], name: (run: Run) => string, of: (some: Run[]) =>
 /** A group that landed or was cancelled in the window, with every run of its lifetime. */
 export interface SettledGroup {
   id: string;
+  title: string;
+  /** The order whose merge lands the group, else its first. */
+  orderId: string;
   landed: boolean;
   /** As stored when it landed; NULL for a cancelled group, and where no count was stored. */
   changedLines: number | null;
@@ -114,7 +117,8 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
   const { partial, unpricedRuns, missingTokenRuns, lowerBoundRuns } = summaryOf(landed);
   return {
     undatedGroups,
-    orders: settled.map(({ id, landed, changedLines, summary }) => ({ id, landed, changedLines, ...summary })),
+    orders: settled.map(({ id, title, orderId, landed, changedLines, summary }) =>
+      ({ id, title, orderId, landed, changedLines, ...summary })),
     landed: {
       groups: landed.length,
       listPriceUsd: spread(landed.flatMap((group) => group.summary.listPriceUsd ?? [])),
@@ -132,8 +136,10 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
       // The sort is stable, so ties stay in the order of their IDs.
       .sort((a, b) => b.summary.listPriceUsd! - a.summary.listPriceUsd!)
       .slice(0, 5)
-      .map(({ id, changedLines, summary }) => ({
+      .map(({ id, title, orderId, changedLines, summary }) => ({
         id,
+        title,
+        orderId,
         listPriceUsd: summary.listPriceUsd,
         runs: summary.runs,
         changedLines,
@@ -144,10 +150,41 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
   };
 }
 
+/** What the runs that ended in the window `[from, to)` used. */
+export function usageWindow(
+  runs: Run[],
+  starts: Map<string, number>,
+  ordersLanded: number | null,
+  from: number,
+  to: number,
+  card: PriceCard,
+) {
+  const ended = runs.filter((run) =>
+    run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
+  const summary = summarize(ended, card);
+  const summaryOf = (some: Run[]) => summarize(some, card);
+  // By model, a split run counts once in each model that it used, with that part's tokens and price.
+  const parts = ended.flatMap(partRuns);
+  return {
+    ...summary,
+    ordersLanded,
+    listPriceUsdPerLanding: ordersLanded && summary.listPriceUsd !== null ? summary.listPriceUsd / ordersLanded : null,
+    byRole: byName(ended, (run) => run.role, (some) => roleOf(some, card)),
+    byModel: byName(parts.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
+    withoutModel: summaryOf(parts.filter((run) => run.model === null)),
+    // Only an attempt has a result.
+    failedAttempts: summaryOf(ended.filter((run) =>
+      run.result !== null && (run.result !== "reported" || run.outcome === "failed"))),
+    // A curator run has no order, so it is never rework.
+    rework: summaryOf(ended.filter((run) =>
+      run.orderId !== null && Date.parse(run.startedAt) > (starts.get(run.orderId) ?? Infinity))),
+  };
+}
+
 /** The runs that ended in the window `[from, to)`, and the orders that landed or were cancelled in it. */
 export function usageSection(
   runs: Run[],
-  histories: OrderHistory[],
+  starts: Map<string, number>,
   ordersLanded: number | null,
   from: number,
   to: number,
@@ -155,29 +192,9 @@ export function usageSection(
   settled: SettledGroup[],
   undatedGroups: number,
 ) {
-  const ended = runs.filter((run) =>
-    run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
-  const starts = reworkStarts(histories);
-  const summary = summarize(ended, card);
-  const summaryOf = (some: Run[]) => summarize(some, card);
-  // By model, a split run counts once in each model that it used, with that part's tokens and price.
-  const parts = ended.flatMap(partRuns);
   return {
     basis: BASIS,
-    window: {
-      ...summary,
-      ordersLanded,
-      listPriceUsdPerLanding: ordersLanded && summary.listPriceUsd !== null ? summary.listPriceUsd / ordersLanded : null,
-      byRole: byName(ended, (run) => run.role, (some) => roleOf(some, card)),
-      byModel: byName(parts.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
-      withoutModel: summaryOf(parts.filter((run) => run.model === null)),
-      // Only an attempt has a result.
-      failedAttempts: summaryOf(ended.filter((run) =>
-        run.result !== null && (run.result !== "reported" || run.outcome === "failed"))),
-      // A curator run has no order, so it is never rework.
-      rework: summaryOf(ended.filter((run) =>
-        run.orderId !== null && Date.parse(run.startedAt) > (starts.get(run.orderId) ?? Infinity))),
-    },
+    window: usageWindow(runs, starts, ordersLanded, from, to, card),
     settledOrders: settledSection(settled, undatedGroups, card),
   };
 }
@@ -204,3 +221,8 @@ function textOf(key: string, value: unknown, indent: string, dollars = false, la
 
 export const usageText = (usage: ReturnType<typeof usageSection>): string[] =>
   ["", "Usage", ...Object.entries(usage).flatMap(([key, value]) => textOf(key, value, "  "))];
+
+export const previousText = (
+  { from, to, usage }: { from: string; to: string; usage: { window: ReturnType<typeof usageWindow> } },
+): string[] =>
+  ["", "Previous window", ...Object.entries({ from, to, ...usage }).flatMap(([key, value]) => textOf(key, value, "  "))];

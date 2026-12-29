@@ -369,6 +369,34 @@ addPiRun(db, {
   tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: M }, startedAt: at(21), endedAt: at(22),
 });
 
+// A standalone order, a one-order feature, a sliced feature and a cancelled one, in `/identity`.
+const titled = (slug: string, title: string) =>
+  db.prepare("UPDATE orders SET title = ? WHERE order_id = ?").run(title, `t/${slug}`);
+function sliced(id: string, title: string, f: Fixture) {
+  request(db, id, 0, "handed_in", "/identity");
+  order(db, `${id}-slice`, { ...f, repo: "/identity", merged: f.merged && ["x", 20] });
+  order(db, `${id}-land`, { ...f, repo: "/identity" });
+  db.prepare(
+    `INSERT INTO features (request_id, repo, title, target, brief, created_at, landing_order_id)
+     VALUES (?, '/identity', ?, ?, '{}', ?, ?)`,
+  ).run(id, title, `churn-feature/${id}`, at(0), `t/${id}-land`);
+  db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, 's')").run(`t/${id}-slice`, id);
+  link(db, `${id}-slice`, id);
+  spent(`${id}-slice`, 1);
+  spent(`${id}-land`, 1);
+}
+order(db, "i-solo", { repo: "/identity", merged: ["x", 30] });
+titled("i-solo", "Solo title");
+spent("i-solo", 1);
+request(db, "i-one", 0, "handed_in", "/identity");
+order(db, "i-whole", { repo: "/identity", merged: ["x", 30] });
+titled("i-whole", "One-order title");
+db.prepare("INSERT INTO one_order_features (order_id, request_id, reviewer, verifier) VALUES ('t/i-whole', 'i-one', 'r', 'v')")
+  .run();
+spent("i-whole", 1);
+sliced("i-sliced", "Sliced title", { merged: ["x", 30] });
+sliced("i-gone", "Cancelled title", { state: "cancelled", updated: 30 });
+
 // Cache lifetimes by role in `/lifetimes`, over minutes 10 to 40.
 order(db, "lifetimes", { repo: "/lifetimes" });
 /** One run of a role, and the cache creation recorded for each lifetime; without `tokens`, nothing is recorded. */
@@ -742,11 +770,58 @@ test("records that a killed move left in two databases count once", (t) => {
 });
 
 test("a settled order's figures are those of its lifetime in timing", () => {
-  for (const { id, landed, changedLines, ...summary } of settledOrders().orders) {
+  for (const { id, title, orderId, landed, changedLines, ...summary } of settledOrders().orders) {
     const result = run(["timing", id, "--json"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(summary, JSON.parse(result.stdout).timings[0].lifetime, id);
+    const [timing] = JSON.parse(result.stdout).timings;
+    assert.deepEqual(summary, timing.lifetime, id);
+    assert.equal(title, timing.title, id);
   }
+});
+
+test("each settled row has its group's title and an order that names it, never a request", () => {
+  const { orders, mostExpensive } = reportOf("/identity", ms(0), ms(100)).usage.settledOrders;
+  const named = (rows: { id: string; title: string; orderId: string }[]) =>
+    rows.map(({ id, title, orderId }) => [id, title, orderId]).toSorted();
+  const expected = [
+    ["i-gone", "Cancelled title", "t/i-gone-land"],
+    ["i-one", "One-order title", "t/i-whole"],
+    ["i-sliced", "Sliced title", "t/i-sliced-land"],
+    ["t/i-solo", "Solo title", "t/i-solo"],
+  ];
+  assert.deepEqual(named(orders), expected);
+  assert.deepEqual(named(mostExpensive), expected);
+  for (const [id, title, orderId] of expected) {
+    const result = run(["timing", orderId!, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const [timing] = JSON.parse(result.stdout).timings;
+    assert.deepEqual([timing.id, timing.title], [id, title]);
+  }
+});
+
+test("the previous window has the usage of the window of the same length before", () => {
+  const found = reportOf("/usage", ms(30), ms(50), undefined, true);
+  const before = reportOf("/usage", ms(10), ms(30));
+  assert.deepEqual(found.previous, { from: before.from, to: before.to, usage: { window: before.usage.window } });
+  // The landing and the curator run at minute 30 are only in the current window.
+  const counted = ({ ordersLanded, byRole }: typeof before.usage.window) =>
+    [ordersLanded, (byRole as Record<string, { runs: number }>).curator?.runs ?? 0];
+  assert.deepEqual(counted(found.usage.window), [1, 1]);
+  assert.deepEqual(counted(found.previous!.usage.window), [0, 0]);
+  // An undated landing that may be in the window before leaves its count unknown.
+  assert.equal(reportOf("/undated", ms(30), ms(50), undefined, true).previous!.usage.window.ordersLanded, null);
+});
+
+test("the command adds the previous window only when asked", () => {
+  const found = reportJson(["--days", "3", "--previous"]);
+  assert.equal(found.previous.to, found.from);
+  for (const { from, to } of [found, found.previous]) assert.equal(Date.parse(to) - Date.parse(from), 3 * 86_400_000);
+  const printed = churn(["--previous"]);
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.match(printed.stdout, /^  settledOrders:\n(    .*\n)+\nPrevious window\n  from: .*\n  to: .*\n  window:\n/m);
+  assert.equal("previous" in reportJson([]), false);
+  assert.doesNotMatch(churn([]).stdout, /Previous window/);
+  assert.match(run(["timing", "--previous"]).stderr, /usage:/);
 });
 
 test("usage reads no commit, and writes nothing", () => {
@@ -759,7 +834,7 @@ test("usage reads no commit, and writes nothing", () => {
 
 test("the usage text lists the settled orders, and labels the partial figures", () => {
   const text = reportText(reportOf("/usage", ms(10), ms(40)));
-  assert.match(text, /^  settledOrders:\n    undatedGroups: 0\n    orders:\n      t\/u-one:\n        landed: true\n/m);
+  assert.match(text, /^  settledOrders:\n    undatedGroups: 0\n    orders:\n      t\/u-one:\n        title: u-one\n        orderId: t\/u-one\n        landed: true\n/m);
   assert.match(text, /^      listPriceUsd: \(partial: 2 runs without a price\)\n        median: \$/m);
 });
 
