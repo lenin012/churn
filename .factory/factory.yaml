@@ -11,6 +11,7 @@ workerDefaults:
   harness:
     type: claude-code
     model: sonnet
+    reasoningLevel: medium
   runner: mac
   x-churn:
     guidance: [AGENTS.md]
