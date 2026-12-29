@@ -9,9 +9,11 @@ workerDefaults:
   harness:
     type: claude-code
     model: sonnet
+    reasoningLevel: medium
   runner: mac
   x-churn:
     guidance: [.factory/rules.md]
+    promptCacheTtl: 5m
 
 x-churn:
   id: "{{id}}"

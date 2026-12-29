@@ -648,7 +648,7 @@ A second run does only the steps that are still missing. Use the same flags.
 
 - **A missing or empty home** is created.
 - **A home that holds the starter, file for file,** is kept.
-- **An unregistered home that differs in any way** is refused. Move it away, or give another with `--home`.
+- **An unregistered home that differs in any way** is refused. Move it away, or give another with `--home`. If a retry is refused because the starter has changed since the home was made, move the old unregistered starter home aside or choose a new home with `--home`.
 - **A registered home** is yours, and is not compared with the starter.
 
 Do not cancel the first order. Its slug is fixed, and onboarding does not submit that order a second time.
@@ -763,6 +763,8 @@ x-churn:
 ```
 
 It needs Claude Code v2.1.242 or later. A role with a lifetime writes it to both `promptCacheTtl`, for the main conversation, and `subagentPromptCacheTtl`, for subagents, workflows and helper requests. A role without one writes neither. A role on another harness does not inherit the default. It is a request: only the recorded usage shows what was billed.
+
+A new starter factory from `churn onboard` sets medium effort and a `5m` lifetime for its Claude Code roles, except `high` effort for the planner and `1h` for the tester-fixer. An existing factory is unchanged unless its owner copies these settings into it.
 
 A Claude Code worker's launch also sets its environment, because Claude Code ranks these variables above the settings. It removes `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` and `ENABLE_PROMPT_CACHING_1H`, also where an account's `env` or a secret sets them, and then sets:
 

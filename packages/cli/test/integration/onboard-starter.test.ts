@@ -178,6 +178,34 @@ test("a work onboarding renders the account's models, once", () => {
   assert.equal(configText(), before);
 });
 
+test("a new starter factory declares its effort and cache lifetime", async () => {
+  const repo = workSetup("defaults");
+  const result = onboard(repo);
+  assert.equal(result.status, 0, result.stderr);
+
+  const loaded = await loadDefinition(directorySource(join(configDir, "homes/defaults")));
+  assert.deepEqual(loaded.problems, []);
+  assert.ok(loaded.ok);
+  const roles = Object.values(loaded.definition.roles);
+  const claude = roles.filter((role) => role.harness.type === "claude-code");
+  assert.deepEqual(
+    Object.fromEntries(claude.map((role) => [role.name, [role.harness.effort, role.promptCacheTtl]])),
+    {
+      implementer: ["medium", "5m"],
+      planner: ["high", "5m"],
+      reviewer: ["medium", "5m"],
+      spiker: ["medium", "5m"],
+      "tester-fixer": ["medium", "1h"],
+    },
+  );
+  const pi = roles.filter((role) => role.harness.type === "pi");
+  assert.deepEqual(pi.map((role) => role.name).sort(), ["curator", "foreman", "lead"]);
+  for (const role of pi) {
+    assert.equal(Object.hasOwn(role.harness, "effort"), false, role.name);
+    assert.equal(Object.hasOwn(role, "promptCacheTtl"), false, role.name);
+  }
+});
+
 test("a work onboarding that cannot run its models writes nothing", () => {
   for (const [name, options, problem] of [
     ["nomodels", { models: false }, /names no pi models[\s\S]*churn onboard/],
