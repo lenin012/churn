@@ -309,15 +309,16 @@ test("a split attempt is priced by its parts, in timing as in the report", (t) =
   db.exec("UPDATE attempts SET model = 'main', tokens_lower_bound = 1 WHERE attempt_id = 'parts/reviewer/1'");
   db.close();
 
-  const [{ lifetime }] = timingsOf(churn("t/parts", "--json"));
+  const [{ lifetime, title: timed }] = timingsOf(churn("t/parts", "--json"));
   assert.deepEqual([lifetime.listPriceUsd, lifetime.partial, lifetime.lowerBoundRuns], [7, false, 1]);
   assert.match(churn("t/parts"), /^ +lifetime .* output tokens; 1 run with lower-bound tokens$/m);
   const report = spawnSync(process.execPath, [cli, "report", "--days", "100000", "--json"],
     { cwd: repo, env, encoding: "utf8" });
   assert.equal(report.status, 0, report.stderr);
-  const { id, landed, changedLines, ...summary } = JSON.parse(report.stdout).usage.settledOrders.orders
+  const { id, title, orderId, landed, changedLines, ...summary } = JSON.parse(report.stdout).usage.settledOrders.orders
     .find((found: { id: string }) => found.id === "t/parts");
   assert.deepEqual(summary, lifetime);
+  assert.deepEqual([title, orderId], [timed, "t/parts"]);
 });
 
 test("restored and inferred models and the 1-hour rate are said, in timing as in the report", () => {

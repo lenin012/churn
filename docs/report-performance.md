@@ -1,6 +1,6 @@
 # `churn report` performance
 
-The baseline of `churn report --days 30 --json`, taken before any change to the product code. The product source it measures is that of commit `b0a32eb`.
+How long `churn report --days 30 --json` takes, before and after its Git work was batched, and with `--previous`. The baseline was taken before any change to the product code: the product source it measures is that of commit `b0a32eb`.
 
 ## Fixture
 
@@ -16,7 +16,7 @@ The baseline of `churn report --days 30 --json`, taken before any change to the 
 | Database | 1,822,720 bytes |
 | Expected in the window | 150 landed, 1,400 changed lines, 1,063 runs, 170 settled orders |
 
-The benchmark spawns the command seven times, at about 5 s each in the baseline. The file's total run time was not measured.
+The file spawns the command twelve times: once for the figures, five times without and five times with `--previous` for the wall times, and once for the profile. The baseline, from before `--previous`, spawned it seven times, at about 5 s each. The file's total run time was not measured.
 
 ## Machine
 
