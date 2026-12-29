@@ -704,6 +704,16 @@ export const migrations = [
    ALTER TABLE attempts ADD COLUMN model_source TEXT CHECK (model_source IN ('restored', 'inferred'));`,
   // The prompt cache lifetime requested at an attempt's launch (ADR 0108). NULL is unset or not recorded: no backfill.
   `ALTER TABLE attempts ADD COLUMN prompt_cache_ttl TEXT CHECK (prompt_cache_ttl IN ('5m', '1h'));`,
+  // When Git says that a landing with no observed time was committed (ADR 0110). Apart from default_landings, whose rows
+  // can finish a killed merge. No backfill: only `churn restore-landings` writes it.
+  `CREATE TABLE restored_landings (
+     order_id TEXT NOT NULL REFERENCES orders,
+     commit_sha TEXT NOT NULL,
+     target TEXT NOT NULL,
+     committed_at TEXT NOT NULL,
+     restored_at TEXT NOT NULL,
+     PRIMARY KEY (order_id, commit_sha)
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1596,6 +1606,25 @@ export function setRestoredUsage(
         .run(model.id, model.source, model.calls ?? null, model.cacheLifetimes?.fiveMinutes ?? null,
           model.cacheLifetimes?.oneHour ?? null, attemptId).changes > 0,
   }));
+}
+
+/**
+ * Records when the merged commit of an order was committed, if the order is merged at it, has no observed merge and is
+ * no home patch. A time already restored stays. Says whether it wrote.
+ */
+export function setRestoredLanding(
+  db: Db,
+  orderId: string,
+  { commit, target, committedAt }: { commit: string; target: string; committedAt: string },
+): boolean {
+  return db.prepare(
+    `INSERT INTO restored_landings (order_id, commit_sha, target, committed_at, restored_at)
+     SELECT order_id, merged_commit, ?, ?, ? FROM orders
+     WHERE order_id = ? AND state = 'merged' AND merged_commit = ?
+       AND NOT EXISTS (SELECT 1 FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = orders.order_id)
+       AND NOT EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id)
+     ON CONFLICT DO NOTHING`,
+  ).run(target, committedAt, now(), orderId, commit).changes > 0;
 }
 
 /** Everything the roster shows, newest work order first. */
@@ -4576,6 +4605,7 @@ export const recordTables: [table: string, where: string][] = [
   ["features", isMoved("request_id")],
   ["feature_slices", isMoved("order_id")],
   ["default_landings", isMoved("order_id")],
+  ["restored_landings", isMoved("order_id")],
   ["one_order_features", isMoved("order_id")],
   ["request_orders", isMoved("order_id")],
   ["outbox", `${isMoved("json_extract(data, '$.id')")} OR ${isMoved("json_extract(data, '$.orderId')")}`],
@@ -5518,7 +5548,7 @@ export function timingRecords(db: Db) {
       updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
       featureTitle: string | null; landing: number; lane: string | null; blockCause: BlockCause | null;
       ownerActionKind: OwnerAction["kind"] | null; homePatch: number; requestId: string | null; handedInAt: string | null;
-      landedLines: number | null;
+      landedLines: number | null; restoredLandedAt: string | null;
     }>(
       `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
          updated_at AS updatedAt, merged_commit AS mergedCommit,
@@ -5532,7 +5562,9 @@ export function timingRecords(db: Db) {
          (SELECT updated_at FROM requests WHERE state = 'handed_in'
             AND requests.request_id = COALESCE(features.request_id, one.request_id, link.request_id)) AS handedInAt,
          (SELECT changed_lines FROM default_landings WHERE default_landings.order_id = orders.order_id
-            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS landedLines
+            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS landedLines,
+         (SELECT committed_at FROM restored_landings restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit) AS restoredLandedAt
        FROM orders
        LEFT JOIN features ON features.landing_order_id = orders.order_id
          OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)

@@ -177,6 +177,14 @@ function startedAttempts(orders: Orders, records: Records): Attempts {
   return records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
 }
 
+/** The order whose merge landed the group on the default branch, once no order of it is open or blocked. */
+export function defaultLandingOf(group: Orders) {
+  const final = finalLanding(group);
+  const done = !group.some((order) => order.state === "open" || order.state === "blocked");
+  // A home patch lands nothing.
+  return done && final?.state === "merged" && !final.homePatch ? final : undefined;
+}
+
 /** The title of a group: its feature's, or else its only order's. */
 export const titleOf = (group: Orders) => group[0]!.featureTitle ?? group[0]!.title;
 

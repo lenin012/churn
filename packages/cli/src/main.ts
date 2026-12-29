@@ -34,6 +34,7 @@ import { update } from "./release-update.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
 import { reconcile } from "./reconcile.ts";
 import { report } from "./report.ts";
+import { restoreLandings } from "./restore-landings.ts";
 import { restoreUsage } from "./restore-usage.ts";
 import { superviseRun } from "./supervision-wake.ts";
 import { rm } from "./rm.ts";
@@ -79,7 +80,8 @@ const usage = `usage:
   churn outbox --json [--after <seq>] [--repo <path>]
   churn timing [<feature or order>] [--json]
   churn report [--repo <path>] [--days <n>] [--previous] [--json]
-  churn restore-usage`;
+  churn restore-usage
+  churn restore-landings`;
 
 /**
  * A line for each repository, registered or with work going on, that this installation refuses. Returns those lines.
@@ -429,6 +431,8 @@ async function main() {
     await report({ repo: values.repo, days: values.days, json: values.json, previous: values.previous });
   } else if (command === "restore-usage" && positionals.length === 1 && !Object.keys(values).length) {
     await restoreUsage();
+  } else if (command === "restore-landings" && positionals.length === 1 && !Object.keys(values).length) {
+    await restoreLandings();
   } else {
     throw new Error(usage);
   }

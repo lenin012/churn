@@ -5,6 +5,7 @@
 - Supersedes: nothing. It extends [0064](0064-record-attempt-usage-for-timing.md).
 - Related: [0082](0082-installations-run-owner-selected-releases.md), [0089](0089-record-default-branch-merge-recovery.md)
 - Changed in part by [0104](0104-restore-historical-usage.md) (proposed): the owner may restore the model, the calls and the cache lifetimes of earlier attempts.
+- Changed in part by [0110](0110-restore-historical-landing-times.md) (proposed): the owner may restore the time of earlier default-branch landings.
 
 ## Context
 

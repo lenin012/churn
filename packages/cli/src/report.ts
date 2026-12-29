@@ -6,7 +6,9 @@ import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
-import { changedLinesOf, covered, finalLanding, type Interval, type Landing, timingGroups, titleOf } from "./timing.ts";
+import {
+  changedLinesOf, covered, defaultLandingOf, finalLanding, type Interval, type Landing, timingGroups, titleOf,
+} from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
@@ -175,8 +177,7 @@ function landingIn(orders: Records["orders"], from: number, to: number) {
   const open = orders.some((order) => order.state === "open" || order.state === "blocked");
   const final = finalLanding(orders);
   const merged = !open && final?.state === "merged";
-  // A home patch lands nothing.
-  const landing = merged && !final.homePatch ? final : undefined;
+  const landing = defaultLandingOf(orders);
   const at = landing?.mergedAt ? Date.parse(landing.mergedAt) : undefined;
   return {
     open,

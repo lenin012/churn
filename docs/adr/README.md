@@ -87,6 +87,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | milestone | A point in delegated work that is reported to the owner. |
 | ADR reservation | An ADR number that Hand in gives one work order and never gives again (ADR 0098). |
 | usage restore | The owner's `churn restore-usage`, which fills the model of earlier attempts from their transcripts or declarations (ADR 0104). |
+| landing restore | The owner's `churn restore-landings`, which records the committer time of earlier default-branch landings that have no observed one (ADR 0110). |
 | Autopilot | The owner console's delegated work. Its modes are Read-only, where the assistant changes nothing in the factory; Assisted, where the owner confirms each delegated operation; and Autopilot, where the operations that a live grant allows need no confirmation. |
 | project | One registered code repository with its factory: what the owner picks and sees. It is not a workspace or a machine. |
 | repository | A Git repository alone. The code repository holds the product; a project home holds a factory. |
@@ -234,3 +235,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0107](0107-share-claude-code-worker-cache-lifetime.md) | A role's prompt cache lifetime covers the whole Claude Code session | superseded by 0108 |
 | [0108](0108-set-worker-cache-lifetime-at-launch.md) | A Claude Code worker's launch sets and records its role's cache lifetime | proposed |
 | [0109](0109-serialize-release-and-periodic-checks.md) | The checks of an update and a periodic full run of one project take turns | proposed |
+| [0110](0110-restore-historical-landing-times.md) | The owner may restore the time of earlier landings | proposed |
