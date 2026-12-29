@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createOrder, type Db, openDb } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb } from "../../src/db.ts";
 import { reportOf, reportText } from "../../src/report.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
@@ -269,6 +269,45 @@ for (const [id, asked, state, source, of] of [
      VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
   ).run(id, of, source, state === "running" ? null : "c", state, at(asked), state === "running" ? null : at(asked + 1));
 }
+
+// Usage in `/usage`, over minutes 10 to 40. Millions of tokens, so that each price is the card's rate.
+const M = 1_000_000;
+/** input, cache read, cache creation, output. */
+type Tokens = [number, number, number, number];
+function used(db: Db, id: string, model: string | null, [input, read, creation, out]: Tokens,
+  calls: number | null = null, refused: number | null = null) {
+  db.prepare(`UPDATE attempts SET model = ?, input_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?,
+    output_tokens = ?, model_calls = ?, refused_calls = ? WHERE attempt_id = ?`)
+    .run(model, input, read, creation, out, calls, refused, id);
+}
+order(db, "u-one", { repo: "/usage", merged: ["x", 30] });
+order(db, "u-two", { repo: "/usage" });
+attempt(db, "u-one", 9, null, { to: 10 });
+used(db, "u-one/implementer/1", "claude-sonnet-5-6", [M, 0, 2 * M, 0], 4, 2);
+db.exec(`UPDATE attempts SET cache_creation_5m_tokens = ${M}, cache_creation_1h_tokens = ${M}
+  WHERE attempt_id = 'u-one/implementer/1'`);
+attempt(db, "u-one", 20, null, { role: "reviewer", task: 2, outcome: "changes_requested" });
+used(db, "u-one/reviewer/1", "claude-opus-5-6", [10, 0, 0, 0]);
+attempt(db, "u-one", 22, null, { k: 2 });
+used(db, "u-one/implementer/2", "claude-sonnet-5-6", [0, 0, M, M], 2, 0);
+// Starts as the review ends, so it is not rework.
+attempt(db, "u-one", 21, null, { k: 3, to: 24, result: "no_report" });
+used(db, "u-one/implementer/3", null, [5, 0, 0, 0]);
+// Ends at the end of the window.
+attempt(db, "u-one", 39, null, { k: 4, to: 40 });
+used(db, "u-one/implementer/4", "claude-sonnet-5-6", [M, 0, 0, 0]);
+// Its rework began before the window.
+event(db, "u-two", 5, { cause: "check" }, "merge_failed");
+attempt(db, "u-two", 11, null);
+used(db, "u-two/implementer/1", "claude-sonnet-5-6", [0, M, 0, 0]);
+const curated = (requestId: string, runId: string, end: number) => addPiRun(db, {
+  runId, kind: "curator", requestId, model: "claude-sonnet-5-6",
+  tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: M }, startedAt: at(end - 1), endedAt: at(end),
+});
+request(db, "u-request", 0, "drafted", "/usage");
+curated("u-request", "u-curator", 30);
+request(db, "only-request", 0, "drafted", "/asked-only");
+curated("only-request", "only-curator", 20);
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -347,8 +386,64 @@ test("required findings are counted by kind, in every review of the window that 
   assert.equal(found.overall.firstPassYield, 0);
 });
 
+/** The window of `of`, with dollars to nine places: they are not rounded in the report. */
+const windowOf = (of: string, from = 10, to = 40) => JSON.parse(
+  JSON.stringify(reportOf(of, ms(from), ms(to)).usage.window),
+  (_, value) => (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(9)) : value),
+);
+const tokens = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
+  ({ input, cacheRead, cacheCreation, output });
+
+test("the window prices the runs that ended in it, by role and model", () => {
+  const found = windowOf("/usage");
+  const { byRole, byModel, withoutModel, failedAttempts, rework, ...all } = found;
+  assert.deepEqual(all, {
+    runs: 6,
+    tokens: tokens(M + 15, M, 3 * M, 2 * M),
+    listPriceUsd: 31.1,
+    listPriceUsdByKind: tokens(2, 0.1, 9, 20),
+    partial: true,
+    unpricedRuns: 2,
+    missingTokenRuns: 0,
+    missingModelRuns: 1,
+    fiveMinuteRateRuns: 1,
+    missingPriceModels: ["claude-opus-5-6"],
+    ordersLanded: 1,
+    listPriceUsdPerLanding: 31.1,
+  });
+  assert.deepEqual(Object.keys(byRole), ["curator", "implementer", "reviewer"]);
+  const { refusedCalls, missingRefusalRuns, perRun, runs } = byRole.implementer;
+  assert.deepEqual({ runs, refusedCalls, missingRefusalRuns, perRun }, {
+    runs: 4,
+    refusedCalls: 2,
+    missingRefusalRuns: 2,
+    perRun: { cacheCreation: 750_000, cacheRead: 250_000, modelCalls: 3, refusedCalls: 1, listPriceUsd: 7.033333333 },
+  });
+  assert.deepEqual([byRole.reviewer.listPriceUsd, byRole.reviewer.perRun.listPriceUsd], [null, null]);
+  assert.deepEqual(Object.entries(byModel).map(([model, some]: [string, any]) => [model, some.runs, some.listPriceUsd]),
+    [["claude-opus-5-6", 1, null], ["claude-sonnet-5-6", 4, 31.1]]);
+  assert.deepEqual([withoutModel.runs, failedAttempts.runs, failedAttempts.tokens], [1, 1, tokens(5, 0, 0, 0)]);
+  // The second implementer of `u-one`, and the one of `u-two`.
+  assert.deepEqual([rework.runs, rework.listPriceUsd], [2, 12.6]);
+});
+
+test("a repository with only requests has its curator runs, and no price per landing", () => {
+  const { runs, listPriceUsd, ordersLanded, listPriceUsdPerLanding, rework } = windowOf("/asked-only");
+  assert.deepEqual([runs, listPriceUsd, ordersLanded, listPriceUsdPerLanding, rework.runs], [1, 10, 0, null, 0]);
+});
+
+test("the usage text rounds dollars and labels partial figures", () => {
+  const text = reportText(reportOf("/usage", ms(10), ms(40)));
+  assert.match(text, /^to: .*\n\nUsage\n  basis: .*not a bill.*\n  window:\n    runs: 6\n/m);
+  assert.match(text, /^    listPriceUsd: \$31\.10 \(partial: 2 runs without a price\)$/m);
+  assert.match(text, /^    listPriceUsdByKind: \(partial: 2 runs without a price\)\n      input: \$2\.00\n      cacheRead: \$0\.1000$/m);
+  assert.match(text, /^    listPriceUsdPerLanding: \$31\.10 \(partial: 2 runs without a price\)$/m);
+  assert.match(text, /^    missingPriceModels: claude-opus-5-6$/m);
+  assert.ok(text.indexOf("\nUsage\n") < text.indexOf("\nProject\n"));
+});
+
 test("standalone orders and features count once each, by lane", () => {
-  const { fullRuns, ...found } = reportOf(repo, ms(0), ms(100));
+  const { fullRuns, usage, ...found } = reportOf(repo, ms(0), ms(100));
   assert.deepEqual({ ...found, overall: basic(found.overall), lanes: found.lanes.map(basic) }, {
     repo,
     from: at(0),
@@ -459,7 +554,10 @@ function expected(output: number[], lead: number, p90: number, share: number, id
 }
 
 test("the whole report, and its full runs", () => {
-  assert.deepEqual(reportOf(repo, ms(0), ms(100)), {
+  const { usage, ...found } = reportOf(repo, ms(0), ms(100));
+  // The fixture's attempts recorded no usage.
+  assert.deepEqual([usage.window.runs, usage.window.tokens, usage.window.listPriceUsd], [6, null, null]);
+  assert.deepEqual(found, {
     repo,
     from: at(0),
     to: at(100),
@@ -517,7 +615,9 @@ ${ids.map((id) => `      - orderId: t/${id}, count: 0`).join("\n")}
 test("the text has every value of the report", () => {
   const runs = fullRuns.map((r) => `  - runId: ${r.runId}, commit: ${r.commit ?? "not recorded"}, askedAt: ${
     r.askedAt}, endedAt: ${r.endedAt ?? "not recorded"}, result: ${r.result}`);
-  assert.equal(reportText(reportOf(repo, ms(0), ms(100))), [
+  // The usage section has its own tests.
+  const printed = reportText(reportOf(repo, ms(0), ms(100))).replace(/\nUsage\n[\s\S]*?\n(?=\nProject\n)/, "");
+  assert.equal(printed, [
     `repo: ${repo}\nfrom: ${at(0)}\nto: ${at(100)}\n`,
     section("Project", [4, 2, 21], 1500, 2400, 0.04, ["solo", "docs", "land", "whole"], 6, true),
     section("no lane", [1, 1, 3], 600, 600, 0.1, ["solo"], 1, false),
@@ -569,7 +669,15 @@ test("wrong arguments are refused", () => {
 
 test("without records the report is empty, and creates no state", () => {
   const state = join(root, "none");
-  const empty = reportJson([], repo, { CHURN_STATE_DIR: state });
+  const { usage, ...empty } = reportJson([], repo, { CHURN_STATE_DIR: state });
+  const nothing = {
+    runs: 0, tokens: null, listPriceUsd: null, listPriceUsdByKind: null, partial: false, unpricedRuns: 0,
+    missingTokenRuns: 0, missingModelRuns: 0, fiveMinuteRateRuns: 0, missingPriceModels: [],
+  };
+  assert.deepEqual(usage.window, {
+    ...nothing, ordersLanded: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
+    failedAttempts: nothing, rework: nothing,
+  });
   assert.deepEqual(empty, {
     repo, from: empty.from, to: empty.to,
     overall: {
@@ -586,6 +694,7 @@ test("without records the report is empty, and creates no state", () => {
     fullRuns: [],
   });
   const text = churn([], repo, { CHURN_STATE_DIR: state }).stdout;
+  assert.match(text, /^    listPriceUsd: not recorded$/m);
   assert.match(text, /^lanes: none$/m);
   assert.match(text, /^fullRuns: none$/m);
   assert.equal(existsSync(state), false);

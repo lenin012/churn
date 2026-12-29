@@ -4,12 +4,25 @@ import { type PriceCard, priceOf, type RunTokens } from "./list-price.ts";
 import type { Records } from "./timing.ts";
 
 /** An attempt, or a curator or foreman run. */
-export type Run = RunTokens & { role: string; orderId: string | null; requestId: string | null };
+export type Run = RunTokens & {
+  runId: string;
+  role: string;
+  orderId: string | null;
+  requestId: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  modelCalls: number | null;
+  refusedCalls: number | null;
+  /** Of an attempt; NULL for a curator or foreman run. */
+  result: string | null;
+  outcome: string | null;
+};
 
 export function runsOf(records: Pick<Records, "attempts" | "piRuns">): Run[] {
   return [
-    ...records.attempts.filter((a) => a.result !== "not_started").map((a) => ({ ...a, requestId: null })),
-    ...records.piRuns.map((run) => ({ ...run, role: run.kind })),
+    ...records.attempts.filter((a) => a.result !== "not_started")
+      .map((a) => ({ ...a, runId: a.attemptId, requestId: null })),
+    ...records.piRuns.map((run) => ({ ...run, role: run.kind, refusedCalls: null, result: null, outcome: null })),
   ];
 }
 

@@ -417,7 +417,7 @@ async function main() {
     command === "report" && positionals.length === 1 && values.repo !== "" &&
     Object.keys(values).every((name) => ["repo", "days", "json"].includes(name))
   ) {
-    report({ repo: values.repo, days: values.days, json: values.json });
+    await report({ repo: values.repo, days: values.days, json: values.json });
   } else {
     throw new Error(usage);
   }

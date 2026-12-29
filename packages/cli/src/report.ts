@@ -1,5 +1,8 @@
 // `churn report`: what one project produced in a window of time. It only reads.
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
+import { bundledCard, configuredCard } from "./list-price.ts";
+import { usageSection, usageText } from "./report-usage.ts";
+import { runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -25,14 +28,14 @@ export function requiredKinds(summary: string): string[] {
 }
 
 /**
- * The groups and full runs of the repository in one database; none, at any schema version, if it has no records there.
- * A database that is not asked stays as it is.
+ * The groups, full runs and runs of the repository in one database; none, at any schema version, if it has no records
+ * there. A database that is not asked stays as it is.
  */
 function recordsIn(path: string, repo: string) {
   try {
     const asIs = openAsIs(path);
     try {
-      if (!hasRecords(asIs, repo)) return { groups: [], fullRuns: [] };
+      if (!hasRecords(asIs, repo)) return { groups: [], fullRuns: [], runs: [] };
     } finally {
       asIs.close();
     }
@@ -54,7 +57,7 @@ function recordsIn(path: string, repo: string) {
           started: new Set(records.startedAttempts),
         };
       });
-      return { groups, fullRuns: records.fullRuns };
+      return { groups, fullRuns: records.fullRuns, runs: runsOf(records) };
     } finally {
       db.close();
     }
@@ -266,11 +269,14 @@ function summaryOf(groups: ReturnType<typeof closureOf>[]) {
 }
 
 /** The report of the repository for the window `[from, to)`, in ms. */
-export function reportOf(repo: string, from: number, to: number) {
+export function reportOf(repo: string, from: number, to: number, card = bundledCard()) {
   // A killed `move-state` leaves copies.
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
-  const groups = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key)
-    .map((group) => closureOf(group, from, to));
+  const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
+  const groups = histories.map((group) => closureOf(group, from, to));
+  const runs = firstOfEach(found.flatMap((records) => records.runs),
+    (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
+  const overall = summaryOf(groups);
   const fullRuns = firstOfEach(found.flatMap((records) => records.fullRuns), (run) => run.runId)
     .filter((run) => ms(run.askedAt) >= from && ms(run.askedAt) < to)
     .sort((a, b) => ms(a.askedAt) - ms(b.askedAt));
@@ -280,9 +286,10 @@ export function reportOf(repo: string, from: number, to: number) {
     repo,
     from: new Date(from).toISOString(),
     to: new Date(to).toISOString(),
-    overall: summaryOf(groups),
+    overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
+    usage: usageSection(runs, histories, overall.output.landed, from, to, card),
   };
 }
 
@@ -299,11 +306,12 @@ function textOf(key: string, value: unknown, indent: string): string[] {
   return inner.length ? [`${indent}${key}:`, ...inner] : [`${indent}${key}: none`];
 }
 
-export function reportText({ repo, from, to, overall, lanes, fullRuns }: ReturnType<typeof reportOf>): string {
+export function reportText({ repo, from, to, overall, lanes, fullRuns, usage }: ReturnType<typeof reportOf>): string {
   const section = (title: string, summary: object) =>
     ["", title, ...Object.entries(summary).flatMap(([key, value]) => textOf(key, value, "  "))];
   return [
     `repo: ${repo}`, `from: ${from}`, `to: ${to}`,
+    ...usageText(usage),
     ...section("Project", overall),
     ...lanes.length
       ? lanes.flatMap(({ lane, ...summary }) => section(lane === null ? "no lane" : `Lane ${lane}`, summary))
@@ -312,13 +320,13 @@ export function reportText({ repo, from, to, overall, lanes, fullRuns }: ReturnT
   ].join("\n");
 }
 
-export function report({ repo, days = "7", json }: { repo?: string; days?: string; json?: boolean }): void {
+export async function report({ repo, days = "7", json }: { repo?: string; days?: string; json?: boolean }): Promise<void> {
   const to = Date.now();
   const count = Number(days);
   const from = to - count * DAY;
   if (!/^[1-9]\d*$/.test(days) || !Number.isSafeInteger(count) || Number.isNaN(new Date(from).getTime())) {
     throw new Error(`--days must be a positive whole number, not "${days}"`);
   }
-  const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to);
+  const found = reportOf(mainCheckout(repo ?? process.cwd()), from, to, await configuredCard());
   console.log(json ? JSON.stringify(found) : reportText(found));
 }
