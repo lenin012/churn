@@ -22,6 +22,7 @@ import {
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, heldLock, pathsForNew } from "./state.ts";
 import { waitForRepoLock } from "./test-line.ts";
+import { validateSource } from "./validate-definition.ts";
 
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -52,12 +53,14 @@ function assertAccount(config: UserConfig, account: string, dir: string) {
  * new or changed `runFiles`. It runs them in a detached worktree of its own, and returns the logs of those that failed.
  */
 async function prove(
-  { config, repo, paths, head, account }: {
+  { config, repo, paths, head, account, source }: {
     config: UserConfig;
     repo: string;
     paths: StatePaths;
     head: string;
     account: string;
+    /** The factory that is to be approved. */
+    source: Source;
   },
   before: Record<string, CheckSpec>,
   after: Record<string, CheckSpec>,
@@ -96,7 +99,8 @@ ${JSON.stringify(check.runFiles!.files)}: add a matching tracked file or correct
       const logPath = join(paths.root, "approve", short(head), logName(check.name, files));
       console.log(`running ${check.name}${files ? ` with ${JSON.stringify(file)}` : ""}`);
       const header = files && `files ${JSON.stringify(files)}\n`;
-      const { passed } = await runCheck(check, worktree, logPath, process.env, { files, header });
+      const definition = () => validateSource(source);
+      const { passed } = await runCheck({ ...check, definition }, worktree, logPath, process.env, { files, header });
       if (!passed) failed.set(check.name, logPath);
     };
     for (const check of checks) await run(check);
@@ -594,8 +598,9 @@ async function approveUnderTurn(
       target = await commitPatch(home, approved, commit, (sha) => (made = sha));
     }
     if (changed.length) {
+      const source = homeSource(repo, home.path, target);
       const failed = await prove(
-        { config, repo, paths, head, account: after.account }, declaredChecks(before), declaredChecks(after));
+        { config, repo, paths, head, account: after.account, source }, declaredChecks(before), declaredChecks(after));
       if (failed.length) throw new Error(`failed: ${failed.join("; ")}`);
     }
     const moved = [

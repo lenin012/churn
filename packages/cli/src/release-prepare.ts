@@ -13,6 +13,7 @@ import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { canonical } from "./project-home.ts";
 import { takeCheckTurn } from "./release-check-turn.ts";
 import { mainOf, type RuntimeRelease, runtimeDir, type Selection } from "./release-state.ts";
+import { validateSource } from "./validate-definition.ts";
 
 /** For `npm ci`, `release-info` and `definition-info`, which no factory declares. */
 export const INSTALL_MINUTES = 10;
@@ -190,13 +191,17 @@ export async function prepareRelease(top: string, source: string, commit: string
 
     // Not `definitionAt`, which runs `wt`, and that may write to Git's configuration.
     const loaded = await loadDefinition({ ...commitSource(runtime, commit), defaultBranch: undefined });
-    // The candidate may know what this release does not. Then its own loader reads it (ADR 0106).
-    const definition = loaded.ok
-      ? loaded.definition
-      : ownDefinition(runtime, commit, join(logs, "definition-info.install.log"), env, {
-        shown: commit,
-        rejection: errorsOf(loaded.problems).join("\n"),
-      });
+    let validate: Check["definition"] = () => validateSource(commitSource(runtime, commit));
+    let definition: FactoryDefinition;
+    if (loaded.ok) definition = loaded.definition;
+    else {
+      // The candidate may know what this release does not. Then its own loader reads it (ADR 0106).
+      const rejection = errorsOf(loaded.problems).join("\n");
+      const log = join(logs, "definition-info.install.log");
+      definition = ownDefinition(runtime, commit, log, env, { shown: commit, rejection });
+      const read = `the loader of commit ${commit.slice(0, 7)} itself read the definition (ADR 0106): ${rejection}`;
+      validate = async () => ({ ok: true, lines: [read] });
+    }
     const checks = Object.entries(declaredChecks(definition));
     if (!checks.length) throw new Error(`commit ${commit} declares no check, so nothing would prove it`);
     // Of the source, which names the project, and not of the copy.
@@ -204,7 +209,7 @@ export async function prepareRelease(top: string, source: string, commit: string
     try {
       for (const [name, spec] of checks) {
         const options = { set: SCRATCH_VARIABLES, onStart: turn.onStart };
-        await prove({ name, ...spec }, runtime, join(logs, logName(name)), env, options);
+        await prove({ name, ...spec, definition: validate }, runtime, join(logs, logName(name)), env, options);
       }
     } finally {
       await turn.release();

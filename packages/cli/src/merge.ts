@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
-import { declaredChecks, LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
+import { commitSource, declaredChecks, LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
 import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
@@ -33,6 +33,7 @@ import {
 } from "./pending-runtime-update.ts";
 import { afterLanding } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
+import { validateSource } from "./validate-definition.ts";
 import { changeId, reviewRole } from "./review.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
@@ -261,6 +262,9 @@ async function prove(
     if (own.includes(name)) return ran.get(proof) ?? false;
     return hasPassingProof(db, order.orderId, proof, head, full ? "merge" : undefined, home);
   };
+  const validate = () => validateSource(homeCommit === null
+    ? commitSource(order.repo, head)
+    : sourceFor(factory.config, order.repo, homeCommit).source);
   // Before any command runs. A `runFiles` that the order was not made under is proved on one file, as a changed one is.
   let picked: { name: string; file: string }[] = [];
   if (homeCommit !== null && order.homeCommit !== homeCommit) {
@@ -284,7 +288,7 @@ async function prove(
     if (!Object.hasOwn(definition.checks, name)) throw new Error(`check "${name}" is no longer declared`);
     const [check] = withEvidence([{ name, ...definition.checks[name]! }], own, { db, paths, order, definition });
     const at = { worktree, head, files: missing, homeCommit, onStart };
-    const { logPath, passed } = await runAndRecord(db, paths, order, check!, at);
+    const { logPath, passed } = await runAndRecord(db, paths, order, { ...check!, definition: validate }, at);
     for (const proof of missing?.map((file) => fileProof(name, file)) ?? [name]) ran.set(proof, passed);
     if (!passed) failed.push({ name, logPath });
   }
@@ -379,8 +383,8 @@ async function proveChanged(
     after: Record<string, CheckSpec>;
     changed: string[];
     own: string[];
-    /** Set where the selected release cannot read the definition of `head`. */
-    unread?: boolean;
+    /** Why the selected release cannot read the definition of `head`, where its own loader has read it. */
+    unread?: string;
   },
   { definition, worktree, head, onStart }: {
     definition: FactoryDefinition;
@@ -390,10 +394,17 @@ async function proveChanged(
   },
 ) {
   const removed = Object.keys(before).filter((name) => !Object.hasOwn(after, name));
+  // What this release cannot read passes on the reading of the commit's own loader (ADR 0106).
+  const validate = unread
+    ? async () => ({
+      ok: true,
+      lines: [`the loader of commit ${head.slice(0, 7)} itself read the definition (ADR 0106): ${unread}`],
+    })
+    : () => validateSource(commitSource(order.repo, head));
   const checks = withEvidence(
     [
-      ...Object.entries(after).map(([name, spec]) => ({ name, ...spec })),
-      ...removed.map((name) => ({ name, ...before[name]! })),
+      ...Object.entries(after).map(([name, spec]) => ({ name, ...spec, definition: validate })),
+      ...removed.map((name) => ({ name, ...before[name]!, definition: validate })),
     ],
     own,
     { db, paths, order, definition },
@@ -591,7 +602,7 @@ async function land(
       const changed = changedDeclarations(before, after);
       // The selected release cannot see every difference in what it cannot read.
       if (changed.length || unread) {
-        declared = { ...gateChecks(order.lane, before, after, changed), changed, unread: Boolean(unread) };
+        declared = { ...gateChecks(order.lane, before, after, changed), changed, unread };
       }
       if (declared && by === "foreman") {
         const why = `changes the declared checks ${changed.join(", ")}; only the owner merges it`;

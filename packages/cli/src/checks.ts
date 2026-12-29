@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
@@ -14,11 +14,19 @@ import { type StatePaths, writeFileAtomic } from "@churn/journal";
 import { alive, type Db, fileProof, findPass, newestPassedRun, type Order, recordPass } from "./db.ts";
 import { orderGit } from "./order-git.ts";
 import { KILL_GRACE_MS, noteStop } from "./test-line.ts";
+import { DEFINITION_COMMAND, type validateSource } from "./validate-definition.ts";
 
 const STOP_POLL_MS = 50;
 
-/** `evidence` is not a field of `.factory/`: only the factory sets it, on a lane's own additions. */
-export type Check = CheckSpec & { name: string; evidence?: { dir: string; plan?: string } };
+/**
+ * `evidence` and `definition` are not fields of `.factory/`: only the factory sets them. `evidence` is for a lane's own
+ * additions. `definition` validates the source that a gate proves, for a check that runs `DEFINITION_COMMAND`.
+ */
+export type Check = CheckSpec & {
+  name: string;
+  evidence?: { dir: string; plan?: string };
+  definition?: () => ReturnType<typeof validateSource>;
+};
 
 /** The names of the checks that a lane's view of a definition adds to the factory-wide ones. */
 export const ownChecks = (shared: string[], { checks }: { checks: Record<string, CheckSpec> }): string[] =>
@@ -291,6 +299,35 @@ export function shortEnvironment(source: NodeJS.ProcessEnv, names: string[] = []
 }
 
 /**
+ * `DEFINITION_COMMAND`, in this process: through `sh` it might not be found, or be of another runtime. Without a source
+ * it fails.
+ */
+async function checkDefinition({ definition }: Check, logPath: string, quiet?: boolean) {
+  let ok = false;
+  let lines: string[];
+  try {
+    if (definition) {
+      ({ ok, lines } = await definition());
+      if (ok) lines = [...lines, "The factory definition is valid."];
+    } else lines = ["churn: no definition source was given for this check"];
+  } catch (error) {
+    ok = false;
+    lines = [`churn: the definition source could not be checked: ${(error as Error).message}`];
+  }
+  const output = lines.map((line) => `${line}\n`).join("");
+  mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+  writeFileSync(logPath, output, { mode: 0o600 });
+  if (!quiet) process.stdout.write(output);
+  return {
+    command: DEFINITION_COMMAND,
+    exitCode: ok ? 0 : 1,
+    passed: ok,
+    timedOut: false,
+    outputSha256: createHash("sha256").update(output).digest("hex"),
+  };
+}
+
+/**
  * Runs one check in its own process group, keeping its output in `logPath` and, unless `quiet`, showing it here. With
  * `files`, it runs the command of `runFiles` on them. The command begins only after `onStart` has returned with the
  * ID of its process group. It inherits from `env` what `shortEnvironment` takes for its `inheritEnv` and for `set`, the
@@ -311,6 +348,8 @@ export async function runCheck(
   } = {},
 ) {
   const command = files ? check.runFiles!.run : check.run;
+  // No process, so nothing to tell `onStart`.
+  if (!files && command === DEFINITION_COMMAND) return checkDefinition(check, logPath, quiet);
   // The shell waits for a line on fd 3. If this process dies first, it reads the end of the pipe and runs nothing. The
   // gate is on the first line of the command, so that the shell's messages keep their line numbers.
   const gate = onStart ? "read -r _ <&3 || exit 1; exec 3<&-; " : "";

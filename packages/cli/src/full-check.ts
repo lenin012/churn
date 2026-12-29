@@ -24,6 +24,7 @@ import { leave } from "./release-guard.ts";
 import { candidateEnvironment, copyAt, resolveCommit, SCRATCH_VARIABLES } from "./release-prepare.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach, pathsForNew } from "./state.ts";
+import { validateSource } from "./validate-definition.ts";
 
 const TAIL_LINES = 40;
 
@@ -98,7 +99,8 @@ async function checksOf(repo: string, commit: string, recorded?: Recorded): Prom
   const problem = checkAccount(config, view.account, repo);
   if (problem) throw new Error(problem.message);
   const declared = recorded ? view.checks : declaredChecks(view);
-  const checks: Check[] = Object.entries(declared).map(([name, spec]) => ({ name, ...spec }));
+  const definition = () => validateSource(source);
+  const checks: Check[] = Object.entries(declared).map(([name, spec]) => ({ name, ...spec, definition }));
   if (!recorded) return checks;
   const db = openDbForReading(recorded.paths.db);
   try {
