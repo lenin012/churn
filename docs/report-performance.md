@@ -16,7 +16,7 @@ The baseline of `churn report --days 30 --json`, taken before any change to the 
 | Database | 1,822,720 bytes |
 | Expected in the window | 150 landed, 1,400 changed lines, 1,063 runs, 170 settled orders |
 
-The file spawns the command seven times, at about 5 s each. Its total run time was not measured.
+The benchmark spawns the command seven times, at about 5 s each in the baseline. The file's total run time was not measured.
 
 ## Machine
 
@@ -55,6 +55,33 @@ One more run, under `--cpu-prof`, took 5,095 ms with 5,058 ms sampled:
 - Git is about 94 % of the sampled time. `changedLines` runs `git log` and `git diff` once each for every group that landed in the window.
 - All other work in `reportOf` is under 100 ms together. The profile does not separate the outbox scan for `mergedAt` from the rest of `reportRecords`.
 - This agrees with the owner's measurement of this repository on an idle machine: 4.7 s for a 30-day report, about 4.3 s of it in `spawnSync` for about 280 `git` processes, and about 20 ms in all database queries. It was not reproduced here.
+
+## After batching Git
+
+`changedLinesOf` now reads the history in pages of 1,000 commits and counts all landings with one `git diff-tree --stdin`. The same fixture and machine:
+
+| Figure | Before | After |
+|---|---|---|
+| Wall time, five runs | 5,152, 5,068, 4,776, 4,829, 4,933 ms | 338, 41,728, 384, 357, 381 ms |
+| Wall time, median | 4,933 ms | 381 ms |
+| Profiled run, sampled | 5,058 ms | 367 ms |
+| Git (`changedLines`, after it `changedLinesOf`) | 4,733 ms | 46 ms |
+| Startup and configuration | 230 ms | 227 ms |
+| SQLite | 44 ms | 50 ms |
+| Grouping | 35 ms (`lifetimeRuns` 20 ms) | 35 ms (`lifetimeRuns` 24 ms) |
+| Other in `reportOf` | 13 ms | 6 ms |
+| Pricing | 2 ms | 1 ms |
+
+A second benchmark run gave 352, 351, 376, 346 and 349 ms (median 351 ms), with 48 ms in Git of 350 ms sampled.
+
+The fixture median is under 2 s. In the first run, the second of the five timings took 41.7 s. It did not recur in the second run, and its cause is not known: the benchmark keeps only a timing's wall time. This project's records have not been measured after the change.
+
+`git diff` is still used for a single landing, when the batch fails, and when `diff.ignoreSubmodules` or a diff driver's `algorithm` is set, which `diff-tree` options do not reproduce. `diff.renames` and `diff.algorithm` are passed to `diff-tree` as options.
+
+Skipped, because together they could save less than 100 ms on the fixture:
+
+- Grouping: `lifetimeRuns` still rebuilds every run for every group, and `recordsIn` still builds one set and filters the rows for each group.
+- SQLite: `mergedAt` in `timingRecords` still scans the outbox once for each order.
 
 ## This project's records
 

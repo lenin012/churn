@@ -6,7 +6,7 @@ import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
-import { changedLines, covered, finalLanding, type Interval, timingGroups } from "./timing.ts";
+import { changedLinesOf, covered, finalLanding, type Interval, type Landing, timingGroups } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];
@@ -181,21 +181,25 @@ function closureOf(group: Group, from: number, to: number) {
   const landing = merged && !final.homePatch ? final : undefined;
   const at = landing?.mergedAt ? Date.parse(landing.mergedAt) : undefined;
   let landed: (ReturnType<typeof measuresOf> & { changedLines: number | null; leadMs: number | null }) | undefined;
+  /** What Git is asked for `changedLines`, which `reportOf` fills for all landings together. */
+  let toCount: (Landing & { at: number }) | undefined;
   if (landing && at !== undefined && at >= from && at < to) {
     const handedIn = landing.requestId === null ? landing.createdAt : landing.handedInAt;
     const lead = handedIn === null ? NaN : at - Date.parse(handedIn);
     landed = {
       // An unknown lead leaves every share unknown, whatever its start is taken to be.
       ...measuresOf(group, landing.orderId, lead >= 0 ? at - lead : at, at),
-      changedLines: landing.mergedCommit
-        ? changedLines(landing.repo, landing.mergedCommit, new Set(orders.map((order) => order.slug)), attempts)
-        : null,
+      changedLines: null,
       leadMs: lead >= 0 ? lead : null,
     };
+    if (landing.mergedCommit) {
+      toCount = { at, commit: landing.mergedCommit, slugs: new Set(orders.map((order) => order.slug)), attempts };
+    }
   }
   return {
     id: group.key,
     runs: group.runs,
+    toCount,
     storedLines: landed ? landing!.landedLines : null,
     lane: (final ?? orders[0]!).lane,
     open,
@@ -278,6 +282,10 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const found = dbDirs().map(({ db }) => recordsIn(db, repo));
   const histories = firstOfEach(found.flatMap((records) => records.groups), (group) => group.key);
   const groups = histories.map((group) => closureOf(group, from, to));
+  // Newest first, so that one reading of the history holds most of the older landings.
+  const counting = groups.flatMap(({ landed, toCount }) => (landed && toCount ? [{ ...toCount, landed }] : []))
+    .sort((a, b) => b.at - a.at);
+  changedLinesOf(repo, counting).forEach((lines, i) => { counting[i]!.landed.changedLines = lines; });
   const runs = firstOfEach(found.flatMap((records) => records.runs),
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
   const overall = summaryOf(groups);

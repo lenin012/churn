@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { addPiRun, createOrder, openDb, transaction } from "../../src/db.ts";
+import { changedLinesOf } from "../../src/timing.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const results = fileURLToPath(new URL("../../../../node_modules/.cache/", import.meta.url));
@@ -254,6 +255,87 @@ test("the report has the figures of the fixture, and writes nothing", () => {
   for (const path of [runs, join(root, ".claude"), join(root, ".pi")]) assert.equal(existsSync(path), false, path);
 });
 
+test("the lines of many landings together are those of a `git diff` for each", (t) => {
+  const dir = join(root, "diffs");
+  mkdirSync(dir);
+  const before = { ...process.env };
+  t.after(() => { process.env = before; });
+  process.env = { ...before, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  const write = (file: string, content: string) => writeFileSync(join(dir, file), content);
+  const save = (message: string) => {
+    git("add", "-A");
+    git("commit", "-q", "--allow-empty", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "t");
+  git("config", "user.email", "t@example.invalid");
+  // Repeated lines, so that the algorithms have a choice.
+  const text = Array.from({ length: 30 }, (_, line) => `${line % 4 ? "}" : `part ${line}`}\n`).join("");
+  write("a.txt", text);
+  write("bin.dat", "\0one");
+  let base = save("base");
+
+  const found: { slug: string; base: string; head: string }[] = [];
+  const land = (slug: string, ...changes: (() => void)[]) => {
+    const head = changes.map((change, i) => {
+      change();
+      return save(`${slug}\n\nWork order ${slug}, attempt ${slug}/${i}.`);
+    }).at(-1)!;
+    found.push({ slug, base, head });
+    // A commit of no work order ends the landing before the next one.
+    base = save("between");
+  };
+  land("many", () => write("a.txt", `${text}more\n`), () => write("c.txt", "new\n"));
+  land("rename", () => {
+    git("mv", "a.txt", "b.txt");
+    write("b.txt", `${text.replace("part 4\n", "}\nchanged\n")}more\n`);
+  });
+  land("binary", () => {
+    write("bin.dat", "\0two");
+    write("c.txt", "newer\n");
+  });
+  land("empty", () => {});
+
+  // Oldest first, so that a later landing is not in the history that is already read.
+  const wanted = [...found, found[1]!];
+  const landings = wanted.map(({ slug, head }) => ({
+    commit: head, slugs: new Set([slug]),
+    attempts: [{ attemptId: `${slug}/0`, baseCommit: "base", headCommit: head }] as Parameters<
+      typeof changedLinesOf
+    >[1][number]["attempts"],
+  }));
+  landings.splice(2, 0, { commit: "0".repeat(40), slugs: new Set(["gone"]), attempts: [] });
+  const trace = join(root, "diffs.trace");
+  for (const [renames, algorithm] of [[], ["false", "histogram"], ["copies", "patience"]]) {
+    if (renames) git("config", "diff.renames", renames);
+    if (algorithm) git("config", "diff.algorithm", algorithm);
+    const separate: (number | null)[] = wanted.map(({ base, head }) =>
+      git("diff", "--numstat", "--no-ext-diff", "--no-textconv", base, head, "--").split("\n")
+        .flatMap((row) => row.split("\t").slice(0, 2)).reduce((sum, lines) => sum + (Number(lines) || 0), 0));
+    separate.splice(2, 0, null);
+    rmSync(trace, { force: true });
+    process.env.GIT_TRACE = trace;
+    const together = changedLinesOf(dir, landings);
+    delete process.env.GIT_TRACE;
+    assert.deepEqual(together, separate, `${renames} ${algorithm}`);
+    const commands = readFileSync(trace, "utf8");
+    assert.match(commands, /built-in: git diff-tree --stdin/);
+    assert.doesNotMatch(commands, /built-in: git diff --numstat/);
+    assert.equal(changedLinesOf(dir, landings.slice(0, 1))[0], separate[0]);
+  }
+
+  // A setting that no option of `diff-tree` reproduces leaves each diff to `git diff`.
+  const last = changedLinesOf(dir, landings);
+  git("config", "diff.ignoreSubmodules", "all");
+  rmSync(trace, { force: true });
+  process.env.GIT_TRACE = trace;
+  assert.deepEqual(changedLinesOf(dir, landings), last);
+  delete process.env.GIT_TRACE;
+  assert.doesNotMatch(readFileSync(trace, "utf8"), /built-in: git diff-tree/);
+});
+
 interface Profile {
   nodes: { id: number; callFrame: { functionName: string }; children?: number[] }[];
   samples: number[];
@@ -281,14 +363,14 @@ test("the time of the command, by phase", (t) => {
   const profiled = report(["--cpu-prof", `--cpu-prof-dir=${profiles}`]);
   const [name] = readdirSync(profiles);
   const found = inclusiveMs(JSON.parse(readFileSync(join(profiles, name!), "utf8")),
-    ["reportOf", "recordsIn", "reportRecords", "lifetimeRuns", "summarize", "changedLines"]);
+    ["reportOf", "recordsIn", "reportRecords", "lifetimeRuns", "summarize", "changedLinesOf"]);
   const of = (key: string) => found[key]!;
   const phases = Object.fromEntries(Object.entries({
     sqlite: of("reportRecords"),
     grouping: of("recordsIn") - of("reportRecords"),
     pricing: of("summarize"),
-    git: of("changedLines"),
-    otherInReportOf: of("reportOf") - of("recordsIn") - of("summarize") - of("changedLines"),
+    git: of("changedLinesOf"),
+    otherInReportOf: of("reportOf") - of("recordsIn") - of("summarize") - of("changedLinesOf"),
     startupAndConfiguration: of("total") - of("reportOf"),
   }).map(([phase, ms]) => [phase, Math.round(ms)]));
   const result = {
