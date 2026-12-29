@@ -767,11 +767,17 @@ export function transaction<T>(db: Db, run: () => T): T {
 export function openDb(path: string): Db {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path, { timeout: 5_000, enableForeignKeyConstraints: true });
-  // Before useWal, which writes to the file.
+  const newer = (version: number) => new Error(`${path} has schema version ${version}, newer than this churn`);
+  // Both refusals come before useWal, which writes to the file.
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
   if (tables.length && !tables.some((table) => table.name === "schema_version")) {
     db.close();
     throw new Error(`${path} is not a factory database`);
+  }
+  const found = tables.length ? schemaVersion(db) : 0;
+  if (found > migrations.length) {
+    db.close();
+    throw newer(found);
   }
   useWal(db);
   transaction(db, () => {
@@ -779,7 +785,7 @@ export function openDb(path: string): Db {
     const row = db.prepare("SELECT version FROM schema_version").get();
     if (!row) db.exec("INSERT INTO schema_version VALUES (0)");
     const version = Number(row?.version ?? 0);
-    if (version > migrations.length) throw new Error(`${path} has schema version ${version}, newer than this churn`);
+    if (version > migrations.length) throw newer(version);
     for (const migration of migrations.slice(version)) db.exec(migration);
     db.prepare("UPDATE schema_version SET version = ?").run(migrations.length);
   });
