@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { diffDefinitions, directorySource, laneDefinition, LaneError, loadDefinition, resolveLane } from "../../src/index.ts";
@@ -113,12 +115,16 @@ test("this repository's definition declares ADR numbering", async () => {
 });
 
 test("this repository's definition gives no role ai-memory", async () => {
-  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  const result = await loadDefinition(directorySource(root));
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
   for (const role of Object.values(result.definition.roles)) {
     assert.deepEqual(role.permissions.allow.filter((rule) => rule.includes("ai-memory")), [], role.name);
+    assert.deepEqual([role.hooks, role.mcpServers], [[], {}], role.name);
   }
+  assert.ok(!result.definition.protectedPaths.includes(".ai-memory.toml"));
+  assert.ok(!existsSync(join(root, ".ai-memory.toml")));
 });
 
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {

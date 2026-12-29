@@ -12,14 +12,6 @@ workerDefaults:
     type: claude-code
     model: sonnet
   runner: mac
-  # Project memory (ADR 0029): capture through hooks, recall through three read tools.
-  hooks:
-    - format: claude-code
-      path: .factory/hooks/memory
-  mcpServers:
-    ai-memory:
-      command: ai-memory
-      args: [mcp-bridge, --profile, core]
   x-churn:
     guidance: [AGENTS.md]
 
@@ -36,7 +28,6 @@ x-churn:
     - .factory/**
     - .config/wt.toml
     - AGENTS.md
-    - .ai-memory.toml
     - "**/package.json"
     - package-lock.json
     - turbo.json

@@ -782,7 +782,7 @@ These limits come with a project home:
 
 - **Edit denies are tool permissions, not a sandbox.** A process running as you, such as a check or a command that a worker runs, can still write the home. Only an approved commit is read, but the same process could also reach `config.yaml`.
 - **The code repository's Worktrunk hooks do not run** for a factory with a home. Only the hooks of your own `wt` config do.
-- **There is no memory without a committed `.ai-memory.toml`** in the code repository.
+- **There is no memory without a committed `.ai-memory.toml`** in the code repository. Churn's own repository has none, so its factory uses no memory; any other repository can still opt in.
 
 These hold too. Each is on the [roadmap page](http://127.0.0.1:4173/projects/churn/roadmap/), which `churn dashboard` serves from [its data](roadmap/roadmap.json).
 
