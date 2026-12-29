@@ -687,7 +687,7 @@ A review sends findings back at most twice. The third request for changes since 
 
 `churn report [--repo <path>] [--days <n>] [--previous] [--json]` only reads. It reports one project, as a whole and for each lane, over the last `n` × 24 hours (default 7), and shows `not recorded` (JSON null) where the records cannot prove a value. A group is a feature or a standalone order; it counts in the lane of its final landing order, else of its first order.
 
-- **Landed:** groups with no open or blocked order whose final landing is recorded in the window, not counting slices or home patches apart; a merge with no recorded landing time, last updated since the window began, makes this and the changed lines, lead time, time shares and first-pass yield not recorded.
+- **Landed:** groups with no open or blocked order whose final landing is in the window by its recorded time, or else its [restored](#landing-times) one, not counting slices or home patches apart; a merge with neither time, last updated since the window began, makes this and the changed lines, lead time, time shares and first-pass yield not recorded.
 - **Cancelled:** groups with no open or blocked order, no final landing and a cancelled order, timed by that order's last update; not recorded if a stopped attempt leaves it uncertain whether the cancellation was in the window.
 - **Open now:** groups with an open or blocked order, whatever their age.
 - **Changed lines:** lines added plus deleted by the landed groups; not recorded if any group's diff cannot be identified.
@@ -704,6 +704,12 @@ A review sends findings back at most twice. The third request for changes since 
 - **Attempts by result:** attempts that ended in the window; abnormal ones are all but `reported`.
 - **Owner blocks:** the five most frequent kinds of block begun in the window, a count of those of unknown kind (a past block's kind is kept only if an owner gate opened with it), and every order blocked now with its recorded kind and age.
 - **Full runs:** periodic full runs asked for in the window, for the project only, each as running, passed, failed or interrupted; manual runs are left out.
+
+#### Landing times
+
+Orders that merged before Churn recorded landing events have no landing time. After the update that brings `churn restore-landings`, run it once in the project's repository ([ADR 0110](adr/0110-restore-historical-landing-times.md), proposed). For each group with no open or blocked order whose final landing order is merged, is not a home patch and has no recorded landing time, it checks that the merged commit exists and is on the default branch, and stores the time when that commit was committed. It changes no recorded time, a repeat changes nothing already restored, and a worker may not run it. If the default branch is not known, it writes nothing. It prints one JSON line with `repo` and `restoredLandingTimes`, the number of orders whose time this call restored.
+
+A restored time is an estimate: the commit was made before its checks ran and it landed, so lead times are slightly short. Only the report uses it. In `usage.window` and `previous.usage.window`, `restoredLandingTimes` counts the landings in that window that only a restored time dates, also where the landed count is not recorded. A landing that could not be restored keeps no time: it is counted in `undatedGroups`, and the windows that may hold it have no landed count and no price per landing.
 
 #### Usage and list price
 

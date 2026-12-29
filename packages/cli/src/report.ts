@@ -172,20 +172,27 @@ function blocksOf({ orders, changes, ownerGates }: Group, from: number, to: numb
   return { blockedNow, kinds };
 }
 
+const restoredIn = (groups: { restored: boolean }[]) => groups.filter((group) => group.restored).length;
+
 /** The group's final landing, and whether it is in the window `[from, to)` or, undated, may be. */
 function landingIn(orders: Records["orders"], from: number, to: number) {
   const open = orders.some((order) => order.state === "open" || order.state === "blocked");
   const final = finalLanding(orders);
   const merged = !open && final?.state === "merged";
   const landing = defaultLandingOf(orders);
-  const at = landing?.mergedAt ? Date.parse(landing.mergedAt) : undefined;
+  // An observed time wins over a restored one (ADR 0110).
+  const time = landing?.mergedAt ?? landing?.restoredLandedAt;
+  const at = time ? Date.parse(time) : undefined;
+  const inWindow = at !== undefined && at >= from && at < to;
   return {
     open,
     final,
     merged,
     landing,
     at,
-    inWindow: at !== undefined && at >= from && at < to,
+    inWindow,
+    /** In the window by its restored time alone. */
+    restored: inWindow && !landing!.mergedAt,
     undated: landing !== undefined && at === undefined && Date.parse(landing.updatedAt) >= from,
   };
 }
@@ -222,6 +229,7 @@ function closureOf(group: Group, from: number, to: number) {
     open,
     landed,
     undated: found.undated,
+    restored: found.restored,
     cancelled: open || merged ? false : cancelledIn(orders, attempts, from, to),
     failures: group.events.filter((e) => e.kind === "merge_failed" && inWindow(e.at)).map((e) => String(e.cause)),
     results: group.attempts.filter((a) => a.endedAt && inWindow(a.endedAt)).map((a) => a.result),
@@ -327,7 +335,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     return {
       from: new Date(start).toISOString(),
       to: new Date(from).toISOString(),
-      usage: { window: usageWindow(runs, starts, landed, start, from, card) },
+      usage: { window: usageWindow(runs, starts, landed, restoredIn(found), start, from, card) },
     };
   };
   return {
@@ -337,7 +345,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
-    usage: usageSection(runs, starts, overall.output.landed, from, to, card, settled, undatedGroups),
+    usage: usageSection(runs, starts, overall.output.landed, restoredIn(groups), from, to, card, settled, undatedGroups),
     ...(previous && { previous: before() }),
   };
 }

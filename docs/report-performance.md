@@ -83,9 +83,26 @@ Skipped, because together they could save less than 100 ms on the fixture:
 - Grouping: `lifetimeRuns` still rebuilds every run for every group, and `recordsIn` still builds one set and filters the rows for each group.
 - SQLite: `mergedAt` in `timingRecords` still scans the outbox once for each order.
 
+## With `--previous` and restored landing times
+
+Measured after the report gained `--previous` and began to read restored landing times, with the same fixture, whose database is now 1,830,912 bytes, and machine:
+
+| Command | Five runs | Median |
+|---|---|---|
+| `report --days 30 --json` | 395, 397, 372, 376, 369 ms | 376 ms |
+| `report --days 30 --json --previous` | 373, 430, 364, 359, 353 ms | 364 ms |
+
+The profiled run without `--previous` had 364 ms sampled: startup and configuration 220 ms, Git 53 ms, SQLite 45 ms, grouping 36 ms, the rest of `reportOf` 6 ms and pricing 3 ms.
+
+| This project | Time |
+|---|---|
+| Baseline | pending |
+| After, `--days 30 --json` | pending |
+| After, `--days 30 --json --previous` | pending |
+
 ## This project's records
 
-These commands only read the project's records. The report runs on a copy of the database: with the real state directory, `churn`'s dispatch runs the selected release and not the code of the checkout that was called.
+These commands only read the project's records. They work on a copy of the database: with the real state directory, `churn`'s dispatch runs the selected release and not the code of the checkout that was called. Run the baseline first, because restoring upgrades the copy to a schema that the baseline cannot read.
 
 1. Make a checkout of the baseline, the commit that added this file, and run `npm ci` in it.
 2. Copy the database into a new, empty directory `<copy>`:
@@ -100,4 +117,18 @@ These commands only read the project's records. The report runs on a copy of the
 
    ```sh
    CHURN_STATE_DIR=<copy> /usr/bin/time -p node <baseline>/packages/cli/src/main.ts report --repo <main checkout> --days 30 --json
+   ```
+
+4. Make a checkout of the code to measure, `<after>`, and run `npm ci` in it. From the main checkout, restore the landing times on the copy, which also upgrades it:
+
+   ```sh
+   cd <main checkout>
+   CHURN_STATE_DIR=<copy> node <after>/packages/cli/src/main.ts restore-landings
+   ```
+
+5. Run both report forms on the copy:
+
+   ```sh
+   CHURN_STATE_DIR=<copy> /usr/bin/time -p node <after>/packages/cli/src/main.ts report --repo <main checkout> --days 30 --json
+   CHURN_STATE_DIR=<copy> /usr/bin/time -p node <after>/packages/cli/src/main.ts report --repo <main checkout> --days 30 --json --previous
    ```

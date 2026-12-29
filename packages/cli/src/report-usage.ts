@@ -155,6 +155,7 @@ export function usageWindow(
   runs: Run[],
   starts: Map<string, number>,
   ordersLanded: number | null,
+  restoredLandingTimes: number,
   from: number,
   to: number,
   card: PriceCard,
@@ -168,6 +169,7 @@ export function usageWindow(
   return {
     ...summary,
     ordersLanded,
+    restoredLandingTimes,
     listPriceUsdPerLanding: ordersLanded && summary.listPriceUsd !== null ? summary.listPriceUsd / ordersLanded : null,
     byRole: byName(ended, (run) => run.role, (some) => roleOf(some, card)),
     byModel: byName(parts.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
@@ -186,6 +188,7 @@ export function usageSection(
   runs: Run[],
   starts: Map<string, number>,
   ordersLanded: number | null,
+  restoredLandingTimes: number,
   from: number,
   to: number,
   card: PriceCard,
@@ -194,7 +197,7 @@ export function usageSection(
 ) {
   return {
     basis: BASIS,
-    window: usageWindow(runs, starts, ordersLanded, from, to, card),
+    window: usageWindow(runs, starts, ordersLanded, restoredLandingTimes, from, to, card),
     settledOrders: settledSection(settled, undatedGroups, card),
   };
 }

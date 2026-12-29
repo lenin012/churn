@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createOrder, type Db, openDb, timingRecords } from "../../src/db.ts";
+import { addPiRun, createOrder, type Db, openDb, timingRecords } from "../../src/db.ts";
+import { reportOf, reportText } from "../../src/report.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-restore-landings-")));
@@ -47,7 +48,7 @@ function fixture(name: string, branch = "main") {
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
-  return { repo, git, commit, database, db, run, restored };
+  return { repo, env, git, commit, database, db, run, restored };
 }
 
 /** A merged order that has no observed merge, unless `f` says otherwise. */
@@ -122,6 +123,52 @@ test("the committer time of each unobserved default landing is stored once, and 
   assert.deepEqual(restored(), { repo, restoredLandingTimes: 0 });
   assert.deepEqual(rows(db, "SELECT * FROM restored_landings ORDER BY order_id"), written);
   assert.match(run({}, ["extra"]).stderr, /usage:/);
+  db.close();
+});
+
+test("the report dates a landing by its restored time, and says how many it dated so", () => {
+  const { repo, env, commit, db, restored } = fixture("report");
+  // `reportOf` is called in this process.
+  Object.assign(process.env, env);
+  const day = (n: number) => Date.parse(`2026-01-0${n}T00:00:00.000Z`);
+  const iso = (n: number) => new Date(day(n)).toISOString();
+  /** A merged order that last changed on the fourth day, with one run of $10 that ended on the given day. */
+  const landed = (slug: string, sha: string, ran: number, at?: string) => {
+    order(db, repo, slug, sha, { at });
+    db.prepare("UPDATE orders SET updated_at = ? WHERE order_id = ?").run(iso(4), `t/${slug}`);
+    addPiRun(db, {
+      runId: slug, kind: "foreman", orderId: `t/${slug}`, model: "claude-sonnet-5-6",
+      tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: 1_000_000 }, startedAt: iso(ran), endedAt: iso(ran),
+    });
+  };
+  const sha = commit(2);
+  landed("unobserved", sha, 2);
+  landed("observed", sha, 5, iso(5));
+  const usage = (from: number, to: number) => reportOf(repo, day(from), day(to), undefined, true);
+  const figures = ({ ordersLanded, restoredLandingTimes, listPriceUsdPerLanding }: ReturnType<typeof usage>["usage"]["window"]) =>
+    [ordersLanded, restoredLandingTimes, listPriceUsdPerLanding];
+
+  const before = usage(1, 7).usage;
+  assert.deepEqual(figures(before.window), [null, 0, null]);
+  assert.equal(before.settledOrders.undatedGroups, 1);
+
+  assert.equal(restored().restoredLandingTimes, 1);
+  const both = usage(1, 7);
+  assert.deepEqual(figures(both.usage.window), [2, 1, 10]);
+  assert.equal(both.usage.settledOrders.undatedGroups, 0);
+  const later = usage(4, 7);
+  assert.deepEqual(figures(later.usage.window), [1, 0, 10]);
+  assert.deepEqual(figures(later.previous!.usage.window), [1, 1, 10]);
+  assert.match(reportText(later), /^Previous window\n(  .*\n)+?    restoredLandingTimes: 1$/m);
+  assert.deepEqual(figures(usage(7, 9).usage.window), [0, 0, null]);
+
+  // One landing whose commit is gone stays undated; the restored one is still counted.
+  landed("gone", "0".repeat(40), 3);
+  assert.equal(restored().restoredLandingTimes, 0);
+  const unresolved = usage(1, 7);
+  assert.deepEqual(figures(unresolved.usage.window), [null, 1, null]);
+  assert.equal(unresolved.usage.settledOrders.undatedGroups, 1);
+  assert.equal(unresolved.overall.output.landed, null);
   db.close();
 });
 

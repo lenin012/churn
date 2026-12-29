@@ -571,6 +571,7 @@ test("the window prices the runs that ended in it, by role and model", () => {
     inferredModelRuns: 0,
     missingPriceModels: ["unlisted-model"],
     ordersLanded: 1,
+    restoredLandingTimes: 0,
     listPriceUsdPerLanding: 31.1,
   });
   assert.deepEqual(Object.keys(byRole), ["curator", "implementer", "reviewer"]);
@@ -1072,7 +1073,7 @@ test("without records the report is empty, and creates no state", () => {
     recordedModelRuns: 0, restoredModelRuns: 0, inferredModelRuns: 0, missingPriceModels: [],
   };
   assert.deepEqual(usage.window, {
-    ...nothing, ordersLanded: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
+    ...nothing, ordersLanded: 0, restoredLandingTimes: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
     failedAttempts: nothing, rework: nothing,
   });
   assert.deepEqual(usage.settledOrders, {
