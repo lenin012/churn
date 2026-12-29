@@ -404,7 +404,8 @@ if want wide; then
   echo "        wide.png is ${size}pixels"
 fi
 
-# The Costs page at the panel widths of DESIGN.md: the window is the panel, the sidebar and the rail.
+# The Costs page at the panel widths of DESIGN.md. The window is the panel and the rail (40) with the sidebar
+# (232), which is folded (52) in a narrow window.
 # costs_at <name> <window width> <height> [days]
 costs_at() {
   want "$1" || return 0
@@ -414,10 +415,10 @@ costs_at() {
   shoot "$1"
 }
 costs_at costs-full 1280 1380
-costs_at costs-narrow 712 1380
-costs_at costs-500 772 1380
+costs_at costs-narrow 532 1380
+costs_at costs-500 592 1380
 costs_at costs-860 1132 1380
-costs_at costs-wide 1772 1000
+costs_at costs-wide 1774 1000
 
 if want empty-no-terminals first-run first-run-no-churn; then
   stop

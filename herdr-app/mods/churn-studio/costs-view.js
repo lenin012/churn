@@ -10,8 +10,10 @@ import { badge, card, COLUMNS, emptyState, icon, MONO, path, pill, press, text, 
 
 // A report reads every record of the project, so one that is younger than this is shown again.
 const FRESH = 5 * 60_000;
-// Narrower than this, a role takes two lines and the parts of the headline stack.
+// Narrower than this, a role takes two lines and the legend of the kinds is a list.
 const TABLE = 560;
+// Narrower than this, the parts of the headline stack.
+const STACK = 700;
 // From this width the models and the waste stand beside the roles.
 const SPLIT = 940;
 const ORDERS_SHOWN = 8;
@@ -327,6 +329,7 @@ function body(view, t, project, days, width, cx) {
   }
   const narrow = width < TABLE;
   const list = (at) => orders(view, t, project, costs, at);
+  // `width` is the panel's less its sides.
   if (width >= COLUMNS - 40) {
     const column = (grow) => v_flex().flex_basis(0).flex_grow(grow).min_w(0).gap(12);
     return [
@@ -342,7 +345,7 @@ function body(view, t, project, days, width, cx) {
   }
   const split = width >= SPLIT;
   return [
-    headline(t, costs, days, narrow),
+    headline(t, costs, days, width < STACK),
     kinds(t, costs, narrow),
     ...(split
       ? [h_flex().flex_none().gap(12).items_start()
