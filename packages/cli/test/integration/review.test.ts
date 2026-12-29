@@ -1,7 +1,7 @@
 import { finished, git, HOME, json, makeRepo, repo, root, churn, CHURN_STATE_DIR, start, started, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -406,7 +406,8 @@ test("the third rejection blocks without asking the model, and churn say counts 
 
   assert.deepEqual(stateOf("rejected"), {
     state: "blocked",
-    reason: "the review asked for changes 3 times. Its latest findings:\n\nFinding 3.",
+    reason: "the review asked for changes 3 times. Its latest findings:\n\nFinding 3.\n\n" +
+      "required [other] stub:1-1 F1: As the summary says.",
   });
   assert.deepEqual(rolesOf("rejected"), [...loopRoles, "implementer", "reviewer"]);
   assert.equal(model.prompts.rejected!.length, 6);
@@ -521,6 +522,77 @@ test("this repository's factory turns the review and the verifier on", async () 
   assert.equal(harness.model, "opus");
   assert.deepEqual(limits, { minutes: 120, diffLines: 400 });
   assert.deepEqual([permissions.access, permissions.unlisted], ["write", "deny"]);
+});
+
+/** A `raw` reviewer script line: `words`, then these findings if any, then the verdict. */
+function raw(words: string, outcome: string, findings?: object[]) {
+  const block = findings ? `\\n\`\`\`json\\n${JSON.stringify({ findings })}\\n\`\`\`` : "";
+  return `raw ${words}${block}\\nOUTCOME: ${outcome}`;
+}
+const record = (more: object = {}) => ({
+  id: "F1", file: "typed-file", startLine: 1, endLine: 1, kind: "other", required: true, text: "It is wrong.",
+  state: "open", ...more,
+});
+const attemptOf = (runDir: string) =>
+  rows(`SELECT result, outcome, summary, findings FROM attempts WHERE attempt_id = '${json(runDir, "attempt.json").id}'`)[0]!;
+const reviewOf = (slug: string) => {
+  const db = database();
+  try {
+    return latestReview(db, `t/${slug}`);
+  } finally {
+    db.close();
+  }
+};
+
+test("a review with malformed findings does not count, and a repeat keeps each finding's id and text", loopOptions, async () => {
+  await implement("typed", "typed-file");
+  const bad = await run("reviewer", raw("No.", "changes_requested", [record({ startLine: 3, endLine: 2 })]), "typed");
+  assert.deepEqual([taskOf(bad).state, taskOf(bad).result], ["failed", "no_report"]);
+  assert.match(String(attemptOf(bad).summary), /^The review does not count\.[\s\S]*findings\[0\]\.endLine[\s\S]*No\./);
+  const bare = await run("reviewer", raw("No.", "changes_requested"), "typed");
+  assert.equal(taskOf(bare).result, "no_report");
+  assert.match(String(attemptOf(bare).summary), /no fenced json block/);
+  assert.equal(reviewOf("typed"), undefined);
+
+  const first = await run("reviewer", raw("No.", "changes_requested", [record()]), "typed");
+  assert.equal(taskOf(first).state, "passed");
+  assert.deepEqual([attemptOf(first).summary, JSON.parse(String(attemptOf(first).findings))], ["No.", [record()]]);
+
+  const reworded = await run("reviewer", raw("Still.", "changes_requested", [record({ text: "Other." })]), "typed");
+  assert.equal(taskOf(reworded).result, "no_report");
+  assert.equal(reviewOf("typed")!.attemptId, json(first, "attempt.json").id);
+
+  const settled = await run("reviewer", raw("Fixed.", "approve", [record({ state: "fixed" })]), "typed");
+  assert.equal(taskOf(settled).state, "passed");
+  assert.equal(reviewOf("typed")!.outcome, "approve");
+});
+
+test("a review that was launched without the findings format settles as before", loopOptions, async () => {
+  await implement("flying", "flying-file");
+  const runDir = await run("reviewer", raw("No.", "changes_requested"), "flying");
+  assert.equal(taskOf(runDir).state, "failed");
+
+  // As the earlier code left an attempt whose agent had not yet ended.
+  const record = json(runDir, "attempt.json");
+  delete record.review.findings;
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify(record));
+  rmSync(record.transcriptPath, { force: true });
+  const db = database();
+  try {
+    db.prepare("UPDATE attempts SET result = 'running', outcome = NULL, ended_at = NULL WHERE attempt_id = ?")
+      .run(record.id);
+    db.prepare("UPDATE tasks SET state = 'running' WHERE task_id = (SELECT task_id FROM attempts WHERE attempt_id = ?)")
+      .run(record.id);
+    db.prepare("DELETE FROM events WHERE event_id = ?").run(`ended:${record.id}`);
+  } finally {
+    db.close();
+  }
+  const again = churn(["attempt", runDir]);
+  assert.equal(again.status, 0, again.stderr);
+
+  const settled = attemptOf(runDir);
+  assert.deepEqual([settled.result, settled.outcome, settled.findings], ["reported", "changes_requested", null]);
+  assert.equal(reviewOf("flying")!.outcome, "changes_requested");
 });
 
 /** The identity that approvals recorded before. */

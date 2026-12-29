@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { scriptedFindings } from "./stub-findings.ts";
 
 const [briefPath, transcriptPath] =process.argv.slice(2);
 const brief = readFileSync(briefPath!, "utf8");
@@ -60,6 +61,9 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
     }));
     appendFileSync(transcriptPath!, `${JSON.stringify({ type: "cost-state", modelUsage })}\n`);
   } else if (command === "say") {
+    record("assistant", textBlock(words).map((block) => ({ ...block, text: scriptedFindings(briefPath!, block.text) })));
+  } else if (command === "raw") {
+    // As `say`, but with no findings added.
     record("assistant", textBlock(words));
   } else if (command === "more") {
     record("assistant", textBlock(words), {}, lastAssistantId);

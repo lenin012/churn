@@ -200,7 +200,8 @@ test("retries-04: the first review of a one-order feature whose findings do not 
   const { state, reason } = orderById(db, orderId);
   assert.equal(state, "blocked");
   assert.match(reason!, /^the review says that its findings do not fit one task\./);
-  assert.ok(reason!.endsWith(`\n\n${findings}`), reason!);
+  // The reviewer's words are followed by the lines of its finding records.
+  assert.ok(reason!.includes(findings), reason!);
   assert.deepEqual([unsettled(orderId), piRuns.length], [[], 0]);
 });
 

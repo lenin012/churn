@@ -504,7 +504,7 @@ A one-order feature has one review, whose report goes to one tester-fixer whethe
 - Tests: `packages/cli/test/unit/owner-revision.test.ts` (a change that is sent back), `packages/cli/test/integration/feature-whole-review.test.ts`, `packages/cli/test/integration/feature-single-order.test.ts`
 
 ### retries-06
-A review completes only if the change it read is still there, committed and clean, when it ends, and it reported `approve`, `changes_requested` or `too_large`.
+A review completes only if the change it read is still there, committed and clean, when it ends, and it reported `approve`, `changes_requested` or `too_large`. A newly launched review must also report valid findings.
 - ADR: `docs/adr/0049-a-review-approves-each-change.md` for the first two outcomes, `docs/adr/0063-one-plan-and-warm-implementers-for-a-feature.md` for findings too large for one task; none states that the change must still be there.
 - Code: `packages/cli/src/review.ts:165-173`, `packages/cli/src/attempt.ts:520-526`
 - Tests: `packages/cli/test/integration/review.test.ts`
@@ -601,7 +601,7 @@ What the owner wrote when they sent a change back from the merge stop reaches ev
 - Tests: `packages/cli/test/unit/review-sections.test.ts`, `packages/cli/test/unit/owner-revision.test.ts` (that the exact words are recorded), `packages/cli/test/integration/owner-action.test.ts`, `packages/cli/test/integration/feature-whole-review.test.ts`
 
 ### retries-22
-Only `churn report` reads the kind of a finding: it counts each line that records a required finding of a known kind, in every review of the window that did not approve, and counts a review without one apart.
+Only `churn report` reads the kind of a finding: it counts each required finding of a known kind, from a review's finding records, or from the lines of its summary where it has none, in every review of the window that did not approve, and counts a review without one apart.
 - ADR: `docs/adr/0096-count-recorded-review-finding-kinds.md`
 - Code: `packages/cli/src/report.ts:19-25`, `packages/cli/src/report.ts:201-202`, `packages/cli/src/report.ts:254-255`, `packages/cli/src/db.ts:5340-5344`
 - Tests: `packages/cli/test/unit/report-records.test.ts`, `packages/cli/test/integration/report.test.ts`

@@ -1,15 +1,18 @@
 // The typed findings of a review: which are accepted, how they are stored and how they are shown.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { scriptedFindings } from "@churn/agents";
 import {
   blockFacts, claimAttempt, type Db, earlierFindings, finishAttempt, openDb, orderHistory, recordResult, reportRecords,
   reviewReport, rosterRows,
 } from "../../src/db.ts";
 import { requiredKinds } from "../../src/report.ts";
-import { checkFindings, type Finding, findingLines, reviewText } from "../../src/review-findings.ts";
+import {
+  checkFindings, type Finding, findingLines, findingsSection, readFindings, reviewText,
+} from "../../src/review-findings.ts";
 
 const root = mkdtempSync(join(tmpdir(), "churn-review-findings-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -116,6 +119,51 @@ test("invalid findings are refused with a message that names the field", () => {
   assert.deepEqual(checkFindings(moved, earlier, "changes_requested"), { findings: moved });
   assert.deepEqual(checkFindings([{ ...open, state: "fixed" }], earlier, "approve"),
     { findings: [{ ...open, state: "fixed" }] });
+});
+
+test("the findings are read from the last json block that holds them, which leaves the summary", () => {
+  const block = (value: unknown) => `\`\`\`json\n${JSON.stringify(value)}\n\`\`\``;
+  const quoted = block({ findings: [] });
+  const summary = `Words.\n\n${quoted}\n\n${block({ findings: [finding("F1")] })}\n\n${block({ other: 1 })}`;
+  assert.deepEqual(readFindings(summary, [], "changes_requested"), {
+    findings: [finding("F1")], summary: `Words.\n\n${quoted}\n\n\n\n${block({ other: 1 })}`,
+  });
+  const missing = 'findings: no fenced json block holds {"findings": [...]}';
+  assert.deepEqual(readFindings("Words.", [], "approve"), { problems: [missing] });
+  assert.deepEqual(readFindings("```json\n{oops\n```", [], "approve"),
+    { problems: [`${missing}, and a json block does not parse`] });
+});
+
+test("the section of a brief shows the open earlier findings, and only the ids of the fixed ones", () => {
+  const section = findingsSection([finding("F1"), finding("F2", { state: "fixed" })]);
+  assert.match(section, /^\n\n## Findings format 1\n/);
+  assert.ok(section.includes('"text": "text of F1"'), section);
+  assert.ok(!section.includes("text of F2"), section);
+  assert.match(section, /which are taken: F2\./);
+  assert.doesNotMatch(section, /COMMIT/);
+});
+
+test("what a scripted reviewer writes is valid, for an approval and for a carried rejection", () => {
+  const runDir = mkdtempSync(join(root, "scripted-"));
+  const brief = join(runDir, "brief.md");
+  const said = "Words.\nOUTCOME: approve";
+  assert.equal(scriptedFindings(brief, said), said);
+
+  const earlier = [finding("F1"), finding("F2", { state: "fixed" })];
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ review: { findings: { version: 1, earlier } } }));
+  for (const [outcome, from, expected] of [
+    ["approve", earlier, [finding("F1", { state: "fixed" })]],
+    ["changes_requested", earlier, [finding("F1")]],
+    ["changes_requested", [], [finding("F1", {
+      file: "stub", endLine: 1, kind: "other", text: "As the summary says.",
+    })]],
+  ] as const) {
+    writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ review: { findings: { version: 1, earlier: from } } }));
+    const report = scriptedFindings(brief, `Words.\nOUTCOME: ${outcome}`);
+    assert.ok(report.endsWith(`\nOUTCOME: ${outcome}`), report);
+    const read = readFindings(report.slice(0, report.lastIndexOf("\n")), [...from], outcome);
+    assert.deepEqual(read, { findings: expected, summary: "Words." });
+  }
 });
 
 test("each finding is one line, and only an open required one counts", () => {

@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import type { TestContext } from "node:test";
+import { scriptedFindings } from "@churn/agents";
 import { wtDriver } from "@churn/wt";
 import { attempt } from "../../src/attempt.ts";
 import {
@@ -107,7 +108,8 @@ function agentChild([, brief, transcript]: string[]) {
   setImmediate(() => {
     child.emit("spawn");
     setImmediate(() => {
-      const text = agent(readFileSync(brief!, "utf8"));
+      const said = agent(readFileSync(brief!, "utf8"));
+      const text = said === undefined ? undefined : scriptedFindings(brief!, said);
       const entry = { type: "assistant", timestamp: new Date().toISOString(), message: { id: "m", content: [{ type: "text", text }] } };
       if (text !== undefined) writeFileSync(transcript!, `${JSON.stringify(entry)}\n`);
       live.delete(child.pid);

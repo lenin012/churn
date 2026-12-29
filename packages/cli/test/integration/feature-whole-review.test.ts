@@ -92,6 +92,7 @@ test("one cold review of the whole change goes to a cold tester-fixer, and the f
   const brief = briefOf("both/tester-fixer/1");
   assert.match(brief, /## The review of the whole change[\s\S]+Finding: a1 is wrong\./);
   assert.doesNotMatch(brief, /The review asked for changes/);
+  assert.match(brief, /Its findings, as data:\n\n```json\n[\s\S]+"text": "As the summary says\."/);
   for (const report of ["The plan has its steps.", "Finding: a1 is wrong."]) {
     assert.equal(brief.split(report).length, 2, brief);
   }

@@ -17,7 +17,8 @@ import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
-  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, latestReview,
+  adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, earlierFindings, featureOf, homePatchOf, isStopped,
+  landingOf, latestReview,
   newestPassedReport, newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, putBack,
   reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workOf,
 } from "./db.ts";
@@ -28,6 +29,7 @@ import { orderGit } from "./order-git.ts";
 import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
+import { type Finding, findingsSection } from "./review-findings.ts";
 import {
   changeId, featureSections, fixDiff, ownerRevisionSection, patchReviewOutcomes, repeatReviewSection, reviewOutcomes,
   reviewRole, reviewSections, wholeReviewOutcomes, wholeReviewSection,
@@ -63,8 +65,11 @@ export interface AttemptRecord {
   /** The attempt whose session this launch resumed. */
   resumes?: string;
   startedAt: string;
-  /** Only of a review: the outcomes it may report, and the identity of the change it was given. */
-  review?: { outcomes: Record<string, string>; change: string };
+  /**
+   * Only of a review: the outcomes it may report, and the identity of the change it was given. With `findings`, its report
+   * must hold typed findings (ADR 0114), after the `earlier` ones; a record of the earlier code has none.
+   */
+  review?: { outcomes: Record<string, string>; change: string; findings?: { version: 1; earlier: Finding[] } };
   /**
    * Of a verifier or an integration worker: `churn check` runs what is not the typecheck in the test line, and the end
    * of the attempt proves only that.
@@ -485,9 +490,14 @@ export async function launchAttempt(
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
       if (revisions.length) section += ownerRevisionSection(revisions);
-      review = proposal
-        ? { outcomes: patchReviewOutcomes, change: `home:${proposal.commit}:${proposal.tree}` }
-        : { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) };
+      const earlier = previous ? earlierFindings(db, orderId) : [];
+      section += findingsSection(earlier);
+      review = {
+        ...(proposal
+          ? { outcomes: patchReviewOutcomes, change: `home:${proposal.commit}:${proposal.tree}` }
+          : { outcomes: whole ? wholeReviewOutcomes : reviewOutcomes, change: changeId(worktree.path, target) }),
+        findings: { version: 1, earlier },
+      };
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
     if (role.kind === "implement" && !session.resumes && !feature) {

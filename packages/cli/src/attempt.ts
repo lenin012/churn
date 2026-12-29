@@ -24,6 +24,7 @@ import { assertOnlyCopy, copyProblem, makePatch, registeredHome } from "./home-p
 import { askLeadAgain } from "./lead-run.ts";
 import { orderGit } from "./order-git.ts";
 import { confirmedRejection, settleRejection } from "./rejection.ts";
+import { type Finding, readFindings } from "./review-findings.ts";
 import { changedSinceRead, TOO_LARGE, verdicts } from "./review.ts";
 import type { AttemptRecord } from "./start.ts";
 import { pathsOfRun } from "./state.ts";
@@ -476,7 +477,21 @@ export async function attempt(runDir: string): Promise<void> {
   const direction = record.transcriptPath
     ? await readSettlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
-  const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
+  let report: (ReturnType<typeof readReport> & { findings?: Finding[] }) | undefined =
+    direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
+  const format = record.review?.findings;
+  if (format && report?.outcome && [...verdicts, TOO_LARGE].includes(report.outcome)) {
+    const read = readFindings(report.summary, format.earlier, report.outcome);
+    // Without its outcome the report does not count, and the task is retried.
+    report = "problems" in read
+      ? {
+          commit: report.commit,
+          summary: [
+            "The review does not count. Fix these fields of its findings:", ...read.problems, "", report.summary,
+          ].join("\n"),
+        }
+      : { ...report, ...read };
+  }
   const changed = changedLines(record.worktree, record.base);
   const worked = ended.worked || ended.endReason !== undefined || Boolean(direction?.apiError) ||
     direction?.lastMessage !== undefined || Boolean(direction?.recentTools.length);

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { FactoryDefinition } from "@churn/contracts";
 import type { FeatureBrief } from "./db.ts";
 import { orderGit } from "./order-git.ts";
+import type { Finding } from "./review-findings.ts";
 
 /** The outcomes that complete a review. */
 export const verdicts = ["approve", "changes_requested"];
@@ -12,7 +13,7 @@ export const TOO_LARGE = "too_large";
 
 export const reviewOutcomes: Record<string, string> = {
   approve: "The change can be merged as it is.",
-  changes_requested: "The change must not be merged as it is. Put each finding on its own line of your final message.",
+  changes_requested: "The change must not be merged as it is. Record each finding as `Findings format 1` says.",
   needs_input: "You cannot continue without an answer from the owner. Put the question in your final message.",
   failed: "You cannot do the review. Say why in your final message.",
 };
@@ -20,11 +21,11 @@ export const reviewOutcomes: Record<string, string> = {
 export const wholeReviewOutcomes: Record<string, string> = {
   approve: "The change can be merged as it is.",
   changes_requested:
-    "The change has faults that one task of the tester-fixer can fix. Put each finding on its own line of your final " +
-    "message. No one reviews the fix.",
+    "The change has faults that one task of the tester-fixer can fix. Record each finding as `Findings format 1` " +
+    "says. No one reviews the fix.",
   [TOO_LARGE]:
-    "The findings do not fit one task of the tester-fixer: the owner decides. Put each finding on its own line of your " +
-    "final message.",
+    "The findings do not fit one task of the tester-fixer: the owner decides. Record each finding as " +
+    "`Findings format 1` says.",
   needs_input: reviewOutcomes.needs_input!,
   failed: reviewOutcomes.failed!,
 };
@@ -32,8 +33,7 @@ export const wholeReviewOutcomes: Record<string, string> = {
 /** The outcomes of a review of a patch of a project home, which nothing merges. */
 export const patchReviewOutcomes: Record<string, string> = {
   approve: "The home patch can be offered to the owner as it is.",
-  changes_requested:
-    "The home patch must not be offered as it is. Put each finding on its own line of your final message.",
+  changes_requested: "The home patch must not be offered as it is. Record each finding as `Findings format 1` says.",
   needs_input: reviewOutcomes.needs_input!,
   failed: reviewOutcomes.failed!,
 };
@@ -100,7 +100,7 @@ export function changeId(worktree: string, target: string): string {
   return `edits:${createHash("sha256").update(JSON.stringify(files)).digest("hex")}`;
 }
 
-function fenced(text: string, language = "") {
+export function fenced(text: string, language = "") {
   // Longer than any run of backticks in the text, so that nothing in it closes the fence.
   const fence = "`".repeat((text.match(/`+/g) ?? []).reduce((longest, run) => Math.max(longest, run.length + 1), 3));
   return `${fence}${language}
@@ -117,13 +117,19 @@ ${fenced(diff, "diff")}`;
 }
 
 /** What the tester-fixer of a one-order feature is told of its one review, and of the owner's revisions since, oldest first. */
-export function wholeReviewSection({ outcome, summary }: { outcome: string; summary: string }, revisions: string[]) {
+export function wholeReviewSection(
+  { outcome, summary, findings }: { outcome: string; summary: string; findings?: Finding[] | null },
+  revisions: string[],
+) {
+  const records = findings
+    ? `\n\nIts findings, as data:\n\n${fenced(JSON.stringify(findings, null, 2), "json")}`
+    : "";
   const verdict = outcome === "approve" ? "The reviewer approved the change." : "The reviewer found faults. Fix each one.";
   const since = revisions.length
     ? "\n\nThe owner sent the change back after that review, with the words below, in the order sent. They win over the " +
       `goal, the plan and the review, and a later one wins over an earlier one.\n\n${revisions.map((text) => fenced(text)).join("\n\n")}`
     : "";
-  return `\n\n## The review of the whole change\n\n${verdict} Nothing is reviewed again after your task.\n\n${summary.trim()}${since}`;
+  return `\n\n## The review of the whole change\n\n${verdict} Nothing is reviewed again after your task.\n\n${summary.trim()}${records}${since}`;
 }
 
 /**

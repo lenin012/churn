@@ -5,3 +5,4 @@ export {
   checkEnvironment, gatewayProblem, gatewayToken, isGatewayAddress, launch, launchEnvironment, replaceProcess,
 } from "./launch.ts";
 export { stubAdapter } from "./stub.ts";
+export { scriptedFindings } from "./stub-findings.ts";
