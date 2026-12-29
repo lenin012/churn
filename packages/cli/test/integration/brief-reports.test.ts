@@ -1,0 +1,185 @@
+// A worker brief holds one copy of each report. Only an order in a lane has stages, whose reports the brief also
+// lists. The real hc and wt, a fake model, and stub workers.
+import { churn, CHURN_STATE_DIR, HOME, makeRepo, PROJECT_STATE_DIR, repo, TEST_LIMIT_MS, until, worker } from "../env.ts";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createOrder, createRequest, openDb, setOneOrderFeature } from "../../src/db.ts";
+import { type Call, fakeModel } from "../fake.ts";
+import { foremanWorker } from "../foreman-factory.ts";
+import { pending, waking } from "../wait-state.ts";
+
+const blueprint = `      start: { to: plan }
+      stages:
+        plan: { worker: planner, prompt: Plan., to: work }
+        work: { worker: implementer, prompt: Do the work., x-churn: { checks: [typecheck] }, to: review }
+        review:
+          worker: reviewer
+          prompt: Review.
+          to:
+            - stage: work
+              when: Changes.
+              x-churn: { outcomes: [changes_requested] }
+            - stage: end
+              when: Approved.
+              x-churn: { outcomes: [approve] }
+        finish: { worker: tester-fixer, prompt: Finish., x-churn: { checks: [typecheck, test] }, to: end }
+`;
+
+makeRepo({
+  ".factory/factory.yaml": `schemaVersion: "0.2.0"
+name: test
+description: A factory for tests.
+codeForges: [github]
+repositories:
+  - owner: example
+    name: test
+workerDefaults:
+  harness:
+    type: stub
+    model: none
+x-churn:
+  id: t
+  account: personal
+  merge:
+    target: main
+    policy: auto
+  checks:
+    typecheck: { run: "test -e fixed" }
+    test: { run: "test ! -e need-repair || test -e repaired" }
+  lanes:
+    staged:
+      goal: Change what needs a plan.
+      blueprint:
+        worker: foreman
+${blueprint.replace(/^/gm, "  ")}
+blueprint:
+  worker: foreman
+${blueprint.replace(/^ {4}/gm, "")}`,
+  ".factory/workers/foreman/worker.md": foremanWorker,
+  ".factory/workers/planner/worker.md": worker("spec"),
+  ".factory/workers/implementer/worker.md": worker("implement"),
+  ".factory/workers/reviewer/worker.md": worker("review"),
+  ".factory/workers/tester-fixer/worker.md": worker("verify"),
+});
+const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
+const options = { timeout: TEST_LIMIT_MS };
+
+function withDb<T>(use: (db: ReturnType<typeof openDb>) => T): T {
+  mkdirSync(PROJECT_STATE_DIR, { recursive: true });
+  const db = openDb(join(PROJECT_STATE_DIR, "churn.sqlite"));
+  try {
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+const rows = (sql: string) => withDb((db) => db.prepare(sql).all().map((row) => ({ ...row }) as Record<string, string>));
+const briefOf = (attemptId: string) =>
+  readFileSync(join(rows(`SELECT run_dir FROM attempts WHERE attempt_id = '${attemptId}'`)[0]!.run_dir!, "brief.md"), "utf8");
+const ended = (attemptId: string) =>
+  until(
+    () =>
+      rows(`SELECT 1 FROM attempts WHERE attempt_id = '${attemptId}' AND ended_at IS NOT NULL`).length &&
+      !pending(`t/${attemptId.split("/")[0]}`) && !waking(`t/${attemptId.split("/")[0]}`),
+    `${attemptId} to end`,
+  );
+
+// A report line starts with its marker. The script line that says it starts with "say".
+const report = (...lines: string[]) => `say Report.\\n${lines.join("\\n")}\\nOUTCOME: done`;
+const count = (brief: string, marker: string) => brief.match(new RegExp(`^${marker}`, "gm"))?.length ?? 0;
+const withLink = (brief: string, stage: string) =>
+  assert.match(brief, new RegExp(`### ${stage}\\n\\nFull result: \\S+attempt-result\\.json`), brief);
+
+/** A foreman that adds a task and starts it, numbering it after the ones before. */
+function foreman(route: (prompt: string) => [role: string, script: string] | "merge" | undefined) {
+  let tasks = 0;
+  return (prompt: string): Call[] => {
+    const next = route(prompt);
+    if (next === "merge") return [["merge", {}]];
+    if (!next) return [];
+    return [["add_task", { role: next[0], brief: `Do it.\n\nstub:\n${next[1]}` }], ["start_attempt", { task: ++tasks }]];
+  };
+}
+
+function seed(slug: string, script: (prompt: string) => Call[], oneOrder = false) {
+  model.scripts[slug] = script;
+  withDb((db) => {
+    const requestId = oneOrder ? createRequest(db, { repo, text: "Add a feature." }) : undefined;
+    const { orderId } = createOrder(db, {
+      factory: "t", repo, slug, title: slug, goal: "Add the files.", direct: true, definitionHash: "h", lane: "staged",
+    });
+    if (requestId) setOneOrderFeature(db, orderId, requestId, { reviewer: "reviewer", verifier: "tester-fixer" });
+  });
+  const woken = churn(["wake", `t/${slug}`]);
+  assert.equal(woken.status, 0, woken.stderr);
+}
+
+test("review, cold implementer and tester-fixer briefs of a standalone order hold each report once", options, async () => {
+  const verdicts = ["stub reviewer/1:", "say FINDINGS: a is wrong.\\nOUTCOME: changes_requested",
+    "stub reviewer/2:", "say OUTCOME: approve"].join("\n");
+  seed("alone", foreman((prompt) => {
+    if (prompt.includes("Event: the merge failed")) return ["tester-fixer", `write repaired yes\n${report("REPAIRED")}`];
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add two files.")];
+    if (prompt.includes("(planner) ended.")) {
+      return ["implementer", `write fixed yes\nwrite need-repair yes\nusage 160000\n${report("WORK-ONE")}`];
+    }
+    if (prompt.includes("The review asked for changes")) return ["implementer", `write more yes\n${report("WORK-TWO")}`];
+    if (prompt.includes("(implementer) ended.")) return ["reviewer", verdicts];
+    return prompt.includes("The review approved the change.") ? "merge" : undefined;
+  }));
+  await ended("alone/tester-fixer/1");
+
+  const first = briefOf("alone/reviewer/1");
+  assert.equal(count(first, "PLAN-BODY"), 1, first);
+  assert.match(first, /\n## Plan\n\nReport\.\nPLAN-BODY/);
+  withLink(first, "plan");
+  assert.equal(count(first, "WORK-ONE"), 1, first);
+
+  const cold = briefOf("alone/implementer/2");
+  assert.match(cold, /## The work so far/);
+  assert.doesNotMatch(cold, /## The plan\n/);
+  assert.match(cold, /### plan\n\nFull result: \S+\n\nReport\.\nPLAN-BODY/);
+  assert.equal(count(cold, "PLAN-BODY"), 1, cold);
+  assert.equal(count(cold, "FINDINGS"), 1, cold);
+  withLink(cold, "review");
+
+  const repeat = briefOf("alone/reviewer/2");
+  assert.equal(count(repeat, "PLAN-BODY"), 1, repeat);
+  assert.equal(count(repeat, "FINDINGS"), 1, repeat);
+
+  const fixer = briefOf("alone/tester-fixer/1");
+  assert.equal(count(fixer, "PLAN-BODY"), 1, fixer);
+  withLink(fixer, "plan");
+});
+
+test("the tester-fixer of a one-order feature gets the plan and the review once", options, async () => {
+  seed("whole", foreman((prompt) => {
+    if (prompt.includes("a new work order")) return ["planner", report("PLAN-BODY: add a file.")];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("WORK-ONE")}`];
+    if (prompt.includes("(implementer) ended.")) return ["reviewer", "say FINDINGS: a is wrong.\\nOUTCOME: approve"];
+    return prompt.includes("(reviewer) ended.") ? ["tester-fixer", report("FIXED")] : undefined;
+  }), true);
+  await ended("whole/tester-fixer/1");
+
+  const brief = briefOf("whole/tester-fixer/1");
+  assert.equal(count(brief, "PLAN-BODY"), 1, brief);
+  assert.equal(count(brief, "FINDINGS"), 1, brief);
+  assert.match(brief, /## The review of the whole change[\s\S]+FINDINGS/);
+  withLink(brief, "plan");
+  withLink(brief, "review");
+});
+
+test("a report that equals the plan's text is still shown under its own stage", options, async () => {
+  seed("equal", foreman((prompt) => {
+    if (prompt.includes("a new work order")) return ["planner", report("SAME-TEXT")];
+    if (prompt.includes("(planner) ended.")) return ["implementer", `write fixed yes\n${report("SAME-TEXT")}`];
+    return prompt.includes("(implementer) ended.") ? ["reviewer", "say OUTCOME: approve"] : undefined;
+  }));
+  await ended("equal/reviewer/1");
+
+  const brief = briefOf("equal/reviewer/1");
+  assert.equal(count(brief, "SAME-TEXT"), 2, brief);
+  assert.match(brief, /### work\n\nFull result: \S+\n\nReport\.\nSAME-TEXT/);
+});

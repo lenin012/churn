@@ -4101,12 +4101,14 @@ export function unstartedAttempt(db: Db, eventId: string) {
   // The last review before this task, so that a retry after a later review still gets what the task is to fix.
   const review = db
     .prepare(
-      `SELECT outcome, summary FROM attempts JOIN tasks USING (task_id, order_id)
+      `SELECT outcome, summary, run_dir FROM attempts JOIN tasks USING (task_id, order_id)
        WHERE order_id = ? AND reviewed_change IS NOT NULL AND n < ? ORDER BY attempts.rowid DESC LIMIT 1`,
     )
     .get(row.order_id!, row.n!);
+  const asked = review?.outcome === "changes_requested" ? review : undefined;
   return {
-    findings: review?.outcome === "changes_requested" ? (review.summary as string) : undefined,
+    findings: asked?.summary as string | undefined,
+    findingsRunDir: asked?.run_dir as string | undefined,
     attemptId: row.attempt_id as string,
     role: row.role as string,
     stage: row.stage as string | null,
@@ -5536,10 +5538,17 @@ function endingRefusal(
 
 /** What the newest completed review of the order said, and the commit that it read. */
 export function reviewReport(db: Db, orderId: string):
-  | { outcome: string; summary: string; commit: string | null }
+  | { outcome: string; summary: string; commit: string | null; runDir: string }
   | undefined {
   const review = latestReview(db, orderId);
   if (!review) return undefined;
-  const row = db.prepare("SELECT summary, base_commit AS commitId FROM attempts WHERE attempt_id = ?").get(review.attemptId)!;
-  return { outcome: review.outcome, summary: (row.summary as string | null) ?? "", commit: row.commitId as string | null };
+  const row = db
+    .prepare("SELECT summary, base_commit AS commitId, run_dir FROM attempts WHERE attempt_id = ?")
+    .get(review.attemptId)!;
+  return {
+    outcome: review.outcome,
+    summary: (row.summary as string | null) ?? "",
+    commit: row.commitId as string | null,
+    runDir: row.run_dir as string,
+  };
 }

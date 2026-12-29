@@ -18,7 +18,7 @@ import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
-  oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
+  newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
   workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
@@ -191,6 +191,10 @@ export interface Factory {
   assertAccount: (dir: string) => void;
 }
 
+/** The newest passed run of the order by a planner, whose report is the plan. */
+export const newestPlan = (db: Db, orderId: string, { roles }: FactoryDefinition) =>
+  newestPassedRun(db, orderId, Object.values(roles).filter((role) => role.kind === "spec").map((role) => role.name));
+
 /**
  * The definition of the repository and the user config, after checking that the account may run there. `pin` is that of
  * `sourceFor`. Without `wt`, nothing is written: the merge target is not compared with the default branch. With `lane`,
@@ -259,6 +263,8 @@ export interface ClaimedAttempt {
   checks: string[];
   runDir: string;
   startedAt: string;
+  /** The run directories whose report bodies the brief already shows. */
+  shown?: string[];
 }
 
 const conflictSection = ({ files, notes, subjects }: Unresolved, target: string) => `
@@ -411,18 +417,18 @@ export async function launchAttempt(
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
     if (ended) section += unfinishedSection(ended);
     let review: AttemptRecord["review"];
-    const reportOf = (order: string, kind: "spec" | "implement") =>
-      newestPassedReport(db, order, Object.values(definition.roles).filter((r) => r.kind === kind).map((r) => r.name));
+    const implementers = Object.values(definition.roles).filter((r) => r.kind === "implement").map((r) => r.name);
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.
     if (whole && role.kind === "spec") section += `\n\n## The feature\n\n${goal.trim()}`;
     const revisions = ownerRevisions(db, orderId).map(({ text }) => text);
     if (reviewing || role.kind === "verify") {
       const diff = await wtDriver.diff(worktree.path, target);
       if (landing && role.kind === "verify") {
-        const slices = landing.slices.map((slice) => ({ ...slice, report: reportOf(slice.orderId, "implement") }));
+        const slices = landing.slices.map((slice) =>
+          ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
         section += featureSections({ brief: landing.brief, slices, target, diff });
       } else {
-        section += reviewSections({ goal, plan: reportOf(orderId, "spec"), target, diff });
+        section += reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, target, diff });
       }
       const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
       if (reviewed) section += wholeReviewSection(reviewed, revisions);
@@ -441,7 +447,9 @@ export async function launchAttempt(
     }
     const session = await chooseSession(db, { id, orderId, role, definition, hash, worktree: worktree.path });
     if (role.kind === "implement" && !session.resumes && !feature) {
-      section += workSoFar({ worktree: worktree.path, target, plan: reportOf(orderId, "spec") });
+      const plan = newestPlan(db, orderId, definition);
+      const shown = plan && attempt.shown?.includes(plan.runDir);
+      section += workSoFar({ worktree: worktree.path, target, plan: shown ? undefined : plan?.summary });
     }
     if (session.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.

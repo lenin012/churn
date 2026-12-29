@@ -87,6 +87,9 @@ test("one cold review of the whole change goes to the warm tester-fixer, and the
   const brief = briefOf("both/tester-fixer/1");
   assert.match(brief, /## The review of the whole change[\s\S]+Finding: a1 is wrong\./);
   assert.doesNotMatch(brief, /The review asked for changes/);
+  for (const report of ["The plan has its steps.", "Finding: a1 is wrong."]) {
+    assert.equal(brief.split(report).length, 2, brief);
+  }
   assert.ok(results("both").some((result) => result!.includes("its findings go there")));
 
   const landed = orderOf("both").merged_commit!;

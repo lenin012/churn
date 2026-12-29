@@ -31,7 +31,9 @@ import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import { changeId, reviewRole, verifyRole } from "./review.ts";
-import { type Factory, launchAttempt, loadFactory, ofAnotherProject, terminalName, testForemanPi } from "./start.ts";
+import {
+  type Factory, launchAttempt, loadFactory, newestPlan, ofAnotherProject, terminalName, testForemanPi,
+} from "./start.ts";
 import { pathsOfOrder } from "./state.ts";
 import { startAllowances, workerRoles } from "./worker-allowance.ts";
 
@@ -167,8 +169,9 @@ async function freeName(hc: HcDriver, order: string, role: string, state: string
 }
 
 /**
- * The task's stage as the order's pinned lane declares it, and what the other stages reported. `held` are the reports
- * that the brief has elsewhere. `evidence` is the order's evidence directory, if its lane has a use for one.
+ * The task's stage as the order's pinned lane declares it, and what the other stages reported. `held` are the run
+ * directories of the reports whose body the brief has elsewhere. `evidence` is the order's evidence directory, if its
+ * lane has a use for one. `shown` are the run directories of the reports whose body the brief then has.
  */
 function stageSections(
   db: Db,
@@ -180,13 +183,15 @@ function stageSections(
 ) {
   const { prompt, inputs, outputs } = stages[name]!;
   const reports = stageReports(db, orderId);
+  const shown: string[] = [];
   const earlier = Object.keys(stages).flatMap((other) => {
     const report = other === name ? undefined : reports.get(other);
     if (!report) return [];
+    shown.push(report.runDir);
     const path = `Full result: ${resolve(report.runDir, "attempt-result.json")}`;
-    return [[`### ${other}`, path, ...(held.includes(report.summary) ? [] : [report.summary.trim()])].join("\n\n")];
+    return [[`### ${other}`, path, ...(held.includes(report.runDir) ? [] : [report.summary.trim()])].join("\n\n")];
   });
-  return [
+  const sections = [
     [
       `## Stage: ${name}`,
       prompt.trim(),
@@ -196,6 +201,7 @@ function stageSections(
     ].join("\n\n"),
     ...(earlier.length ? [["## Reports of earlier stages", ...earlier].join("\n\n")] : []),
   ];
+  return { sections, shown };
 }
 
 /** Starts the worker of the attempt that the event claimed, unless it has been started. */
@@ -225,18 +231,25 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     // The tester-fixer of a one-order feature has the whole review in its own section.
     const findings = role !== reviewRole(factory.definition) && !whole ? attempt.findings : undefined;
     const directions = role === reviewRole(factory.definition) ? undefined : ownerDirections(db, order.orderId);
-    const review = whole && factory.definition.roles[role]?.kind === "verify"
-      ? reviewReport(db, order.orderId)?.summary
-      : findings;
+    // `launchAttempt` shows these reports in their own sections, so their stage sections only link to them.
+    const kind = factory.definition.roles[role]?.kind;
+    const plan = role === reviewRole(factory.definition) || (kind === "verify" && !isLanding(db, order.orderId))
+      ? newestPlan(db, order.orderId, factory.definition)
+      : undefined;
+    const reviewRun = whole && kind === "verify"
+      ? reviewReport(db, order.orderId)?.runDir
+      : findings ? attempt.findingsRunDir : undefined;
+    const held = [plan?.runDir, reviewRun].filter((dir) => dir !== undefined);
     const evidence = ownChecks(factory.shared, factory.definition).length || hasOwnerGate(order, factory.definition)
       ? evidenceDir(paths, order)
       : undefined;
+    const staged = attempt.stage === null
+      ? undefined
+      : stageSections(db, order.orderId, factory.definition, attempt.stage, held, evidence);
     const brief = [
       attempt.brief.trim(),
       ...(attempt.note ? [`## Note\n\n${attempt.note}`] : []),
-      ...(attempt.stage === null
-        ? []
-        : stageSections(db, order.orderId, factory.definition, attempt.stage, review ? [review] : [], evidence)),
+      ...(staged?.sections ?? []),
       // The reviewer judges the revision anew.
       ...(directions ? [`## The owner's directions\n\n${directions}`] : []),
       ...(findings ? [`## The review asked for changes. Its findings:\n\n${findings}`] : []),
@@ -264,7 +277,10 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
       await wakeQueued(db, paths, { except: [order.orderId] });
       return;
     }
-    const claimed = { id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt };
+    const claimed = {
+      id, order: order.slug, role, repo: order.repo, title: order.title, brief, checks, runDir, startedAt,
+      shown: staged?.shown,
+    };
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
   } catch (error) {
