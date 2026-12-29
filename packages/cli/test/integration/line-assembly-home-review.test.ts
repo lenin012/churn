@@ -1,11 +1,12 @@
 // A patch of a project home that is planned, implemented and reviewed before the owner is offered it. The real hc, wt and
 // git, the foreman's stand-in, and stub workers.
 import {
-  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
+  CHURN_CONFIG_DIR, CHURN_STATE_DIR, churn, cli, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, TEST_LIMIT_MS, until,
   worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -20,6 +21,8 @@ makeRepo({ "README.md": "code\n" });
 const LANE = `  lanes:
     line-assembly:
       goal: Change the factory.
+      checks:
+        definition: { run: churn validate-definition, required: false }
       blueprint:
         worker: foreman
         start: { to: plan }
@@ -149,6 +152,9 @@ test("only the approval of the newest patch offers it, and findings lead to a fi
   const second = briefOf("reviewed/reviewer/2");
   assert.match(second, /## The fix diff\n[\s\S]*\n-first\n\+second\n/);
   assert.match(second, /It read the home patch that gives the tree `[0-9a-f]+`/);
+  for (const id of ["planner/1", "implementer/1", "reviewer/1"]) {
+    assert.match(briefOf(`reviewed/${id}`), /\n## Factory definition reference\n/);
+  }
 
   writeFileSync(release, "");
   await ended("reviewed");
@@ -204,4 +210,37 @@ test("a change outside .factory/ fails the implementer and names the path", opti
   assert.match(JSON.parse(payload).error, /may change only \.factory\/, and these changed too: README\.md/);
   assert.deepEqual(patchRow("outside"), { patch_path: null, proposed_path: null, tree: null });
   assert.deepEqual(state(), before);
+});
+
+// Last, because it moves the approved commit of the home.
+test("home approve applies exactly the reviewed tree, and no other or stale patch", options, async () => {
+  order("second", oneReview("say OUTCOME: approve"));
+  await ended("second");
+  assert.equal(orderRow("second").state, "merged", orderRow("second").reason);
+  const approve = () =>
+    spawnSync(process.execPath, [cli, "home", "approve"], { cwd: repo, input: "y\n", encoding: "utf8" });
+  const { patch_path: patch, tree } = patchRow("reviewed");
+  const reviewed = readFileSync(patch, "utf8");
+  const before = state();
+
+  // The other patch is put aside, so that only the changed one could be taken.
+  const other = patchRow("second").patch_path;
+  renameSync(other, `${other}.aside`);
+  writeFileSync(patch, reviewed.replace("\n+second\n", "\n+tampered\n"));
+  const refused = approve();
+  assert.notEqual(refused.status, 0, refused.stdout);
+  assert.match(refused.stdout, /the patch of t\/reviewed is not taken: it is not the reviewed patch of the order\. Hand in a new order/);
+  assert.deepEqual(state(), before);
+
+  writeFileSync(patch, reviewed);
+  renameSync(`${other}.aside`, other);
+  const applied = approve();
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(git(home, "rev-parse", "HEAD^{tree}"), tree);
+
+  const after = state();
+  const stale = approve();
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stdout, /the patch of t\/second is not taken: it is stale/);
+  assert.deepEqual(state(), after);
 });

@@ -520,6 +520,10 @@ async function sortPatches(
       writeFileSync(copy, bytes);
       try {
         const tree = patchedTree(scratch, approved, copy);
+        if (record.reviewed && tree !== record.tree) {
+          skip("it is not the reviewed patch of the order");
+          continue;
+        }
         const after = await successor(config, repo, before, homeSource(repo, scratch, tree), tree);
         usable.push({ ...record, copy, bytes, tree, before, after });
       } catch (error) {

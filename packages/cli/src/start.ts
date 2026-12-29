@@ -23,6 +23,7 @@ import {
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { assertProposal, exportHome, homeSection, patchFixDiff } from "./home-patch.ts";
+import { definitionReference, isLineAssembly } from "./line-assembly.ts";
 import { orderGit } from "./order-git.ts";
 import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
@@ -434,6 +435,9 @@ export async function launchAttempt(
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
     let section = conflict?.files.length ? conflictSection(conflict, target) : "";
     if (patch && !reviewedPatch) section += homeSection(patch.reviewed);
+    if (["spec", "implement", "review"].includes(role.kind) && isLineAssembly(definition, current.lane)) {
+      section += `\n\n${definitionReference()}`;
+    }
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
     if (ended) section += unfinishedSection(ended);
     let review: AttemptRecord["review"];
