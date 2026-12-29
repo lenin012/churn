@@ -10,7 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { loadUserConfig } from "@churn/definition";
+import { directorySource, loadDefinition, loadUserConfig } from "@churn/definition";
 import { agentDir } from "../../src/pi.ts";
 import { fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
@@ -64,9 +64,15 @@ test("an ordinary order lands through the new home", { timeout: TEST_LIMIT_MS },
     },
   });
   assert.equal(onboarded.status, 0, onboarded.stderr);
+  // The adaptation is in no lane and keeps its unreviewed patch route.
+  assert.deepEqual(rows("SELECT lane FROM orders WHERE order_id = 't/adapt-the-factory'"), [{ lane: null }]);
+  assert.deepEqual(rows("SELECT reviewed FROM home_patches WHERE order_id = 't/adapt-the-factory'"), [{ reviewed: 0 }]);
   assert.equal(churn(["cancel", "t/adapt-the-factory"]).status, 0);
 
   const [{ path, home }] = (await loadUserConfig(CHURN_CONFIG_DIR!)).factories as any[];
+  const starter = await loadDefinition(directorySource(home.path));
+  assert.ok(starter.ok, JSON.stringify(starter.problems));
+  assert.deepEqual(Object.keys(starter.definition.lanes ?? {}), ["build", "line-assembly"]);
   for (const [name, text] of Object.entries(foremanFactory())) {
     mkdirSync(dirname(join(home.path, name)), { recursive: true });
     writeFileSync(join(home.path, name), text);

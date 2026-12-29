@@ -7,6 +7,9 @@ Nothing of this work order lands. When the implementer reports the last step `do
 ## Keep
 
 - The eight roles and the existing blueprint.
+- The lanes `build` and `line-assembly`. If you change the checks of a stage in the blueprint, make the equivalent change in the `build` lane.
+- The `definition` check of `line-assembly`, with its command `churn validate-definition`, and the prompts `stages/line-assembly-plan.md`, `stages/line-assembly-implement.md` and `stages/line-assembly-review.md`.
+- The owner's explicit Hand in for every later draft: add no grant that hands one in.
 - The factory's ID, account, repository, target and merge policy.
 - The check names `install`, `typecheck` and `test`.
 - `workerDefault: false` on the `install` check.

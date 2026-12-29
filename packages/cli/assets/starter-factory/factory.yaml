@@ -49,6 +49,129 @@ x-churn:
     test:
       run: 'echo "PLACEHOLDER test: nothing done"'
       timeoutMinutes: 15
+  # An order in a lane follows that lane's blueprint, not the one below.
+  lanes:
+    build:
+      goal: >-
+        Do ordinary work on the project's code: a fix or a feature. It follows the same route as the blueprint below.
+      blueprint:
+        worker: foreman
+        start:
+          to: plan
+        stages:
+          plan:
+            worker: planner
+            outputs: A numbered plan with the files to change and how to check each step.
+            prompt:
+              file: stages/plan.md
+            to: implement
+
+          implement:
+            worker: implementer
+            inputs: The plan, and any failed check or review findings.
+            outputs: A short summary of what changed and why.
+            prompt:
+              file: stages/implement.md
+            x-churn:
+              checks: [typecheck]
+            to: review
+
+          # No edge leads here: the foreman gives an order of kind spike to this worker.
+          spike:
+            worker: spiker
+            inputs: The plan or the goal, and any failed check.
+            outputs: A summary of the findings and the path of the report.
+            prompt: Run the spike and write its report. If this is a later attempt, fix the reported problem first.
+            x-churn:
+              checks: [install, typecheck, test]
+            to: review
+
+          review:
+            worker: reviewer
+            inputs: The plan and the implementer's summary.
+            outputs: Findings, each with a file and line.
+            prompt:
+              file: stages/review.md
+            to:
+              - stage: implement
+                when: The reviewer asked for changes.
+                x-churn:
+                  outcomes: [changes_requested]
+              - stage: merge
+                when: The reviewer approved the change.
+                x-churn:
+                  outcomes: [approve]
+
+          # No edge leads here: a landing order starts here, and the foreman gives this worker a check that a merge failed.
+          finish:
+            worker: tester-fixer
+            inputs: The feature and its diff, or the failed check.
+            outputs: A short summary of what was fixed and why.
+            prompt: Make the whole change pass its checks, without weakening a test.
+            x-churn:
+              checks: [typecheck, test]
+            to: merge
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into the default branch and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
+
+    line-assembly:
+      goal: >-
+        Change this project's own `.factory/` files, such as its lanes, stages, roles, prompts and checks, and never
+        product code. One request makes one work order, never a feature.
+      checks:
+        definition:
+          run: churn validate-definition
+          timeoutMinutes: 5
+      blueprint:
+        worker: foreman
+        start:
+          to: plan
+        stages:
+          plan:
+            worker: planner
+            inputs: The request.
+            outputs: A numbered plan with the files to change and how to check each step.
+            prompt:
+              file: stages/line-assembly-plan.md
+            to: implement
+
+          implement:
+            worker: implementer
+            inputs: The plan, and any failed check or review findings.
+            outputs: A short summary of what changed and why.
+            prompt:
+              file: stages/line-assembly-implement.md
+            x-churn:
+              checks: [typecheck, definition]
+            to: review
+
+          review:
+            worker: reviewer
+            inputs: The plan, the implementer's summary and the diff.
+            outputs: Findings, each with a file and line.
+            prompt:
+              file: stages/line-assembly-review.md
+            to:
+              - stage: implement
+                when: The review asked for changes, or a merge failed on a check or a conflict. Then review.
+                x-churn:
+                  outcomes: [changes_requested]
+              - stage: merge
+                when: The reviewer approved the change.
+                x-churn:
+                  outcomes: [approve]
+
+          merge:
+            worker: foreman
+            prompt: Merge the approved branch into the default branch and remove its worktree.
+            x-churn:
+              action: merge
+            to: end
 
 blueprint:
   worker: foreman

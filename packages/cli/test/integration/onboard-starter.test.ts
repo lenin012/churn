@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { directorySource, loadDefinition } from "@churn/definition";
 import { runCheck } from "../../src/checks.ts";
+import { isLineAssembly } from "../../src/line-assembly.ts";
 import { adaptationGoal, renderStarter, type StarterMetadata } from "../../src/onboard-starter.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-starter-")));
@@ -35,6 +36,9 @@ const PATHS = [
   "rules.md",
   "runners/mac.yaml",
   "stages/implement.md",
+  "stages/line-assembly-implement.md",
+  "stages/line-assembly-plan.md",
+  "stages/line-assembly-review.md",
   "stages/plan.md",
   "stages/review.md",
   ...["curator", "foreman", "implementer", "lead", "planner", "reviewer", "spiker", "tester-fixer"].map(
@@ -328,6 +332,29 @@ test("the rendered starter is a valid stackless factory", async () => {
       ["spike", "spiker", "work", ["install", "typecheck", "test"], undefined, [["review", "done"]]],
       ["review", "reviewer", "work", [], undefined, [["implement", "changes_requested"], ["merge", "approve"]]],
       ["finish", "tester-fixer", "work", ["typecheck", "test"], undefined, [["merge", "done"]]],
+      ["merge", "foreman", "merge", [], undefined, [["end", "done"]]],
+    ],
+  );
+
+  assert.deepEqual(Object.keys(definition.lanes ?? {}), ["build", "line-assembly"]);
+  const { build, "line-assembly": assembly } = definition.lanes!;
+  assert.deepEqual(build!.stages, definition.stages);
+  assert.equal(build!.start, definition.start);
+  assert.deepEqual(build!.checks, definition.checks);
+  assert.ok(isLineAssembly(definition, "line-assembly"));
+  assert.deepEqual(
+    Object.values(assembly!.stages).map((stage) => [
+      stage.name,
+      stage.role,
+      stage.action,
+      stage.checks,
+      stage.gate,
+      stage.to.map((edge) => [edge.to, ...edge.outcomes]),
+    ]),
+    [
+      ["plan", "planner", "work", [], undefined, [["implement", "done"]]],
+      ["implement", "implementer", "work", ["typecheck", "definition"], undefined, [["review", "done"]]],
+      ["review", "reviewer", "work", [], undefined, [["implement", "changes_requested"], ["merge", "approve"]]],
       ["merge", "foreman", "merge", [], undefined, [["end", "done"]]],
     ],
   );
