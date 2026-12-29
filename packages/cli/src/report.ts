@@ -1,15 +1,14 @@
 // `churn report`: what one project produced in a window of time. It only reads.
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { firstPassOf, SAME } from "./landing-first-pass.ts";
+import { changedLinesOf, type Landing } from "./landing-history.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { previousText, reworkStarts, usageSection, usageText, usageWindow } from "./report-usage.ts";
 import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
-import {
-  changedLinesOf, covered, defaultLandingOf, finalLanding, type Interval, type Landing, timingGroups, titleOf,
-} from "./timing.ts";
+import { covered, defaultLandingOf, finalLanding, type Interval, timingGroups, titleOf } from "./timing.ts";
 
 type Records = ReturnType<typeof reportRecords>;
 type Group = ReturnType<typeof recordsIn>["groups"][number];

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { addPiRun, createOrder, openDb, transaction } from "../../src/db.ts";
-import { changedLinesOf } from "../../src/timing.ts";
+import { changedLinesOf } from "../../src/landing-history.ts";
 
 const cli = fileURLToPath(new URL("../../src/main.ts", import.meta.url));
 const results = fileURLToPath(new URL("../../../../node_modules/.cache/", import.meta.url));
