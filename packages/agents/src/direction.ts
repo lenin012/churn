@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { AllowanceRejection, Direction, TokenCounts } from "@churn/contracts";
+import type { AllowanceRejection, Direction, ModelPart, SettlementReading, TokenCounts } from "@churn/contracts";
 
 const summaryKeys = ["command", "file_path", "pattern", "query", "url", "subject", "description"];
 
@@ -162,6 +162,133 @@ function parse(text: string): { direction: Direction; endsWithMessage: boolean }
     ...(apiError && { apiError: unfinished ? {} : apiError }),
   };
   return { direction, endsWithMessage: rested && !unfinished };
+}
+
+const kinds = ["input", "cacheRead", "cacheCreation", "output"] as const;
+const noTokens = (): TokenCounts => ({ input: 0, cacheRead: 0, cacheCreation: 0, output: 0 });
+const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The session's running totals, of every request that it made. `parts` is absent when they are not split by model. */
+interface Totals {
+  tokens: TokenCounts;
+  parts?: ModelPart[];
+}
+
+function readCounts(raw: any): Omit<ModelPart, "model"> | undefined {
+  const tokens = {
+    input: raw?.inputTokens,
+    cacheRead: raw?.cacheReadInputTokens,
+    cacheCreation: raw?.cacheCreationInputTokens,
+    output: raw?.outputTokens,
+  };
+  if (!Object.values(tokens).every(isCount)) return undefined;
+  const fiveMinutes = raw.cacheCreationEphemeral5mInputTokens;
+  if (!isCount(fiveMinutes) || fiveMinutes > tokens.cacheCreation) return { tokens };
+  return { tokens, cacheLifetimes: { fiveMinutes, oneHour: tokens.cacheCreation - fiveMinutes } };
+}
+
+function readState(state: any): Totals | undefined {
+  if (state.modelUsage === undefined) {
+    const counts = readCounts(state);
+    return counts && { tokens: counts.tokens };
+  }
+  if (typeof state.modelUsage !== "object" || state.modelUsage === null) return undefined;
+  const tokens = noTokens();
+  const parts: ModelPart[] = [];
+  for (const [model, raw] of Object.entries(state.modelUsage)) {
+    const counts = readCounts(raw);
+    if (!counts) return undefined;
+    for (const kind of kinds) tokens[kind] += counts.tokens[kind];
+    parts.push({ model: model || null, ...counts });
+  }
+  return { tokens, parts };
+}
+
+/** The totals of the last `cost-state` entry, unless the text shows that they may not be all. */
+function readTotals(text: string): Totals | undefined {
+  const lines = text.split("\n");
+  if (lines.pop() !== "") return undefined;
+  try {
+    let state: unknown;
+    let stale = false;
+    for (const line of lines) {
+      const entry = JSON.parse(line);
+      if (entry.type === "cost-state") {
+        state = entry;
+        stale = false;
+      } else if (entry.type === "assistant" && entry.message?.usage && entry.isApiErrorMessage !== true) {
+        stale = true;
+      }
+    }
+    return state && !stale ? readState(state) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function minus(end: TokenCounts, start: TokenCounts): TokenCounts | undefined {
+  const counts = noTokens();
+  for (const kind of kinds) counts[kind] = end[kind] - start[kind];
+  return kinds.every((kind) => counts[kind] >= 0) ? counts : undefined;
+}
+
+/** What was used between two totals, or nothing if the counts started again in between. */
+function difference(end: Totals, start: Totals): Totals | undefined {
+  const tokens = minus(end.tokens, start.tokens);
+  if (!tokens) return undefined;
+  if (!end.parts || !start.parts) return { tokens };
+  const before = new Map(start.parts.map((part) => [part.model, part]));
+  const parts: ModelPart[] = [];
+  for (const { model, tokens: total, cacheLifetimes: split } of end.parts) {
+    const old = before.get(model);
+    before.delete(model);
+    const counts = minus(total, old?.tokens ?? noTokens());
+    if (!counts) return undefined;
+    const was = old ? old.cacheLifetimes : { fiveMinutes: 0, oneHour: 0 };
+    const cacheLifetimes = split && was &&
+      { fiveMinutes: split.fiveMinutes - was.fiveMinutes, oneHour: split.oneHour - was.oneHour };
+    if (cacheLifetimes && (cacheLifetimes.fiveMinutes < 0 || cacheLifetimes.oneHour < 0)) return undefined;
+    if (kinds.some((kind) => counts[kind])) {
+      parts.push({ model, tokens: counts, ...(cacheLifetimes && { cacheLifetimes }) });
+    }
+  }
+  return before.size ? undefined : { tokens, parts };
+}
+
+/**
+ * The reading that settles a launch, which began when the file had `from` bytes. Its tokens are the growth of the
+ * session's totals over the launch. Without totals that can be trusted they are the transcript's, as a lower bound.
+ */
+export async function readSettlement(transcriptPath: string, from = 0): Promise<SettlementReading | undefined> {
+  try {
+    const transcript = await readFile(transcriptPath);
+    if (transcript.length < from) return undefined;
+    const text = transcript.subarray(from).toString("utf8");
+    const { direction } = parse(text);
+    const own = direction.tokens;
+    const end = readTotals(text);
+    const start = from ? readTotals(transcript.subarray(0, from).toString("utf8")) : { tokens: noTokens(), parts: [] };
+    const spent = end && start && difference(end, start);
+    if (!spent || (own && kinds.some((kind) => spent.tokens[kind] < own[kind]))) {
+      return { ...direction, ...(own && { lowerBound: true }) };
+    }
+    if (!own && kinds.every((kind) => !spent.tokens[kind])) return direction;
+    const parts = spent.parts?.length ? spent.parts : undefined;
+    const splits = parts?.flatMap((part) => part.cacheLifetimes ?? []);
+    const cacheLifetimes = splits && splits.length === parts!.length
+      ? splits.reduce((sum, split) =>
+          ({ fiveMinutes: sum.fiveMinutes + split.fiveMinutes, oneHour: sum.oneHour + split.oneHour }))
+      : direction.cacheLifetimes;
+    return {
+      ...direction,
+      tokens: spent.tokens,
+      ...(cacheLifetimes && { cacheLifetimes }),
+      ...(parts && { modelParts: parts }),
+      lowerBound: false,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

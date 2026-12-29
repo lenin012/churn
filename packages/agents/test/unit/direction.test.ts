@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createClaudeCodeAdapter, readDirection, readTranscript } from "../../src/index.ts";
+import { createClaudeCodeAdapter, readDirection, readSettlement, readTranscript } from "../../src/index.ts";
 
 const sample = fileURLToPath(new URL("../fixtures/session.jsonl", import.meta.url));
 const { direction } = createClaudeCodeAdapter({});
@@ -309,4 +309,124 @@ test("a message before where the launch began is not one to rest on", async () =
 test("gives no reading of a damaged or truncated transcript", async () => {
   assert.equal(await readTranscript(transcript("not json\n")), undefined);
   assert.equal(await readTranscript(transcript(jsonl(said("a"))), 10_000), undefined);
+});
+
+// Of each model: input, cache read, cache creation, output, and the 5-minute part of the creation if it says one.
+const modelCounts = ([input, read, creation, output, fiveMinutes]: number[]) => ({
+  inputTokens: input,
+  cacheReadInputTokens: read,
+  cacheCreationInputTokens: creation,
+  outputTokens: output,
+  ...(fiveMinutes !== undefined && { cacheCreationEphemeral5mInputTokens: fiveMinutes }),
+});
+const costState = (models: Record<string, number[]>) => ({
+  type: "cost-state",
+  modelUsage: Object.fromEntries(Object.entries(models).map(([model, counts]) => [model, modelCounts(counts)])),
+});
+const counts = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
+  ({ input, cacheRead, cacheCreation, output });
+
+test("settles on the session's totals, helpers included", async () => {
+  const path = transcript(jsonl(
+    spent("a", 10, 1),
+    call("x"),
+    refusal("x"),
+    costState({ "claude-sonnet-9": [15, 60, 30, 6, 30], "": [5, 0, 0, 1, 0] }),
+  ));
+  const result = (await readSettlement(path))!;
+  assert.deepEqual(result.tokens, counts(20, 60, 30, 7));
+  assert.deepEqual(result.modelParts, [
+    { model: "claude-sonnet-9", tokens: counts(15, 60, 30, 6), cacheLifetimes: { fiveMinutes: 30, oneHour: 0 } },
+    { model: null, tokens: counts(5, 0, 0, 1), cacheLifetimes: { fiveMinutes: 0, oneHour: 0 } },
+  ]);
+  assert.deepEqual(result.cacheLifetimes, { fiveMinutes: 30, oneHour: 0 });
+  assert.equal(result.lowerBound, false);
+  // Everything else is the transcript's.
+  const { tokens, cacheLifetimes, modelParts, lowerBound, ...rest } = result;
+  const { tokens: transcriptTokens, ...own } = (await readDirection(path))!;
+  assert.deepEqual(rest, own);
+  assert.equal(own.lastMessage, "a");
+  assert.equal(own.refusedCalls, 1);
+});
+
+test("settles a resumed session on what the launch added", async () => {
+  const idle = [4, 0, 0, 4];
+  const path = transcript(jsonl(
+    spent("a", 10, 1),
+    costState({ "claude-sonnet-9": [10, 2, 3, 1, 1], "claude-opus-9": idle }),
+  ));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(
+    spent("b", 20, 5),
+    costState({ "claude-sonnet-9": [40, 8, 10, 9, 5], "claude-opus-9": idle, "claude-haiku-9": [1, 0, 0, 1] }),
+  ));
+  const result = (await readSettlement(path, from))!;
+  assert.deepEqual(result.tokens, counts(31, 6, 7, 9));
+  assert.deepEqual(result.modelParts, [
+    { model: "claude-sonnet-9", tokens: counts(30, 6, 7, 8), cacheLifetimes: { fiveMinutes: 4, oneHour: 3 } },
+    { model: "claude-haiku-9", tokens: counts(1, 0, 0, 1) },
+  ]);
+  // One part has no split, and the transcript recorded none.
+  assert.equal(result.cacheLifetimes, undefined);
+  assert.equal(result.lowerBound, false);
+});
+
+test("marks the transcript's counts as a lower bound when the totals cannot be trusted", async () => {
+  const big = costState({ "claude-sonnet-9": [1000, 1000, 1000, 1000] });
+  const malformed = { type: "cost-state", modelUsage: { "claude-sonnet-9": modelCounts([-1, 0, 0, 0]) } };
+  const run = spent("b", 20, 5);
+  const cases: [string, string, string][] = [
+    ["no snapshot", "", jsonl(run)],
+    ["absent baseline", jsonl(spent("a", 10, 1)), jsonl(run, big)],
+    ["stale baseline", jsonl(big, spent("a", 10, 1)), jsonl(run, big)],
+    ["stale snapshot", "", jsonl(big, run)],
+    ["stale after a sidechain", "", jsonl(run, big, spent("side", 1, 1, { isSidechain: true }))],
+    ["malformed snapshot", "", jsonl(run, big, malformed)],
+    ["total below the transcript", "", jsonl(run, costState({ "claude-sonnet-9": [19, 2, 3, 5] }))],
+    ["reset", jsonl(big), jsonl(run, costState({ "claude-sonnet-9": [500, 500, 500, 500] }))],
+    ["missing model", jsonl(big), jsonl(run, costState({ "claude-opus-9": [2000, 2000, 2000, 2000] }))],
+    ["unfinished last line", "", `${jsonl(run, big)}{"type":"assi`],
+  ];
+  for (const [name, before, after] of cases) {
+    const path = transcript(before + after);
+    const from = Buffer.byteLength(before);
+    const own = await readDirection(path, from);
+    assert.deepEqual(own?.tokens, counts(20, 2, 3, 5), name);
+    assert.deepEqual(await readSettlement(path, from), { ...own, lowerBound: true }, name);
+  }
+});
+
+test("never counts totals that were written before the launch", async () => {
+  const path = transcript(jsonl(spent("a", 10, 1), costState({ "claude-sonnet-9": [10, 2, 3, 1] })));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(metadata));
+  assert.deepEqual(await readSettlement(path, from), await readDirection(path, from));
+});
+
+test("settles nothing of a shortened transcript, and marks nothing without usage", async () => {
+  assert.equal(await readSettlement(transcript(jsonl(said("a"))), 10_000), undefined);
+  const result = (await readSettlement(transcript(jsonl(said("a")))))!;
+  assert.equal(result.tokens, undefined);
+  assert.equal(result.lowerBound, undefined);
+});
+
+test("gives totals that are not split by model without parts", async () => {
+  const total = { type: "cost-state", ...modelCounts([30, 4, 6, 8]) };
+  const whole = (await readSettlement(transcript(jsonl(spent("a", 10, 1), total))))!;
+  assert.deepEqual(whole.tokens, counts(30, 4, 6, 8));
+  assert.equal(whole.modelParts, undefined);
+  assert.equal(whole.lowerBound, false);
+
+  const path = transcript(jsonl(total));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(spent("b", 20, 5), costState({ "claude-sonnet-9": [60, 8, 12, 16] })));
+  const added = (await readSettlement(path, from))!;
+  assert.deepEqual(added.tokens, counts(30, 4, 6, 8));
+  assert.equal(added.modelParts, undefined);
+});
+
+test("reads the direction of a transcript with totals as before", async () => {
+  const lines = jsonl(spent("a", 10, 1));
+  const state = jsonl(costState({ "claude-sonnet-9": [1000, 1000, 1000, 1000] }));
+  assert.deepEqual(await direction(transcript(lines + state)), await direction(transcript(lines)));
 });

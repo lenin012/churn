@@ -55,6 +55,23 @@ export interface Direction {
   refusedCalls: number; // distinct calls a permission rule refused, not cut to the ten in `denied`
 }
 
+/** What one model used in a launch, as the session's own totals give it. */
+export interface ModelPart {
+  model: string | null;
+  tokens: TokenCounts;
+  cacheLifetimes?: Direction["cacheLifetimes"];
+}
+
+/**
+ * The reading that settles an attempt. `tokens` and `cacheLifetimes` count every request of the session record, helpers
+ * and subagents included, unless `lowerBound` says that they are the transcript's.
+ */
+export interface SettlementReading extends Direction {
+  modelParts?: ModelPart[];
+  /** Absent when there are no tokens. */
+  lowerBound?: boolean;
+}
+
 export interface AgentAdapter {
   readonly harness: string; // matches Role.harness.type
   prepare(request: LaunchRequest): Promise<Launch>;
