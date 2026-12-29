@@ -368,6 +368,26 @@ addPiRun(db, {
   runId: "copied-foreman", kind: "foreman", orderId: "t/copied", model: "claude-sonnet-5-6",
   tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: M }, startedAt: at(21), endedAt: at(22),
 });
+
+// Cache lifetimes by role in `/lifetimes`, over minutes 10 to 40.
+order(db, "lifetimes", { repo: "/lifetimes" });
+/** One run of a role, and the cache creation recorded for each lifetime; without `tokens`, nothing is recorded. */
+function cached(role: string, task: number, k: number, to: number, tokens?: Tokens,
+  five: number | null = null, hour: number | null = null) {
+  attempt(db, "lifetimes", to - 1, null, { role, task, k, to });
+  if (!tokens) return;
+  const id = `lifetimes/${role}/${k}`;
+  used(db, id, "claude-sonnet-5-6", tokens);
+  db.prepare("UPDATE attempts SET cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ? WHERE attempt_id = ?")
+    .run(five, hour, id);
+}
+cached("planner", 1, 1, 11, [1, 2, 300, 3], 300, 0);
+cached("planner", 1, 2, 12, [1, 2, 200, 3], 200, 0);
+cached("planner", 1, 3, 50, [M, M, M, M], 0, M);
+cached("reviewer", 2, 1, 13, [1, 2, 100, 3], 60, 40);
+cached("reviewer", 2, 2, 14, [1, 2, 70, 3]);
+cached("tester-fixer", 3, 1, 15, [1, 2, 80, 3], 80);
+cached("architect", 4, 1, 16);
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -487,6 +507,31 @@ test("the window prices the runs that ended in it, by role and model", () => {
   assert.deepEqual([withoutModel.runs, failedAttempts.runs, failedAttempts.tokens], [1, 1, tokens(5, 0, 0, 0)]);
   // The second implementer of `u-one`, and the one of `u-two`.
   assert.deepEqual([rework.runs, rework.listPriceUsd], [2, 12.6]);
+});
+
+test("a role's tokens show the cache lifetimes only where every run recorded them", () => {
+  const { byRole, byModel, tokens: all } = windowOf("/lifetimes");
+  const role = (input: number, cacheRead: number, cacheCreation: number, cacheCreation5m: number | null,
+    cacheCreation1h: number | null, output: number) =>
+    ({ input, cacheRead, cacheCreation, cacheCreation5m, cacheCreation1h, output });
+  assert.deepEqual(Object.entries(byRole).map(([name, some]: [string, any]) => [name, some.tokens]), [
+    ["architect", null],
+    ["planner", role(2, 4, 500, 500, 0, 6)],
+    ["reviewer", role(2, 4, 170, null, null, 6)],
+    ["tester-fixer", role(1, 2, 80, 80, null, 3)],
+  ]);
+  assert.deepEqual(Object.keys(byRole.planner.tokens), Object.keys(role(0, 0, 0, 0, 0, 0)));
+  const kinds = ["input", "cacheRead", "cacheCreation", "output"];
+  assert.deepEqual(Object.keys(all), kinds);
+  assert.deepEqual(Object.keys(byModel["claude-sonnet-5-6"].tokens), kinds);
+  const text = reportText(reportOf("/lifetimes", ms(10), ms(40)));
+  const lines = (name: string, five: string, hour: string) => new RegExp(
+    `^      ${name}:\n        runs: \\d\n        tokens:\n(          .*\n){3}` +
+    `          cacheCreation5m: ${five}\n          cacheCreation1h: ${hour}\n`, "m");
+  assert.match(text, lines("planner", "500", "0"));
+  assert.match(text, lines("reviewer", "not recorded", "not recorded"));
+  assert.match(text, lines("tester-fixer", "80", "not recorded"));
+  assert.match(text, /^      architect:\n        runs: 1\n        tokens: not recorded$/m);
 });
 
 test("a repository with only requests has its curator runs, and no price per landing", () => {

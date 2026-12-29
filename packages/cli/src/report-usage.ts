@@ -29,12 +29,24 @@ const mean = (values: (number | null)[]) => {
   return known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null;
 };
 
+/** Null if any run has none, so that a part is not shown as the whole. */
+const total = (values: (number | null)[]) =>
+  values.every((value) => value !== null) ? values.reduce((sum, value) => sum + value, 0) : null;
+
 function roleOf(runs: Run[], card: PriceCard) {
   const summary = summarize(runs, card);
   const refusals = runs.flatMap((run) => run.refusedCalls ?? []);
   const priced = summary.runs - summary.unpricedRuns;
   return {
     ...summary,
+    tokens: summary.tokens && {
+      input: summary.tokens.input,
+      cacheRead: summary.tokens.cacheRead,
+      cacheCreation: summary.tokens.cacheCreation,
+      cacheCreation5m: total(runs.map((run) => run.cacheCreation5mTokens)),
+      cacheCreation1h: total(runs.map((run) => run.cacheCreation1hTokens)),
+      output: summary.tokens.output,
+    },
     refusedCalls: refusals.length ? refusals.reduce((sum, value) => sum + value, 0) : null,
     missingRefusalRuns: runs.length - refusals.length,
     perRun: {
