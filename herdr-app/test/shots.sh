@@ -15,7 +15,7 @@ if [ "${1:-}" = --plan ]; then
   root="$(cd "$here/../.." && pwd)"
   plan="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
   mapping="$(cd "$root" && node "$here/check-layout.mjs" screens "$plan")"
-  shots="$(sed -n 's/^ *shoot \([a-z0-9-]*\)$/\1/p' "$here/shots.sh")"
+  shots="$(sed -n -e 's/^ *shoot \([a-z0-9-]*\)$/\1/p' -e 's/^costs_at \([a-z0-9-]*\) .*/\1/p' "$here/shots.sh")"
   for name in $(printf '%s\n' "$mapping" | sed 's/ *=.*//'); do
     printf '%s\n' "$shots" | grep -qx -- "$name" ||
       { echo "shots: cannot take screen $name; it can take: $(echo $shots)" >&2; exit 1; }
@@ -403,6 +403,21 @@ if want wide; then
   size="$(sips -g pixelWidth -g pixelHeight "$out/wide.png" | awk '/pixel/ { printf "%s ", $2 }')"
   echo "        wide.png is ${size}pixels"
 fi
+
+# The Costs page at the panel widths of DESIGN.md: the window is the panel, the sidebar and the rail.
+# costs_at <name> <window width> <height> [days]
+costs_at() {
+  want "$1" || return 0
+  stop
+  start "$2" "$3"
+  fresh normal factory "$(costs "${4:-1}")"
+  shoot "$1"
+}
+costs_at costs-full 1280 1380
+costs_at costs-narrow 712 1380
+costs_at costs-500 772 1380
+costs_at costs-860 1132 1380
+costs_at costs-wide 1772 1000
 
 if want empty-no-terminals first-run first-run-no-churn; then
   stop
