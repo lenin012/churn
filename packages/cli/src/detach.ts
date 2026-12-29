@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
-  type Db, delegatedRepos, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, supervisionDue,
-  unhandledOrders,
+  type Db, delegatedRepos, endLeadRun, locked, type Merger, orderById, passLeadRun, releasedOrders, runtimeWait,
+  supervisionDue, unhandledOrders,
 } from "./db.ts";
 import { noteStart } from "./release-guard.ts";
 import { eligibleStarts } from "./worker-allowance.ts";
@@ -54,14 +54,17 @@ export function leadDetached(db: Db, paths: StatePaths, repo: string) {
 /** Starts a run of the lead on the orders of a repository that have not started, after its queue has changed. */
 export const leadAgainDetached = (paths: StatePaths, repo: string) =>
   detach(paths, join(paths.root, "lead"), ["lead-run", "--again", repo], "lead.log");
-/** Those of `orders` whose repository is admitted, which is asked once for each. Only these are woken unasked. */
+/**
+ * Those of `orders` whose repository is admitted and waits for no release, which is asked once for each. Only these are
+ * woken unasked.
+ */
 export async function admittedOrders<T extends { orderId: string }>(db: Db, orders: T[]): Promise<T[]> {
   const asked = new Map<string, boolean>();
   const admitted: T[] = [];
   for (const order of orders) {
     const { repo } = orderById(db, order.orderId);
     let ok = asked.get(repo);
-    if (ok === undefined) asked.set(repo, (ok = !(await admission(repo))));
+    if (ok === undefined) asked.set(repo, (ok = !runtimeWait(db, repo) && !(await admission(repo))));
     if (ok) admitted.push(order);
   }
   return admitted;
@@ -108,9 +111,12 @@ export async function wakeUnhandled(db: Db, paths: StatePaths, woken: DetachedOr
     if (!done.has(order.orderId) && !waking(paths, order)) wakeDetached(paths, order);
   }
 }
-/** Starts a run of supervision of a repository, only when it has something to do. */
+/**
+ * Starts a run of supervision of a repository, only when it has something to do. One that waits for a release could not
+ * load its factory, so its work stays due until the wait ends.
+ */
 export function superviseDetached(db: Db, paths: StatePaths, repo: string) {
-  if (!supervisionDue(db, repo)) return;
+  if (runtimeWait(db, repo) || !supervisionDue(db, repo)) return;
   return detach(paths, join(paths.root, "supervision"), ["supervise-run", repo], "supervise.log");
 }
 /** `superviseDetached` for each repository of the database that has delegated work. */

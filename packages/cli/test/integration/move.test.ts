@@ -143,6 +143,9 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "full_check_periods", {
     period_id: `${name}-period`, repo, since_commit: "c", since_at: at, from_commit: "b", run_id: `${name}-run`,
   });
+  insert(db, "pending_runtime_updates", {
+    repo, order_id: order, target: "main", commit_sha: "c", reason: "r", recorded_at: at, landed_at: at,
+  });
 }
 
 /** Every row of every table, without the outbox numbers. */

@@ -161,6 +161,10 @@ churn roster --json
 | repos[].features[].state | The landing order's state. May be absent |
 | repos[].features[].slices[].order | A slice's order. May be absent |
 | repos[].features[].slices[].landed | The slice's commit, else `null`. May be absent |
+| repos[].pendingRuntimeUpdate | The project waits for a newer Churn release, and starts nothing until then. May be absent |
+| repos[].pendingRuntimeUpdate.commit | The landed commit that the selected release cannot read. May be absent |
+| repos[].pendingRuntimeUpdate.reason | Why it cannot. May be absent |
+| repos[].pendingRuntimeUpdate.nextStep | The command that the owner runs. Do not run it yourself. May be absent |
 
 ## Handle a blocked order
 

@@ -12,7 +12,7 @@ import { check } from "./check.ts";
 import { curateAnswer, curateDiscard, curateHandIn, curateList, curateNew, curateRun } from "./curate.ts";
 import { findProjects } from "./dashboard-data.ts";
 import { serveDashboard } from "./dashboard-server.ts";
-import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows } from "./db.ts";
+import { fullCheckRecords, migrations, openDb, openRepos, outboxAfter, rosterRows, runtimeWaits } from "./db.ts";
 import { delegateRun } from "./delegated-intake.ts";
 import { driver } from "./driver.ts";
 import { driverFloor } from "./driver-floor.ts";
@@ -28,6 +28,7 @@ import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings } from "./pi.ts";
 import { homeProblems } from "./project-home.ts";
 import { enter, leave } from "./release-guard.ts";
+import { definitionInfo } from "./release-prepare.ts";
 import { schemaOf } from "./release-state.ts";
 import { update } from "./release-update.ts";
 import { cancel, factories, hold, order, release, retire, say } from "./order.ts";
@@ -123,6 +124,7 @@ async function reconciled(print: boolean) {
   try {
     const rows: ReturnType<typeof rosterRows> = [];
     const checked: ReturnType<typeof fullCheckRecords> = [];
+    const waits: ReturnType<typeof runtimeWaits> = [];
     for (const paths of dbDirs()) {
       const db = openDb(paths.db);
       try {
@@ -130,6 +132,7 @@ async function reconciled(print: boolean) {
         if (print) {
           rows.push(...rosterRows(db));
           checked.push(...fullCheckRecords(db));
+          waits.push(...runtimeWaits(db));
         }
       } finally {
         db.close();
@@ -137,7 +140,7 @@ async function reconciled(print: boolean) {
     }
     if (print) {
       const fullChecks = await fullCheckStatus((await findProjects()).projects, checked);
-      console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top, fullChecks)));
+      console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top, fullChecks, waits)));
     }
   } finally {
     await hc.close();
@@ -377,6 +380,9 @@ async function main() {
   } else if (command === "release-info" && !first && !Object.keys(values).length) {
     // What an update asks a candidate release.
     console.log(JSON.stringify({ protocol: 1, schema: schemaOf(migrations) }));
+  } else if (command === "definition-info" && !first && !Object.keys(values).length) {
+    // What a release that cannot read a commit asks that commit's own code.
+    console.log(JSON.stringify(await definitionInfo()));
   } else if (
     command === "update" && !first && Object.keys(values).every((name) => ofUpdate.includes(name)) &&
     values.commit !== "" && !(values.rollback && values.commit !== undefined) &&
@@ -422,8 +428,8 @@ async function main() {
     throw new Error(usage);
   }
   // Not for what a worker or the factory runs by itself, nor for the dashboard, which shows its own.
-  const own = !["attempt", "check", "rm", "dashboard", "driver-floor", "release-info"].includes(command!) &&
-    !command!.endsWith("-run");
+  const quiet = ["attempt", "check", "rm", "dashboard", "driver-floor", "release-info", "definition-info"];
+  const own = !quiet.includes(command!) && !command!.endsWith("-run");
   if (own && !process.exitCode) await warnNoSide();
 }
 

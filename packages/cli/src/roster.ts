@@ -2,13 +2,14 @@ import { basename } from "node:path";
 import type { AccountAllowance, AllowanceWindow, UserConfig } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
-import type { rosterRows } from "./db.ts";
+import type { rosterRows, RuntimeWait } from "./db.ts";
 import { isApplied, patchCommand } from "./home-patch.ts";
 import type { FullCheckStatus } from "./periodic-full-checks.ts";
 import { homeOf } from "./project-home.ts";
 import { releaseStatus } from "./release-state.ts";
 import { type Factory, loadFactory } from "./start.ts";
 import { firstOfEach } from "./state.ts";
+import { UPDATE_STEP } from "./wait-message.ts";
 import { workerRoles } from "./worker-allowance.ts";
 
 const short = (commit: unknown) => (commit as string | null)?.slice(0, 7) ?? null;
@@ -97,30 +98,39 @@ export async function addHomePatches(rows: ReturnType<typeof rosterRows>): Promi
 
 /**
  * The roster of the rows of every database, with the allowance holds that the cache under `top` shows, and the runtime
- * release that is selected there. `fullChecks` is that of `fullCheckStatus`.
+ * release that is selected there. `fullChecks` is that of `fullCheckStatus`, and `waits` the landed runtime waits of
+ * every database.
  */
 export async function rosterOf(
   rows: ReturnType<typeof rosterRows>,
   top: string,
   fullChecks: FullCheckStatus[] = [],
+  waits: RuntimeWait[] = [],
 ) {
   const shown = firstOfEach(rows, (order: any) => `${order.repo}\n${order.order_id}`);
   await addAllowanceHolds(shown, top);
   await addHomePatches(shown);
   const release = await releaseStatus(top);
   const checked = fullChecks.map(({ repo, lastPass, failingSince }) => ({ repo, lastPass, failingSince }));
-  return { ...roster(shown), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
+  return { ...roster(shown, waits), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
 }
 
-/** The shape that herdr-app's roster mod reads. `rows` are those of every database. */
-export function roster(rows: ReturnType<typeof rosterRows>) {
-  type Repo = { repo: string; name: string; running: number; orders: object[]; features?: object[] };
+/** The shape that herdr-app's roster mod reads. `rows` and `waits` are those of every database. */
+export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[] = []) {
+  type Repo = {
+    repo: string; name: string; running: number; orders: object[]; features?: object[];
+    pendingRuntimeUpdate?: { commit: string; reason: string; nextStep: string };
+  };
   const repos = new Map<string, Repo>();
+  const repoOf = (path: string) => {
+    let repo = repos.get(path);
+    if (!repo) repos.set(path, (repo = { repo: path, name: basename(path), running: 0, orders: [] }));
+    return repo;
+  };
   // The sort is stable, so equal times keep each database's own order.
   const newestFirst = (rows as any[]).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
   for (const order of newestFirst) {
-    let repo = repos.get(order.repo);
-    if (!repo) repos.set(order.repo, (repo = { repo: order.repo, name: basename(order.repo), running: 0, orders: [] }));
+    const repo = repoOf(order.repo);
     repo.running += order.tasks.filter((task: any) => task.state === "running").length;
     // The row of the order that lands a feature carries it.
     if (order.feature) {
@@ -190,6 +200,9 @@ export function roster(rows: ReturnType<typeof rosterRows>) {
         })),
       })),
     });
+  }
+  for (const { repo, commit, reason } of waits) {
+    repoOf(repo).pendingRuntimeUpdate = { commit, reason, nextStep: UPDATE_STEP };
   }
   return { repos: [...repos.values()] };
 }

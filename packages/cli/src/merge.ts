@@ -1,5 +1,6 @@
 // `churn merge`: lands a work order whose tasks have all passed, as the very commit that its checks passed on.
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckSpec, FactoryDefinition } from "@churn/contracts";
 import { declaredChecks, LaneError, laneDefinition, loadUserConfig } from "@churn/definition";
@@ -7,24 +8,27 @@ import type { StatePaths } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { assertRecordAdmitted, authorityFrom } from "./admission.ts";
 import {
-  changedChecks, changedDeclarations, type Check, definitionAt, firstFile, landingFiles, logName, ownChecks, runCheck,
-  withEvidence,
+  changedChecks, changedDeclarations, type Check, definitionAt, DefinitionRejected, firstFile, landingFiles, logName,
+  ownChecks, runCheck, withEvidence,
 } from "./checks.ts";
 import {
-  addMerge, addPendingLanding, approvedOwnerGate, blockOrder, type Db, defaultLanding, dropPendingLanding, failedChecks,
-  featureOf, fileProof, fixStep, foremanOrder, hasMerge, hasOwnerGateRecord, hasPassingProof, mergedCommit,
-  homePatchOf, isLanding, laneDefinitionOf, latestReview, lock, type Merger, type MergeFailure, mergeRefusal,
-  newestAttempt, oneOrderFeature, openDb, type Order, orderById, type OwnerStep, recordGateRun, recordMergeFailure,
-  recordProof, removeMerge, requiredChecks, setDefaultLanding, setLanding, setMerged, setMergeChecking, transaction,
-  workOf,
+  addMerge, addPendingLanding, addRuntimeWait, approvedOwnerGate, blockOrder, type Db, defaultLanding,
+  dropPendingLanding, dropRuntimeWait, failedChecks, featureOf, fileProof, fixStep, foremanOrder, hasMerge,
+  hasOwnerGateRecord, hasPassingProof, mergedCommit, homePatchOf, isLanding, laneDefinitionOf, latestReview, lock,
+  type Merger, type MergeFailure, mergeRefusal, mergeUnderWay, newestAttempt, oneOrderFeature, openDb, type Order,
+  orderById, type OwnerStep, recordGateRun, recordMergeFailure, recordProof, removeMerge, requiredChecks, runtimeWait,
+  setDefaultLanding, setLanding, setMerged, setMergeChecking, transaction, workOf,
 } from "./db.ts";
 import { landingRefusal } from "./delegated-hand-in.ts";
-import { mergeDetached, superviseDelegated, wakeDetached, wakeReleased } from "./detach.ts";
+import { mergeDetached, superviseDelegated, wakeDetached, wakeQueued, wakeReleased, wakeUnhandled } from "./detach.ts";
 import { type LaneDefinitionDraft, operationProblem } from "./draft.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { writeMemory } from "./memory.ts";
 import { orderGit } from "./order-git.ts";
 import { hasOwnerGate, readEvidence } from "./owner-gate.ts";
+import {
+  isReleaseSource, landedNotice, readWithOwnLoader, settleRuntimeWait, UPDATE_STEP, waitMessage,
+} from "./pending-runtime-update.ts";
 import { afterLanding } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
 import { changeId, reviewRole } from "./review.ts";
@@ -114,27 +118,71 @@ export async function merge(orderId: string): Promise<void> {
     // A patch order's branch holds no merge, and its wake removes it.
     const leftover = order.state === "merged" && !homePatchOf(db, orderId) &&
       Boolean(await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`));
-    let { definition } = await loadFactory(order.repo);
-    // A merged order only has its branch removed, and a cancelled one is refused as such.
-    if (order.state === "open" || order.state === "blocked") {
-      try {
-        definition = landingDefinition(order, definition);
-      } catch (error) {
-        if (!(error instanceof OwnerStepError)) throw error;
-        const { refusal, blocked } = refuseRemovedLane(db, orderId, "owner", error);
-        if (blocked) await askLeadAgain(db, paths, order.repo);
-        throw new Error(refusal);
+    const options = { leftover, review: false, gate: false, layered: false };
+    let unreadable = false;
+    // The factory of a waiting project may not load. What has already landed needs none to be finished.
+    const wait = runtimeWait(db, order.repo);
+    if (wait) {
+      const finishing = order.state === "merged" || (wait.orderId === orderId && (await landedBefore(db, order)));
+      // The row of a killed merge makes `churn update` refuse, and a reconcile decides what became of its landing.
+      if (!finishing && wait.landedAt === null && !mergeUnderWay(db, wait.orderId)) {
+        throw new Error(`the merge of ${wait.orderId} ended before it was known to land; run \`churn reconcile\``);
       }
+      if (!finishing) throw new Error(waitMessage(wait));
+    } else {
+      const factory = await loadFactory(order.repo);
+      let { definition } = factory;
+      // A merged order only has its branch removed, and a cancelled one is refused as such.
+      if (order.state === "open" || order.state === "blocked") {
+        try {
+          definition = landingDefinition(order, definition);
+        } catch (error) {
+          if (!(error instanceof OwnerStepError)) throw error;
+          const { refusal, blocked } = refuseRemovedLane(db, orderId, "owner", error);
+          if (blocked) await askLeadAgain(db, paths, order.repo);
+          throw new Error(refusal);
+        }
+        const head = await wtDriver.resolve(order.repo, `refs/heads/${order.branch}`);
+        const pinned = await wtDriver.resolve(order.repo, `refs/heads/${definition.merge.target}`);
+        if (head && eligible(paths, order, { feature: featureOf(db, orderId), ...factory }, head, pinned)) {
+          // Any other problem is for the merge to report.
+          unreadable = await definitionAt(order.repo, head).then(() => false, (e) => e instanceof DefinitionRejected);
+        }
+      }
+      options.review = Boolean(reviewRole(definition));
+      options.gate = hasOwnerGate(order, definition);
+      options.layered = Boolean(definition.layeredChecks?.enabled);
     }
-    const review = Boolean(reviewRole(definition));
-    const gate = hasOwnerGate(order, definition);
-    const layered = Boolean(definition.layeredChecks?.enabled);
-    const options = { leftover, review, gate, layered };
     const refusal = addMerge(db, orderId, "owner", () => mergeDetached(paths, order, "owner"), options);
     if (refusal) throw new Error(refusal);
     console.log(JSON.stringify({ order: orderId, slug: order.slug }));
+    if (unreadable) await tellOfLanding(db, order);
   } finally {
     db.close();
+  }
+}
+
+/**
+ * Whether the commit may be read with its own loader where the selected release cannot read it (ADR 0106): a landing
+ * on the default branch of that release's source, with no project home.
+ */
+const eligible = (
+  paths: StatePaths,
+  order: Order,
+  { feature, homeCommit }: { feature: unknown; homeCommit: string | null },
+  head: string,
+  pinned: string | undefined,
+) => !feature && homeCommit === null && head !== pinned && isReleaseSource(paths.top, order.repo);
+
+/** Waits for the merge to end or its wait to land, and tells the owner of a landed one on stderr. */
+async function tellOfLanding(db: Db, { orderId, repo }: Order) {
+  for (;;) {
+    // Before the wait: a merge that had ended by then records nothing more.
+    const underWay = mergeUnderWay(db, orderId);
+    const wait = runtimeWait(db, repo);
+    if (wait?.orderId === orderId && wait.landedAt !== null) return console.error(landedNotice(wait));
+    if (!underWay) return;
+    await sleep(1000);
   }
 }
 
@@ -324,11 +372,13 @@ async function proveChanged(
   db: Db,
   paths: StatePaths,
   order: Order,
-  { before, after, changed, own }: {
+  { before, after, changed, own, unread }: {
     before: Record<string, CheckSpec>;
     after: Record<string, CheckSpec>;
     changed: string[];
     own: string[];
+    /** Set where the selected release cannot read the definition of `head`. */
+    unread?: boolean;
   },
   { definition, worktree, head, onStart }: {
     definition: FactoryDefinition;
@@ -353,7 +403,10 @@ async function proveChanged(
     .filter(({ name, runFiles }) =>
       Object.hasOwn(after, name) && runFiles && !isDeepStrictEqual(before[name]?.runFiles, runFiles))
     .map((check) => ({ check, file: fileToProve(check, worktree, head) }));
-  log(`the change declares other checks: ${changed.join(", ")}; its commands run with the owner's rights`);
+  const why = unread
+    ? "the selected release cannot read the definition, so every declared check runs"
+    : `the change declares other checks: ${changed.join(", ")}`;
+  log(`${why}; its commands run with the owner's rights`);
 
   const failed = new Map<string, string>();
   const run = async (check: Check, file?: string) => {
@@ -455,6 +508,8 @@ async function land(
     return { commit: worktree.head, homeCommit: first.homeCommit };
   }
 
+  // What the loader of a commit itself read of it, so that a commit is installed once.
+  let own: { head: string; reason: string; definition: FactoryDefinition } | undefined;
   for (let tries = 0; tries <= RETRIES; tries++) {
     const target = targetName();
     const rebased = await wtDriver.rebase(worktree.path, target);
@@ -471,11 +526,34 @@ async function land(
     assertWorktree(factory);
     refuseUnreviewedSlice();
     if (targetName() !== target || !(await wtDriver.isAncestor(order.repo, pinned, head))) continue;
+    /** Why the selected release cannot read `head`, once its own loader has read it instead. */
+    let unread: string | undefined;
+    const definitions = async () => {
+      const before = await definitionAt(order.repo, pinned);
+      try {
+        return { before, after: await definitionAt(order.repo, head) };
+      } catch (error) {
+        const landing = { feature, homeCommit: factory.homeCommit };
+        if (!(error instanceof DefinitionRejected) || !eligible(paths, order, landing, head, pinned)) throw error;
+        if (by === "foreman") {
+          const why = `the selected Churn release cannot read the definition at ${head.slice(0, 7)}; ` +
+            "only the owner merges it";
+          throw ownerMerge(why, order, target, [], head);
+        }
+        if (own?.head !== head) {
+          const logs = mergeLogs(paths, order, head);
+          const definition = await readWithOwnLoader(order.repo, head, { logs, rejection: error.message, onStart });
+          own = { head, reason: error.message, definition };
+        }
+        unread = own.reason;
+        // Its own loader's definition came through JSON, so the target's is compared as it would.
+        return { before: JSON.parse(JSON.stringify(before)) as FactoryDefinition, after: own.definition };
+      }
+    };
     // Loaded here only for a lane edit, so that another order meets its errors in the usual order.
     const proposal = !feature && factory.homeCommit === null ? laneDefinitionOf(db, order.orderId) : undefined;
     if (proposal) {
-      const before = await definitionAt(order.repo, pinned);
-      const after = await definitionAt(order.repo, head);
+      const { before, after } = await definitions();
       const problem = laneEditProblem(proposal, before, after, head === pinned);
       if (problem) throw new Error(`.factory/factory.yaml: ${problem}`);
       if (by === "foreman") {
@@ -505,12 +583,14 @@ async function land(
     // is read.
     let declared: Parameters<typeof proveChanged>[3] | undefined;
     if (!feature && factory.homeCommit === null) {
-      const before = await definitionAt(order.repo, pinned);
-      const after = await definitionAt(order.repo, head);
+      const { before, after } = await definitions();
       // Also in the commit that is landed onto, whatever the checkout holds.
       landingDefinition(order, before);
       const changed = changedDeclarations(before, after);
-      if (changed.length) declared = { ...gateChecks(order.lane, before, after, changed), changed };
+      // The selected release cannot see every difference in what it cannot read.
+      if (changed.length || unread) {
+        declared = { ...gateChecks(order.lane, before, after, changed), changed, unread: Boolean(unread) };
+      }
       if (declared && by === "foreman") {
         const why = `changes the declared checks ${changed.join(", ")}; only the owner merges it`;
         throw ownerMerge(why, order, target, [], head);
@@ -556,8 +636,13 @@ async function land(
     else if (head !== pinned) {
       const attemptId = newestAttempt(db, order.orderId);
       const changedLines = landedLines(worktree.path, pinned, head);
-      setDefaultLanding(db, order.orderId, {
-        attemptId, target, commit: head, homeCommit: factory.homeCommit, changedLines,
+      transaction(db, () => {
+        setDefaultLanding(db, order.orderId, {
+          attemptId, target, commit: head, homeCommit: factory.homeCommit, changedLines,
+        });
+        if (unread) {
+          addRuntimeWait(db, { repo: order.repo, orderId: order.orderId, target, commit: head, reason: unread });
+        }
       });
     }
 
@@ -571,7 +656,10 @@ async function land(
     const result = await wtDriver.fastForward(worktree.path, target);
     if (counted && result.status !== "merged") dropPendingLanding(db, order.orderId, head);
     if (result.status === "failed") throw new Error(result.message);
-    if (result.status === "target_moved") continue;
+    if (result.status === "target_moved") {
+      if (unread) dropRuntimeWait(db, order.repo, head);
+      continue;
+    }
     if (result.targetHead !== head) {
       throw new Error(`${target} is at ${result.targetHead.slice(0, 7)}, not at the proved commit ${head.slice(0, 7)}`);
     }
@@ -620,6 +708,23 @@ function deleteLanded({ repo, branch }: Order, commit: string): boolean {
   }
 }
 
+/**
+ * Decides the wait that the ending merge of the order recorded and did not confirm, by what its target holds: `wt` can
+ * fail after it moved the target. A dropped wait wakes what it refused meanwhile.
+ */
+async function settleOwnWait(db: Db, paths: StatePaths, orderId: string) {
+  try {
+    const { repo } = orderById(db, orderId);
+    if (runtimeWait(db, repo)?.orderId !== orderId) return;
+    if ((await settleRuntimeWait(db, repo)) !== "dropped") return;
+    await wakeQueued(db, paths);
+    await wakeUnhandled(db, paths, []);
+  } catch (error) {
+    // Left for the next reconcile.
+    log(`runtime wait: ${(error as Error).message}`);
+  }
+}
+
 export async function mergeRun(orderId: string, by: Merger): Promise<void> {
   const paths = pathsOfOrder(orderId);
   // Outside the `finally` below: a refused run leaves its merge row, so that the merge is started again once admitted.
@@ -651,6 +756,16 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       let landed: Awaited<ReturnType<typeof land>> | undefined = await landedBefore(db, order);
       let definition: FactoryDefinition | undefined;
       if (!landed) {
+        // A merge that was in line when the project began to wait. The wait's own merge, started again, goes on.
+        const wait = runtimeWait(db, repo);
+        if (wait && (wait.orderId !== orderId || wait.landedAt !== null)) {
+          const changed = mergeRefusal(db, orderId, by);
+          if (changed) return log(`not merged: ${changed}`);
+          throw new OwnerStepError(waitMessage(wait), {
+            action: { kind: "fix" },
+            next: `Run \`${UPDATE_STEP}\`, then \`churn merge ${orderId}\``,
+          });
+        }
         // The order may have changed since `churn merge` or the foreman asked. That is no failure of the merge.
         const current = (await loadFactory(order.repo)).definition;
         // Before the lane, whose removal blocks the order.
@@ -686,11 +801,14 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
       }
       setMerged(db, orderId, landed.commit, landed.homeCommit);
       log(`merged ${landed.commit}`);
+      const wait = runtimeWait(db, repo);
+      if (wait?.orderId === orderId && wait.commit === landed.commit) log(landedNotice(wait));
       // A locked order is woken too: its wake may have read "still waiting" just before the merge.
       await wakeReleased(db, paths);
       await askLeadAgain(db, paths, repo);
     }
-    if (!feature) {
+    // A waiting project starts nothing, and its factory may not load.
+    if (!feature && !runtimeWait(db, repo)) {
       // The count of landings never blocks an order.
       try {
         const commit = mergedCommit(db, orderId);
@@ -718,6 +836,8 @@ export async function mergeRun(orderId: string, by: Merger): Promise<void> {
     try {
       // Waits until nothing of the last check runs.
       await turn?.release();
+      // While the merge row still keeps a new merge of the order out.
+      await settleOwnWait(db, paths, orderId);
     } finally {
       removeMerge(db, orderId, process.pid);
       superviseDelegated(db, paths);

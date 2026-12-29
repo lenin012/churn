@@ -12,6 +12,7 @@ import type { FeatureDraft, LaneDefinitionDraft, OrderDraft, TakenDefault } from
 import { type GateAnswer, parseAnswer, replyLines } from "./owner-gate.ts";
 import { canonical } from "./project-home.ts";
 import { TOO_LARGE } from "./review.ts";
+import { waitMessage } from "./wait-message.ts";
 
 export const migrations = [
   `CREATE TABLE orders (
@@ -687,6 +688,16 @@ export const migrations = [
   // NULL is unknown.
   `ALTER TABLE attempts ADD COLUMN tokens_lower_bound INTEGER;
    ALTER TABLE attempts ADD COLUMN model_parts TEXT;`,
+  // A landing that the selected release cannot read pauses its project (ADR 0106). NULL landed_at is not confirmed.
+  `CREATE TABLE pending_runtime_updates (
+     repo TEXT PRIMARY KEY,
+     order_id TEXT NOT NULL REFERENCES orders,
+     target TEXT NOT NULL,
+     commit_sha TEXT NOT NULL,
+     reason TEXT NOT NULL,
+     recorded_at TEXT NOT NULL,
+     landed_at TEXT
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -923,6 +934,8 @@ export function claimAttempt(
   return transaction(db, () => {
     const existing = claim.eventId === undefined ? undefined : attemptByEvent(db, claim.eventId);
     if (existing) return { existing };
+    const wait = runtimeWait(db, claim.repo);
+    if (wait) throw new Error(`${waitMessage(wait)}. No attempt was started.`);
     const at = now();
 
     db.prepare(
@@ -3384,6 +3397,67 @@ export function dropPendingLanding(db: Db, orderId: string, commit: string) {
     .run(orderId, commit);
 }
 
+/** A project's wait for a release that can read the commit that its order lands on `target` (ADR 0106). */
+export interface RuntimeWait {
+  repo: string;
+  orderId: string;
+  target: string;
+  commit: string;
+  reason: string;
+  recordedAt: string;
+  /** NULL until the target is known to hold the commit. */
+  landedAt: string | null;
+}
+
+const selectRuntimeWaits = `SELECT repo, order_id AS orderId, target, commit_sha AS "commit", reason,
+  recorded_at AS recordedAt, landed_at AS landedAt FROM pending_runtime_updates`;
+
+/** Records, before the fast-forward, that the order is about to land a commit that this release cannot read. */
+export function addRuntimeWait(db: Db, wait: Omit<RuntimeWait, "recordedAt" | "landedAt">) {
+  db.prepare(
+    `INSERT OR REPLACE INTO pending_runtime_updates (repo, order_id, target, commit_sha, reason, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(wait.repo, wait.orderId, wait.target, wait.commit, wait.reason, now());
+}
+
+/** The repository's wait, landed or not. */
+export function runtimeWait(db: Db, repo: string): RuntimeWait | undefined {
+  const row = db.prepare(`${selectRuntimeWaits} WHERE repo = ?`).get(repo);
+  return row && ({ ...row } as unknown as RuntimeWait);
+}
+
+/** The repositories with a wait that no merge has confirmed. */
+export function pendingRuntimeWaits(db: Db): string[] {
+  return db.prepare("SELECT repo FROM pending_runtime_updates WHERE landed_at IS NULL").all().map((row) => row.repo as string);
+}
+
+/** Every wait of a database at any schema version: one that predates the table has none. */
+export function runtimeWaitsAsIs(db: Db): RuntimeWait[] {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'pending_runtime_updates'").get()) return [];
+  return db.prepare(`${selectRuntimeWaits} ORDER BY rowid`).all().map((row) => ({ ...row }) as unknown as RuntimeWait);
+}
+
+/** The waits whose commit has landed. */
+export function runtimeWaits(db: Db): RuntimeWait[] {
+  return db
+    .prepare(`${selectRuntimeWaits} WHERE landed_at IS NOT NULL ORDER BY rowid`)
+    .all()
+    .map((row) => ({ ...row }) as unknown as RuntimeWait);
+}
+
+export function setRuntimeWaitLanded(db: Db, repo: string, commit: string) {
+  db.prepare("UPDATE pending_runtime_updates SET landed_at = ? WHERE repo = ? AND commit_sha = ? AND landed_at IS NULL")
+    .run(now(), repo, commit);
+}
+
+export function dropRuntimeWait(db: Db, repo: string, commit: string): boolean {
+  return db.prepare("DELETE FROM pending_runtime_updates WHERE repo = ? AND commit_sha = ?").run(repo, commit).changes > 0;
+}
+
+export function setRuntimeWaitReason(db: Db, repo: string, commit: string, reason: string) {
+  db.prepare("UPDATE pending_runtime_updates SET reason = ? WHERE repo = ? AND commit_sha = ?").run(reason, repo, commit);
+}
+
 export function fullCheckProject(db: Db, repo: string) {
   const row = db
     .prepare("SELECT opted_in_commit, status_commit, last_pass_commit FROM full_check_projects WHERE repo = ?")
@@ -3583,6 +3657,9 @@ export function setMerged(db: Db, orderId: string, commit: string | null, homeCo
     if (commit !== null && state !== "merged") addOutbox(db, "order.merged", { repo, id: orderId, state: "merged" });
     db.prepare("UPDATE full_check_landings SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL")
       .run(at, orderId, commit);
+    db.prepare(
+      "UPDATE pending_runtime_updates SET landed_at = ? WHERE order_id = ? AND commit_sha = ? AND landed_at IS NULL",
+    ).run(at, orderId, commit);
     // A merge that dies during the clean-up is started once more too.
     db.prepare("UPDATE merges SET restarted = 0 WHERE order_id = ?").run(orderId);
     // The roster counts how long the foreman has been deciding from this, which must not include the wait.
@@ -3943,8 +4020,8 @@ export function recheckClaim(db: Db, attemptId: string, allowance: StartAllowanc
 }
 
 /**
- * Claims an attempt of a task for an event, queues the start while every worker is busy, the order waits or is held, or
- * the allowance refuses it, or says why not.
+ * Claims an attempt of a task for an event, queues the start while every worker is busy, the order waits or is held, the
+ * project waits for a release or the allowance refuses it, or says why not.
  */
 export function claimTask(
   db: Db,
@@ -3991,7 +4068,8 @@ export function claimTask(
     if (queued && !claim.fromQueue) return refused(`task ${queued.n} already waits for a free worker and starts by itself. Stop now.`);
     const busy = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE state = 'running'").get()!;
     const allowance = claim.allowance?.[role];
-    const why = allowanceRefusal(db, claim.orderId, allowance);
+    const wait = runtimeWait(db, order.repo);
+    const why = wait ? waitMessage(wait) : allowanceRefusal(db, claim.orderId, allowance);
     if (why || Number(busy.n) >= claim.workers || waitsFor(db, claim.orderId).length || ownerHold(db, claim.orderId)) {
       db.prepare(
         `INSERT INTO queued_starts (order_id, n, note, event_id, queued_at, allowance_key) VALUES (?, ?, ?, ?, ?, ?)
@@ -4426,7 +4504,8 @@ export const recordTables: [table: string, where: string][] = [
   ["command_keys", `${isMoved("json_extract(result, '$.order')")} OR ${isMoved("json_extract(result, '$.request')")}`],
   // Last, so that they are deleted while the orders and requests that pick them are still there.
   ...["reservations", "grants", "delegated_work", "confirmations", "operations", "supervision", "supervised", "intents",
-    "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods"]
+    "packets", "milestones", "full_check_projects", "full_check_landings", "full_check_runs", "full_check_periods",
+    "pending_runtime_updates"]
     .map((table): [string, string] => [table, ofMovedRepos]),
 ];
 

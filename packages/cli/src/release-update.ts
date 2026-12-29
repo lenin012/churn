@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { statePaths } from "@churn/journal";
+import { resumeAfterUpdate } from "./pending-runtime-update.ts";
 import { assertQuiet } from "./release-guard.ts";
 import { prepareRelease, resolveCommit, sourceOf } from "./release-prepare.ts";
 import { readSelection, releasesDir, runtimeDir, selectionFile } from "./release-state.ts";
@@ -70,4 +71,5 @@ export async function update({ commit, rollback = false, restoreBackup = false }
     if (selectionText(top) !== before) throw error;
     throw new Error(`${(error as Error).message}\nThe runtime release is unchanged`);
   }
+  resumeAfterUpdate(top);
 }

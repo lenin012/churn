@@ -150,7 +150,7 @@ export default function foreman(pi: Pi) {
       });
       if ("refused" in claim) return `refused: ${claim.refused}`;
       if ("queued" in claim && claim.why) {
-        return `task ${task} waits, because ${claim.why}. It starts by itself when the allowance allows. ` +
+        return `task ${task} waits, because ${claim.why}. It starts by itself once that no longer holds. ` +
           "Do not block the order. Stop now.";
       }
       if ("queued" in claim) return `task ${task} waits for a free worker and starts by itself when one ends. Stop now.`;

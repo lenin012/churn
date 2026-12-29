@@ -18,12 +18,13 @@ import { assertAdmitted } from "./admission.ts";
 import { type Check, ownChecks, withEvidence } from "./checks.ts";
 import {
   adrNumbersOf, allowanceEndedBefore, attemptByEvent, claimAttempt, type Db, featureOf, homePatchOf, isStopped, landingOf, newestPassedReport,
-  newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, reviewReport, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal,
-  workOf,
+  newestPassedRun, oneOrderFeature, openDb, openDbToResolve, openRevision, orderOfAttempt, orderPin, ownerRevisions, putBack,
+  reviewReport, runtimeWait, setBaseCommit, setFeatureBase, setNotStarted, setSession, setTerminal, workOf,
 } from "./db.ts";
 import { beginLaunch, boundOf, currentAuthority, type Launch } from "./delegated-spend.ts";
 import { exportHome, homeSection } from "./home-patch.ts";
 import { orderGit } from "./order-git.ts";
+import { RuntimeUpdatePending, waitMessage } from "./pending-runtime-update.ts";
 import { homeOf, sourceFor } from "./project-home.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
 import {
@@ -31,7 +32,7 @@ import {
   wholeReviewOutcomes, wholeReviewSection,
 } from "./review.ts";
 import { chooseSession, workSoFar } from "./session.ts";
-import { pathsForNew } from "./state.ts";
+import { pathsForNew, readDbs } from "./state.ts";
 import { startAllowances } from "./worker-allowance.ts";
 
 /** `attempt.json`: what `churn attempt` needs to run the agent and judge it. */
@@ -354,6 +355,11 @@ export async function launchAttempt(
     await finishStop(db, hc, paths, id, { gaveUp: true });
     return null;
   };
+  /** A project that has begun to wait for a release since the claim launches nothing. */
+  const refuseWaiting = () => {
+    const wait = runtimeWait(db, repo);
+    if (wait) throw new RuntimeUpdatePending(waitMessage(wait));
+  };
   try {
     const { role, account, adapter } = await trustedAdapter(factory, attempt.role, repo);
     const reviewing = role.name === reviewRole(definition);
@@ -541,9 +547,11 @@ export async function launchAttempt(
       if (isStopped(db, id)) return await giveUp();
       const paid: Launch = { launchId: id, subjectId: orderId, kind: "worker" };
       // One that is held already is of a starter that ended before hc.run. The wrapper takes the one launch.
+      refuseWaiting();
       beginLaunch(db, paid, authority, { bound: bound(paid) });
     }
     if (isStopped(db, id)) return await giveUp();
+    refuseWaiting();
     // Tried before looking, so that no gap is left between a look and the start. name_taken means hc started nothing.
     const terminal = await hc.run(request).catch(async (error) => {
       if (!(error instanceof HcError && error.kind === "name_taken")) throw error;
@@ -555,6 +563,11 @@ export async function launchAttempt(
     if (isStopped(db, id)) return await giveUp();
     return terminal.address;
   } catch (error) {
+    // A start that an event asked for goes back to the queue. Without one, it is not started like any other failure.
+    if (error instanceof RuntimeUpdatePending && putBack(db, id, error.message, null)) {
+      console.error(`did not start ${id}: ${error.message}`);
+      return null;
+    }
     if (setNotStarted(db, id, (error as Error).message)) throw error;
     console.error((error as Error).message);
     return await giveUp();
@@ -585,6 +598,9 @@ export async function start(options: StartOptions): Promise<void> {
   const { order } = options;
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(order)) throw new Error("--order must be a slug: a-z, 0-9, - and _");
   const repo = mainCheckout(options.repo ?? process.cwd());
+  // Before the factory is loaded: this release may be unable to read it.
+  const wait = readDbs((db) => runtimeWait(db, repo)).found.find((found) => found !== undefined);
+  if (wait) throw new Error(`${waitMessage(wait)}. No attempt was started.`);
   // An existing work order keeps the factory and the lane that it was made with.
   const existing = await pinBeforeLoad(repo, order);
   const whole = await loadFactory(repo, existing?.homeCommit);

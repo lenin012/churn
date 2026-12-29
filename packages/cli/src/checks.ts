@@ -147,14 +147,18 @@ export async function pickFiles(
   return files.sort();
 }
 
+/** A commit was read, and this release does not accept its factory definition. */
+export class DefinitionRejected extends Error {}
+
 /** The factory definition that `commit` holds. */
-export async function definitionAt(repo: string, commit: string): Promise<FactoryDefinition> {
-  const loaded = await loadDefinition(commitSource(repo, commit));
+export async function definitionAt(repo: string, commit: string, { wt = true } = {}): Promise<FactoryDefinition> {
+  const source = commitSource(repo, commit);
+  const loaded = await loadDefinition(wt ? source : { ...source, defaultBranch: undefined });
   if (!loaded.ok) {
     const errors = loaded.problems
       .filter((p) => p.level === "error")
       .map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
-    throw new Error(`invalid factory definition at ${commit.slice(0, 7)}: ${errors.join("\n")}`);
+    throw new DefinitionRejected(`invalid factory definition at ${commit.slice(0, 7)}: ${errors.join("\n")}`);
   }
   return loaded.definition;
 }

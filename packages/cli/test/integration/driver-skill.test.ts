@@ -7,9 +7,9 @@ import { basename, delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  addForemanRun, addMerge, addTask, blockOrder, claimTask, createOrder, createRequest, type Db, failRequest,
-  finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure, recordResult,
-  rosterRows, setLanding, setLeadWaits, setMerged,
+  addForemanRun, addMerge, addRuntimeWait, addTask, blockOrder, claimTask, createOrder, createRequest, type Db,
+  failRequest, finishAttempt, finishRequest, handIn, holdOrder, openDb, type OwnerAction, recordMergeFailure,
+  recordResult, rosterRows, runtimeWaits, setLanding, setLeadWaits, setMerged, setRuntimeWaitLanded,
 } from "../../src/db.ts";
 import { roster as shownRoster } from "../../src/roster.ts";
 import { cli, configure, git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, churn, CHURN_STATE_DIR, until } from "../env.ts";
@@ -582,7 +582,9 @@ function rosterSample() {
     assert.ok("attemptId" in claimed, JSON.stringify(claimed));
     return claimed.attemptId;
   };
-  make("other", [], "/other");
+  const { orderId: waiting } = make("other", [], "/other");
+  addRuntimeWait(db, { repo: "/other", orderId: waiting, target: "main", commit: "c", reason: "r" });
+  setRuntimeWaitLanded(db, "/other", "c");
   claim(make("running"));
   const reported = claim(make("reported"));
   const endedAt = new Date().toISOString();
@@ -613,7 +615,7 @@ function rosterSample() {
   setLanding(db, first!.orderId, "abcdef1234");
   setMerged(db, first!.orderId, "abcdef1234");
 
-  const sample = JSON.parse(JSON.stringify(shownRoster(rosterRows(db))));
+  const sample = JSON.parse(JSON.stringify(shownRoster(rosterRows(db), runtimeWaits(db))));
   db.close();
   return sample;
 }

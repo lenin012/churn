@@ -46,17 +46,39 @@ export function commit(tree: string, files: Record<string, string> = {}): string
 }
 
 /**
- * A Git main checkout of Churn with the factory in `files`, as a source of releases. It has no dependencies: `npm ci`
- * links this repository's.
+ * What `npm ci` runs to link this repository's dependencies. With `ownLoader`, `@churn/definition` is the tree's own
+ * copy, which one link to all of `node_modules` would not give.
  */
-export function sourceRepo(tree: string, files: Record<string, string>): string {
+export function postinstall(ownLoader = false): string {
+  const modules = join(source, "node_modules");
+  if (!ownLoader) return `rm -rf node_modules && ln -s '${modules}' node_modules`;
+  return [
+    "rm -rf node_modules",
+    "mkdir -p node_modules/@churn",
+    `for entry in '${modules}'/*; do [ "\${entry##*/}" = @churn ] || ln -s "$entry" node_modules/; done`,
+    `for entry in '${modules}'/@churn/*; do [ "\${entry##*/}" = definition ] || ln -s "$entry" node_modules/@churn/; done`,
+    "ln -s ../../packages/definition node_modules/@churn/definition",
+  ].join(" && ");
+}
+
+/**
+ * A Git main checkout of Churn with the factory in `files`, as a source of releases. It has no dependencies: `npm ci`
+ * links this repository's. With `ownLoader` it also holds `packages/definition`, so that it can read what this
+ * repository cannot.
+ */
+export function sourceRepo(tree: string, files: Record<string, string>, { ownLoader = false } = {}): string {
   copyChurn(tree);
+  if (ownLoader) {
+    for (const part of ["src", "schemas", "package.json"]) {
+      const path = join("packages/definition", part);
+      cpSync(join(source, path), join(tree, path), { recursive: true });
+    }
+  }
   git(tree, "init", "-q", "-b", "main");
   git(tree, "config", "user.name", "test");
   git(tree, "config", "user.email", "test@example.invalid");
   git(tree, "config", "commit.gpgsign", "false");
-  const modules = join(source, "node_modules");
-  const scripts = { postinstall: `rm -rf node_modules && ln -s '${modules}' node_modules` };
+  const scripts = { postinstall: postinstall(ownLoader) };
   const manifest = { name: "fixture", version: "1.0.0" };
   commit(tree, {
     ...files,
@@ -66,6 +88,20 @@ export function sourceRepo(tree: string, files: Record<string, string>): string 
     ".gitignore": "node_modules\n",
   });
   return tree;
+}
+
+/**
+ * A commit of a source with its own loader, whose loader accepts one key that this repository's does not, and whose
+ * factory uses it.
+ */
+export function extend(tree: string, files: Record<string, string> = {}): string {
+  const path = "packages/definition/schemas/x-churn.schema.json";
+  const schema = JSON.parse(readFileSync(join(tree, path), "utf8"));
+  schema.$defs.factory.properties.newKey = { type: "boolean" };
+  const yaml = readFileSync(join(tree, ".factory/factory.yaml"), "utf8");
+  const changed = yaml.replace("x-churn:\n", "x-churn:\n  newKey: true\n");
+  assert.notEqual(changed, yaml);
+  return commit(tree, { [path]: JSON.stringify(schema, null, 2), ".factory/factory.yaml": changed, ...files });
 }
 
 export function churnTree(tree: string, marker: string): string {
@@ -85,10 +121,13 @@ export function churnTree(tree: string, marker: string): string {
   return tree;
 }
 
-/** Selects the release `id` of the state folder `top`, whether or not its tree is there. */
-export function select(top: string, id: string) {
-  const release = { id, commit: `commit-of-${id}`, takenAt: new Date().toISOString(), schema: [] };
-  return writeSelection(top, { version: 1, source, current: release, previous: null, backup: null });
+/**
+ * Selects the release `id` of the state folder `top`, whether or not its tree is there. An update from it needs its
+ * `schema`.
+ */
+export function select(top: string, id: string, from = source, schema: string[] = []) {
+  const release = { id, commit: `commit-of-${id}`, takenAt: new Date().toISOString(), schema };
+  return writeSelection(top, { version: 1, source: from, current: release, previous: null, backup: null });
 }
 
 /** Builds the release `id` and selects it. Returns its folder. */

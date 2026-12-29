@@ -15,10 +15,10 @@ import { evidenceDir, ownChecks } from "./checks.ts";
 import {
   addForemanRun, addMerge, addPiRun, blockFacts, blockIfIdle, blockOrder,blockRejected, claimTask, type Db, endedReview, type Event, failRun,
   HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
-  openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
+  openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, putBack, queuedStart, recheckClaim,
   removeForemanRun,
-  repairStep, reviewReport, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports, unstartedAttempt,
-  waitsFor, wasDecided,
+  repairStep, reviewReport, runtimeWait, setNotStarted, setStarter, setTerminal, settleUnlessHeld, stageReports,
+  unstartedAttempt, waitsFor, wasDecided,
 } from "./db.ts";
 import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { DelegationError } from "./delegation.ts";
@@ -27,6 +27,7 @@ import { dropPatchWorktree } from "./home-patch.ts";
 import { askLeadAgain } from "./lead-run.ts";
 import { landingDefinition, OwnerStepError, ownerMerge, refuseRemovedLane } from "./merge.ts";
 import { gateCode, gateReason, hasOwnerGate, ownerGate, readEvidence } from "./owner-gate.ts";
+import { waitMessage } from "./pending-runtime-update.ts";
 import { piAccess, runPi } from "./pi.ts";
 import { eventPrompt } from "./prompt.ts";
 import { finishStop, reconcile } from "./reconcile.ts";
@@ -214,6 +215,14 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
   if (made) return setTerminal(db, id, made.address);
 
   setStarter(db, id);
+  /** Puts the start back in the queue if the project waits for a release, which is no failure of the order. */
+  const heldBack = () => {
+    const wait = runtimeWait(db, order.repo);
+    if (!wait || !putBack(db, id, waitMessage(wait), null)) return false;
+    log(`did not start ${id}: ${waitMessage(wait)}`);
+    return true;
+  };
+  if (heldBack()) return;
   try {
     const factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
     // A verifier's retry has another event, and must still be told what the merge found.
@@ -287,6 +296,7 @@ async function startClaimed(db: Db, hc: HcDriver, paths: StatePaths, order: Orde
     const terminal = await launchAttempt({ db, hc, paths, factory }, claimed);
     if (terminal !== null) log(`started ${id} on terminal ${terminal}`);
   } catch (error) {
+    if (heldBack()) return;
     const reason = (error as Error).message;
     // launchAttempt has marked it, unless the failure came before it. One that the owner stopped is no failure.
     if (!setNotStarted(db, id, reason)) return log(`${id} was stopped by the owner before it started: ${reason}`);
@@ -325,6 +335,9 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
   try {
     factory = await loadFactory(order.repo, order.homeCommit, { lane: order.lane });
   } catch (error) {
+    // The wait may have begun after the wake looked, and then the factory is not expected to load.
+    const wait = runtimeWait(db, order.repo);
+    if (wait) return log(waitMessage(wait));
     return giveUp((error as Error).message);
   }
   const { limits } = factory.definition;
@@ -348,7 +361,7 @@ async function startQueued(db: Db, hc: HcDriver, paths: StatePaths, orderId: str
     allowance,
   });
   if ("refused" in claim) return giveUp(claim.refused);
-  if ("queued" in claim) return log(`task ${queued.n} still waits for ${claim.why ? `the allowance: ${claim.why}` : "a free worker"}`);
+  if ("queued" in claim) return log(`task ${queued.n} still waits for ${claim.why ?? "a free worker"}`);
   await startClaimed(db, hc, paths, order, queued.event);
 }
 
@@ -378,6 +391,7 @@ export async function wakeRun(orderId: string): Promise<void> {
     // A held or waiting order keeps its events unsettled, so that the wake after the release or the merge handles them.
     // An order that a failed foreman run blocked keeps them too, for the wake after it is reopened.
     const waits = waitsFor(db, orderId);
+    const wait = runtimeWait(db, repo);
     const stays = heldForLead(db, orderId)
       ? `${orderId} waits for the lead`
       : ownerHold(db, orderId)
@@ -386,7 +400,7 @@ export async function wakeRun(orderId: string): Promise<void> {
           ? `${orderId} waits for ${waits.map((w) => `${w.order} (${w.state})`).join(", ")}`
           : state === "blocked" && blockFacts(db, orderId).cause === "foreman_run"
             ? `${orderId} is blocked by a failed foreman run`
-            : undefined;
+            : wait && waitMessage(wait);
     if (stays === undefined) await startQueued(db, hc, paths, orderId);
     // After the own start, whose place in the queue is its own to take. A wake that failed fills nothing.
     await wakeQueued(db, paths, { except: [orderId], skipLocked: !freed });
@@ -417,6 +431,7 @@ export async function wakeRun(orderId: string): Promise<void> {
       const approved = !ended && event.kind === "input" && event.payload.affirmative === true;
       // A merged or cancelled order has nothing left to decide.
       if (!ended && !landing && !approved && !wasDecided(db, event.eventId)) {
+        if (runtimeWait(db, repo)) break;
         const rejected = blockRejected(db, orderId, event.eventId) ?? await openGate(db, paths, order, event.eventId);
         if (rejected) {
           log(rejected);
@@ -427,6 +442,11 @@ export async function wakeRun(orderId: string): Promise<void> {
           said = await ask(db, paths, order, event);
         } catch (error) {
           const reason = `foreman failed: ${(error as Error).message.replace(/\s*\n\s*/g, " ")}`;
+          // The event stays for the wake after the update.
+          if (runtimeWait(db, repo)) {
+            log(reason);
+            break;
+          }
           failRun(db, orderId, event.eventId, reason, error instanceof DelegationError ? error.step : undefined);
           log(reason);
           // A claimed place may be free again, with no attempt end to say so.
@@ -438,6 +458,7 @@ export async function wakeRun(orderId: string): Promise<void> {
       await startClaimed(db, hc, paths, order, event);
       // The merge takes the order's lock, so it runs once this wake has ended.
       if (landing || approved || mergeDecided(db, event.eventId)) {
+        if (runtimeWait(db, repo)) break;
         const { definition } = await loadFactory(order.repo);
         const manualMerge = definition.merge.policy !== "auto";
         if (approved && manualMerge) {
@@ -468,6 +489,9 @@ export async function wakeRun(orderId: string): Promise<void> {
       if (settled.held) break;
       if (settled.blocked) log(idleReason());
     }
+    // An order of a waiting project is not idle.
+    const pause = runtimeWait(db, repo);
+    if (pause) return log(waitMessage(pause));
     // For a wake that found no event.
     const { review, gate } = await approvals();
     if (!manual && blockIfIdle(db, orderId, idleReason(), review, gate)) log(idleReason());

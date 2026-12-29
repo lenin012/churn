@@ -5,7 +5,9 @@ import type { AccountAllowance, AllowanceVerdict, FactoryDefinition } from "@chu
 import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import { evaluateAllowance, readAllowance, refreshAllowance } from "./allowance.ts";
-import { type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, type StartAllowance } from "./db.ts";
+import {
+  type Db, locked, type QueuedCandidate, queuedCandidates, runningFactories, runtimeWait, type StartAllowance,
+} from "./db.ts";
 import { type Factory, loadFactory } from "./start.ts";
 
 export const workerRoles = ({ roles, foreman }: FactoryDefinition) =>
@@ -83,7 +85,8 @@ export async function eligibleStarts(
   for (const [key, queued] of Map.groupBy(candidates(), keyOf)) {
     const { repo, homeCommit } = queued[0]!;
     // A refused repository's starts stay queued, with no wake that would block them.
-    if (await admission(repo, undefined, homeCommit)) continue;
+    // So do those of one that waits for a release.
+    if (runtimeWait(db, repo) || (await admission(repo, undefined, homeCommit))) continue;
     try {
       const factory = await loadFactory(repo, homeCommit);
       // With every worker taken, no start needs a verdict, so the provider is not asked.

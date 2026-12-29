@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { statePaths } from "@churn/journal";
@@ -11,7 +11,11 @@ import { findProjects, ownRepo, readFloor, repoFile } from "../../src/dashboard-
 import {
   anchorOf, lineOf, type LineMember, type LineOrder, type LineRepo, type LineRequest, needsOf,
 } from "../../src/dashboard-line.ts";
-import { createOrder, type Db, migrations, openDb, recordGateRun } from "../../src/db.ts";
+import {
+  addRuntimeWait, createOrder, type Db, dropRuntimeWait, migrations, openDb, recordGateRun, runtimeWait,
+  setRuntimeWaitLanded,
+} from "../../src/db.ts";
+import { show } from "../dashboard-dom.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-dashboard-data-")));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -91,6 +95,43 @@ test("the ten newest landings are listed, of orders and of both kinds of feature
     [landed[0]!.title, landed[0]!.project, landed[0]!.at, landed[0]!.floorMinutes, landed[0]!.commit],
     ["Sliced", "landed", at(30), 30, "commit-"],
   );
+});
+
+test("a landed runtime wait is first under Needs you, and ends with its row", async () => {
+  const broken = () => checkout({ ".factory/factory.yaml": "nonsense: secret" });
+  const [waits, unaffected, pending] = [broken(), broken(), broken()];
+  isolate([waits, unaffected, pending]);
+  const db = openDb(database());
+  const commit = "0123456789".repeat(4);
+  const wait = (repo: string, slug: string) =>
+    addRuntimeWait(db, { repo, orderId: seed(db, repo, slug, 1), target: "main", commit, reason: "it cannot" });
+  wait(waits, "waits");
+  setRuntimeWaitLanded(db, waits, commit);
+  wait(pending, "pending");
+  seed(db, unaffected, "unaffected", 1);
+  const unloadable = (warnings: string[]) => warnings.filter((warning) => warning.endsWith("does not load.")).sort();
+  const warningsOf = (...repos: string[]) => repos.map((repo) => `The factory of ${basename(repo)} does not load.`).sort();
+
+  const snapshot = await readFloor();
+
+  assert.deepEqual(snapshot.runtimeUpdates,
+    [{ repo: waits, project: basename(waits), commit, reason: "it cannot", nextStep: "churn update" }]);
+  assert.deepEqual(unloadable(snapshot.warnings), warningsOf(unaffected, pending));
+  assert.deepEqual(snapshot.needs, []);
+  const { floor } = await show(snapshot, Date.parse(snapshot.at));
+  const entry = floor.tags("article").find((node) => node.textContent.includes("waits for a newer Churn release"))!;
+  for (const text of [basename(waits), commit.slice(0, 7), "it cannot"]) assert.ok(entry.textContent.includes(text), text);
+  assert.deepEqual(entry.tags("code").map((code) => code.textContent), [commit.slice(0, 7), "churn update"]);
+  assert.deepEqual([...entry.tags("button"), ...entry.tags("a")], []);
+  assert.ok(floor.tags("h2").some((heading) => heading.textContent === "Needs you"));
+
+  // The dashboard only reads.
+  assert.ok(runtimeWait(db, waits));
+  dropRuntimeWait(db, waits, commit);
+  const after = await readFloor();
+  assert.deepEqual(after.runtimeUpdates, []);
+  assert.deepEqual(unloadable(after.warnings), warningsOf(waits, unaffected, pending));
+  db.close();
 });
 
 test("an unknown landing time and missing measures are null", async () => {

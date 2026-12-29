@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { statePaths } from "@churn/journal";
 import {
-  createOrder, createRequest, type Db, failRequest, finishRequest, linkWork, openDb, packetRows, requestById,
+  addRuntimeWait, createOrder, createRequest, type Db, failRequest, finishRequest, linkWork, openDb, packetRows, requestById,
   blockOrder, orderById, requestEntries, settleEvent, setRunner, supervisionDue,
 } from "../../src/db.ts";
 import { submitDelegated } from "../../src/delegated-intake.ts";
@@ -212,4 +212,17 @@ test("a repository without delegated work starts no run", () => {
   const db = openDb(paths.db);
   createRequest(db, { repo, text: "x" });
   assert.equal(superviseDetached(db, paths, authority.repo), undefined);
+});
+
+test("a repository that waits for a release starts no run, and its work stays due", () => {
+  const { db, paths, drafted } = setUp();
+  drafted();
+  project(db, authority.repo);
+  const { orderId } = createOrder(db, {
+    factory: "t", repo, slug: "landed", title: "l", goal: "g", direct: true, definitionHash: "",
+  });
+  addRuntimeWait(db, { repo: authority.repo, orderId, target: "main", commit: "c", reason: "r" });
+
+  assert.equal(superviseDetached(db, paths, authority.repo), undefined);
+  assert.equal(supervisionDue(db, authority.repo), true);
 });

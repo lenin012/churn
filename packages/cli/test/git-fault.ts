@@ -12,13 +12,26 @@ function kill(pid: number) {
   if (alive(pid)) process.kill(pid, "SIGKILL");
 }
 
+/** `churn merge`, which returns once the merge is asked. */
+function askMerge(id: string, env: Record<string, string>) {
+  const result = churn(["merge", id], env);
+  assert.equal(result.status, 0, result.stderr);
+}
+
 /**
- * Runs `churn merge` on the order, holds its `wt step push` before or after the real one, and kills the merge and the
- * held push, or with `victim: "wt"` only the push. Returns once what it killed has exited.
+ * Runs `churn merge` on the order of the repository `of`, holds its `wt step push` before or after the real one, and
+ * kills the merge and the held push, or with `victim: "wt"` only the push. Returns once what it killed has exited.
+ * `ask` is for a `churn merge` that stays until the merge ends: it returns once the merge's row is there.
  */
 export async function interruptPush(
   slug: string,
-  { target = "main", moment, victim = "merge" }: { target?: string; moment: "before" | "after"; victim?: "merge" | "wt" },
+  { target = "main", moment, victim = "merge", of = repo, ask = askMerge }: {
+    target?: string;
+    moment: "before" | "after";
+    victim?: "merge" | "wt";
+    of?: string;
+    ask?: (id: string, env: Record<string, string>) => void | Promise<void>;
+  },
 ) {
   const id = `t/${slug}`;
   const real = execFileSync("sh", ["-c", "command -v wt"], { encoding: "utf8" }).trim();
@@ -29,7 +42,7 @@ export async function interruptPush(
   writeFileSync(
     join(dir, "wt"),
     `#!/bin/sh
-if [ "$1 $2 $3 $4 $5" = "-C ${repo}.churn-${slug} step push ${target}" ] && mkdir '${dir}/taken' 2>/dev/null; then
+if [ "$1 $2 $3 $4 $5" = "-C ${of}.churn-${slug} step push ${target}" ] && mkdir '${dir}/taken' 2>/dev/null; then
   ${push}
   echo "$$ $PPID" > '${dir}/reached.tmp' && mv '${dir}/reached.tmp' '${reached}'
   exec sleep 120
@@ -39,13 +52,12 @@ exec '${real}' "$@"
     { mode: 0o700 },
   );
 
-  const recorded = git(repo, "rev-parse", target);
+  const recorded = git(of, "rev-parse", target);
   let held: number | undefined;
   let merger: number | undefined;
   let interrupted = false;
   try {
-    const result = churn(["merge", id], { PATH: `${dir}${delimiter}${process.env.PATH}` });
-    assert.equal(result.status, 0, result.stderr);
+    await ask(id, { PATH: `${dir}${delimiter}${process.env.PATH}` });
     merger = mergeRow(id)?.pid;
     await until(() => existsSync(reached) || !merging(id), `the push of ${slug} to be held`);
     assert.ok(existsSync(reached), readFileSync(join(PROJECT_STATE_DIR, "orders", slug, "merge.log"), "utf8"));
@@ -54,8 +66,8 @@ exec '${real}' "$@"
     held = pid;
     assert.equal(parent, mergeRow(id)!.pid);
     assert.equal(orderState(id), "open");
-    const expected = moment === "after" ? git(repo, "rev-parse", `churn/${slug}`) : recorded;
-    assert.equal(git(repo, "rev-parse", target), expected);
+    const expected = moment === "after" ? git(of, "rev-parse", `churn/${slug}`) : recorded;
+    assert.equal(git(of, "rev-parse", target), expected);
 
     const victims = victim === "merge" ? [parent, pid] : [pid];
     victims.forEach(kill);

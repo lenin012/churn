@@ -10,7 +10,7 @@ import { migrations } from "../../src/db.ts";
 import { prepareRelease, resolveCommit, sourceOf } from "../../src/release-prepare.ts";
 import { mainOf, releasesDir, runtimeDir, schemaOf, type Selection } from "../../src/release-state.ts";
 import { foremanFactory } from "../foreman-factory.ts";
-import { commit, select, sourceRepo } from "../release-env.ts";
+import { commit, extend, select, sourceRepo } from "../release-env.ts";
 
 const FULL = `fixed: { run: "echo full-ran", runFiles: { run: "echo files-ran", files: "**/*.ts" } }`;
 const LANE = `
@@ -133,6 +133,23 @@ test("`npm ci` keeps the environment, and a declared check sees only what it nam
     // The later candidates take the manifest of the fixture.
     commit(source, { "package.json": JSON.stringify(manifest) });
   }
+});
+
+test("a candidate that only its own loader reads is proven by its checks", { timeout: TEST_LIMIT_MS }, async () => {
+  const newer = sourceRepo(join(root, "newer"), factory(FULL), { ownLoader: true });
+  const release = await prepareRelease(top, newer, extend(newer));
+  assert.match(log(release.id, "fixed.log"), /full-ran/);
+  assert.match(log(release.id, "definition-info.install.log"), /"protocol":1/);
+
+  const yaml = readFileSync(join(newer, ".factory/factory.yaml"), "utf8");
+  const invalid = commit(newer, { ".factory/factory.yaml": yaml.replace("x-churn:\n", "x-churn:\n  otherKey: true\n") });
+  const message = `invalid factory definition at ${invalid}: .factory/factory.yaml/x-churn/otherKey: unknown key`;
+  await assert.rejects(prepareRelease(top, newer, invalid), (error: Error) => error.message === message);
+
+  // Without the command, the running release's own reason is all that there is to tell.
+  const main = readFileSync(join(newer, "packages/cli/src/main.ts"), "utf8");
+  const without = commit(newer, { "packages/cli/src/main.ts": main.replaceAll('"definition-info"', '"gone"') });
+  await assert.rejects(prepareRelease(top, newer, without), /`definition-info` of commit .* log .*otherKey: unknown key/s);
 });
 
 test("a candidate that fails is removed, its logs stay, and the selection is as it was", { timeout: TEST_LIMIT_MS }, async () => {

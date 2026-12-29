@@ -10,7 +10,9 @@ import { AdmissionError, homeWarnings, noSideWarning, refusalLine, refusedRepos 
 import { evaluateAllowance, readAllowance } from "./allowance.ts";
 import { isKilled, requestList } from "./curate.ts";
 import { type LineRepo, lineOf, needsOf } from "./dashboard-line.ts";
-import { fullCheckRecords, openRepos, recordRepos, requestRows, rosterRows, timingRecords } from "./db.ts";
+import {
+  fullCheckRecords, openRepos, recordRepos, requestRows, rosterRows, runtimeWaits, timingRecords,
+} from "./db.ts";
 import { slugOf } from "./order.ts";
 import { fullCheckStatus } from "./periodic-full-checks.ts";
 import { gatewayWarnings, workProblem } from "./pi.ts";
@@ -145,7 +147,9 @@ const gatewayCards = (config: UserConfig): AccountCard[] =>
     .map((account) => ({ account, gateway: true, readAt: null, windows: [], verdicts: [] }));
 
 /** The cached reading and the verdicts of each account that a project's factory names. */
-async function allowanceOf(projects: Project[], registered: Set<string>, top: string, now: Date, config?: UserConfig) {
+async function allowanceOf(
+  projects: Project[], registered: Set<string>, waiting: Set<string>, top: string, now: Date, config?: UserConfig,
+) {
   const warnings: string[] = [];
   const accounts = new Map<string, { thresholds: UserConfig["allowance"]["claude"]; models: Set<string> }>();
   for (const { name, repo } of projects) {
@@ -157,8 +161,10 @@ async function allowanceOf(projects: Project[], registered: Set<string>, top: st
         if (harness.type === "claude-code") account.models.add(harness.model);
       }
     } catch (error) {
-      // The cause is dropped, because it may hold a secret. A refusal is shown already.
-      if (registered.has(repo) && !(error instanceof AdmissionError)) warnings.push(`The factory of ${name} does not load.`);
+      // The cause is dropped, because it may hold a secret. A refusal and a wait for a release are shown already.
+      if (registered.has(repo) && !waiting.has(repo) && !(error instanceof AdmissionError)) {
+        warnings.push(`The factory of ${name} does not load.`);
+      }
     }
   }
   if (config?.side === "work") return { allowance: gatewayCards(config), warnings };
@@ -231,9 +237,10 @@ export async function readFloor(now = new Date()) {
   const { found, unread } = readDbs((db) => (
     {
       rows: rosterRows(db), requests: requestRows(db), records: timingRecords(db), open: openRepos(db),
-      checked: fullCheckRecords(db),
+      checked: fullCheckRecords(db), waits: runtimeWaits(db),
     }
   ));
+  const waits = found.flatMap((database) => database.waits);
   const top = statePaths(process.env).top;
   const checked = found.flatMap((database) => database.checked);
   const recorded = found.flatMap(({ records, requests }) => [...records.orders, ...requests].map((row) => row.repo));
@@ -242,12 +249,15 @@ export async function readFloor(now = new Date()) {
   const homes = await homeLines(config, admissions);
   const records = found.map((database) => database.records);
 
-  const { repos: listed, release } = await rosterOf(found.flatMap((database) => database.rows), top);
+  const { repos: listed, release } = await rosterOf(found.flatMap((database) => database.rows), top, [], waits);
   const repos = listed as unknown as LineRepo[];
+  const runtimeUpdates = listed.flatMap(({ repo, name, pendingRuntimeUpdate }) =>
+    pendingRuntimeUpdate ? [{ repo, project: name, ...pendingRuntimeUpdate }] : []);
   // A killed run is failed by the next command that writes; here it is only left out.
   const requests = requestList(found.flatMap((database) => database.requests).filter((request) => !isKilled(request)));
   const gateways = config ? gatewayWarnings(config) : [];
-  const allowance = await allowanceOf(projects, registered, top, now, config);
+  const waiting = new Set(waits.map((wait) => realPath(wait.repo)));
+  const allowance = await allowanceOf(projects, registered, waiting, top, now, config);
   const next = nextOf(projects);
   const fullChecks = await fullCheckStatus(projects, checked);
 
@@ -256,6 +266,7 @@ export async function readFloor(now = new Date()) {
     at: now.toISOString(),
     warnings: [...warnings, ...admissions, ...gateways, ...homes, ...unread.map(unreadWarning),...allowance.warnings, ...next.warnings],
     needs: needsOf(repos, requests),
+    runtimeUpdates,
     line: lineOf(repos, requests, records.flatMap(({ orders }) => [...timingGroups(orders).values()])),
     landed: landedOf(records, now.getTime()),
     allowance: allowance.allowance,

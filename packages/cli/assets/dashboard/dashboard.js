@@ -76,6 +76,16 @@ function el(tag, attrs = {}, ...children) {
       el("p", {}, text("code", command, "command")));
   }
 
+  /** A project that starts nothing until the owner runs the command. */
+  function update({ project, commit, reason, nextStep }) {
+    return el("article", { class: "entry" },
+      el("h3", { text: `${project} waits for a newer Churn release` }),
+      el("div", { class: "meta" }, text("span", "update Churn", "tag"), text("span", project),
+        text("code", commit.slice(0, 7))),
+      text("p", reason, "reason"),
+      el("p", {}, text("code", nextStep, "command")));
+  }
+
   function station(name, { state, done, of }) {
     return el("li", { class: `station ${state}` },
       el("i", { "aria-hidden": "true" }),
@@ -226,10 +236,12 @@ function el(tag, attrs = {}, ...children) {
       range ? el("p", {}, el("code", { text: `${range.from}..${range.to}` })) : null);
   }
 
-  function draw({ warnings, needs, line, terminals, landed, allowance, next, release, fullChecks }) {
+  function draw({ warnings, needs, runtimeUpdates, line, terminals, landed, allowance, next, release, fullChecks }) {
+    // A dashboard that was started before this script still serves a snapshot without the field.
+    const urgent = [...(runtimeUpdates ?? []).map(update), ...needs.map(need)];
     const sections = [
       warnings.length ? el("div", { class: "notice" }, ...warnings.map((warning) => text("p", warning))) : null,
-      needs.length ? section("Needs you", ...needs.map(need)) : null,
+      urgent.length ? section("Needs you", ...urgent) : null,
       section("The line", ...(line.length ? line.map(row) : [emptyLine(landed[0])])),
       // A dashboard that was started before this script still serves a snapshot without these two.
       fullChecks?.length ? section("Full checks", ...fullChecks.map(fullCheck)) : null,

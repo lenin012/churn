@@ -3,16 +3,17 @@ import type { StatePaths } from "@churn/journal";
 import { admission } from "./admission.ts";
 import {
   alive, type Db, deadMerges, endLeadRun, foremanOrder, fullCheckRepos, leadRuns, type Merger, mergeUnderWay,
-  pendingLandings,
-  pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, settleLost, settleStopped,
-  settleUnbegun, unfinishedAttempts, type Usage,
+  pendingLandings, pendingRuntimeWaits,
+  pendingStops, putBack, recoverRun, releasedOrders, restartMerge, runningFullRun, runtimeWait, settleLost,
+  runtimeWaits, settleStopped, settleUnbegun, unfinishedAttempts, type Usage,
 } from "./db.ts";
 import {
   admittedOrders, fullCheckDetached, mergeDetached, superviseDelegated, wakeDetached, waking, wakeQueued, wakeUnhandled,
   wakeWork,
 } from "./detach.ts";
 import { askLeadAgain } from "./lead-run.ts";
-import { scheduleDue, settleLandings } from "./periodic-full-checks.ts";
+import { clearRuntimeWaits, settleRuntimeWait } from "./pending-runtime-update.ts";
+import { afterLanding, scheduleDue, settleLandings } from "./periodic-full-checks.ts";
 import { loadFactory } from "./start.ts";
 import { lostReading, settleRejection } from "./rejection.ts";
 import { endGroup, sweepLines } from "./test-line.ts";
@@ -49,6 +50,18 @@ export async function reconcile(
     const start = (by: Merger) => mergeDetached(paths, { orderId, slug }, by);
     if (restartMerge(db, orderId, start, { layered })) await askLeadAgain(db, paths, repo);
   }
+  // A wait whose merge is gone unconfirmed, such as one killed before its push and then given up.
+  let dropped = false;
+  for (const repo of pendingRuntimeWaits(db)) {
+    if (await admission(repo)) continue;
+    try {
+      if ((await settleRuntimeWait(db, repo)) === "dropped") dropped = true;
+    } catch (error) {
+      console.error(`runtime wait of ${repo}: ${(error as Error).message}`);
+    }
+  }
+  // Only here, because what follows with `unhandled` wakes all that a cleared wait held back.
+  if (unhandled) await resume(db, paths);
   await reconcileFullChecks(db, paths);
   let freed = false;
   for (const { attemptId } of pendingStops(db)) {
@@ -65,9 +78,24 @@ export async function reconcile(
   for (const order of await admittedOrders(db, lost)) {
     if (!woken.some(({ orderId }) => orderId === order.orderId)) wakeDetached(paths, order);
   }
-  if (unhandled) await wakeUnhandled(db, paths, [...woken, ...lost]);
+  // A dropped wait held events back too. It is dropped only once, so this wakes nothing without end.
+  if (unhandled || dropped) await wakeUnhandled(db, paths, [...woken, ...lost]);
   superviseDelegated(db, paths);
   return freed;
+}
+
+/** Clears the waits that this release no longer needs, and does what a waiting project's merge skipped. */
+async function resume(db: Db, paths: StatePaths) {
+  const commits = new Map(runtimeWaits(db).map(({ repo, commit }) => [repo, commit]));
+  for (const repo of await clearRuntimeWaits(db)) {
+    for (const step of [() => askLeadAgain(db, paths, repo), () => afterLanding(db, paths, repo, commits.get(repo)!)]) {
+      try {
+        await step();
+      } catch (error) {
+        console.error(`resuming ${repo}: ${(error as Error).message}`);
+      }
+    }
+  }
 }
 
 /**
@@ -76,7 +104,7 @@ export async function reconcile(
  */
 async function reconcileFullChecks(db: Db, paths: StatePaths) {
   for (const repo of fullCheckRepos(db)) {
-    if (await admission(repo)) continue;
+    if (runtimeWait(db, repo) || (await admission(repo))) continue;
     try {
       // Those of a merge at work are its own.
       if (pendingLandings(db, repo).some(({ orderId }) => !mergeUnderWay(db, orderId))) {

@@ -5,16 +5,19 @@ import { mkdirSync,mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { FactoryDefinition } from "@churn/contracts";
 import { commitSource, declaredChecks, loadDefinition } from "@churn/definition";
-import { type Check, logName, runCheck } from "./checks.ts";
+import { type Check, DefinitionRejected, logName, runCheck } from "./checks.ts";
 import { assertInCheckout, mainCheckoutOf } from "./driver-project.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { canonical } from "./project-home.ts";
 import { mainOf, type RuntimeRelease, runtimeDir, type Selection } from "./release-state.ts";
 
-/** For `npm ci` and `release-info`, which no factory declares. */
-const INSTALL_MINUTES = 10;
+/** For `npm ci`, `release-info` and `definition-info`, which no factory declares. */
+export const INSTALL_MINUTES = 10;
 const INFO_LIMIT_MS = 60_000;
+/** A definition holds every role's guidance. */
+const DEFINITION_BYTES = 64 * 1024 * 1024;
 
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -114,6 +117,53 @@ function releaseInfo(runtime: string, commit: string, logPath: string, env: Node
   return schema;
 }
 
+const errorsOf = (problems: Awaited<ReturnType<typeof loadDefinition>>["problems"]) =>
+  problems.filter((p) => p.level === "error").map((p) => `.factory/${p.file}${p.path}: ${p.message}`);
+
+/** What `churn definition-info` prints: `HEAD` of the checkout that holds this code, as this code reads it. */
+export async function definitionInfo() {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const commit = git(root, "rev-parse", "HEAD");
+  // Without the default branch, which `wt` tells, and that may write to Git's configuration.
+  const loaded = await loadDefinition({ ...commitSource(root, commit), defaultBranch: undefined });
+  if (loaded.ok) return { protocol: 1, commit, definition: loaded.definition };
+  return { protocol: 1, commit, problems: errorsOf(loaded.problems) };
+}
+
+/**
+ * The definition of the copy at `runtime`, as its own `definition-info` prints it. `shown` names the commit in the
+ * message of a definition that it rejects. `rejection` is why this release rejects it, which is told if the copy cannot
+ * say.
+ */
+export function ownDefinition(
+  runtime: string, commit: string, logPath: string, env: NodeJS.ProcessEnv,
+  { shown = commit.slice(0, 7), rejection }: { shown?: string; rejection?: string } = {},
+): FactoryDefinition {
+  const { status, stdout, stderr, error } = spawnSync(process.execPath, [mainOf(runtime), "definition-info"], {
+    cwd: runtime,
+    env,
+    encoding: "utf8",
+    timeout: INFO_LIMIT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: DEFINITION_BYTES,
+  });
+  writeFileSync(logPath, `${stdout}${stderr}${error?.message ?? ""}`, { mode: 0o600 });
+  let info: { protocol?: unknown; commit?: unknown; definition?: unknown; problems?: unknown } | undefined;
+  try {
+    info = status === 0 ? JSON.parse(stdout) : undefined;
+  } catch {
+    info = undefined;
+  }
+  if (info?.protocol === 1 && info.commit === commit) {
+    if (Array.isArray(info.problems)) {
+      throw new DefinitionRejected(`invalid factory definition at ${shown}: ${info.problems.join("\n")}`);
+    }
+    if (typeof info.definition === "object" && info.definition) return info.definition as FactoryDefinition;
+  }
+  const why = rejection === undefined ? "" : `; this release rejects the commit too: ${rejection}`;
+  throw new Error(`the \`definition-info\` of commit ${commit} is not of protocol 1, log ${logPath}${why}`);
+}
+
 /** Clones, installs and checks `commit`. On failure or a signal the clone goes and the logs stay. */
 export async function prepareRelease(top: string, source: string, commit: string): Promise<Omit<RuntimeRelease, "takenAt">> {
   const id = `${commit}-${randomBytes(4).toString("hex")}`;
@@ -139,11 +189,14 @@ export async function prepareRelease(top: string, source: string, commit: string
 
     // Not `definitionAt`, which runs `wt`, and that may write to Git's configuration.
     const loaded = await loadDefinition({ ...commitSource(runtime, commit), defaultBranch: undefined });
-    if (!loaded.ok) {
-      const errors = loaded.problems.map((p) => `.factory/${p.file}${p.path}: ${p.message}`).join("\n");
-      throw new Error(`invalid factory definition at ${commit}: ${errors}`);
-    }
-    const checks = Object.entries(declaredChecks(loaded.definition));
+    // The candidate may know what this release does not. Then its own loader reads it (ADR 0106).
+    const definition = loaded.ok
+      ? loaded.definition
+      : ownDefinition(runtime, commit, join(logs, "definition-info.install.log"), env, {
+        shown: commit,
+        rejection: errorsOf(loaded.problems).join("\n"),
+      });
+    const checks = Object.entries(declaredChecks(definition));
     if (!checks.length) throw new Error(`commit ${commit} declares no check, so nothing would prove it`);
     for (const [name, spec] of checks) {
       await prove({ name, ...spec }, runtime, join(logs, logName(name)), env, { set: SCRATCH_VARIABLES });

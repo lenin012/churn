@@ -488,6 +488,8 @@ churn update --rollback --restore-backup
 
 **What runs now.** `churn roster --json` has `release` with `commit`, `takenAt` and `ahead`, and the dashboard shows the same under **Runtime release**. `ahead` is how many commits the source's default branch has that the release lacks. It is `null` when the source cannot tell. Without a runtime release there is no `release` field.
 
+**A landing that needs a newer release** ([ADR 0106](adr/0106-pause-starts-until-a-compatible-runtime-is-selected.md)). This concerns only the source checkout of your release: a change of Churn can use a factory key that the release does not know. The foreman does not merge such a change and hands it to you. Your `churn merge` installs a copy of the commit, has the copy read its own definition, runs every check that it declares or removes, and lands it. It waits, and then says on stderr and in the order's `merge.log` that the release cannot read the commit. Until you run `churn update`, nothing new starts in that project: queued tasks and unhandled events stay, and no attempt is counted. A merge of that project that was already in line blocks its order: run `churn merge <id>` again after the update. Meanwhile `churn roster --json` gives the project's entry `pendingRuntimeUpdate`, with the `commit`, the `reason` and the `nextStep`, even when it has no order. `churn reconcile` and `churn roster` end the wait once the selected release can read the commit, and then start what it held back. After a compatible `churn update` you need no other command: the update has the selected release reconcile, and says whether each waiting project goes on or still waits, and why. If that reconcile fails, the update still succeeds and tells you to run `churn reconcile`. The dashboard lists a waiting project first under **Needs you**, with the commit, the reason and `churn update`. It only shows the wait and never ends it.
+
 **Where things are,** under the state folder, `~/.local/state/churn` unless `CHURN_STATE_DIR` says otherwise:
 
 | What | Where |
@@ -511,7 +513,7 @@ Nothing deletes old releases or backups. A client that started earlier may still
 | `<operation> <id> of project <project> is active` | Wait for it, or stop it. If nothing runs it, `churn reconcile` settles it. |
 | `another churn command is running; try again` or `an update is switching the runtime release; try again` | Try again when it has ended. |
 | `check <name> failed, log <path>` or `check <name> timed out, …` | Read the log. Fix the commit or your machine, and update again. `npm ci` is reported the same way. |
-| `commit <sha> cannot be a release: …`, `… declares no check …` or `invalid factory definition at <sha>` | Take another commit. |
+| `commit <sha> cannot be a release: …`, `… declares no check …` or `invalid factory definition at <sha>`, where the commit's own loader rejects it too | Take another commit. |
 | `the checks changed the copy of <sha>, …` | A check writes to the checkout. Fix it in the source. |
 | `commit <sha> cannot open <database>, …` | The commit is older than your data, or its migrations differ. Take a newer one, or use `churn update --rollback`. |
 | `cannot back up <database>: …` | Fix what it reports, such as a full disk or a damaged database. |
