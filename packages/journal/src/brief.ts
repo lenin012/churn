@@ -79,7 +79,7 @@ export function renderBrief({
     const body = bodies[id]?.trim();
     return body ? [{ heading, text: `## ${heading}\n\n${body}` }] : [];
   });
-  // Seven lines stand before the rows, and a blank one after them.
+  // Six lines stand before the rows, and a blank one after them.
   let line = 8 + blocks.length;
   const rows = blocks.map(({ heading, text }) => {
     const first = line;

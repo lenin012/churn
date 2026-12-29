@@ -420,5 +420,6 @@ export const wtDriver: WtDriver = {
   // A moved file changes both of its paths. The diff shows it as one rename, so that a move adds only its edited lines.
   changedPaths: async (worktree, base) =>
     (await diffSince(worktree, base, "--no-renames", "--name-only", "-z")).split("\0").filter(Boolean),
-  diff: (worktree, base) => diffSince(worktree, base, "--find-renames"),
+  // Whatever `diff.submodule` says, a submodule's change has a `diff --git` header like any other.
+  diff: (worktree, base) => diffSince(worktree, base, "--find-renames", "--submodule=short"),
 };

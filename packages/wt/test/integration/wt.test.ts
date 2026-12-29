@@ -524,6 +524,14 @@ test("a moved file is one rename in the diff and two changed paths", async () =>
   assert.deepEqual(await wt.changedPaths(path, "main"), ["a.txt", "dir/a.txt"]);
 });
 
+test("a submodule has its own header in the diff, whatever diff.submodule says", async () => {
+  const { repo, path } = await makeBranch();
+  git(repo, "config", "diff.submodule", "log");
+  git(path, "update-index", "--add", "--cacheinfo", `160000,${git(path, "rev-parse", "HEAD")},sub`);
+  git(path, "commit", "-qm", "submodule");
+  assert.match(await wt.diff(path, "main"), /^diff --git a\/sub b\/sub$/m);
+});
+
 test("creation hooks come from the base, not from the checkout wt is called in", async () => {
   const marker = join(TMP, "from-base");
   const stray = join(TMP, "from-checkout");
