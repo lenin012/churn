@@ -150,6 +150,12 @@ export function offeredTools(payload: any): string[] {
   return [...(payload.tools ?? []), ...added].map((t: any) => (t.type === "function" ? t.name : t.type));
 }
 
+/** The system prompt a request carries: for this model a developer item of the input, not `instructions`. */
+export function sentPrompt(payload: any): string | undefined {
+  const item = (payload.input ?? []).find((i: any) => i.role === "developer" && typeof i.content === "string");
+  return item?.content;
+}
+
 // ── The route ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What Pi's own interfaces say of the route a request would take. Holds no credential. */
@@ -179,14 +185,14 @@ export const OWNER_ATTESTATION =
   "the owner's statement, not checked here: these runs use the same personal Pi openai-codex/gpt-6.2-sol route as the " +
   "curator and foreman, are not paid by use and incur no per-run charge";
 
-/** Why an answer's headers contradict the statement. Missing headers say nothing, and permit nothing. */
+/**
+ * Why an answer's headers contradict the statement. Only a plan that is not personal does: that credits exist does not
+ * say that a request draws on them. Missing headers say nothing, and permit nothing.
+ */
 export function contradiction(headers: Record<string, unknown>): string | undefined {
   const seen = (name: string) => (typeof headers[name] === "string" ? headers[name].trim().toLowerCase() : undefined);
   const plan = seen("x-codex-plan-type");
   if (plan !== undefined && !PERSONAL_PLANS.includes(plan)) return "the provider reports a plan that is not personal";
-  for (const name of ["x-codex-credits-has-credits", "x-codex-credits-unlimited"]) {
-    if (seen(name) === "true") return `the provider reports credits that could be drawn on (${name})`;
-  }
 }
 
 /** Why no request may be sent on this route. */
@@ -360,7 +366,9 @@ export default function (pi: Pi) {
       if (payload.service_tier !== undefined) throw new Error("a service tier with another price");
       const offered = offeredTools(payload);
       if (offered.join() !== TOOLS.join()) throw new Error(`tools ${offered.join(",")}`);
-      log({ prompt: createHash("sha256").update(String(payload.instructions)).digest("hex"), tools: offered });
+      const prompt = sentPrompt(payload);
+      if (prompt === undefined) throw new Error("no system prompt in the request");
+      log({ prompt: createHash("sha256").update(prompt).digest("hex"), tools: offered });
       gate.approve(token);
     } catch (error) {
       try {

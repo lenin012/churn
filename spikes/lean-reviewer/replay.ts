@@ -23,7 +23,7 @@ import { changeId } from "../../packages/cli/src/review.ts";
 import { directorySource, loadDefinition } from "../../packages/definition/src/index.ts";
 import {
   contradiction, fileTools, offeredTools, OWNER_ATTESTATION, PI_BASE_URL, PI_MODEL, PI_PROVIDER, PRICES, price,
-  routeProblem, TOOLS, wireGate,
+  routeProblem, sentPrompt, TOOLS, wireGate,
   type PiConfig, type RouteFacts, type Usage,
 } from "./pi-reviewer.ts";
 
@@ -1163,7 +1163,7 @@ function summary() {
 
   const coverage = table(
     ["recorded finding", "defect", "A", "B", "C"],
-    RECORDED.map(([id, defect, a, b]) => [id, defect, a, b, "not run"]),
+    RECORDED.map(([id, defect, a, b]) => [id, defect, a, b, "not scored"]),
   );
   const found = (at: 2 | 3, ...marks: Mark[]) => `${RECORDED.filter((r) => marks.includes(r[at])).length} of ${RECORDED.length}`;
   const added = (i: 1 | 2, valid: boolean) => String(NEW_REQUIRED.filter((f) => f[i] && (f[4] === "valid") === valid).length);
@@ -1193,7 +1193,14 @@ function summary() {
   );
   const notes = table(["change", "raised by", "note", "assessment", "why"], NOTES);
 
+  const [allRuns, piRequests] = piTables(runs.map((r) => [
+    r.run, "completed", r.minutes.toFixed(2), r.calls, r.tools, r.refused, r.input, r.read, r.write5m + r.write1h, r.output,
+    r.usd.toFixed(4),
+  ]));
+
   return [
+    "#### Runs (A and B are the historical rows; C is `openai-codex/gpt-6.2-sol`)", allRuns!,
+    "#### Requests of C (each priced by itself)", piRequests!,
     "#### Savings per matched change (measured; US$ is list price on measured tokens)", savings,
     "#### Cache effects (the first row is measured usage at list price; the others are modeled)", cache,
     "#### Coverage of the recorded required findings", coverage, counts,
@@ -1201,6 +1208,114 @@ function summary() {
     "#### New required findings", newRequired,
     "#### Notes", notes,
   ].join("\n\n");
+}
+
+// ── The records of setup C ────────────────────────────────────────────────────────────────────────────────────────
+
+interface PiRun {
+  run: string;
+  status: string;
+  minutes: number;
+  toolCalls: Record<string, number>;
+  /** The tool and the path or pattern it was refused for. */
+  refused: string[];
+  contaminated: string[];
+  /** One for each request sent: fresh input, cache read, cache write, output. Null when Pi did not say. */
+  requests: ([number, number, number, number] | null)[];
+}
+
+/** Copied from each slot's `result.json`, so that the figures outlive the scratch directory. */
+const PI_RUNS: PiRun[] = [
+  {
+    run: "S1-C-1", status: "completed", minutes: 1.69,
+    toolCalls: { read: 25, review_diff: 1, grep: 7 },
+    refused: [], contaminated: [],
+    requests: [
+      [1103, 0, 0, 66], [15108, 1100, 0, 70], [4957, 16205, 0, 14], [9249, 21159, 0, 111],
+      [5223, 30405, 0, 129], [5116, 35625, 0, 262], [3574, 40738, 0, 139], [3988, 44309, 0, 490],
+      [3105, 48294, 0, 150], [3403, 51396, 0, 352], [3495, 54796, 0, 102], [944, 58288, 0, 116],
+      [490, 59229, 0, 474], [1135, 59716, 0, 709],
+    ],
+  },
+  {
+    run: "S2-C-1", status: "completed", minutes: 2.79,
+    toolCalls: { read: 28, review_diff: 1, grep: 24, ls: 1 },
+    refused: ["grep packages/cli/test/rules/adr-index.test.ts"], contaminated: [],
+    requests: [
+      [1100, 0, 0, 63], [15675, 1097, 0, 71], [13934, 16769, 0, 72], [11102, 30700, 0, 14],
+      [23236, 41799, 0, 138], [4490, 65032, 0, 141], [4460, 69519, 0, 161], [5056, 73976, 0, 305],
+      [5676, 79029, 0, 175], [3398, 84702, 0, 389], [4294, 88097, 0, 319], [4146, 92388, 0, 437],
+      [1912, 96531, 0, 679], [3437, 98440, 0, 249], [2626, 101874, 0, 431], [4399, 104497, 0, 78],
+      [1259, 108893, 0, 575], [3239, 110149, 0, 541], [780, 113385, 0, 780],
+    ],
+  },
+  {
+    run: "S3-C-1", status: "completed", minutes: 1.85,
+    toolCalls: { read: 28, review_diff: 1, grep: 17 },
+    refused: [], contaminated: [],
+    requests: [
+      [1103, 0, 0, 66], [15353, 1100, 0, 74], [6239, 16450, 0, 75], [7096, 22686, 0, 75],
+      [6062, 29779, 0, 14], [18732, 35838, 0, 161], [10537, 54567, 0, 213], [9700, 65101, 0, 255],
+      [6968, 74798, 0, 219], [899, 81763, 0, 516], [4565, 82659, 0, 407], [2936, 87221, 0, 321],
+      [6496, 90154, 0, 543], [2554, 96647, 0, 720],
+    ],
+  },
+];
+
+/** What `PI_RUNS` must hold for a `result.json`. */
+const piRecord = (r: any): PiRun => ({
+  run: r.run,
+  status: r.status,
+  minutes: Math.round(r.minutes * 100) / 100,
+  toolCalls: r.toolCalls,
+  refused: (r.refusedCalls ?? []).map((c: any) => `${c.tool} ${c.target}`),
+  contaminated: r.contaminated ?? [],
+  requests: r.requests.map((q: any) => q.usage && [q.usage.input, q.usage.read, q.usage.write1h, q.usage.output]),
+});
+
+const piUsageOf = ([input, read, write1h, output]: [number, number, number, number]): Usage =>
+  ({ model: PI_MODEL, input, read, write5m: 0, write1h, output });
+
+/** A sum over requests, which says so when it lacks some of them. */
+function summed(values: (number | null)[], show: (v: number) => string = count) {
+  const known = values.filter((v) => v !== null);
+  if (!known.length) return "unavailable";
+  return known.length < values.length ? `${show(sum(known))} partial (${known.length} of ${values.length})` : show(sum(known));
+}
+
+function piTables(historical: (string | number)[][]) {
+  for (const record of PI_RUNS) {
+    const file = join(scratch, "runs", record.run, "result.json");
+    if (existsSync(file)) assert.deepEqual(record, piRecord(JSON.parse(readFileSync(file, "utf8"))), record.run);
+  }
+  const usd = (v: number) => v.toFixed(4);
+  const all = table(
+    ["run", "status", "minutes", "model calls", "tool calls", "refused calls", "fresh input", "cache read", "cache write", "output", "list-price equivalent US$"],
+    [
+      ...historical,
+      ...PI_RUNS.map((r) => {
+        const usage = r.requests.map((q) => q && piUsageOf(q));
+        const of = (get: (u: Usage) => number, show?: (v: number) => string) => summed(usage.map((u) => u && get(u)), show);
+        return [
+          r.run, r.status, r.minutes.toFixed(2), r.requests.length, sum(Object.values(r.toolCalls)), r.refused.length,
+          of((u) => u.input), of((u) => u.read), of((u) => u.write1h), of((u) => u.output), of(price, usd),
+        ];
+      }),
+    ],
+  );
+  const card = PRICES[PI_MODEL]!;
+  const requests = table(
+    ["run", "request", "fresh input", "cache read", "cache write", "output", "rate tier", "list-price equivalent US$"],
+    PI_RUNS.flatMap((r) =>
+      r.requests.map((q, i) => {
+        const id = [r.run, String(i + 1)];
+        if (!q) return [...id, ...Array<string>(6).fill("unavailable")];
+        const u = piUsageOf(q);
+        const tier = u.input + u.read + u.write1h > card.over! ? "long" : "standard";
+        return [...id, u.input, u.read, u.write1h, u.output, tier, price(u).toFixed(6)];
+      })),
+  );
+  return [all, requests];
 }
 
 // ── The selfcheck ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1407,11 +1522,10 @@ async function selfcheck() {
       for (const change of bad) assert.ok(routeProblem({ ...good, ...change }), JSON.stringify(change));
       assert.match(routeProblem(good, "http://example.com")!, /not local/);
       assert.equal(contradiction({}), undefined);
-      assert.equal(contradiction({ "x-codex-plan-type": "prolite", "x-codex-credits-has-credits": "False" }), undefined);
-      const reported: Record<string, string>[] = [
-        { "x-codex-plan-type": "business" }, { "x-codex-credits-has-credits": "True" }, { "x-codex-credits-unlimited": "true" },
-      ];
-      for (const headers of reported) assert.ok(contradiction(headers), JSON.stringify(headers));
+      for (const name of ["x-codex-credits-has-credits", "x-codex-credits-unlimited"]) {
+        assert.equal(contradiction({ "x-codex-plan-type": "prolite", [name]: "True" }), undefined, name);
+      }
+      assert.ok(contradiction({ "x-codex-plan-type": "business" }));
     });
 
     await check("the gate lets one approved, signed request out and nothing else", async () => {
@@ -1483,7 +1597,9 @@ async function selfcheck() {
       assert.deepEqual(result.contaminated, []);
       assert.equal(result.fixture.after, "unchanged");
       assert.match(result.final, /OUTCOME: approve$/);
-      assert.equal(result.sentPromptSha256.length, 1);
+      const prompt = sentPrompt(stub.received[0]!)!;
+      assert.ok(prompt.includes((await reviewerRole()).instructions));
+      assert.deepEqual(result.sentPromptSha256, [sha256(prompt)]);
       assert.equal(result.billingAttestation, OWNER_ATTESTATION);
       const guard = readFileSync(join(good.scratch, "runs/S1-C-1/guard.jsonl"), "utf8");
       assert.doesNotMatch(guard, /approved|spent|worst|cap|SENTINEL/);
@@ -1528,14 +1644,26 @@ async function selfcheck() {
       );
       assert.ok(!existsSync(join(w.scratch, "runs")));
     });
-    const CREDITS = { "x-codex-plan-type": "plus", "x-codex-credits-has-credits": "True" };
-    await check("an answer that reports credits stops the run and every later slot", async () => {
-      const local = await stubProvider([{ calls: [["ls", {}]], headers: CREDITS }]);
+    const WORKSPACE = { "x-codex-plan-type": "business" };
+    await check("an answer that only reports available credits stops nothing", async () => {
+      const headers = { "x-codex-plan-type": "plus", "x-codex-credits-has-credits": "True" };
+      const local = await stubProvider([{ calls: [["ls", {}]], headers }]);
+      try {
+        const result = await slot(world({ url: local.url }));
+        assert.equal(result.status, "completed", result.reason);
+        assert.equal(result.routeContradiction, undefined);
+        assert.equal(local.received.length, 2);
+      } finally {
+        local.stop();
+      }
+    });
+    await check("an answer from a plan that is not personal stops the run and every later slot", async () => {
+      const local = await stubProvider([{ calls: [["ls", {}]], headers: WORKSPACE }]);
       try {
         const w = world({ url: local.url });
         const result = await slot(w);
         assert.equal(result.status, "refused", result.reason);
-        assert.match(result.routeContradiction, /has-credits/);
+        assert.match(result.routeContradiction, /not personal/);
         assert.equal(local.received.length, 1);
         const next = await slot(w, "2");
         assert.equal(next.status, "refused");
@@ -1566,7 +1694,7 @@ async function selfcheck() {
       await refused(/could not be read/, () => world({ url: "http://192.0.2.1:80" }));
     });
     await check("the gate still sends nothing when the refusal does not abort Pi's request", async () => {
-      const main = await stubProvider([{ calls: [["ls", {}]], headers: CREDITS }]);
+      const main = await stubProvider([{ calls: [["ls", {}]], headers: WORKSPACE }]);
       try {
         const w = world({ url: main.url, noAbort: true });
         const result = await slot(w);

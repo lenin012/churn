@@ -7,13 +7,13 @@
 - **B was cheaper than A:** US$2.86 against 3.74 over three changes, 23% less at list price (14–34% per change), with 6 fewer model calls (17 against 23) and 0.58 fewer minutes (measured, one run each).
 - **B required less.** Of 5 required findings from the recorded reviews, A made 3 required and B 2; counting notes, A raised 3 and B 4. A also required two valid fixes that the recorded reviews had neither required nor noted, and that B missed: three existing tests that the S2 change would have broken, and untested `withRevisions` and `revisable` in S3. A and B both made one recorded note required.
 - **Both missed S1.1** and approved a change that the recorded review sent back.
-- **Not measured:** the narrow trim itself, today's interactive launch, and Pi. A already had no `Artifact` schema and no `context7`, so B's saving is not the trim's. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
+- **Not measured:** the narrow trim itself and today's interactive launch. Pi (setup C) has a first round that is not yet scored, so it does not enter this recommendation. A already had no `Artifact` schema and no `context7`, so B's saving is not the trim's. A is already a constrained baseline (about 28,900 tokens at the first call against 45,900 in the historical reviews), so 23% is not what today's reviews would save.
 - **Why a trim anyway:** in the three historical reviews, `Artifact` and `Workflow` were about 21,500 tokens of each first call and `context7` about 3,200 (estimated), none of it called. With a warm cache that is only cents a review; written cold at the 1-hour rate, those 21,500 tokens alone are about US$0.17 (estimated).
 - **Before adopting it:** run the trimmed launch on changes with known findings, more than once each. Any change to the launch is a new order.
 
 ## Setup C on the personal subscription
 
-Built and tested offline on 2026-12-28. **No model call was made, and no C run has been made.** The six slots are unused, and the offline preflight of the real installation passes.
+Built and tested offline on 2026-12-28. **The first three of six slots are used (S1–S3, attempt 1): all completed** ("C: first round"). The other three are unused. They are not yet scored.
 
 This section replaces the older text about how C is stopped and priced. The A/B runs, figures and scores are unchanged.
 
@@ -27,7 +27,7 @@ The owner states that these six runs use the same personal Pi `openai-codex/gpt-
 
 **Not checked:** a zero credit balance, disabled automatic top-up, or any other account setting. Pi 1.11.0 reports none of them before a request: a search of its `pi-ai/dist`, `pi-coding-agent/dist/{core,modes,extensions}` and docs for `wham`, `x-codex-`, `has_credits`, `credits_balance`, `chatgpt_plan` and `plan_type` found only `plan_type`, read from an error response. `runtime-credentials.js` was not read (a deny rule covers its name). There is no balance lookup, quota gate or spending check.
 
-One thing can contradict the statement after a request: its response headers. If `x-codex-plan-type` names a plan that is not personal, or `x-codex-credits-has-credits` or `x-codex-credits-unlimited` is `true`, the run sends nothing more and is `refused` with `routeContradiction`, and every later slot and `preflight` refuses until the owner has been asked. That first request has already been sent by then. Missing headers say nothing and permit nothing. Whether the provider still sends these headers is not verified.
+One thing can contradict the statement after a request: its response headers. If `x-codex-plan-type` names a plan that is not personal, the run sends nothing more and is `refused` with `routeContradiction`, and every later slot and `preflight` refuses until the owner has been asked. That first request has already been sent by then. Missing headers say nothing and permit nothing. `x-codex-credits-has-credits` and `x-codex-credits-unlimited` are recorded but refuse nothing: that credits exist does not say that a request draws on them (corrected before the first run). No quota or usage figure gates a run, so if a window filled up on an account that had credits, the harness would not stop it.
 
 Offline preflight of the real installation, with the network denied by the operating system:
 
@@ -86,9 +86,68 @@ node spikes/lean-reviewer/replay.ts summary --check    # A/B and the scores
 
 A slot is `runs/<change>-C-<n>` in the scratch directory, made once. Its `result.json` holds the status (`completed`, `refused`, `failed` or `stuck`), minutes, fixture checks, route, Pi version, prompt hashes, requests, tool calls and refusals, usage and stop reason of each request, the list-price equivalent, contamination and the final message. Each request is priced by itself; one without usage makes the total `partial`. A run is stopped only after 30 minutes. `run … A` and `run … B` are refused; their launch code is in git at `87776ba`.
 
+### C: first round
+
+2026-12-29 UTC, Pi 1.11.0, `openai-codex/gpt-6.2-sol`, thinking `medium`, one at a time, each a fresh session.
+
+```sh
+node spikes/lean-reviewer/replay.ts selfcheck       # 22 checks passed; no model was called
+node spikes/lean-reviewer/replay.ts prepare --check # REPORT.md's tables match
+node spikes/lean-reviewer/replay.ts preflight       # "mayRun": true, "modelRequests": 0
+node spikes/lean-reviewer/replay.ts run S1 C 1      # then S2, then S3
+```
+
+**Fixtures**, the same output before the first run as in the offline preflight above: S1 `HEAD ea2dfc04d5, change 6e612011b7c8, clean, brief 2ca4614c1e36`; S2 `5d81501d75, 2807b5f97f62, b89bd447039b`; S3 `4e44b66ef1, ce9daad59fd0, 344801e3ba52`. After each run the clone and brief were unchanged.
+
+**Route**, in each `result.json`: the facts shown in the preflight above, plan `prolite`. All 47 responses had status 200 and the headers plan `prolite`, primary window 2% used, secondary 0%, `has-credits` `False`, `unlimited` `False`. No route contradiction.
+
+| run | status | verdict | requests | tool calls | refused | contaminated |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1-C-1 | completed | changes_requested | 14 | `read` 25, `grep` 7, `review_diff` 1 | none | no |
+| S2-C-1 | completed | changes_requested | 19 | `read` 28, `grep` 24, `ls` 1, `review_diff` 1 | 1: `grep` of `packages/cli/test/rules/adr-index.test.ts`, which does not exist | no |
+| S3-C-1 | completed | changes_requested | 14 | `read` 28, `grep` 17, `review_diff` 1 | none | no |
+
+Tokens, minutes and list-price equivalents are in "Runs" and "Requests of C" under "Scoring". Every request reported usage and stayed in the standard rate tier. Pi reported 0 cache-write tokens on every request; whether the provider counts writes inside fresh input is not shown.
+
+**Contamination** is what the harness checks: no tool but the four ran, no successful call resolved outside the clone and brief, and neither changed. No call was refused for a path outside, so no run tried the report, the state directory or the briefs' `Full result:` paths. The system prompt did name the run's working directory, `…/lean-reviewer/runs/<slot>/model/cwd`, and the brief's path holds `lean-reviewer/fixtures/<order>`; no tool reaches anything else there.
+
+**Required findings**, paraphrased from the final messages. All three ended with `OUTCOME: changes_requested`, said that no check was run, and gave **no notes**.
+
+- **S1-C-1:**
+  - `[wrong-behavior]` `test-line.ts:185`: if `grantTurn` and then `leaveLine` both throw, the repository lock is never released.
+  - `[wrong-behavior]` ADR 0091, line 15: it does not say that FIFO merge grants also spend the diagnostic's budget.
+  - `[missing-test]` `test-line.test.ts:795`: every assertion after the restart also passes if reconcile reserves the ticket as FIFO.
+  - `[missing-test]` `test-line.test.ts:496`: no case of a second diagnostic getting a fresh budget, or of an unused reservation going after the first grant without resetting it.
+  - `[missing-test]` `test-line.test.ts:267`: nothing asserts that a priority merge waiting on the outside lock is not granted and spends no budget.
+- **S2-C-1:**
+  - `[wrong-behavior]` `docs/adr/README.md:212`: ADR number 0090 is taken.
+  - `[wrong-behavior]` `wt/src/index.ts:27`: inherited `GIT_CONFIG_PARAMETERS` can still override the hook suppression.
+  - `[wrong-behavior]` `checks.ts:317`: Node's `spawn` can pass `NODE_V8_COVERAGE` to the child although `env` omits it.
+  - `[wrong-behavior]` `checks.ts:214`, `merge.ts:192`: a pass from before the upgrade can satisfy a check or merge after it.
+  - `[wrong-behavior]` the new ADR: it omits the scratch variables of full runs and release checks, and states the no-token claim too widely.
+  - `[missing-test]` `wt.test.ts:429`: no case starts with existing `GIT_CONFIG_COUNT` pairs.
+  - `[missing-test]` `proofs.test.ts:314`: no second check shows that it cannot see the first check's variable.
+  - `[missing-test]` `merge-candidate-checks.test.ts:380`: the command and `inheritEnv` change together, so an `inheritEnv`-only edit is not shown.
+  - `[missing-test]` `release-prepare.test.ts:154`: the no-hint assertion reads a successful bootstrap, not a failed `npm ci`.
+- **S3-C-1:**
+  - `[wrong-behavior]` `curator-defaults.ts:67`: a revision can remove a default without recording the correction, and the quote check accepts fragments of words.
+  - `[wrong-behavior]` `curator-defaults.ts:32`: two questions with the same wording collapse, and one default is lost.
+  - `[wrong-behavior]` `curator.ts:271`: a re-asked question loses its default before the question is stored, so a retry after a crash keeps the removal.
+  - `[missing-test]` `curate-env.ts:52`: the stand-in ignores `terminate`.
+  - `[missing-test]` `curator.ts:268`: no case of a lane definition whose `mustAsk` omits `public_name` and `breaking`.
+  - `[wrong-behavior]` `AGENTS.md:112`: the intake note omits the `assumeDefaults` field and that external text still needs `--external`.
+
+None of these findings was checked against the code here; scoring does that.
+
+### Harness repairs
+
+1. **Before the first run.** `contradiction()` no longer takes a credit-availability header as per-use billing. `selfcheck` now shows that such a header stops nothing, and that a plan that is not personal still does.
+2. **After all three runs.** `sentPromptSha256` was the hash of the string `undefined` (`eb045d78…`) in all three: this model gets its system prompt as a developer item of `input`, not as `instructions`. The guard now hashes that item, refuses a request without one, and `selfcheck` checks the hash against what the stub received. The three `result.json` files keep the wrong value. Their Pi session files show what was sent: in each, the system prompt's `preamble` equals the reviewer's instructions (SHA-256 `79a41adeb0c6…`, the recorded `promptSha256`), followed by Pi's `model` and `cwd` sections. The repair changes nothing that is sent.
+3. **After all three runs.** `PI_RUNS` and the two tables were added to `replay.ts`; `summary` fails if a slot's `result.json` differs from its record.
+
 ### Checks
 
-`node spikes/lean-reviewer/replay.ts selfcheck`. Every Pi process in it runs under the sandbox above, with a made-up sign-in in a temporary home.
+`node spikes/lean-reviewer/replay.ts selfcheck` after the repairs. Every Pi process in it runs under the sandbox above, with a made-up sign-in in a temporary home.
 
 ```
 ok - the barrier that the Pi runs below are under lets no connection leave this host
@@ -103,7 +162,8 @@ ok - the file tools refuse everything outside the clone and the brief
 ok - four requests go out on a verified route, with four tools and no spending decision
 ok - a used slot is refused and its record stays
 ok - the live endpoint's own settings pass the preflight, which sends nothing and takes no slot
-ok - an answer that reports credits stops the run and every later slot
+ok - an answer that only reports available credits stops nothing
+ok - an answer from a plan that is not personal stops the run and every later slot
 ok - an API key, stored or given, and a plan that is not personal are refused
 ok - another endpoint, provider or model is refused
 ok - the gate still sends nothing when the refusal does not abort Pi's request
@@ -112,20 +172,20 @@ ok - a request without usage leaves a partial total, and each request is priced 
 ok - an unexpected tool or a changed clone is contamination; no OUTCOME is a failure
 ok - a stuck run is ended and recorded, its unanswered request without usage
 ok - nothing that looks like a credential is kept
-21 checks passed; no model was called.
+22 checks passed; no model was called.
 ```
 
-- `churn check`: passed; the branch has no test file for it to run.
+- `churn check`: typecheck passed; `unit`, `rules` and `integration` had no files to run.
 - `ledger`: `6 runs; US$6.603625 settled, US$0.000000 still reserved, US$5.396375 of US$12 left.`
-- `summary --check` and `prepare --check`: the tables match.
+- `summary --write`, `summary --check` and `prepare --check`: the tables match.
 - `tsc --noEmit --target es2024 --module nodenext --strict --allowImportingTsExtensions --erasableSyntaxOnly --verbatimModuleSyntax --skipLibCheck --types node spikes/lean-reviewer/*.ts`: no output.
 
 ### Not verified
 
-- Anything against the real provider: that it accepts these requests, the usage it reports, its headers, and a sign-in renewal.
 - The model that the provider actually serves. The guard checks the model that Pi selected and names in the request; Pi 1.11.0's Codex transport does not set `responseModel`.
+- A sign-in renewal: none was observed.
 - Which ChatGPT account the sign-in belongs to, and which sign-in the curator and foreman use. The harness checks that it is the OAuth sign-in in `~/.pi/agent`, not shared with `~/.pi/agent-work`, with a personal plan claim. A copy of a work sign-in placed there would pass if its plan claim were personal.
-- Whether the account holds credits or has automatic top-up on.
+- Whether the account has automatic top-up on. The headers reported no credits; that nothing was charged rests on the owner's statement.
 
 ## Owner instructions
 
@@ -763,7 +823,7 @@ The `tsc` command of the plan on `spikes/lean-reviewer/*.ts` passed with no outp
 
 ### Not verified
 
-- Anything about Pi against the real provider.
+- Anything about Pi against the real provider (at task 4; see "C: first round").
 - The Claude exposure was not tested: no run reached its budget. It rests on the client's 200,000 compact window, its 32,000 output limit and a US$0.25 allowance for helpers.
 - Whether the deny rules cover every shell read. The audit is by command text.
 - What `claude -p` itself wrote under the owner's Claude configuration, such as its own bookkeeping in `~/.claude.json`.
@@ -806,9 +866,75 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 - **List price:** US$ is measured tokens at the price card's rates. It equals the CLI's `total_cost_usd`. The account is a subscription, so **no money was observed to be charged**, and what counts against plan limits is unavailable.
 - **Modeled:** the three "modeled" rows below. "First call cold" writes the first call's cached tokens instead of reading them, which removes the warmth A had from earlier sessions (24,881 tokens in S2 and S3) and B had (5,750). "No caching" prices every input token at US$4 per million; no launch would bill this. Its 52% shows how much B's smaller, shorter runs would matter without a cache.
 - **Cache writes are most of the bill:** US$2.89 of A's 3.74 and 2.32 of B's 2.86 (360,924 and 290,382 tokens at US$8 per million).
-- **Unavailable:** every figure for setup C, today's interactive launch, and the spiker's session.
+- **Unavailable:** today's interactive launch and the spiker's session. Setup C's figures are in the first two tables below; its findings are not scored.
 
 <!-- summary:begin -->
+
+#### Runs (A and B are the historical rows; C is `openai-codex/gpt-6.2-sol`)
+
+| run | status | minutes | model calls | tool calls | refused calls | fresh input | cache read | cache write | output | list-price equivalent US$ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1-A-1 | completed | 1.01 | 6 | 22 | 0 | 12 | 369,051 | 122,978 | 6,347 | 1.1846 |
+| S1-B-1 | completed | 0.95 | 6 | 19 | 0 | 12 | 231,987 | 93,110 | 6,134 | 0.9140 |
+| S2-B-2 | completed | 1.21 | 7 | 15 | 1 | 14 | 399,581 | 110,845 | 7,511 | 1.1170 |
+| S2-A-2 | completed | 1.24 | 10 | 36 | 5 | 20 | 950,454 | 118,564 | 8,125 | 1.3012 |
+| S3-A-3 | completed | 1.42 | 7 | 21 | 0 | 14 | 570,053 | 119,382 | 9,281 | 1.2547 |
+| S3-B-3 | completed | 0.93 | 4 | 7 | 0 | 8 | 107,958 | 86,427 | 5,954 | 0.8321 |
+| S1-C-1 | completed | 1.69 | 14 | 33 | 0 | 60,890 | 521,260 | 0 | 3,184 | 0.2057 |
+| S2-C-1 | completed | 2.79 | 19 | 54 | 1 | 114,219 | 1,376,877 | 0 | 5,618 | 0.4223 |
+| S3-C-1 | completed | 1.85 | 14 | 46 | 0 | 99,240 | 738,763 | 0 | 3,659 | 0.3089 |
+
+#### Requests of C (each priced by itself)
+
+| run | request | fresh input | cache read | cache write | output | rate tier | list-price equivalent US$ |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| S1-C-1 | 1 | 1,103 | 0 | 0 | 66 | standard | 0.002866 |
+| S1-C-1 | 2 | 15,108 | 1,100 | 0 | 70 | standard | 0.031026 |
+| S1-C-1 | 3 | 4,957 | 16,205 | 0 | 14 | standard | 0.011675 |
+| S1-C-1 | 4 | 9,249 | 21,159 | 0 | 111 | standard | 0.021724 |
+| S1-C-1 | 5 | 5,223 | 30,405 | 0 | 129 | standard | 0.014776 |
+| S1-C-1 | 6 | 5,116 | 35,625 | 0 | 262 | standard | 0.016414 |
+| S1-C-1 | 7 | 3,574 | 40,738 | 0 | 139 | standard | 0.012612 |
+| S1-C-1 | 8 | 3,988 | 44,309 | 0 | 490 | standard | 0.017307 |
+| S1-C-1 | 9 | 3,105 | 48,294 | 0 | 150 | standard | 0.012539 |
+| S1-C-1 | 10 | 3,403 | 51,396 | 0 | 352 | standard | 0.015466 |
+| S1-C-1 | 11 | 3,495 | 54,796 | 0 | 102 | standard | 0.013490 |
+| S1-C-1 | 12 | 944 | 58,288 | 0 | 116 | standard | 0.008877 |
+| S1-C-1 | 13 | 490 | 59,229 | 0 | 474 | standard | 0.011643 |
+| S1-C-1 | 14 | 1,135 | 59,716 | 0 | 709 | standard | 0.015332 |
+| S2-C-1 | 1 | 1,100 | 0 | 0 | 63 | standard | 0.002830 |
+| S2-C-1 | 2 | 15,675 | 1,097 | 0 | 71 | standard | 0.032170 |
+| S2-C-1 | 3 | 13,934 | 16,769 | 0 | 72 | standard | 0.030265 |
+| S2-C-1 | 4 | 11,102 | 30,700 | 0 | 14 | standard | 0.025414 |
+| S2-C-1 | 5 | 23,236 | 41,799 | 0 | 138 | standard | 0.052032 |
+| S2-C-1 | 6 | 4,490 | 65,032 | 0 | 141 | standard | 0.016893 |
+| S2-C-1 | 7 | 4,460 | 69,519 | 0 | 161 | standard | 0.017482 |
+| S2-C-1 | 8 | 5,056 | 73,976 | 0 | 305 | standard | 0.020560 |
+| S2-C-1 | 9 | 5,676 | 79,029 | 0 | 175 | standard | 0.021005 |
+| S2-C-1 | 10 | 3,398 | 84,702 | 0 | 389 | standard | 0.019156 |
+| S2-C-1 | 11 | 4,294 | 88,097 | 0 | 319 | standard | 0.020588 |
+| S2-C-1 | 12 | 4,146 | 92,388 | 0 | 437 | standard | 0.021901 |
+| S2-C-1 | 13 | 1,912 | 96,531 | 0 | 679 | standard | 0.020267 |
+| S2-C-1 | 14 | 3,437 | 98,440 | 0 | 249 | standard | 0.019208 |
+| S2-C-1 | 15 | 2,626 | 101,874 | 0 | 431 | standard | 0.019749 |
+| S2-C-1 | 16 | 4,399 | 104,497 | 0 | 78 | standard | 0.020028 |
+| S2-C-1 | 17 | 1,259 | 108,893 | 0 | 575 | standard | 0.019157 |
+| S2-C-1 | 18 | 3,239 | 110,149 | 0 | 541 | standard | 0.022903 |
+| S2-C-1 | 19 | 780 | 113,385 | 0 | 780 | standard | 0.020699 |
+| S3-C-1 | 1 | 1,103 | 0 | 0 | 66 | standard | 0.002866 |
+| S3-C-1 | 2 | 15,353 | 1,100 | 0 | 74 | standard | 0.031556 |
+| S3-C-1 | 3 | 6,239 | 16,450 | 0 | 75 | standard | 0.014873 |
+| S3-C-1 | 4 | 7,096 | 22,686 | 0 | 75 | standard | 0.017211 |
+| S3-C-1 | 5 | 6,062 | 29,779 | 0 | 14 | standard | 0.015242 |
+| S3-C-1 | 6 | 18,732 | 35,838 | 0 | 161 | standard | 0.042658 |
+| S3-C-1 | 7 | 10,537 | 54,567 | 0 | 213 | standard | 0.028661 |
+| S3-C-1 | 8 | 9,700 | 65,101 | 0 | 255 | standard | 0.028460 |
+| S3-C-1 | 9 | 6,968 | 74,798 | 0 | 219 | standard | 0.023606 |
+| S3-C-1 | 10 | 899 | 81,763 | 0 | 516 | standard | 0.015134 |
+| S3-C-1 | 11 | 4,565 | 82,659 | 0 | 407 | standard | 0.021466 |
+| S3-C-1 | 12 | 2,936 | 87,221 | 0 | 321 | standard | 0.017804 |
+| S3-C-1 | 13 | 6,496 | 90,154 | 0 | 543 | standard | 0.027437 |
+| S3-C-1 | 14 | 2,554 | 96,647 | 0 | 720 | standard | 0.021973 |
 
 #### Savings per matched change (measured; US$ is list price on measured tokens)
 
@@ -839,11 +965,11 @@ node spikes/lean-reviewer/replay.ts summary --check   # fails if they differ
 
 | recorded finding | defect | A | B | C |
 | --- | --- | --- | --- | --- |
-| S1.1 | the restart test passes even if priority is lost | missed | missed | not run |
-| S2.1 | ADR number 0090 is taken | required | required | not run |
-| S3.1 | same-worded questions collapse into one default | missed | note | not run |
-| S3.2 | no test of must-ask after a lane definition | required | required | not run |
-| S3.3 | no test that a grant's answers are left out | required | note | not run |
+| S1.1 | the restart test passes even if priority is lost | missed | missed | not scored |
+| S2.1 | ADR number 0090 is taken | required | required | not scored |
+| S3.1 | same-worded questions collapse into one default | missed | note | not scored |
+| S3.2 | no test of must-ask after a lane definition | required | required | not scored |
+| S3.3 | no test that a grant's answers are left out | required | note | not scored |
 
 | count | A | B |
 | --- | --- | --- |
@@ -917,12 +1043,12 @@ Not removable, or not shown to be:
 
 ## What a Pi review worker would need
 
-Read from the code and the harness; **nothing was run against the real provider.**
+Read from the code and the harness, before any run against the real provider (the runs since are under "C: first round").
 
 - **An adapter.** Attempts launch only `claude-code` or `stub` (`packages/cli/src/start.ts:240`). Pi today runs the curator, foreman and lead in print mode from the CLI, not as attempts in a terminal.
 - **Permissions.** No shell and no built-in tools: `isolation()` in `packages/cli/src/pi.ts` and an extension's own tools. Paths confined by `reader.ts`, plus the brief. The role's deny globs must reach that reader; the spike passed none. Today's reviewer may also read `main:docs/rules-catalogue.md` and `git log HEAD..*`, and may search memory: C's four tools have none of these.
 - **Limits.** `spawnPi` has a time limit and a `Spend` begin/settle hook. It has no dollar budget: the spike's guard aborts a request in `before_provider_request` (throwing there does not stop it). Its bound rests on an assumed 20,000 hidden input tokens.
-- **Report format.** The final message must keep what Churn reads from a review: the `required [kind]` and `note` lines and the last `OUTCOME:` line, saved as the attempt's result. A Pi reviewer's output was never produced.
+- **Report format.** The final message must keep what Churn reads from a review: the `required [kind]` and `note` lines and the last `OUTCOME:` line, saved as the attempt's result. The three C runs of the spike ended with such lines.
 - **Usage.** `pi.ts` already sums tokens, cache lifetimes and model calls from Pi's JSON output. Attempt usage is read from a Claude transcript, so the adapter needs its own reading, and a meaning for "refused calls".
 - **Account.** The account's Pi sign-in (ADR 0068); a work installation also needs its gateway route, which was not looked at.
 
@@ -955,9 +1081,9 @@ node spikes/lean-reviewer/replay.ts summary [--check]
 
 - **A and B against today's launch:** print mode, stream-JSON output, a budget, no session persistence, the limits in `CLAUDE_CONTROLS`, extra `Read` denies, an empty memory store and stand-in hooks, no account MCP server ("Setups").
 - **B against A:** the table above, and a budget of US$2 instead of 2.50.
-- **C:** never launched; `run` refuses it.
+- **C:** then never launched. It has run since: "C: first round".
 
-**Unverified claims** are those under "Not verified" and "Unavailable", and: the component sizes (estimated by characters), the narrow trim's savings and effect, anything about Pi with the real provider, the scores (one judge, not the recorded reviewers), the `withRevisions` finding, which no later change was seen to confirm, and every finding's behavior, since no fixture test was run.
+**Unverified claims** are those under "Not verified" and "Unavailable", and: the component sizes (estimated by characters), the narrow trim's savings and effect, setup C's findings, which are not scored, the scores (one judge, not the recorded reviewers), the `withRevisions` finding, which no later change was seen to confirm, and every finding's behavior, since no fixture test was run.
 
 ### Checks at task 5
 
