@@ -369,7 +369,8 @@ function inclusiveMs({ nodes, samples, timeDeltas }: Profile, names: string[]) {
   return times;
 }
 
-test("the time of the command, by phase", (t) => {
+// Only on request: under `--cpu-prof` the command sometimes never ends on a busy machine, and nothing here is asserted.
+test("the time of the command, by phase", { skip: process.env.CHURN_REPORT_BENCHMARK !== "1" }, (t) => {
   const five = (options: string[] = []) => {
     const runs = Array.from({ length: 5 }, () => Math.round(report([], options).ms));
     return { runs, median: runs.toSorted((a, b) => a - b)[2] };

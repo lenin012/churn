@@ -16,7 +16,7 @@ How long `churn report --days 30 --json` takes, before and after its Git work wa
 | Database | 1,822,720 bytes |
 | Expected in the window | 150 landed, 1,400 changed lines, 1,063 runs, 170 settled orders |
 
-The file spawns the command twelve times: once for the figures, five times without and five times with `--previous` for the wall times, and once for the profile. The baseline, from before `--previous`, spawned it seven times, at about 5 s each. The file's total run time was not measured.
+With `CHURN_REPORT_BENCHMARK=1`, the file spawns the command twelve times: once for the figures, five times without and five times with `--previous` for the wall times, and once for the profile. Without the variable it spawns the command once, for the figures, and skips the timings. The baseline, from before `--previous`, spawned it seven times, at about 5 s each. The file's total run time was not measured.
 
 ## Machine
 
@@ -27,10 +27,12 @@ Apple M4 Pro, 12 CPUs, 24 GB, macOS (Darwin 27.3.0), Node v24.20.0, git 2.50.1 (
 From the repository root:
 
 ```sh
-cd packages/cli && node --import tsx --test test/integration/report-performance.test.ts
+cd packages/cli && CHURN_REPORT_BENCHMARK=1 node --import tsx --test test/integration/report-performance.test.ts
 ```
 
-In a factory worker, the same file runs with `churn check integration packages/cli/test/integration/report-performance.test.ts`. Either way the figures are written to `node_modules/.cache/report-performance.json` at the worktree root.
+The figures are written to `node_modules/.cache/report-performance.json` at the worktree root.
+
+The timings run only with `CHURN_REPORT_BENCHMARK=1`. A check does not set it, so the gate and `churn check integration` skip them: on a busy machine the run under `--cpu-prof` sometimes never ends. In the stuck process the main thread waits for a lock in `crypto.getHashes()` and the profiler's signal interrupts it again and again (Node v24.20.0, macOS 27.3.1).
 
 ## Baseline
 
