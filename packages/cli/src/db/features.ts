@@ -1,8 +1,10 @@
 // Which work orders belong to a feature, and the ADR numbers that they were given.
 import type { AdrNumbering } from "@churn/contracts";
 import type { FeatureDraft } from "../draft.ts";
-import { type Db, transaction } from "./connection.ts";
-import type { Order } from "./orders.ts";
+import { type Db, now, transaction } from "./connection.ts";
+import { insertOrder, type Order, type Provenance } from "./orders.ts";
+import { requestById, requestEntries, type RequestRow } from "./requests.ts";
+import { addTask } from "./tasks.ts";
 
 /** A work order to make from a draft. `after` holds the ids, within the draft, of those it waits for. */
 export interface DraftOrder {
@@ -112,6 +114,96 @@ export function setFeatureBase(db: Db, featureId: string, commit: string): strin
 export function setLanding(db: Db, orderId: string, commit: string) {
   const { changes } = db.prepare("UPDATE feature_slices SET landing_commit = ? WHERE order_id = ?").run(commit, orderId);
   if (!changes) throw new Error(`work order ${orderId} is not a slice of a feature`);
+}
+
+/**
+ * Creates the work orders of a waiting draft, and marks the request handed in. One that already is gives none.
+ * `ordersOf` must list an order after those it waits for. With `featureOfDraft`, the orders are slices of the feature
+ * that it gives, and the last order returned lands the feature once every slice has merged.
+ */
+export function handIn(
+  db: Db,
+  requestId: string,
+  factory: {
+    id: string;
+    hash: string;
+    leadPid?: number;
+    homeCommit?: string | null;
+    lane?: string | null;
+    homePatch?: boolean;
+    reviewedPatch?: boolean;
+    provenance?: Provenance;
+    /** `highest` is the highest ADR number on the default branch. It is read only for an order that writes an ADR. */
+    adrNumbering?: AdrNumbering & { highest: () => number };
+  },
+  ordersOf: (entries: RequestRow["entries"]) => DraftOrder[],
+  featureOfDraft?: (entries: RequestRow["entries"]) => DraftFeature | undefined,
+): { orderId: string; slug: string; waits: boolean }[] {
+  return transaction(db, () => {
+    const { repo, state } = requestById(db, requestId);
+    if (state === "handed_in") return [];
+    if (state !== "drafted") throw new Error(`request ${requestId} is ${state}`);
+    const made = new Map<string, string>();
+    const entries = requestEntries(db, requestId);
+    const feature = featureOfDraft?.(entries);
+    if (feature) {
+      db.prepare("INSERT INTO features (request_id, repo, title, target, brief, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        requestId, repo, feature.title, feature.target, JSON.stringify(feature.brief), now());
+    }
+    let highest: number | undefined;
+    const reserveAdrs = (orderId: string, adrs: string[]) => {
+      // A draft that was stored before blank descriptions were refused takes no number for one.
+      const decisions = adrs.filter((decision) => decision.trim());
+      if (!factory.adrNumbering || !decisions.length) return;
+      const { directory, filenamePattern } = factory.adrNumbering;
+      highest ??= factory.adrNumbering.highest();
+      // By the factory and not the repository's path, which a moved checkout changes.
+      const { reserved } = db
+        .prepare("SELECT MAX(number) AS reserved FROM adr_numbers JOIN orders USING (order_id) WHERE factory = ?")
+        .get(factory.id)!;
+      const first = Math.max(highest, Number(reserved ?? 0)) + 1;
+      const insert = db.prepare(
+        `INSERT INTO adr_numbers (order_id, number, decision, directory, filename_pattern, reserved_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      decisions.forEach((decision, index) => {
+        insert.run(orderId, first + index, decision, directory, filenamePattern, now());
+      });
+    };
+    const orders = ordersOf(entries).map(({ id, after, adrs = [], ...order }) => {
+      const dependsOn = [...new Set(after)].map((other) => made.get(other)!);
+      const { orderId, slug } = insertOrder(db, {
+        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn, leadPid: factory.leadPid,
+        homeCommit: factory.homeCommit, lane: factory.lane, homePatch: factory.homePatch, reviewedPatch: factory.reviewedPatch,
+        provenance: factory.provenance,
+      });
+      made.set(id, orderId);
+      reserveAdrs(orderId, adrs);
+      if (feature) {
+        db.prepare("INSERT INTO feature_slices (order_id, feature_id, slice_id) VALUES (?, ?, ?)").run(orderId, requestId, id);
+      }
+      return { orderId, slug, waits: dependsOn.length > 0 };
+    });
+    if (feature) {
+      const { role, brief, checks, ...order } = feature.landing;
+      const { orderId, slug, eventId } = insertOrder(db, {
+        ...order, factory: factory.id, repo, direct: false, definitionHash: factory.hash, dependsOn: [...made.values()],
+        kind: "feat", need: feature.brief.need, leadPid: factory.leadPid, homeCommit: factory.homeCommit, lane: factory.lane,
+        provenance: factory.provenance,
+      });
+      const n = addTask(db, orderId, { role, brief, checks });
+      // Its first task starts once the slices have merged, without asking the foreman.
+      db.prepare("INSERT INTO queued_starts (order_id, n, event_id, queued_at) VALUES (?, ?, ?, ?)").run(
+        orderId, n, eventId, now());
+      db.prepare("UPDATE features SET landing_order_id = ? WHERE request_id = ?").run(orderId, requestId);
+      orders.push({ orderId, slug, waits: true });
+    }
+    const link = db.prepare("INSERT INTO request_orders (order_id, request_id) VALUES (?, ?)");
+    for (const { orderId } of orders) link.run(orderId, requestId);
+    db.prepare("UPDATE requests SET state = 'handed_in', lane = ?, updated_at = ? WHERE request_id = ?")
+      .run(factory.lane ?? null, now(), requestId);
+    return orders;
+  });
 }
 
 export function setOneOrderFeature(db: Db, orderId: string, requestId: string, roles: { reviewer: string; verifier: string }) {

@@ -508,3 +508,63 @@ export function isLaunched(db: Db, attemptId: string): boolean {
 export function setLaunched(db: Db, attemptId: string): void {
   db.prepare("UPDATE attempts SET launched_at = ? WHERE attempt_id = ?").run(now(), attemptId);
 }
+
+export function setSession(
+  db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string, promptCacheTtl?: "5m" | "1h",
+) {
+  db.prepare("UPDATE attempts SET session_id = ?, resumed = ?, harness = ?, prompt_cache_ttl = ? WHERE attempt_id = ?")
+    .run(sessionId, Number(resumed), harness, promptCacheTtl ?? null, attemptId);
+}
+
+/** The attempt of the order that ran before this one, leaving out those that did not start. */
+export function previousAttempt(db: Db, attemptId: string) {
+  const row = db
+    .prepare(
+      `SELECT before.attempt_id AS attemptId, role, tasks.state AS taskState, before.result, before.outcome,
+         before.session_id AS sessionId, before.run_dir AS runDir, before.minutes, before.started_at AS startedAt,
+         before.ended_at AS endedAt
+       FROM attempts this JOIN attempts before ON before.order_id = this.order_id AND before.rowid < this.rowid
+       JOIN tasks ON tasks.task_id = before.task_id
+       WHERE this.attempt_id = ? AND before.result != 'not_started'
+       ORDER BY before.rowid DESC LIMIT 1`,
+    )
+    .get(attemptId);
+  return row && ({ ...row } as unknown as {
+    attemptId: string; role: string; taskState: string; result: string; outcome: string | null;
+    sessionId: string | null; runDir: string; minutes: number; startedAt: string; endedAt: string | null;
+  });
+}
+
+/** What the newest completed review of the order said, and the commit that it read. */
+export function reviewReport(db: Db, orderId: string):
+  | { outcome: string; summary: string; findings: Finding[] | null; commit: string | null; runDir: string }
+  | undefined {
+  const review = latestReview(db, orderId);
+  if (!review) return undefined;
+  const row = db
+    .prepare("SELECT summary, findings, base_commit AS commitId, run_dir FROM attempts WHERE attempt_id = ?")
+    .get(review.attemptId)!;
+  return {
+    outcome: review.outcome,
+    summary: (row.summary as string | null) ?? "",
+    findings: findingsOf(row.findings),
+    commit: row.commitId as string | null,
+    runDir: row.run_dir as string,
+  };
+}
+
+/**
+ * The findings that the next review of the order must answer to: none where its newest review has no records, else the
+ * last record of each id of all its reviews, so that an id is not used again after it was fixed.
+ */
+export function earlierFindings(db: Db, orderId: string): Finding[] {
+  if (!reviewReport(db, orderId)?.findings) return [];
+  // Every record, also those that are fixed: their ids stay taken.
+  const rows = db
+    .prepare(
+      `SELECT findings FROM attempts WHERE order_id = ? AND reviewed_change IS NOT NULL AND findings IS NOT NULL
+       ORDER BY rowid`,
+    )
+    .all(orderId);
+  return [...new Map(rows.flatMap((row) => findingsOf(row.findings)!).map((finding) => [finding.id, finding])).values()];
+}

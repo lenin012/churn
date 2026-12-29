@@ -5,6 +5,8 @@ import type { LaneDefinitionDraft, OrderDraft, TakenDefault } from "../draft.ts"
 import { canonical } from "../project-home.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import { addOutbox } from "./outbox.ts";
+import { dropSupervised, staleIntents, stalePackets } from "./supervision.ts";
+import type { Ticket } from "./test-line.ts";
 
 /** Stores a newer draft of a request that still waits, which changes its revision. */
 export function refreshDraft(db: Db, requestId: string, order: OrderDraft) {
@@ -142,6 +144,38 @@ export function failRequest(db: Db, requestId: string, reason: string, runnerPid
       )
       .run(reason, now(), requestId, runnerPid ?? null);
     if (changes) addOutbox(db, "request.failed", { repo: requestById(db, requestId).repo, id: requestId, state: "failed" });
+  });
+}
+
+/**
+ * Ends a request that was not handed in. Its record stays. Returns the process group of its runner, unless that is this
+ * process. One without a start time is never signalled, so it is returned only for a request that was running, whose
+ * curator may still run.
+ */
+export function discardRequest(db: Db, requestId: string): Pick<Ticket, "group" | "groupStarted"> | undefined {
+  return transaction(db, () => {
+    const { state } = requestById(db, requestId);
+    if (state === "handed_in") {
+      const orders = db.prepare(
+        `SELECT order_id FROM request_orders WHERE request_id = ?1
+         UNION SELECT order_id FROM one_order_features WHERE request_id = ?1
+         UNION SELECT landing_order_id FROM features WHERE request_id = ?1 AND landing_order_id IS NOT NULL
+         UNION SELECT order_id FROM feature_slices WHERE feature_id = ?1`,
+      ).all(requestId).map((row) => row.order_id as string);
+      throw new Error(orders.length
+        ? `request ${requestId} is handed_in. Cancel its work orders with \`churn cancel <order id>\`: ${orders.join(", ")}`
+        : `request ${requestId} is handed_in, and no record links it to its work orders. Find them with \`churn roster\``);
+    }
+    if (state === "discarded") throw new Error(`request ${requestId} is discarded`);
+    const { pid, started } = db
+      .prepare("SELECT runner_pid AS pid, runner_started AS started FROM requests WHERE request_id = ?")
+      .get(requestId) as { pid: number; started: string | null };
+    db.prepare("UPDATE requests SET state = 'discarded', updated_at = ? WHERE request_id = ?").run(now(), requestId);
+    dropSupervised(db, requestId);
+    staleIntents(db, requestId, null);
+    stalePackets(db, requestId, null);
+    if (pid === process.pid || (started === null && state !== "running")) return;
+    return { group: pid, groupStarted: started };
   });
 }
 

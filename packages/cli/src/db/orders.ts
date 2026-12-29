@@ -1,9 +1,14 @@
 // The records of work orders: their state, blocks, dependencies and revisions.
 import { createHash } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
+import { isCharged, reviewState, shownSummary } from "./attempts.ts";
 import { type Db, now, transaction } from "./connection.ts";
 import { insertInput } from "./events.ts";
+import { isLanding, oneOrderFeature } from "./features.ts";
+import { reviewRefusal } from "./merges.ts";
 import { addOutbox } from "./outbox.ts";
+import { openRevision, ownerGateRefusal, revisionRefusal } from "./owner-gates.ts";
+import type { Request } from "./requests.ts";
 
 export function orderOfAttempt(db: Db, attemptId: string): Order {
   const row = db.prepare("SELECT order_id FROM attempts WHERE attempt_id = ?").get(attemptId)!;
@@ -246,6 +251,77 @@ export function block(
 /** The commit that the merged order landed, or null if it landed none. */
 export function mergedCommit(db: Db, orderId: string): string | null {
   return db.prepare("SELECT merged_commit FROM orders WHERE order_id = ?").get(orderId)!.merged_commit as string | null;
+}
+
+/** What the foreman is told about a work order. */
+export function orderHistory(db: Db, orderId: string, { gate = false } = {}) {
+  return transaction(db, () => {
+    const first = db
+      .prepare("SELECT event_id, payload, created_at FROM events WHERE order_id = ? AND kind = 'input' ORDER BY rowid LIMIT 1")
+      .get(orderId);
+    const input = first
+      ? (JSON.parse(first.payload as string) as { direct?: boolean; provenance?: Provenance })
+      : undefined;
+    // A handed-in request is never updated again, so this is when it was handed in.
+    const request = db
+      .prepare(
+        `SELECT origin, updated_at AS at, requests.lane FROM request_orders JOIN requests USING (request_id)
+         WHERE order_id = ?`,
+      )
+      .get(orderId);
+    const attempts = db
+      .prepare(
+        `SELECT attempt_id, task_id, result, outcome, summary, findings, head_commit, ${isCharged} AS charged
+         FROM attempts WHERE order_id = ? ORDER BY rowid`,
+      )
+      .all(orderId);
+    const commit = attempts.findLast((attempt) => attempt.head_commit)?.head_commit as string | undefined;
+    return {
+      order: orderById(db, orderId),
+      firstInput: first?.event_id as string | undefined,
+      direct: Boolean(input?.direct),
+      provenance: input?.provenance,
+      createdAt: first?.created_at as string | undefined,
+      request: request && ({ ...request } as { origin: Request["origin"]; at: string; lane: string | null }),
+      tasks: db
+        .prepare(
+          `SELECT task_id, n, role, stage, state, brief, retired_by, retired_at, retired_reason FROM tasks
+           WHERE order_id = ? ORDER BY n`,
+        )
+        .all(orderId)
+        .map((task) => ({
+          n: task.n as number,
+          role: task.role as string,
+          stage: task.stage as string | null,
+          state: task.state as string,
+          retired: task.retired_at === null
+            ? null
+            : { by: task.retired_by as string, at: task.retired_at as string, reason: task.retired_reason as string },
+          brief: task.brief as string,
+          used: attempts.filter((a) => a.task_id === task.task_id && a.charged).length,
+          attempts: attempts
+            .filter((a) => a.task_id === task.task_id)
+            .map((a) => ({
+              attemptId: a.attempt_id as string,
+              result: a.result as string,
+              outcome: a.outcome as string | null,
+              summary: shownSummary(a),
+            })),
+        })),
+      newestAttempt: attempts.at(-1)?.attempt_id as string | undefined,
+      ...reviewState(db, orderId),
+      revision: openRevision(db, orderId),
+      approvalCounts: !openRevision(db, orderId) && !reviewRefusal(db, orderId),
+      ungated: ownerGateRefusal(db, orderId, gate) ?? revisionRefusal(db, orderId, true),
+      landing: isLanding(db, orderId),
+      verifier: oneOrderFeature(db, orderId)?.verifier,
+      commit,
+      proofs: db
+        .prepare("SELECT name, passed FROM proofs WHERE order_id = ? AND commit_sha = ? ORDER BY rowid")
+        .all(orderId, commit ?? "")
+        .map((proof) => ({ name: proof.name as string, passed: Boolean(proof.passed) })),
+    };
+  });
 }
 
 export function orderRevision(db: Db, orderId: string): string | undefined {

@@ -70,3 +70,36 @@ The self-test passes a small valid pair, then rejects each of these:
 - `supervision.ts`: `supervisionCursor`, `setSupervisionCursor`, `Supervised`, `supervisedRows`, `storeSupervised`, `dropSupervised`, `staleIntents`, `addIntent`, `orderFacts`, `Intent`, `intentById`, `setIntent`, `StoredPacket`, `reviveIntents`, `addPacket`, `packetRows`, `packetById`, `closePacket`, `stalePackets`, `blockFacts`, `supervisionDue`, `pendingIntents`, `setDue`, `addMilestone`, `milestoneRows`
 - `repository-records.ts`: `isMoved`, `ofMovedRepos`, `recordTables`, `recordsOf`, `moveRefusal`, `runningRefusal`, `quietRefusal`, `deleteRecords`, `movedRow`, `copyRecords`, `dropRecords`, `openRepos`, `recordRepos`
 - `reporting.ts`: `rosterRows`, `traceRows`, `Active`, `activeRows`, `timingRecords`, `reportRecords`
+
+## Sizes
+
+Bytes of each module in `packages/cli/src/db/`, from `ls -l`. Each is under 40,000.
+
+| Module | Bytes |
+|---|---|
+| `migrations.ts` | 31,662 |
+| `connection.ts` | 4,546 |
+| `outbox.ts` | 4,600 |
+| `attempt-claims.ts` | 7,089 |
+| `attempts.ts` | 26,830 |
+| `proofs.ts` | 5,525 |
+| `orders.ts` | 15,959 |
+| `metrics.ts` | 8,526 |
+| `features.ts` | 10,299 |
+| `lead.ts` | 10,317 |
+| `events.ts` | 3,213 |
+| `locks.ts` | 1,701 |
+| `owner-gates.ts` | 11,156 |
+| `owner-stops.ts` | 18,581 |
+| `test-line.ts` | 5,571 |
+| `merges.ts` | 17,827 |
+| `runtime-waits.ts` | 4,255 |
+| `full-runs.ts` | 9,723 |
+| `home-patches.ts` | 4,857 |
+| `tasks.ts` | 9,755 |
+| `queue.ts` | 11,154 |
+| `requests.ts` | 10,707 |
+| `delegation.ts` | 14,821 |
+| `supervision.ts` | 12,037 |
+| `repository-records.ts` | 9,224 |
+| `reporting.ts` | 19,861 |

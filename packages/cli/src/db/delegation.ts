@@ -3,7 +3,8 @@ import type { SQLOutputValue } from "node:sqlite";
 import type { Reservation } from "../delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "../delegation.ts";
 import { type Db, now, transaction } from "./connection.ts";
-import type { Order } from "./orders.ts";
+import { type Order, orderRevision } from "./orders.ts";
+import { requestRevision, requestRows } from "./requests.ts";
 
 export function reservationById(db: Db, launchId: string): Reservation | undefined {
   const row = db.prepare("SELECT * FROM reservations WHERE launch_id = ?").get(launchId);
@@ -175,6 +176,17 @@ export function confirmationById(db: Db, confirmationId: string): (Confirmation 
 
 export function useConfirmation(db: Db, confirmationId: string, at: Date): void {
   db.prepare("UPDATE confirmations SET used_at = ? WHERE confirmation_id = ?").run(at.toISOString(), confirmationId);
+}
+
+/** The work order or request that an operation names, or nothing for one that does not exist yet. */
+export function targetOf(db: Db, id: string): { repo: string; revision?: string; requestId?: string } | undefined {
+  const order = db.prepare("SELECT repo FROM orders WHERE order_id = ?").get(id);
+  if (order) {
+    const made = db.prepare("SELECT request_id FROM request_orders WHERE order_id = ?").get(id);
+    return { repo: order.repo as string, revision: orderRevision(db, id), requestId: made?.request_id as string | undefined };
+  }
+  const request = requestRows(db).find((row) => row.requestId === id);
+  return request && { repo: request.repo, revision: requestRevision(request), requestId: id };
 }
 
 /** A request or work order that was delegated under a grant. */

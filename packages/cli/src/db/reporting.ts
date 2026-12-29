@@ -1,13 +1,19 @@
-// What the roster, its trace and an update read of the work orders.
+// What the roster, its trace, an update, `churn timing` and `churn report` read of the work orders.
 import type { SQLOutputValue } from "node:sqlite";
-import { isPendingStop, shownSummary, unfinished } from "./attempts.ts";
+import type { ModelPart } from "@churn/contracts";
+import { findingLines } from "../review-findings.ts";
+import { TOO_LARGE } from "../review.ts";
+import { findingsOf, isPendingStop, shownSummary, type StopCause, unfinished } from "./attempts.ts";
 import { type Db, transaction } from "./connection.ts";
 import { wasDecided } from "./events.ts";
 import { landingOf } from "./features.ts";
+import type { RunResult } from "./full-runs.ts";
 import { homePatchOf } from "./home-patches.ts";
 import { alive } from "./locks.ts";
-import { foremanRun, mergeLives, mergeRefusal, mergeUnderWay } from "./merges.ts";
-import { isOwnerInput, type OwnerStep, ownerStep, waitsFor, withStep } from "./orders.ts";
+import { foremanRun, type MergeFailure, mergeLives, mergeRefusal, mergeUnderWay } from "./merges.ts";
+import {
+  type BlockCause, isOwnerInput, type Order, type OwnerAction, type OwnerStep, ownerStep, waitsFor, withStep,
+} from "./orders.ts";
 import { ownerHold } from "./owner-stops.ts";
 import { fileProof } from "./proofs.ts";
 import { queuedTasks, startable } from "./queue.ts";
@@ -172,4 +178,154 @@ export function activeRows(db: Db): Active[] {
     .filter((row) => row.lead_pid != null && alive(row.lead_pid as number))
     .map((row) => active("lead", row.order_id!, row.factory!));
   return [...attempts, ...merges, ...tickets, ...requests, ...leads];
+}
+
+/**
+ * What `churn timing` reads: every work order with the feature it belongs to, its attempts, its merges' checks, and the
+ * curator and foreman runs.
+ */
+export function timingRecords(db: Db) {
+  const all = <T>(sql: string) => db.prepare(sql).all().map((row) => ({ ...row }) as unknown as T);
+  type AttemptRow = {
+    attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
+    baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
+    inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
+    outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
+    stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
+    cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; tokensLowerBound: number | null;
+    modelParts: string | null; harness: string | null; modelSource: "restored" | "inferred" | null;
+    promptCacheTtl: "5m" | "1h" | null;
+  };
+  return transaction(db, () => ({
+    orders: all<{
+      orderId: string; repo: string; slug: string; title: string; state: Order["state"]; createdAt: string;
+      updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
+      featureTitle: string | null; landing: number; lane: string | null; blockCause: BlockCause | null;
+      ownerActionKind: OwnerAction["kind"] | null; homePatch: number; requestId: string | null; handedInAt: string | null;
+      landedLines: number | null; restoredLandedAt: string | null;
+      restoredLines: number | null; firstPass: 0 | 1 | null; restoredFirstPass: 0 | 1 | null;
+    }>(
+      `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
+         updated_at AS updatedAt, merged_commit AS mergedCommit,
+         (SELECT at FROM outbox WHERE name = 'order.merged' AND json_extract(data, '$.id') = orders.order_id) AS mergedAt,
+         COALESCE(features.request_id, one.request_id) AS featureId,
+         CASE WHEN one.order_id IS NULL THEN features.title ELSE orders.title END AS featureTitle,
+         features.landing_order_id IS orders.order_id OR one.order_id IS NOT NULL AS landing,
+         orders.lane, block_cause AS blockCause, json_extract(owner_action, '$.action.kind') AS ownerActionKind,
+         EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id) AS homePatch,
+         COALESCE(features.request_id, one.request_id, link.request_id) AS requestId,
+         (SELECT updated_at FROM requests WHERE state = 'handed_in'
+            AND requests.request_id = COALESCE(features.request_id, one.request_id, link.request_id)) AS handedInAt,
+         (SELECT changed_lines FROM default_landings WHERE default_landings.order_id = orders.order_id
+            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS landedLines,
+         (SELECT committed_at FROM restored_landings restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit) AS restoredLandedAt,
+         (SELECT value FROM restored_landing_metrics restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit AND metric = 'changed_lines') AS restoredLines,
+         (SELECT first_pass FROM default_landings WHERE default_landings.order_id = orders.order_id
+            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS firstPass,
+         (SELECT value FROM restored_landing_metrics restored WHERE restored.order_id = orders.order_id
+            AND restored.commit_sha = orders.merged_commit AND metric = 'first_pass') AS restoredFirstPass
+       FROM orders
+       LEFT JOIN features ON features.landing_order_id = orders.order_id
+         OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)
+       LEFT JOIN one_order_features one ON one.order_id = orders.order_id
+       LEFT JOIN request_orders link ON link.order_id = orders.order_id
+       ORDER BY orders.rowid`,
+    ),
+    attempts: all<AttemptRow>(
+      `SELECT attempt_id AS attemptId, order_id AS orderId, task_id AS taskId, outcome, stopped_by AS stoppedBy, role,
+         result, started_at AS startedAt, ended_at AS endedAt,
+         base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
+         input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
+         model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
+         cache_creation_1h_tokens AS cacheCreation1hTokens, tokens_lower_bound AS tokensLowerBound,
+         model_parts AS modelParts, harness, model_source AS modelSource, prompt_cache_ttl AS promptCacheTtl
+       FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
+    ).map(({ modelParts, ...attempt }) => ({
+      ...attempt,
+      modelParts: modelParts === null ? null : (JSON.parse(modelParts) as ModelPart[]),
+    })),
+    gates: all<{ orderId: string; startedAt: string; endedAt: string }>(
+      "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
+    ),
+    piRuns: all<{
+      runId: string; kind: "curator" | "foreman"; orderId: string | null; requestId: string | null; repo: string;
+      startedAt: string; endedAt: string; model: string | null; modelCalls: number | null; inputTokens: number | null;
+      cacheReadTokens: number | null; cacheCreationTokens: number | null; outputTokens: number | null;
+      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; harness: "pi";
+    }>(
+      // Curator and foreman runs always run on pi.
+      `SELECT 'pi' AS harness, run_id AS runId, pi_runs.kind, pi_runs.order_id AS orderId, pi_runs.request_id AS requestId,
+         COALESCE(orders.repo, requests.repo) AS repo, started_at AS startedAt, ended_at AS endedAt, model,
+         model_calls AS modelCalls, input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens,
+         cache_creation_5m_tokens AS cacheCreation5mTokens, cache_creation_1h_tokens AS cacheCreation1hTokens
+       FROM pi_runs
+       LEFT JOIN orders ON orders.order_id = pi_runs.order_id
+       LEFT JOIN requests ON requests.request_id = pi_runs.request_id
+       ORDER BY pi_runs.rowid`,
+    ),
+  }));
+}
+
+/**
+ * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
+ * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
+ * except the summaries and finding records of the reviews that did not approve, from which the report counts finding
+ * kinds (ADR 0096).
+ */
+export function reportRecords(db: Db, repo: string) {
+  const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);
+  const ofRepo = "(SELECT order_id FROM orders WHERE repo = ?)";
+  return transaction(db, () => {
+    const records = timingRecords(db);
+    const orders = records.orders.filter((order) => order.repo === repo);
+    const ids = new Set(orders.map((order) => order.orderId));
+    return {
+      orders,
+      attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
+      gates: records.gates.filter((gate) => ids.has(gate.orderId)),
+      piRuns: records.piRuns.filter((run) => run.repo === repo),
+      // With records, only their lines: a kind that the prose repeats is not counted twice.
+      reviewReports: all<{ orderId: string; endedAt: string; summary: string | null; findings: string | null }>(
+        `SELECT order_id AS orderId, ended_at AS endedAt, summary, findings FROM attempts
+         WHERE result = 'reported' AND outcome IN ('changes_requested', '${TOO_LARGE}') AND order_id IN ${ofRepo}
+         ORDER BY rowid`,
+      ).map(({ findings, ...report }) => {
+        const found = findingsOf(findings);
+        return found ? { ...report, summary: findingLines(found).join("\n") } : report;
+      }),
+      changes: all<{ name: "order.blocked" | "order.reopened" | "order.merged"; orderId: string; at: string }>(
+        `SELECT name, json_extract(data, '$.id') AS orderId, at FROM outbox
+         WHERE name IN ('order.blocked', 'order.reopened', 'order.merged') AND json_extract(data, '$.id') IN ${ofRepo}
+         ORDER BY seq`,
+      ),
+      startedAttempts: all<{ id: string }>(
+        `SELECT json_extract(data, '$.id') AS id FROM outbox
+         WHERE name = 'attempt.started' AND json_extract(data, '$.orderId') IN ${ofRepo} ORDER BY seq`,
+      ).map(({ id }) => id),
+      // `delegated` is the grant of an input that the factory added, and `cause` is that of a failed merge.
+      events: all<{
+        orderId: string; kind: "input" | "merge_failed"; delegated: string | null; cause: MergeFailure["cause"] | null;
+        at: string;
+      }>(
+        `SELECT order_id AS orderId, kind, json_extract(payload, '$.delegated') AS delegated,
+           json_extract(payload, '$.cause') AS cause, created_at AS at
+         FROM events WHERE kind IN ('input', 'merge_failed') AND order_id IN ${ofRepo} ORDER BY rowid`,
+      ),
+      ownerGates: all<{ orderId: string; openedAt: string; answeredAt: string | null }>(
+        `SELECT order_id AS orderId, opened_at AS openedAt, answered_at AS answeredAt FROM owner_gates
+         WHERE order_id IN ${ofRepo} ORDER BY rowid`,
+      ),
+      fullRuns: all<{
+        runId: string; commit: string | null; askedAt: string; endedAt: string | null;
+        result: "running" | RunResult["state"];
+      }>(
+        `SELECT run_id AS runId, commit_sha AS "commit", asked_at AS askedAt, ended_at AS endedAt, state AS result
+         FROM full_check_runs WHERE repo = ? AND source = 'periodic' ORDER BY rowid`,
+      ),
+    };
+  });
 }
