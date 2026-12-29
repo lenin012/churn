@@ -250,8 +250,8 @@ if want factory-overview work-list; then
   shoot work-list
 fi
 
-# The Costs page, which the menu opens. `costs <days>` is the shared key it sets.
-costs() { printf '%s,"churn.studio.costs":{"days":%s}' "$(view)" "$1"; }
+# The Costs page, which the menu opens. `costs <days> [order]` is the shared key it sets, with the order that is open.
+costs() { printf '%s,"churn.studio.costs":{"days":%s,"open":%s}' "$(view)" "$1" "${2:-null}"; }
 if want costs; then
   fresh normal factory "$(costs 1)"
   shoot costs
@@ -402,12 +402,12 @@ fi
 
 # The Costs page at the panel widths of DESIGN.md. The window is the panel and the rail (40) with the sidebar
 # (232), which is folded (52) in a narrow window.
-# costs_at <name> <window width> <height> [days]
+# costs_at <name> <window width> <height> [days] [open order]
 costs_at() {
   want "$1" || return 0
   stop
   start "$2" "$3"
-  fresh normal factory "$(costs "${4:-1}")"
+  fresh normal factory "$(costs "${4:-1}" "${5:-}")"
   shoot "$1"
 }
 # A tall window, so that the line about runs without a price is seen.
@@ -422,6 +422,11 @@ costs_at costs-narrow 532 1380
 costs_at costs-500 592 1380
 costs_at costs-860 1132 1380
 costs_at costs-wide 1774 1000
+# A panel of 1830, and a period whose landed count is not known and that has nothing before it.
+costs_at costs-7-days-wide 2102 1100 7
+costs_at costs-7-days-narrow 532 1380 7
+costs_at costs-order-open 1280 1380 1 '"churn/retries-count"'
+costs_at costs-order-open-wide 2102 1100 1 '"churn/retries-count"'
 
 if want empty-no-terminals first-run first-run-no-churn; then
   stop

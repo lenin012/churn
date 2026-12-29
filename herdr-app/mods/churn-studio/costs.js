@@ -95,9 +95,13 @@ export function readCosts(report, doubled) {
     runs: now.runs,
     priced,
     unpriced: now.unpricedRuns,
+    // Null: Churn does not know it, as some finished orders have no landing date.
     landed: now.ordersLanded,
+    undated: report.usage.settledOrders.undatedGroups ?? 0,
     perLanding,
     change: changeOf(perLanding, beforePerLanding),
+    // Whether there is any spend before this period to compare with.
+    compared: beforePriced > 0,
     before: { perLanding: beforePerLanding, total: beforeTotal, landed: beforeLanded },
     kinds: KINDS.map(([key, label]) => {
       const value = now.listPriceUsdByKind?.[key] ?? 0;
@@ -106,7 +110,7 @@ export function readCosts(report, doubled) {
     roles,
     models: models.map((m) => ({ ...m, share: shareOf(m.total, modelTotal) })),
     orders: report.usage.settledOrders.orders
-      .map((o) => ({ id: o.id, landed: o.landed, runs: o.runs, cost: o.listPriceUsd, partial: o.partial }))
+      .map((o) => ({ id: o.id, title: o.title ?? null, landed: o.landed, runs: o.runs, cost: o.listPriceUsd, partial: o.partial }))
       .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1)),
     failed: {
       cost: failed.listPriceUsd ?? (failed.runs ? null : 0),
@@ -121,10 +125,17 @@ export function readCosts(report, doubled) {
   };
 }
 
-// The order of the roster that a settled order of the report is: by its own id, or as the feature it lands.
-export function rosterOrder(project, id) {
-  const feature = project.features?.find((f) => f.feature === id);
-  const order = project.orders.find((o) => o.order === (feature ? feature.order : id));
-  const title = feature?.title ?? order?.title;
-  return { order: order ?? null, title: title || null };
+// What a finished order is called when nothing gives its title: the words of its slug, or the start of a feature's id.
+function fallbackName(id) {
+  if (/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id)) return `Feature ${id.slice(0, 8)}`;
+  return titled(id.slice(id.indexOf("/") + 1).replaceAll("-", " "));
+}
+
+// A settled order of the report, with its order in the roster (by its own id, or as the feature it lands) and its
+// name. `titled`: the name is a title, from the report or else the roster.
+export function orderLabel(project, settled) {
+  const feature = project.features?.find((f) => f.feature === settled.id);
+  const order = project.orders.find((o) => o.order === (feature ? feature.order : settled.id));
+  const title = settled.title || feature?.title || order?.title || null;
+  return { order: order ?? null, name: title ?? fallbackName(settled.id), titled: Boolean(title) };
 }

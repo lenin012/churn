@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { modelName, percent, plural, readCosts, reworkLine, roleName, rosterOrder, usd } from "./costs.js";
+import { modelName, percent, plural, readCosts, orderLabel, reworkLine, roleName, usd } from "./costs.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../test/report/${name}.json`, import.meta.url), "utf8"));
 
@@ -60,9 +60,39 @@ test("a report without usage is refused", () => {
   assert.throws(() => readCosts({ overall: {} }, { overall: {} }));
 });
 
-test("a settled order is found by its id or its feature's", () => {
+test("a settled order takes its title from the report, then the roster", () => {
   const project = { orders: [{ order: "a/land", title: "Finish it" }], features: [{ feature: "f1", order: "a/land", title: "Pause" }] };
-  assert.equal(rosterOrder(project, "f1").title, "Pause");
-  assert.equal(rosterOrder(project, "a/land").title, "Finish it");
-  assert.equal(rosterOrder(project, "a/other").title, null);
+  assert.equal(orderLabel(project, { id: "f1" }).name, "Pause");
+  assert.equal(orderLabel(project, { id: "f1" }).order.order, "a/land");
+  assert.equal(orderLabel(project, { id: "a/land" }).name, "Finish it");
+  assert.equal(orderLabel(project, { id: "a/land", title: "As reported" }).name, "As reported");
+});
+
+test("a settled order with no title has a readable name, and no order to open", () => {
+  const project = { orders: [] };
+  assert.deepEqual(orderLabel(project, { id: "89520d71-1f7b-4432-83d0-ddead1a9d1d7" }),
+    { order: null, name: "Feature 89520d71", titled: false });
+  assert.equal(orderLabel(project, { id: "churn/add-a-worked-web-ui-lane" }).name, "Add a worked web ui lane");
+});
+
+// The 7-day fixture is as the real report of 7 days was: no landed count, nothing before, and ids with no title.
+test("a landed count that is not known is not none", () => {
+  const costs = readCosts(fixture("7"), fixture("14"));
+  assert.equal(costs.landed, null);
+  assert.equal(costs.undated, 53);
+  assert.equal(costs.perLanding, null);
+});
+
+test("a period with nothing priced before it is not compared", () => {
+  const costs = readCosts(fixture("7"), fixture("14"));
+  assert.equal(costs.compared, false);
+  assert.equal(costs.change, null);
+  assert.ok(costs.roles.every((role) => role.change === null));
+  assert.equal(readCosts(fixture("1"), fixture("2")).compared, true);
+});
+
+test("the 7-day fixture has orders of each kind of name", () => {
+  const names = readCosts(fixture("7"), fixture("14")).orders.map((o) => orderLabel({ orders: [] }, o).name);
+  assert.ok(names.includes("Feature 89520d71"));
+  assert.ok(names.includes("Add a read only production report"));
 });

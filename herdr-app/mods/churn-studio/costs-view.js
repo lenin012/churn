@@ -1,12 +1,13 @@
 // The Costs page: what `churn report` says a period of a project cost, and the figure of it on the overview.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, setShared, shared, theme } from "herdr";
+import { exec, setShared, shared, terminals, theme } from "herdr";
 import * as C from "./controls.js";
-import { beforeName, counted, percent, periodName, PERIODS, plural, readCosts, reworkLine, rosterOrder, usd } from "./costs.js";
+import { beforeName, counted, orderLabel, percent, periodName, PERIODS, plural, readCosts, reworkLine, usd } from "./costs.js";
 import { COSTS, OPEN } from "./native.js";
 import { callChurn } from "./project.js";
-import { badge, card, COLUMNS, emptyState, icon, MONO, path, pill, press, text, tint } from "./ui.js";
+import { badge, card, COLUMNS, emptyState, icon, path, pill, press, text, tint } from "./ui.js";
+import { details } from "./work-view.js";
 
 // A report reads every record of the project, so one that is younger than this is shown again.
 const FRESH = 5 * 60_000;
@@ -79,9 +80,12 @@ const meter = (t, share, color, height = 4) =>
     .child(div().flex_basis(0).flex_grow(1 - share));
 
 // Spend that went up is worse, and down is better. The words and the mark say it without the color.
-function changeLine(t, change, days) {
-  if (!change) return text(`Nothing to compare in ${beforeName(days)}`, 12.5, t.muted);
-  const { amount, part } = change;
+function changeLine(t, costs, days) {
+  if (!costs.change) {
+    return text(costs.compared ? `The cost in ${beforeName(days)} is not known` : `Nothing to compare in ${beforeName(days)}`,
+      12.5, t.muted);
+  }
+  const { amount, part } = costs.change;
   const color = amount > 0 ? t.ansi1 : amount < 0 ? t.done : t.muted;
   const said = amount ? `${usd(amount)} ${amount > 0 ? "more" : "less"}, ${percent(part)}` : "No change";
   return h_flex().flex_none().gap(8).items_center().flex_wrap()
@@ -89,11 +93,31 @@ function changeLine(t, change, days) {
     .child(text(`than ${beforeName(days)}`, 12.5, t.muted));
 }
 
+// One line each: a value is cut before it wraps.
+const oneLine = (value, size) => div().w_full().min_w(0).truncate().text_size(size).child(value);
+
 function stat(t, label, value, was) {
+  const known = value !== null;
   return v_flex().flex_1().min_w(0).gap(2)
-    .child(text(label, 12, t.muted).font_medium())
-    .child(text(value, 22).font_bold())
-    .when(Boolean(was), (el) => el.child(text(was, 12, t.muted)));
+    .child(oneLine(label, 12).text_color(t.muted).font_medium())
+    .child(h_flex().w_full().h(30).items_center()
+      .child(oneLine(known ? value : "Not known", known ? 22 : 15).font_bold()))
+    .when(Boolean(was), (el) => el.child(oneLine(was, 12).text_color(t.muted)));
+}
+
+// The big figure, or why there is none.
+function figure(t, costs, days) {
+  const words = (value) => div().flex_none().whitespace_normal().text_size(26).font_bold().line_height(1.2).child(value);
+  if (costs.perLanding !== null) {
+    return [text(usd(costs.perLanding), 44).font_bold().line_height(1.1), changeLine(t, costs, days)];
+  }
+  if (costs.landed !== null) return [words("No landed order"), changeLine(t, costs, days)];
+  const orders = costs.undated ? plural(costs.undated, "finished order") : "Some finished orders";
+  return [
+    words("Not known for this period"),
+    div().flex_none().whitespace_normal().line_height(1.4).text_size(12.5).text_color(t.muted)
+      .child(`${orders} ${costs.undated === 1 ? "has" : "have"} no recorded landing date.`),
+  ];
 }
 
 const unpricedPill = (t, costs) =>
@@ -106,14 +130,12 @@ function headline(t, costs, days, narrow) {
     .child(h_flex().gap(8).items_center()
       .child(text("Cost for each landed order", 13, t.muted).font_semibold())
       .when(costs.unpriced > 0 && !narrow, (el) => el.child(unpricedPill(t, costs))))
-    .child(text(costs.perLanding === null ? "No landed order" : usd(costs.perLanding), costs.perLanding === null ? 26 : 44)
-      .font_bold().line_height(1.1))
-    .child(changeLine(t, costs.change, days))
+    .children(figure(t, costs, days))
     .when(costs.unpriced > 0 && narrow, (el) => el.child(h_flex().child(unpricedPill(t, costs))));
   const stats = h_flex().gap(16).items_start()
     .child(stat(t, "List price", usd(costs.total), was(before.total === null ? null : usd(before.total))))
-    .child(stat(t, "Orders landed", costs.landed === null ? "Unknown" : counted(costs.landed),
-      was(before.landed === null ? null : counted(before.landed))))
+    .child(stat(t, "Orders landed", costs.landed === null ? null : counted(costs.landed),
+      was(!costs.compared || before.landed === null ? null : counted(before.landed))))
     .child(stat(t, "Runs", counted(costs.runs), ""));
   const box = card(t).flex().flex_none().p(20).border_color(t.input);
   if (narrow) return box.flex_col().p(16).gap(16).child(main).child(stats.pt(12).border_t(1).border_color(t.border));
@@ -158,12 +180,13 @@ function roleChange(t, role) {
 }
 
 function roles(t, costs, days, compact) {
+  const since = costs.compared ? `Change since ${beforeName(days)}` : "";
   const top = Math.max(...costs.roles.map((r) => r.share), 0);
   const bar = (role) => meter(t, top ? role.share / top : 0, t.accent, 6);
   const perRun = (role) => (role.perRun === null ? "No price" : usd(role.perRun));
   const row = () => v_flex().flex_none().border_t(1).border_color(t.border);
   if (compact) {
-    return panel(t).gap(0).child(heading(t, "By role", `Change since ${beforeName(days)}`).pb(10))
+    return panel(t).gap(0).child(heading(t, "By role", since).pb(10))
       .children(costs.roles.map((role) => row().py(10).gap(6)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().child(role.name))
@@ -173,7 +196,7 @@ function roles(t, costs, days, compact) {
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted)
             .child(`${plural(role.runs, "run")}, ${perRun(role)} each`))
-          .child(roleChange(t, role)))));
+          .when(costs.compared, (el) => el.child(roleChange(t, role))))));
   }
   const name = (value) => text(value, 11.5, t.muted).font_medium();
   const line = (cells) => h_flex().gap(10).items_center()
@@ -183,8 +206,8 @@ function roles(t, costs, days, compact) {
     .child(right(34, cells[3]))
     .child(right(34, cells[4]))
     .child(right(56, cells[5]))
-    .child(right(68, cells[6]));
-  return panel(t).gap(0).child(heading(t, "By role", `Change since ${beforeName(days)}`).pb(10))
+    .when(costs.compared, (el) => el.child(right(68, cells[6])));
+  return panel(t).gap(0).child(heading(t, "By role", since).pb(10))
     .child(line([name("Role"), div(), name("Total"), name("Share"), name("Runs"), name("Per run"), name("Change")]).pb(6))
     .children(costs.roles.map((role) => row().h(36).justify_center().child(line([
       div().truncate().text_size(13).font_medium().child(role.name),
@@ -223,48 +246,50 @@ function waste(t, costs) {
       .gap(10));
 }
 
-// Shows the order in the work list, opened, as a press on its row there does.
-function showOrder(view, cx, project, order) {
-  const state = shared("churn.studio.view") ?? {};
-  setShared(COSTS, null);
-  const group = order.state === "merged" ? "Completed" : order.state === "cancelled" ? "Cancelled" : null;
-  view.change({
-    filter: null,
-    open: { ...state.open, [`${project.repo}\n${order.order}`]: true },
-    groups: group ? { ...state.groups, [group]: true } : state.groups,
-    more: group === "Completed" ? { ...state.more, Completed: true } : state.more,
-  }, cx);
+// Opens the order under its row, as the work list does, or closes it.
+function toggleOrder(cx, id) {
+  const { days, open } = shared(COSTS);
+  setShared(COSTS, { days, open: open === id ? null : id });
+  cx.notify();
 }
 
 // The wide frame has two halves; below it the list has the whole width.
-function orders(view, t, project, costs, width) {
+function orders(view, t, project, costs, width, cx) {
   const wide = width >= COLUMNS - 40;
   const limit = wide ? ORDERS_SHOWN_WIDE : ORDERS_SHOWN;
   const shown = view.allCostOrders ? costs.orders : costs.orders.slice(0, limit);
-  const roomy = wide || width >= 640;
+  const listWidth = wide ? (width - 12) / 2 : width;
+  const roomy = listWidth >= 640;
+  const live = new Set(terminals().map((terminal) => terminal.address));
   const rows = shown.map((settled) => {
-    const { order, title } = rosterOrder(project, settled.id);
+    const { order, name, titled } = orderLabel(project, settled);
+    const open = Boolean(order) && shared(COSTS).open === settled.id;
     const state = settled.landed ? "Landed" : "Cancelled";
     const price = settled.cost === null ? "No price" : usd(settled.cost);
     const color = settled.landed ? t.done : t.muted;
+    // Only an order of the roster can be shown, so only its row takes a press.
     const line = order
-      ? press(`cost-order-${settled.id}`, `${title ?? settled.id}, ${state}, ${price}`, (_e, cx) => showOrder(view, cx, project, order))
-        .hover((s) => s.bg(t.hover))
+      ? press(`cost-order-${settled.id}`, `${name}, ${state}, ${price}, ${open ? "hide" : "show"} details`,
+        (_e, cx) => toggleOrder(cx, settled.id))
+        .hover((s) => s.bg(open ? t.selected : t.hover))
       : h_flex();
-    const name = div().min_w(0).truncate().text_size(13).font_medium()
-      .child(title ?? settled.id);
-    if (!title) name.font_family(MONO).text_color(t.muted);
-    return line.flex_none().w_full().h(roomy ? 39 : 52).px(16).gap(12).items_center().border_t(1).border_color(t.border)
+    const title = div().min_w(0).truncate().text_size(13).font_medium().child(name);
+    if (!titled) title.text_color(t.muted);
+    line.flex_none().w_full().h(roomy ? 39 : 52).px(16).gap(12).items_center()
+      .when(open, (el) => el.bg(t.selected))
       .child(icon(settled.landed ? "check-circle" : "x-circle", 15, color))
       .child(roomy
-        ? div().flex_1().min_w(0).child(name)
-        : v_flex().flex_1().min_w(0).gap(2).child(name)
+        ? div().flex_1().min_w(0).child(title)
+        : v_flex().flex_1().min_w(0).gap(2).child(title)
           .child(text(`${state}, ${plural(settled.runs, "run")}`, 12, t.muted)))
       .when(roomy, (el) => el
         .child(h_flex().flex_none().w(84).child(pill(state, color)))
         .child(right(58, text(plural(settled.runs, "run"), 12, t.muted))))
       .child(right(64, text(price, 13).font_bold()))
-      .child(div().flex_none().w(14).when(Boolean(order), (el) => el.child(icon("chevron-right", 14, t.muted))));
+      .child(div().flex_none().w(14)
+        .when(Boolean(order), (el) => el.child(icon(open ? "chevron-down" : "chevron-right", 14, t.muted))));
+    return v_flex().flex_none().border_t(1).border_color(t.border).child(line)
+      .when(open, (el) => el.child(details(view, t, project, order, `${project.repo} ${order.order}`, live, null, cx, listWidth)));
   });
   const left = costs.orders.length - shown.length;
   return card(t).flex().flex_col().flex_none().overflow_hidden()
@@ -394,7 +419,7 @@ function body(view, t, project, days, width, cx) {
       roles: roles(t, costs, days, narrow),
       models: models(t, costs),
       waste: waste(t, costs),
-      list: orders(view, t, project, costs, width),
+      list: orders(view, t, project, costs, width, cx),
     }),
     footer(t, costs),
   ];
