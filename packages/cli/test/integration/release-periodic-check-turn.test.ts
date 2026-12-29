@@ -1,6 +1,6 @@
 // The declared checks of `churn update` and a periodic full run of one project take turns (ADR 0109).
 import {
-  churn, cli, finished, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, started as startAttempt, TEST_LIMIT_MS, until,
+  churn, cli, finished, git, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, started as startAttempt, TEST_LIMIT_MS, until,
 } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,11 +11,11 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { addPendingLanding, createOrder, setLandingLanded } from "../../src/db.ts";
-import { waitingRun } from "../../src/release-check-turn.ts";
+import { takeCheckTurn, waitingRun } from "../../src/release-check-turn.ts";
 import { mainOf, readSelection, releasesDir } from "../../src/release-state.ts";
 import { commitOnMain, mainHead, orderOf, rows, withDb } from "../feature-landing-env.ts";
 import { integrationLane, integrationWorker } from "../integration-lane.ts";
-import { sourceRepo } from "../release-env.ts";
+import { commit as commitFiles, sourceRepo } from "../release-env.ts";
 
 const limit = { timeout: TEST_LIMIT_MS };
 const ledger = join(root, "turn-ledger");
@@ -211,6 +211,55 @@ test("an update ends the check of a killed periodic run before its own", limit, 
   await passed(1);
 });
 
+/** The releases that have a copy of their commit. */
+const copies = () =>
+  readdirSync(releasesDir(CHURN_STATE_DIR!))
+    .filter((id) => existsSync(join(releasesDir(CHURN_STATE_DIR!), id, "runtime")));
+
+test("TERM to a waiting update removes its candidate and changes no selection", limit, async () => {
+  const before = taken();
+  fresh("stopped-waiter");
+  writeFileSync(gate("periodic"), "");
+  startPeriodic("stopped-waiter");
+  await until(() => started("periodic").length, "the periodic check");
+
+  const kept = copies();
+  const waiting = update();
+  await until(() => waiting.output.stdout.includes("waiting for the project's periodic full run"), "the update to wait");
+  assert.equal(copies().length, kept.length + 1);
+  waiting.child.kill("SIGTERM");
+  assert.equal((await waiting.closed)[0], 1, waiting.output.stderr);
+  assert.deepEqual(copies(), kept);
+  assert.equal(taken(), before);
+
+  rmSync(gate("periodic"));
+  await passed();
+  assert.deepEqual(started("update"), []);
+});
+
+test("the turn is that of the main checkout, in one state folder", limit, async (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  const linked = join(root, "linked");
+  git(repo, "worktree", "add", "-q", "--detach", linked);
+  const other = join(root, "other");
+  mkdirSync(other);
+  git(other, "init", "-q");
+  const turn = (top: string, of: string) => takeCheckTurn(top, of, { suite: "update", commit: "c" });
+
+  const held = await turn(CHURN_STATE_DIR!, repo);
+  await (await turn(CHURN_STATE_DIR!, other)).release();
+  await (await turn(join(root, "other-state"), repo)).release();
+  assert.equal(log.mock.callCount(), 0);
+
+  let entered = false;
+  const next = turn(CHURN_STATE_DIR!, linked).then((found) => ((entered = true), found));
+  await until(() => log.mock.callCount(), "the linked worktree to wait");
+  assert.equal(entered, false);
+  await held.release();
+  await (await next).release();
+  git(repo, "worktree", "remove", linked);
+});
+
 const entry = () => {
   const result = churn(["roster", "--json"]);
   assert.equal(result.status, 0, result.stderr);
@@ -333,13 +382,18 @@ const holders = () =>
   readdirSync(join(CHURN_STATE_DIR!, "check-turns"))
     .filter((key) => existsSync(join(CHURN_STATE_DIR!, "check-turns", key, "holder.json")));
 
+/** Commits a time limit of 3 seconds for the check `integration`, which stays if it is already there. */
+function limitIntegration() {
+  const limited = factory.replace("level: full }", "level: full, timeoutMinutes: 0.05 }");
+  commitFiles(repo, { ".factory/factory.yaml": limited });
+}
+
 test("waiting for the turn costs a check none of its time limit", limit, async () => {
   const commit = fresh("long-wait");
   writeFileSync(gate("update"), "");
   const holding = update();
   await until(() => started("update").length, "the update check");
-  // 3 seconds, from this commit on.
-  commitOnMain(".factory/factory.yaml", factory.replace("level: full }", "level: full, timeoutMinutes: 0.05 }").trimEnd());
+  limitIntegration();
   startPeriodic("long-wait");
   await until(() => runLog().includes(`(process ${holding.child.pid}) to end`), "the periodic run to wait");
   await sleep(5_000);
@@ -349,10 +403,10 @@ test("waiting for the turn costs a check none of its time limit", limit, async (
   await passed();
 });
 
-// With the time limit that the test above committed.
 test("a check at its time limit fails either suite once and frees the turn", limit, async () => {
   const before = taken();
   fresh("timeouts");
+  limitIntegration();
   for (const suite of ["periodic", "update"]) writeFileSync(join(root, `slow-${suite}`), "");
   const starts = (suite: string) => started(suite).filter((line) => line.startsWith(`start ${suite} integration `)).length;
 
