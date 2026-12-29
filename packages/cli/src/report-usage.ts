@@ -43,6 +43,8 @@ function roleOf(runs: Run[], card: PriceCard) {
       modelCalls: mean(runs.map((run) => run.modelCalls)),
       refusedCalls: mean(refusals),
       listPriceUsd: summary.listPriceUsd === null ? null : summary.listPriceUsd / priced,
+      partial: summary.partial,
+      unpricedRuns: summary.unpricedRuns,
     },
   };
 }
@@ -92,7 +94,7 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
       : null;
   };
   const counted = landed.some((group) => group.summary.tokens);
-  const { partial, unpricedRuns } = summaryOf(landed);
+  const { partial, unpricedRuns, missingTokenRuns } = summaryOf(landed);
   return {
     undatedGroups,
     orders: settled.map(({ id, landed, changedLines, summary }) => ({ id, landed, changedLines, ...summary })),
@@ -105,6 +107,7 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
       missingLineGroups: landed.filter((group) => group.changedLines === null).length,
       partial,
       unpricedRuns,
+      missingTokenRuns,
     },
     withoutLanding: { groups: unlanded.length, ...summaryOf(unlanded) },
     mostExpensive: settled.filter((group) => group.summary.listPriceUsd !== null)
@@ -158,7 +161,7 @@ export function usageSection(
   };
 }
 
-/** One value as indented lines under its JSON name; dollars are rounded here and nowhere else. */
+/** One value as indented lines under its JSON name; dollars and averages are rounded here and nowhere else. */
 function textOf(key: string, value: unknown, indent: string, dollars = false, label = ""): string[] {
   const inDollars = dollars || key.startsWith("listPriceUsd");
   if (value === null) return [`${indent}${key}: not recorded`];
@@ -168,7 +171,7 @@ function textOf(key: string, value: unknown, indent: string, dollars = false, la
     return [`${indent}${key}:`, ...value.flatMap(({ id, ...rest }) => textOf(id, rest, `${indent}  `, inDollars))];
   }
   if (typeof value !== "object") {
-    const shown = inDollars && typeof value === "number" ? usdText(value) : String(value);
+    const shown = typeof value !== "number" ? value : inDollars ? usdText(value) : Math.round(value * 100) / 100;
     return [`${indent}${key}: ${shown}${label}`];
   }
   const { partial, unpricedRuns } = value as { partial?: boolean; unpricedRuns?: number };

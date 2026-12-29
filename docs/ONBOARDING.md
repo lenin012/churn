@@ -704,7 +704,7 @@ The denominators:
 
 - **Per landing:** the window's dollars divided by `output.landed`; not recorded if that is 0 or unknown.
 - **Per run (`byRole`):** each average is over the runs of the role that have the value.
-- **Median and p90:** over the landed groups that have the value, dollars and each token kind on its own. A group with no priced run is left out of the dollar figures and of `mostExpensive`.
+- **Median and p90:** over the landed groups that have the value, dollars and each token kind on its own. A group with no priced run is left out of the dollar figures and of `mostExpensive`; `missingTokenRuns` counts the runs that the token figures leave out.
 - **Per changed line:** the sum of the value divided by the sum of the lines, over the landed groups that have both and a stored count above 0. An order that landed before Churn stored the count has no line figure; `missingLineGroups` counts such groups.
 
 A figure marked `partial` leaves out runs without a price (`unpricedRuns`): no recorded tokens, no recorded model, a model that the price card lacks (`missingPriceModels`), or no rate for a kind that the run used. Where a run does not say how long its cache creation lives, it is priced at the 5-minute rate, and `fiveMinuteRateRuns` counts it. `rework` is the runs of an order that started after its first review that asked for changes, or its first failed merge; it may overlap `failedAttempts`.

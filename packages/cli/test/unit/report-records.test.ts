@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, addPiRun, blockOrder,claimAttempt, createOrder, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setDefaultLanding, setMerged,
+  addInput, addPiRun, blockOrder, claimAttempt, createOrder, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setDefaultLanding, setMerged,
 } from "../../src/db.ts";
 import { requiredKinds } from "../../src/report.ts";
 

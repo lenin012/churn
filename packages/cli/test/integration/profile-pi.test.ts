@@ -20,7 +20,7 @@ import {
 import type { ForemanContext } from "../../src/foreman.ts";
 import { runLead } from "../../src/lead-pi.ts";
 import { leadRun } from "../../src/lead-run.ts";
-import { agentDir, piAccess, piSignIn, runPi, spawnPi } from "../../src/pi.ts";
+import { agentDir, piAccess, piSignIn, type PiUse, runPi, spawnPi } from "../../src/pi.ts";
 import { wakeRun } from "../../src/wake.ts";
 import { withoutPi } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
@@ -169,7 +169,45 @@ test("a pi past its limit is killed", { timeout: TEST_LIMIT_MS }, async () => {
   await assert.rejects(run, /^Error: pi was ended by SIGKILL; a run has /);
 });
 
-test("an account's MCP servers change nothing for pi", { timeout: TEST_LIMIT_MS }, async () => {
+/** A pi that says one message and then runs `end`, with what it recorded and how the run ended. */
+async function recorded(name: string, end: string, fail = false) {
+  const message = {
+    role: "assistant", model: "m", stopReason: "stop", content: [],
+    usage: { input: 1, cacheRead: 2, cacheWrite: 3, output: 4 },
+  };
+  const line = `${JSON.stringify({ type: "message_end", message })}\n`;
+  const uses: PiUse[] = [];
+  const run = spawnPi(["-e", `require("node:fs").writeSync(1, ${JSON.stringify(line)}); ${end}`], {
+    cwd: join(root, `${name}-cwd`), runs: join(root, `${name}-runs`), env: {}, limitMs: 60_000, command: process.execPath,
+    record: (use) => {
+      uses.push(use);
+      if (fail) throw new Error("no room");
+    },
+  });
+  const ended = await run.then((last) => last, (error: Error) => error.message);
+  return { message, ended, uses: uses.map(({ startedAt, endedAt, ...use }) => use) };
+}
+const oneMessage = { tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 }, model: "m", modelCalls: 1 };
+
+test("a pi that is killed or fails records once what its whole messages say", { timeout: TEST_LIMIT_MS }, async () => {
+  const half = `require("node:fs").writeSync(1, '{"type":"message_end","mess');`;
+  const killed = await recorded("killed", `${half} process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1_000);`);
+  assert.match(killed.ended, /^pi was ended by SIGKILL/);
+  assert.deepEqual(killed.uses, [oneMessage]);
+  const failed = await recorded("failed", "process.exitCode = 3;");
+  assert.equal(failed.ended, "pi exited 3 with no answer");
+  assert.deepEqual(failed.uses, [oneMessage]);
+});
+
+test("usage that cannot be recorded does not change the run's result", { timeout: TEST_LIMIT_MS }, async (t) => {
+  const said = t.mock.method(console, "error", () => {});
+  const { message, ended, uses } = await recorded("unrecorded", "", true);
+  assert.deepEqual(ended, message);
+  assert.equal(uses.length, 1);
+  assert.deepEqual(said.mock.calls.map((call) => call.arguments), [["the run's usage was not recorded: no room"]]);
+});
+
+test("an account's MCP servers change nothing for pi",{ timeout: TEST_LIMIT_MS }, async () => {
   const db = openDb(paths().db);
   for (const slug of ["e", "f"]) {
     createOrder(db, { factory: "t", repo: "/mcp", slug, title: slug, goal: "g", direct: true, definitionHash: "h" });

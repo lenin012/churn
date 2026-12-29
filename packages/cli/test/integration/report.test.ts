@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync,mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -344,6 +344,30 @@ order(db, "s-unsure", { repo: settled, state: "cancelled", updated: 150 });
 attempt(db, "s-unsure", 10, null, { result: "stopped", stoppedBy: "cancel" });
 order(db, "s-open", { repo: settled });
 spent("s-open", 50);
+
+// Landed groups that are wholly, partly and not priced, each of 100 lines.
+for (const [slug, minute] of [["p-full", 11], ["p-part", 12], ["p-none", 13]] as const) {
+  order(db, slug, { repo: "/partly", merged: ["x", minute] });
+  db.prepare(`INSERT INTO default_landings (order_id, attempt_id, target, commit_sha, changed_lines)
+    VALUES (?, 'a', 'main', 'x', 100)`).run(`t/${slug}`);
+}
+spent("p-full", 1);
+spent("p-part", 2);
+attempt(db, "p-part", 3, null, { role: "reviewer", task: 2 });
+used(db, "p-part/reviewer/1", "claude-opus-5-6", [0, 0, 0, 0]);
+attempt(db, "p-none", 1, null);
+used(db, "p-none/implementer/1", null, [11, 0, 0, 0]);
+
+// One run of each kind, for a test that copies the database.
+request(db, "copied", 0, "handed_in", "/copied");
+order(db, "copied", { repo: "/copied", merged: ["x", 30] });
+link(db, "copied", "copied");
+spent("copied", 1);
+curated("copied", "copied-curator", 20);
+addPiRun(db, {
+  runId: "copied-foreman", kind: "foreman", orderId: "t/copied", model: "claude-sonnet-5-6",
+  tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: M }, startedAt: at(21), endedAt: at(22),
+});
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -452,7 +476,10 @@ test("the window prices the runs that ended in it, by role and model", () => {
     runs: 4,
     refusedCalls: 2,
     missingRefusalRuns: 2,
-    perRun: { cacheCreation: 750_000, cacheRead: 250_000, modelCalls: 3, refusedCalls: 1, listPriceUsd: 7.033333333 },
+    perRun: {
+      cacheCreation: 750_000, cacheRead: 250_000, modelCalls: 3, refusedCalls: 1, listPriceUsd: 7.033333333,
+      partial: true, unpricedRuns: 1,
+    },
   });
   assert.deepEqual([byRole.reviewer.listPriceUsd, byRole.reviewer.perRun.listPriceUsd], [null, null]);
   assert.deepEqual(Object.entries(byModel).map(([model, some]: [string, any]) => [model, some.runs, some.listPriceUsd]),
@@ -474,6 +501,8 @@ test("the usage text rounds dollars and labels partial figures", () => {
   assert.match(text, /^    listPriceUsdByKind: \(partial: 2 runs without a price\)\n      input: \$2\.00\n      cacheRead: \$0\.1000$/m);
   assert.match(text, /^    listPriceUsdPerLanding: \$31\.10 \(partial: 2 runs without a price\)$/m);
   assert.match(text, /^    missingPriceModels: claude-opus-5-6$/m);
+  // The average of a role, under its `perRun`.
+  assert.match(text, /^          listPriceUsd: \$7\.03 \(partial: 1 run without a price\)$/m);
   assert.ok(text.indexOf("\nUsage\n") < text.indexOf("\nProject\n"));
 });
 
@@ -495,12 +524,51 @@ test("settled orders give medians, per-line figures, the unlanded ones and the m
     missingLineGroups: 1,
     partial: false,
     unpricedRuns: 0,
+    missingTokenRuns: 0,
   });
   assert.deepEqual([withoutLanding.groups, withoutLanding.runs, withoutLanding.listPriceUsd], [1, 1, 20]);
   assert.deepEqual(mostExpensive.map((m: any) => [m.id, m.listPriceUsd, m.runs, m.changedLines]), [
     ["t/s-10", 100, 1, 100], ["t/s-09", 90, 1, 100], ["t/s-08", 80, 1, 100], ["t/s-07", 70, 1, 100],
     ["t/s-05", 60, 1, 100],
   ]);
+});
+
+test("a landed group with no priced run is in no dollar figure, and one priced in part makes them partial", () => {
+  const found = reportOf("/partly", ms(0), ms(100));
+  const { landed, mostExpensive } = nine(found.usage.settledOrders);
+  const zero = { median: 0, p90: 0 };
+  assert.deepEqual(landed, {
+    groups: 3,
+    listPriceUsd: { median: 15, p90: 20 },
+    tokens: { input: { median: 0, p90: 11 }, cacheRead: zero, cacheCreation: zero, output: { median: M, p90: 2 * M } },
+    listPriceUsdPerChangedLine: 0.15,
+    tokensPerChangedLine: { input: 0.036666667, cacheRead: 0, cacheCreation: 0, output: 10_000 },
+    missingLineGroups: 0,
+    partial: true,
+    unpricedRuns: 2,
+    missingTokenRuns: 0,
+  });
+  assert.deepEqual(mostExpensive.map((m: any) => [m.id, m.listPriceUsd, m.partial, m.unpricedRuns]),
+    [["t/p-part", 20, true, 1], ["t/p-full", 10, false, 0]]);
+  // Averages are rounded in the text only.
+  assert.match(reportText(found), /^      tokensPerChangedLine:\n        input: 0\.04$/m);
+});
+
+test("records that a killed move left in two databases count once", (t) => {
+  const usage = () => reportOf("/copied", ms(0), ms(100)).usage;
+  const before = usage();
+  assert.deepEqual([before.window.runs, nine(before.window.listPriceUsd)], [3, 30]);
+  const dir = join(root, "state/projects/copy");
+  mkdirSync(dir);
+  t.after(() => rmSync(dir, { recursive: true }));
+  const copy = join(dir, "churn.sqlite");
+  copyFileSync(database, copy);
+  assert.deepEqual(usage(), before);
+  // The copy is read: a run that only it holds counts.
+  const other = openDb(copy);
+  addPiRun(other, { runId: "copy-only", kind: "curator", requestId: "copied", startedAt: at(1), endedAt: at(2) });
+  other.close();
+  assert.equal(usage().window.runs, 4);
 });
 
 test("a settled order's figures are those of its lifetime in timing", () => {
@@ -766,7 +834,7 @@ test("without records the report is empty, and creates no state", () => {
     orders: [],
     landed: {
       groups: 0, listPriceUsd: null, tokens: null, listPriceUsdPerChangedLine: null, tokensPerChangedLine: null,
-      missingLineGroups: 0, partial: false, unpricedRuns: 0,
+      missingLineGroups: 0, partial: false, unpricedRuns: 0, missingTokenRuns: 0,
     },
     withoutLanding: { groups: 0, ...nothing },
     mostExpensive: [],
