@@ -325,7 +325,7 @@ function orderCost(view, t, id, width) {
   const note = (words) => div().flex_none().whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted)
     .child(words);
   const notes = [
-    cost.otherRuns > 0 && `${plural(cost.otherRuns, "more run")}, such as those of the curator or foreman, ${cost.otherRuns === 1 ? "is" : "are"} in no row above.`,
+    cost.otherRuns > 0 && `The curator and the foreman made ${plural(cost.otherRuns, "more run")}.`,
     cost.unpriced > 0 && `${counted(cost.unpriced)} of ${plural(cost.runs, "run")} ${cost.unpriced === 1 ? "has" : "have"} no price.`,
   ].filter(Boolean);
   const top = narrow
