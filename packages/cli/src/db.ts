@@ -698,6 +698,10 @@ export const migrations = [
      recorded_at TEXT NOT NULL,
      landed_at TEXT
    );`,
+  // An attempt's harness, and how a model that was not read at settlement was found (ADR 0104). No backfill: only
+  // `churn restore-usage` fills earlier attempts.
+  `ALTER TABLE attempts ADD COLUMN harness TEXT;
+   ALTER TABLE attempts ADD COLUMN model_source TEXT CHECK (model_source IN ('restored', 'inferred'));`,
 ];
 
 export type Db = DatabaseSync;
@@ -1518,6 +1522,78 @@ export function settleLost(db: Db, attemptId: string, usage?: Usage): boolean {
     end(db, attemptId, false);
     return true;
   });
+}
+
+/**
+ * An ended attempt with tokens of which nothing about the model was read (ADR 0104). One with calls but no model used
+ * several models, so it is not one.
+ */
+const isLegacy = `ended_at IS NOT NULL AND input_tokens IS NOT NULL AND model IS NULL AND model_source IS NULL
+  AND model_calls IS NULL AND model_parts IS NULL AND tokens_lower_bound IS NULL
+  AND cache_creation_5m_tokens IS NULL AND cache_creation_1h_tokens IS NULL`;
+
+/**
+ * The repository's ended attempts with tokens that lack a model or a harness. `laterRunDirs` are those of the later
+ * attempts of the order in the same session, whose launches wrote on in the same transcript.
+ */
+export function usageToRestore(db: Db, repo: string) {
+  const later = db.prepare(
+    `SELECT later.run_dir AS runDir FROM attempts this JOIN attempts later ON later.order_id = this.order_id
+       AND later.session_id = this.session_id AND later.rowid > this.rowid
+     WHERE this.attempt_id = ? ORDER BY later.rowid`,
+  );
+  return transaction(db, () =>
+    db
+      .prepare(
+        `SELECT attempt_id AS attemptId, run_dir AS runDir, harness, attempts.home_commit AS homeCommit,
+           input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
+           cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, (${isLegacy}) AS legacy
+         FROM attempts JOIN orders USING (order_id)
+         WHERE repo = ? AND ended_at IS NOT NULL AND input_tokens IS NOT NULL AND (harness IS NULL OR (${isLegacy}))
+         ORDER BY attempts.rowid`,
+      )
+      .all(repo)
+      .map((row) => ({
+        ...(row as unknown as {
+          attemptId: string; runDir: string; harness: string | null; homeCommit: string | null; inputTokens: number;
+          cacheReadTokens: number; cacheCreationTokens: number; outputTokens: number;
+        }),
+        legacy: Boolean(row.legacy),
+        laterRunDirs: later.all(row.attemptId!).map((next) => next.runDir as string),
+      })),
+  );
+}
+
+/**
+ * Fills what an earlier attempt lacks, and never a token total. The harness is written only where there is none, and the
+ * model only while the attempt is still legacy. Says which of the two it wrote.
+ */
+export function setRestoredUsage(
+  db: Db,
+  attemptId: string,
+  { harness, model }: {
+    harness?: string;
+    model?: {
+      id: string;
+      source: "restored" | "inferred";
+      calls?: number;
+      cacheLifetimes?: { fiveMinutes: number; oneHour: number };
+    };
+  },
+) {
+  return transaction(db, () => ({
+    harness: harness !== undefined &&
+      db.prepare("UPDATE attempts SET harness = ? WHERE attempt_id = ? AND harness IS NULL").run(harness, attemptId)
+        .changes > 0,
+    model: model !== undefined &&
+      db
+        .prepare(
+          `UPDATE attempts SET model = ?, model_source = ?, model_calls = ?, cache_creation_5m_tokens = ?,
+             cache_creation_1h_tokens = ? WHERE attempt_id = ? AND ${isLegacy}`,
+        )
+        .run(model.id, model.source, model.calls ?? null, model.cacheLifetimes?.fiveMinutes ?? null,
+          model.cacheLifetimes?.oneHour ?? null, attemptId).changes > 0,
+  }));
 }
 
 /** Everything the roster shows, newest work order first. */
@@ -5431,7 +5507,7 @@ export function timingRecords(db: Db) {
     outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
     stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
     cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; tokensLowerBound: number | null;
-    modelParts: string | null;
+    modelParts: string | null; harness: string | null; modelSource: "restored" | "inferred" | null;
   };
   return transaction(db, () => ({
     orders: all<{
@@ -5469,7 +5545,7 @@ export function timingRecords(db: Db) {
          cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
          model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
          cache_creation_1h_tokens AS cacheCreation1hTokens, tokens_lower_bound AS tokensLowerBound,
-         model_parts AS modelParts
+         model_parts AS modelParts, harness, model_source AS modelSource
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
     ).map(({ modelParts, ...attempt }) => ({
       ...attempt,
@@ -5482,9 +5558,10 @@ export function timingRecords(db: Db) {
       runId: string; kind: "curator" | "foreman"; orderId: string | null; requestId: string | null; repo: string;
       startedAt: string; endedAt: string; model: string | null; modelCalls: number | null; inputTokens: number | null;
       cacheReadTokens: number | null; cacheCreationTokens: number | null; outputTokens: number | null;
-      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null;
+      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; harness: "pi";
     }>(
-      `SELECT run_id AS runId, pi_runs.kind, pi_runs.order_id AS orderId, pi_runs.request_id AS requestId,
+      // Curator and foreman runs always run on pi.
+      `SELECT 'pi' AS harness, run_id AS runId, pi_runs.kind, pi_runs.order_id AS orderId, pi_runs.request_id AS requestId,
          COALESCE(orders.repo, requests.repo) AS repo, started_at AS startedAt, ended_at AS endedAt, model,
          model_calls AS modelCalls, input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
          cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens,
@@ -5552,8 +5629,9 @@ export function reportRecords(db: Db, repo: string) {
   });
 }
 
-export function setSession(db: Db, attemptId: string, sessionId: string, resumed: boolean) {
-  db.prepare("UPDATE attempts SET session_id = ?, resumed = ? WHERE attempt_id = ?").run(sessionId, Number(resumed), attemptId);
+export function setSession(db: Db, attemptId: string, sessionId: string, resumed: boolean, harness: string) {
+  db.prepare("UPDATE attempts SET session_id = ?, resumed = ?, harness = ? WHERE attempt_id = ?").run(
+    sessionId, Number(resumed), harness, attemptId);
 }
 
 /** The attempt of the order that ran before this one, leaving out those that did not start and those of `skip`. */

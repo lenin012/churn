@@ -297,22 +297,25 @@ export async function readSettlement(transcriptPath: string, from = 0): Promise<
 
 /**
  * One reading of a transcript. `from` is its length in bytes before a launch resumed it, so that only that launch is
- * read; `size` is the length of the whole file as read.
+ * read, and `to` is where a later launch began, so that reading stops there; `size` is the length of the whole file as
+ * read.
  */
 export async function readTranscript(
   transcriptPath: string,
   from = 0,
+  to?: number,
 ): Promise<{ direction: Direction; endsWithMessage: boolean; size: number } | undefined> {
   try {
     const transcript = await readFile(transcriptPath);
-    if (transcript.length < from) return undefined;
-    return { ...parse(transcript.subarray(from).toString("utf8")), size: transcript.length };
+    const end = to ?? transcript.length;
+    if (end < from || end > transcript.length) return undefined;
+    return { ...parse(transcript.subarray(from, end).toString("utf8")), size: transcript.length };
   } catch {
     // The format is not documented; a failure hides the panel and nothing else (ADR 0012).
     return undefined;
   }
 }
 
-export async function readDirection(transcriptPath: string, from = 0): Promise<Direction | undefined> {
-  return (await readTranscript(transcriptPath, from))?.direction;
+export async function readDirection(transcriptPath: string, from = 0, to?: number): Promise<Direction | undefined> {
+  return (await readTranscript(transcriptPath, from, to))?.direction;
 }

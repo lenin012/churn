@@ -122,6 +122,10 @@ test("start makes the worktree, the run directory, and one labelled terminal", a
   assert.match(readFileSync(join(runDir, "brief.md"), "utf8"), /`OUTCOME: done`/);
 
   await until(agentRunning(runDir), "the agent");
+  const db = new DatabaseSync(join(PROJECT_STATE_DIR, "churn.sqlite"), { readOnly: true, timeout: 5_000 });
+  const launched = db.prepare("SELECT harness, result FROM attempts WHERE attempt_id = 'first/implementer/1'").get();
+  db.close();
+  assert.deepEqual({ ...launched }, { harness: "stub", result: "running" });
   const again = start("implementer", "first", "sleep 60");
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(JSON.parse(again.stdout), { terminal, runDir });

@@ -183,6 +183,19 @@ test("counts no tokens of a sidechain or an API error", async () => {
   assert.deepEqual((await direction(transcript(lines)))?.tokens, { input: 10, cacheRead: 2, cacheCreation: 3, output: 1 });
 });
 
+test("a reading with an end leaves out what a later launch wrote", async () => {
+  const path = transcript(turn("first", used, "claude-opus-9"));
+  const from = statSync(path).size;
+  appendFileSync(path, turn("mine"));
+  const to = statSync(path).size;
+  appendFileSync(path, turn("later", used, "claude-haiku-9"));
+  const result = await readDirection(path, from, to);
+  assert.deepEqual([result?.model, result?.modelCalls, result?.lastMessage], ["claude-sonnet-9", 1, "mine"]);
+  assert.equal((await readTranscript(path, from, to))?.size, statSync(path).size);
+  assert.equal(await readDirection(path, to, from), undefined);
+  assert.equal(await readDirection(path, from, statSync(path).size + 1), undefined);
+});
+
 test("counts only the tokens and refusals written after the start", async () => {
   const path = transcript(jsonl(spent("a", 10, 1), call("x"), refusal("x")));
   const from = statSync(path).size;

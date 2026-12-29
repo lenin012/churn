@@ -519,7 +519,7 @@ export async function launchAttempt(
       target: definition.merge.target,
     };
     await writeFileAtomic(join(runDir, "attempt.json"), `${JSON.stringify(record, null, 2)}\n`);
-    setSession(db, id, session.sessionId, record.resumes !== undefined);
+    setSession(db, id, session.sessionId, record.resumes !== undefined, role.harness.type);
     writeShim(paths.churn);
 
     const request: HcRunRequest = {

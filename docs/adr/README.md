@@ -85,6 +85,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | reservation | The worst-case cost of one paid launch, held against a monetary ceiling until its usage is known (ADR 0080). |
 | milestone | A point in delegated work that is reported to the owner. |
 | ADR reservation | An ADR number that Hand in gives one work order and never gives again (ADR 0098). |
+| usage restore | The owner's `churn restore-usage`, which fills the model of earlier attempts from their transcripts or declarations (ADR 0104). |
 | Autopilot | The owner console's delegated work. Its modes are Read-only, where the assistant changes nothing in the factory; Assisted, where the owner confirms each delegated operation; and Autopilot, where the operations that a live grant allows need no confirmation. |
 | project | One registered code repository with its factory: what the owner picks and sees. It is not a workspace or a machine. |
 | repository | A Git repository alone. The code repository holds the product; a project home holds a factory. |
@@ -226,4 +227,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0101](0101-report-local-list-price-equivalents.md) | Reports price recorded usage from a local card at API list prices | proposed |
 | [0102](0102-role-prompt-cache-lifetime.md) | A factory sets the prompt cache lifetime, and a role may override it | proposed |
 | [0103](0103-record-attempt-usage-from-session-totals.md) | An attempt's usage comes from the session's totals, split by model | proposed |
+| [0104](0104-restore-historical-usage.md) | The owner may restore the model of earlier attempts | proposed |
 | [0106](0106-pause-starts-until-a-compatible-runtime-is-selected.md) | A landing that needs a newer Churn release pauses its project until one is selected | proposed |

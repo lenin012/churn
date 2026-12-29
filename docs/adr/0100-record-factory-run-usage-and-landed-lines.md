@@ -4,6 +4,7 @@
 - Date: 2026-12-28
 - Supersedes: nothing. It extends [0064](0064-record-attempt-usage-for-timing.md).
 - Related: [0082](0082-installations-run-owner-selected-releases.md), [0089](0089-record-default-branch-merge-recovery.md)
+- Changed in part by [0104](0104-restore-historical-usage.md) (proposed): the owner may restore the model, the calls and the cache lifetimes of earlier attempts.
 
 ## Context
 
