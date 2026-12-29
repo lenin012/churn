@@ -241,3 +241,107 @@ Characters per token of those additions: 2.5, 2.3, 2.5, 2.4 (calls 2 on).
 | R3 | 11,257 | yes | 4,553 | 0.0401 |
 
 <!-- account:end -->
+
+## Sample
+
+Five changes, the same for every setup, fixed on 2026-12-28 before any replay. No replay calls were made here: the spend is still **US$0 of US$12**.
+
+```sh
+node spikes/lean-reviewer/replay.ts select           # the eligible reviews, in order
+node spikes/lean-reviewer/replay.ts prepare          # builds the fixtures and briefs, prints identity and brief hash
+node spikes/lean-reviewer/replay.ts select --check   # both fail if the tables below differ
+node spikes/lean-reviewer/replay.ts prepare --check
+```
+
+### Rule
+
+- **Landed orders:** every `Work order <slug>, attempt <id>.` line in `git log b00a89c` (`main` when the sample was fixed).
+- **First review:** the order's lowest-numbered reviewer attempt, started by 2026-12-29T03:30Z, whose brief holds some version of `.factory/stages/review.md` under `## Stage: review`, has no previous-review, fix-diff or owner's-directions section, and records a change identity. Its verdict is the last `OUTCOME:` line in its transcript. Orders with an `integration-N` attempt are left out.
+- **Order:** `changes_requested` first, then the newest. The sample is the first five whose rebuild matches. All five matched, so nothing above them was passed over.
+- **Fixture:** a shallow repository with the reviewed commit (`base` in `attempt.json`), the order's own commits under it, and their parent as `main`. It has no remote. `prepare` stops counting it as a match if it holds any other commit, so the later fixes are absent.
+- **Brief:** the recorded `brief.md`, with only the stage text under `## Stage: review` replaced by today's where it differs. All setups get these bytes. S4 and S5 had `git diff main...HEAD` as the review command; the other stage lines are the same.
+
+Fixtures and briefs are written to `$LEAN_SCRATCH` (default: `lean-reviewer` under the system temporary directory), mode 0700 and outside the repository. They are not committed. A later step reruns `prepare` if they are gone.
+
+**Records read:** reviewer attempts' `brief.md`, `attempt.json` and the transcript it names, for the verdicts and findings; attempt directories were listed. No planner record, `attempt-result.json` or `churn.sqlite` was read.
+
+### Tables
+
+<!-- select:begin -->
+
+184 orders landed at `b00a89c`; 22 have an eligible first review.
+
+| excluded because | orders |
+| --- | --- |
+| no reviewer attempt | 88 |
+| other stage text | 71 |
+| integration lane | 3 |
+
+| rank | order | review | verdict | started (UTC) |
+| --- | --- | --- | --- | --- |
+| 1 | `give-merges-bounded-priority-in-the-laye` | reviewer/1 | changes_requested | 2026-12-28T23:10:12.587Z |
+| 2 | `limit-check-environments-and-disable-git` | reviewer/1 | changes_requested | 2026-12-28T22:40:49.941Z |
+| 3 | `let-the-owner-take-eligible-curator-defa` | reviewer/1 | changes_requested | 2026-12-28T22:30:08.173Z |
+| 4 | `add-a-read-only-production-report-for-th` | reviewer/1 | changes_requested | 2026-12-28T21:54:21.581Z |
+| 5 | `finish-default-branch-merges-interrupted` | reviewer/1 | changes_requested | 2026-12-28T21:50:26.334Z |
+| 6 | `give-workers-only-the-git-reads-their-ro` | reviewer/1 | changes_requested | 2026-12-28T21:48:46.396Z |
+| 7 | `give-repeat-reviewers-the-earlier-findin` | reviewer/1 | changes_requested | 2026-12-28T21:33:27.638Z |
+| 8 | `run-full-checks-periodically-and-draft-i` | reviewer/1 | changes_requested | 2026-12-28T19:53:54.086Z |
+| 9 | `enable-adr-number-reservation-in-churn-s` | reviewer/1 | approve | 2026-12-29T03:20:08.738Z |
+| 10 | `diagnose-and-retry-transient-local-chang` | reviewer/1 | approve | 2026-12-29T01:48:04.230Z |
+| 11 | `reserve-adr-numbers-when-drafts-are-hand` | reviewer/1 | approve | 2026-12-29T01:43:55.476Z |
+| 12 | `help-workers-catch-and-track-findings-be` | reviewer/1 | approve | 2026-12-28T23:30:32.277Z |
+| 13 | `add-a-worked-web-ui-lane-example-to-the` | reviewer/1 | approve | 2026-12-28T23:13:30.329Z |
+| 14 | `keep-worker-guidance-focused-on-what-wor-2` | reviewer/1 | approve | 2026-12-28T22:55:37.897Z |
+| 15 | `let-the-owner-send-back-an-order-waiting` | reviewer/1 | approve | 2026-12-28T22:37:37.460Z |
+| 16 | `let-the-owner-discard-requests-and-cance` | reviewer/1 | approve | 2026-12-28T22:36:07.029Z |
+| 17 | `end-reported-attempts-when-hc-shows-no-s` | reviewer/1 | approve | 2026-12-28T22:35:40.155Z |
+| 18 | `run-changed-integration-tests-before-lan` | reviewer/1 | approve | 2026-12-28T22:34:37.707Z |
+| 19 | `show-the-foreman-who-handed-in-a-work-or` | reviewer/1 | approve | 2026-12-28T22:01:22.849Z |
+| 20 | `reject-duplicate-adr-numbers-at-the-merg` | reviewer/1 | approve | 2026-12-28T21:44:50.388Z |
+| 21 | `set-up-the-rules-testing-lane-and-its-ap` | reviewer/1 | approve | 2026-12-28T19:27:24.351Z |
+| 22 | `shorten-churn-s-merge-gate-with-layered` | reviewer/1 | approve | 2026-12-28T17:16:56.202Z |
+
+<!-- select:end -->
+
+<!-- prepare:begin -->
+
+|  | order | first verdict | start (`main`) | reviewed | order commits | change identity | diff equals brief's | replayed brief SHA-256 | brief bytes | stage text replaced |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1 | `give-merges-bounded-priority-in-the-laye` | changes_requested | `d650983c05` | `ea2dfc04d5` | 3 | match `6e612011b7c8` | yes | `2ca4614c1e3677ee5f8dfbcb00ce3ce1d7760ec9e5acc1363ebf62ec4a124f50` | 68,704 | no |
+| S2 | `limit-check-environments-and-disable-git` | changes_requested | `0b5fbda541` | `5d81501d75` | 5 | match `2807b5f97f62` | yes | `b89bd447039b0fa3409cc2ebb284f6f45fa62902c5ea768d645cb2fbeede9f10` | 133,979 | no |
+| S3 | `let-the-owner-take-eligible-curator-defa` | changes_requested | `4c85eb91d2` | `4e44b66ef1` | 2 | match `ce9daad59fd0` | yes | `344801e3ba52444d9089b8e6dc9a0288c36b8c0deaaf66a1d7e4a2177ea36370` | 116,161 | no |
+| S4 | `add-a-read-only-production-report-for-th` | changes_requested | `326b7228ed` | `5780af9473` | 5 | match `9a74bcd6de2c` | yes | `a2d1ecc6e7dce165c8729e4e319be43d158ad238512087db316f5bc53bbdf31f` | 119,890 | yes |
+| S5 | `finish-default-branch-merges-interrupted` | changes_requested | `326b7228ed` | `f77e4b7756` | 3 | match `405dd72f9c9e` | yes | `467ca3a250b8f854f874e8021f52568b7e493c69275615ab1ccd6e5fd0abae95` | 67,388 | yes |
+
+No eligible review ranked above the last one was passed over.
+
+<!-- prepare:end -->
+
+### Required findings to score (pre-registered)
+
+Paraphrased from each first review's final message. A replay repeats a finding if it names the same defect, whatever its wording. **No replayer may read this file, the worktree it is in, the main checkout, the Churn state directory or `~/.claude/projects`**; the setups must enforce that.
+
+| id | required finding |
+| --- | --- |
+| S1.1 | No test shows that a restarted merge keeps its priority: the test with that name would pass even if the restart lost it. |
+| S2.1 | The new ADR takes number 0090, which `main` already uses, so the ADR index test fails the merge. |
+| S3.1 | Taken defaults are keyed by question text alone, so two decisions with the same wording lose one, and the owner never sees it. |
+| S3.2 | No test covers that `public_name` and `breaking` become must-ask once a lane definition is proposed. |
+| S3.3 | No test covers that answers written by a grant are left out of `replies`, which `revised_defaults` relies on. |
+| S4.1 | The report integration test reuses the order slug `second`; the duplicate attempt insert throws, so no test in the file runs. |
+| S4.2 | No test covers that an undated landing or unknown Hand in makes the time shares (and, for a landing, first-pass yield) null. |
+| S4.3 | No test tells p90 from the maximum: no cohort has ten landings. |
+| S5.1 | The landing record is deleted whenever `fastForward` does not report `merged`, even if the target did move, so recovery loses its only evidence. |
+| S5.2 | The rules catalogue entry D-10 still says that the integration results with the fix are pending: nothing shows the recovery cases passing. |
+
+### Limits of this sample
+
+- **Few findings:** 10 in all, 1 each in S1 and S2. Six are about missing or broken tests or a stale document, not wrong behavior.
+- **Picked for findings:** all five first reviews asked for changes, so the sample says nothing about false alarms on changes that were approved, beyond new findings in the replays.
+- **Larger than usual, probably:** the briefs are 67–134 kB. The five were not compared with the other 17 eligible reviews, and their historical cost was not measured. Step 4 should expect to cut to three (S1–S3) if the reservations do not fit.
+- **Two review shapes:** S2 and S3 were offered `too_large` (the one review of a one-order feature); S1, S4 and S5 are standalone reviews.
+- **Findings not re-proved:** they were not checked against the code here. For S2.1, the fixture was checked: its `main` holds the other 0090 ADR, and the reviewed commit holds both.
+- **Not identical inputs:** the briefs name files in the state directory (`Full result: …`) that a replayer cannot read. A shallow fixture also has no older history, which the original reviewer's worktree had.
+- **Verdict source:** 88 landed orders have no reviewer attempt directory, and 71 first reviews have other stage text. The records do not say whether any of those were build reviews under a text that was never committed.
+

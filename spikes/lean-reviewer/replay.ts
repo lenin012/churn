@@ -1,16 +1,21 @@
-// `account`: where the tokens of three recent build reviews went. Reads brief.md, attempt.json and the transcript that
-// attempt.json names, and only lists directories otherwise. Prints no message text, so no private content leaves them.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+// `account`: where the tokens of three recent build reviews went. `select`: which landed changes to replay. `prepare`:
+// their fixture repositories and briefs, in private scratch. Reads a reviewer attempt's brief.md, attempt.json and the
+// transcript that attempt.json names, and only lists directories otherwise. Prints no message text.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readDirection } from "../../packages/agents/src/direction.ts";
+import { orderGit } from "../../packages/cli/src/order-git.ts";
+import { changeId } from "../../packages/cli/src/review.ts";
 
 const orders = process.env.LEAN_ORDERS_DIR ?? join(homedir(), ".local/state/churn/projects/churn/orders");
 // Later reviews would otherwise change the selection.
 const cutoff = "2026-12-29T03:30:00Z";
 const stageText = readFileSync(new URL("../../.factory/stages/review.md", import.meta.url), "utf8").trim();
 const report = new URL("./REPORT.md", import.meta.url);
-const markers = ["<!-- account:begin -->", "<!-- account:end -->"] as const;
 
 const short = (path: string) => path.replace(homedir(), "~");
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
@@ -390,14 +395,173 @@ async function account() {
   return out.join("\n\n").replace(/\n\n\n+/g, "\n\n");
 }
 
+// `main` when the sample was fixed: later landings would change it.
+const pin = "b00a89c";
+const sampleSize = 5;
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const scratch = process.env.LEAN_SCRATCH ?? join(tmpdir(), "lean-reviewer");
+const repoGit = (...args: string[]) => orderGit(["-C", root, ...args], { encoding: "utf8", maxBuffer: Infinity });
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** The lowest-numbered reviewer attempt of an order, if it can be replayed as a first build review. */
+function firstReview(order: string, stageTexts: string[]) {
+  const attempts = join(orders, order, "attempts");
+  const names = existsSync(attempts) ? readdirSync(attempts) : [];
+  const reviewers = names.filter((n) => n.startsWith("reviewer-")).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  if (!reviewers.length) return { order, excluded: "no reviewer attempt" };
+  const dir = join(attempts, reviewers[0]!);
+  if (!existsSync(join(dir, "attempt.json")) || !existsSync(join(dir, "brief.md"))) return { order, excluded: "no attempt.json or brief.md" };
+  const attempt = JSON.parse(readFileSync(join(dir, "attempt.json"), "utf8"));
+  const brief = readFileSync(join(dir, "brief.md"), "utf8");
+  const found = { order, attempt, brief };
+  if (attempt.startedAt > cutoff) return { ...found, excluded: "started after the cutoff" };
+  if (!stageTexts.some((text) => brief.includes(`## Stage: review\n\n${text}\n\n`))) return { ...found, excluded: "other stage text" };
+  if (names.some((n) => n.startsWith("integration-"))) return { ...found, excluded: "integration lane" };
+  const outsideDiff = brief.replace(/^(`{3,})diff\n[\s\S]*?\n\1$/gm, "");
+  if (/^## (The previous review|The fix diff|The owner's directions)$/m.test(outsideDiff)) return { ...found, excluded: "repeat review" };
+  if (!attempt.review?.change) return { ...found, excluded: "no recorded change identity" };
+  if (!existsSync(attempt.transcriptPath)) return { ...found, excluded: "no transcript" };
+  let verdict: string | undefined;
+  for (const line of readFileSync(attempt.transcriptPath, "utf8").split("\n").filter(Boolean)) {
+    const e = JSON.parse(line);
+    if (e.type !== "assistant" || e.isSidechain) continue;
+    for (const b of e.message.content) verdict = (b.type === "text" && /^OUTCOME: (\w+)\s*$/m.exec(b.text)?.[1]) || verdict;
+  }
+  if (verdict !== "approve" && verdict !== "changes_requested") return { ...found, excluded: `verdict ${verdict ?? "not found"}` };
+  return { ...found, verdict: verdict as string, excluded: undefined };
+}
+
+/** Every order landed at `pin`, and the eligible ones in sample order: findings first, then the newest. */
+function candidates() {
+  const landed = [...new Set([...repoGit("log", pin, "--format=%B").matchAll(/^Work order (\S+), attempt /gm)].map((m) => m[1]!))];
+  const stageTexts = repoGit("log", pin, "--format=%H", "--", ".factory/stages/review.md")
+    .split("\n").filter(Boolean)
+    .map((commit) => repoGit("show", `${commit}:.factory/stages/review.md`).trim());
+  const all = landed.map((order) => firstReview(order, stageTexts));
+  const eligible = all.flatMap((c) => (c.excluded === undefined && "verdict" in c ? [c] : []));
+  eligible.sort((a, b) =>
+    Number(b.verdict === "changes_requested") - Number(a.verdict === "changes_requested") ||
+    b.attempt.startedAt.localeCompare(a.attempt.startedAt));
+  return { landed, all, eligible };
+}
+type Candidate = ReturnType<typeof candidates>["eligible"][number];
+
+function selection() {
+  const { landed, all, eligible } = candidates();
+  const reasons = new Map<string, number>();
+  for (const c of all) if (c.excluded) reasons.set(c.excluded, (reasons.get(c.excluded) ?? 0) + 1);
+  return [
+    `${landed.length} orders landed at \`${pin}\`; ${eligible.length} have an eligible first review.`,
+    table(["excluded because", "orders"], [...reasons].sort((a, b) => b[1] - a[1])),
+    table(
+      ["rank", "order", "review", "verdict", "started (UTC)"],
+      eligible.map((c, i) => [String(i + 1), `\`${c.order}\``, c.attempt.id.split("/").slice(1).join("/"), c.verdict, c.attempt.startedAt]),
+    ),
+  ].join("\n\n");
+}
+
+/** The starting point is the parent of the order's first commit under the reviewed one. */
+function startOf({ order, attempt }: Candidate) {
+  const log = repoGit("log", "--first-parent", "--max-count=200", "--format=%H%x00%B%x01", attempt.base);
+  const commits = log.split("\x01\n").filter(Boolean).map((entry) => entry.split("\x00") as [string, string]);
+  const own = commits.findIndex(([, body]) => !body.includes(`Work order ${order}, attempt `));
+  return own > 0 ? { start: commits[own]![0], own } : undefined;
+}
+
+/** A shallow repository that holds the reviewed commit, its starting point as `main`, and the order's commits between. */
+function build(candidate: Candidate) {
+  const { order, attempt, brief } = candidate;
+  const exists = (() => {
+    try {
+      repoGit("cat-file", "-e", `${attempt.base}^{commit}`);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (!exists) return { failed: "reviewed commit is gone" };
+  const range = startOf(candidate);
+  if (!range) return { failed: "no commit of the order under the reviewed one" };
+
+  const dir = join(scratch, "fixtures", order);
+  const repo = join(dir, "repo");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true, mode: 0o700 });
+  const git = (...args: string[]) => orderGit(["-C", repo, ...args], { encoding: "utf8", maxBuffer: Infinity });
+  git("init", "--quiet", `--initial-branch=${attempt.branch}`);
+  const source = repoGit("rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+  git("fetch", "--quiet", "--no-tags", `--depth=${range.own + 1}`, `file://${source}`, attempt.base);
+  git("reset", "--quiet", "--hard", attempt.base);
+  git("update-ref", "refs/heads/main", range.start);
+  // It names the source repository.
+  rmSync(join(repo, ".git/FETCH_HEAD"));
+
+  const commits = git("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)").split("\n").filter((t) => t === "commit").length;
+  if (commits !== range.own + 1) return { failed: `${commits} commits in the fixture, not ${range.own + 1}` };
+  const identity = changeId(repo, "main");
+  if (identity !== attempt.review.change) return { failed: "change identity differs" };
+
+  const stage = /## Stage: review\n\n([\s\S]*?)\n\nInputs: /.exec(brief)![1]!;
+  const replayed = brief.replace(`## Stage: review\n\n${stage}\n\n`, () => `## Stage: review\n\n${stageText}\n\n`);
+  writeFileSync(join(dir, "brief.md"), replayed, { mode: 0o600 });
+  const diff = git(
+    "--no-pager", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--submodule=short", "--merge-base", "--end-of-options", "main",
+  );
+  const inBrief = /^## Diff\n[\s\S]*?^(`{3,})diff\n([\s\S]*?)\n\1$/m.exec(brief)?.[2];
+  return {
+    failed: undefined,
+    start: range.start,
+    own: range.own,
+    identity,
+    hash: sha256(replayed),
+    bytes: Buffer.byteLength(replayed),
+    replaced: stage !== stageText,
+    sameDiff: diff.trim() === inBrief?.trim(),
+  };
+}
+
+function prepare() {
+  if (!join(scratch, "/").startsWith("/") || join(scratch, "/").startsWith(root)) throw new Error("the scratch directory must be outside the repository");
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  chmodSync(scratch, 0o700);
+  const rows: string[][] = [];
+  const dropped: string[][] = [];
+  for (const candidate of candidates().eligible) {
+    if (rows.length === sampleSize) break;
+    const built = build(candidate);
+    if (built.failed !== undefined) {
+      dropped.push([`\`${candidate.order}\``, built.failed]);
+      rmSync(join(scratch, "fixtures", candidate.order), { recursive: true, force: true });
+      continue;
+    }
+    rows.push([
+      `S${rows.length + 1}`, `\`${candidate.order}\``, candidate.verdict, `\`${built.start.slice(0, 10)}\``,
+      `\`${candidate.attempt.base.slice(0, 10)}\``, String(built.own), `match \`${built.identity.slice(6, 18)}\``,
+      built.sameDiff ? "yes" : "no", `\`${built.hash}\``, count(built.bytes), built.replaced ? "yes" : "no",
+    ]);
+  }
+  const output = [
+    table(
+      ["", "order", "first verdict", "start (`main`)", "reviewed", "order commits", "change identity", "diff equals brief's", "replayed brief SHA-256", "brief bytes", "stage text replaced"],
+      rows,
+    ),
+    dropped.length ? table(["passed over", "why"], dropped) : "No eligible review ranked above the last one was passed over.",
+  ].join("\n\n");
+  if (rows.length < 3) throw new Error(`${output}\n\nonly ${rows.length} fixtures match: launch no replay`);
+  return output;
+}
+
 const [command, flag] = process.argv.slice(2);
-if (command !== "account") throw new Error("usage: replay.ts account [--check | --write]");
-const output = await account();
+const commands: Record<string, () => string | Promise<string>> = { account, select: selection, prepare };
+if (!commands[command!]) throw new Error("usage: replay.ts account|select|prepare [--check | --write]");
+const output = await commands[command!]!();
 if (!flag) console.log(output);
 else {
+  const markers = [`<!-- ${command}:begin -->`, `<!-- ${command}:end -->`] as const;
   const [before, rest] = readFileSync(report, "utf8").split(markers[0]);
   const [held, after] = rest!.split(markers[1]);
   if (flag === "--write") writeFileSync(report, `${before}${markers[0]}\n\n${output}\n\n${markers[1]}${after}`);
   else if (held!.trim() !== output.trim()) throw new Error("REPORT.md's tables differ from this run");
   else console.log("REPORT.md's tables match");
 }
+if (command === "prepare") console.error(`fixtures and briefs: ${join(scratch, "fixtures")}`);
