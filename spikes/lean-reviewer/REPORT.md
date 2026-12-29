@@ -1,5 +1,17 @@
 # Lean build reviewer
 
+## Owner instructions
+
+Given for this order, and binding on tasks 5 and 6. They replace the plan's stop rule and the earlier "A and B are blocked".
+
+- No Claude Code stub probe, custom endpoint or injected key.
+- A and B use the worker's normal personal-account sign-in and the reviewer's model alias, `opus`. Resolved model IDs are recorded from run output.
+- C uses the personal Pi account's `openai-codex/gpt-6.2-sol`. It changes harness and model together: say so. Report tokens by kind, and cost only if the price card covers that exact model (it does).
+- Nine runs: S1–S3 in each setup. Paid runs belong to task 5.
+- The documented one-response overshoot and small helper charges are accepted. Each Claude run has its own `--max-budget-usd`. No run starts if the reconciled spend so far plus its budget would pass **US$12**. Up to **US$15** in all is allowed only for overruns of a run's budget, never for planned spend. If spend or remaining exposure cannot be bounded within US$15, do not launch. An unpriced model is not zero.
+- No other probes and no wider investigation.
+- Finish the spike with one recommendation after the replay and scoring tasks.
+
 ## Where the tokens go
 
 Three recent build reviews, all Claude Code on `claude-opus-5-6`, read on 2026-12-28. No replay calls were made: **US$0 of the US$12 replay cap is spent**.
@@ -24,6 +36,26 @@ It needs the three run directories and transcripts on the owner's Mac. `--write`
 7. **The transcript misses one request in two reviews of three.** `cost-state` counts more than the assistant records add up to in R1 and R3: about 540 fresh input tokens, about 25 output tokens and a read of the whole conversation (US$0.023 and 0.039, measured difference at fitted rates). In R3 it is 137,799 of 548,338 cache-read tokens, so totals taken from the transcript, as `direction.ts` takes them, are low. It looks like a next-prompt suggestion, but that was not confirmed.
 8. **One refusal, in R3** (a `cat` of an implementer's result file). The call after it added 20,017 tokens, of which the refused result is about 290 (estimated). The rest came from the other results in the same batch.
 9. **R2 and R3 grew mainly by reading code.** One test file alone added about 16,300 tokens to each (estimated).
+
+### Cache lifetime: 5 minutes instead of 1 hour
+
+**Claude Code can select it, per the docs; not tried here.** `FORCE_PROMPT_CACHING_5M=1` forces it over everything else. `CLAUDE_CODE_PROMPT_CACHE_TTL=5m` or the setting `promptCacheTtl: "5m"` (v2.1.242 or later) set the main conversation's. A subscription within plan usage gets 1 hour by default; an API key or usage credits get 5 minutes ([prompt caching](https://code.claude.com/docs/en/prompt-caching), [env vars](https://code.claude.com/docs/en/env-vars), [settings](https://code.claude.com/docs/en/settings-reference), read 2026-12-28). `claude --help` of 2.1.358 showed no flag for it.
+
+The three reviews repriced are in the table "The same reviews at 5-minute cache writes" below: US$0.23, 0.79 and 0.72 against 0.33, 1.13 and 1.02 billed, so **29–30% less** (estimated). It assumes:
+
+- The same requests and tokens. Only the write rate changes, from US$8 to 5 per million.
+- Every request within a review still reads the cache. The reviews ran 19–55 seconds, and each read renews the 5 minutes.
+- "Same cache reads": the roughly 39,000 tokens that each first call read were still warm. With 5 minutes, that needs another session with the same prefix in the 5 minutes before. R2 started under 5 minutes after R3; whether anything warmed the other two was not measured.
+- "First call cold": those tokens are written instead. A cold 5-minute start (US$0.42, 0.98, 0.91) still costs less than the billed R2 and R3, and more than R1.
+- A pause of over 5 minutes inside a review, such as a long command, would rewrite the whole context. These reviews had none.
+
+For a subscription within plan usage these are list-price equivalents, not money. Whether the shorter lifetime changes what counts against plan limits was not checked.
+
+### Three things to act on
+
+1. **The plan is in every review brief twice.** `packages/cli/src/start.ts:425` passes the planner's report to `reviewSections`, which adds it under `## Plan`, while the brief already holds it under the earlier stages' reports. Drop one: about 2,300–4,600 tokens a review (estimated).
+2. **context7 is loaded and never called** (about 3,200 tokens a review, estimated). Its likely source is the Claude account's own MCP servers, which Churn adds to `mcp.json` even under `--strict-mcp-config` (`accountServers` in `packages/agents/src/claude-code.ts`, ADR 0074). The evidence: `.factory/` does not name it, and this spiker attempt's own `mcp.json` lists `ai-memory` and `context7` (server names only were read). The three reviewers' `mcp.json` files were not read. Remove it from that account if reviews should not have it.
+3. **Churn undercounts usage.** `readDirection` in `packages/agents/src/direction.ts` sums the transcript's assistant records, and one request in two of the three reviews has none (finding 7). The session's `cost-state` record includes it. Read totals from there, or show the figure as a lower bound.
 
 For step 3: removing tools and prompt text shrinks the context, but at warm-cache prices the money is in what the review reads and writes to the cache. This is an inference from the table of cost by kind, not a replay.
 
@@ -224,6 +256,14 @@ Characters per token of those additions: 2.5, 2.3, 2.5, 2.4 (calls 2 on).
 | ToolSearch | 1,454 | 507 |
 | all | 89,288 | 31,142 |
 
+### The same reviews at 5-minute cache writes (counterfactual, Opus US$)
+
+|  | as billed (1h) | 5m, same cache reads | 1h, first call cold | 5m, first call cold |
+| --- | --- | --- | --- | --- |
+| R1 | 0.3255 | 0.2304 | 0.6305 | 0.4181 |
+| R2 | 1.1314 | 0.7886 | 1.4358 | 0.9759 |
+| R3 | 1.0234 | 0.7237 | 1.3278 | 0.9111 |
+
 ### Second copy of the diff
 
 |  | diff in brief (chars) | full fetches | fetched chars | same text | tokens (estimated) | US$ (estimated) | filtered or failed diff commands (chars) |
@@ -344,4 +384,148 @@ Paraphrased from each first review's final message. A replay repeats a finding i
 - **Findings not re-proved:** they were not checked against the code here. For S2.1, the fixture was checked: its `main` holds the other 0090 ADR, and the reviewed commit holds both.
 - **Not identical inputs:** the briefs name files in the state directory (`Full result: …`) that a replayer cannot read. A shallow fixture also has no older history, which the original reviewer's worktree had.
 - **Verdict source:** 88 landed orders have no reviewer attempt directory, and 71 first reviews have other stage text. The records do not say whether any of those were build reviews under a text that was never committed.
+
+## Setups
+
+Built in task 3. **No model call was made: US$0 of US$12 is spent.** All three can launch; none has run for money.
+
+```sh
+node spikes/lean-reviewer/replay.ts selfcheck    # no model call; needs `pi` and `ai-memory`, not the owner's records
+node spikes/lean-reviewer/replay.ts run S1 C     # one paid replay (S1-S3, A-C)
+node spikes/lean-reviewer/replay.ts ledger       # checks every row and totals the spend
+```
+
+Output of `selfcheck` (Node 26.14 and 24.20):
+
+```
+ok - the report's own ledger is readable
+ok - a launch over the cap is refused
+ok - planned spend stops at US$12, and the exposure at US$15
+ok - an unpriced or other model, or a run over its reservation, stops further runs
+ok - an unknown price, or no bound, is refused
+ok - unknown usage keeps its reservation; known usage is settled
+ok - a damaged ledger is refused
+ok - each setup has at most five replays
+ok - the diff arguments match exactly
+ok - the file tools refuse paths outside the clone and brief
+ok - a worst case is above what the same bytes could cost
+ok - Pi offers exactly the four tools, runs them, and refuses a path outside
+ok - an aborted Pi request never reaches the provider
+ok - Pi stops before the request that could pass the run's reservation
+ok - a gateway, custom endpoint or injected key is refused, and Claude variables are dropped
+ok - session-start text loses the lines about sampled orders
+ok - A and B render with their differences, their denies and no hook of the owner's
+ok - the audit flags a read outside the clone and brief
+ok - only S1 to S3 are replayed
+ok - the throwaway memory store serves the twelve tools a reviewer saw
+20 checks passed; no model was called.
+```
+
+| | A: today's | B: lean Claude Code | C: Pi |
+| --- | --- | --- | --- |
+| launch | `createClaudeCodeAdapter().prepare()` of today's `reviewer` role | the same adapter, role stripped | `isolation()`, `agentDir()`, `spawnPi()` of `pi.ts` |
+| model | `opus` | `opus` | `openai-codex/gpt-6.2-sol`, thinking `medium` |
+| system prompt | default plus `instructions.md` | `instructions.md` alone: reviewer instructions, shell rules, the refused-shell-write warning | reviewer instructions |
+| tools | as today | `Read`, `Grep`, `Glob`, `Bash` | `read`, `ls`, `grep`, `review_diff` |
+| MCP, hooks | `ai-memory` on a throwaway store; two stand-in hooks | none | none |
+| may run | as today | only the exact diff command by rule | no shell |
+| budget / exposure, US$ | 2.50 / 4.99 | 2.00 / 4.49 | at most 6 / the same |
+
+**Deviations of A from today's launch:**
+
+- Adds `-p`, `--output-format stream-json --verbose` (the brief asked for JSON output; the stream also shows each tool call, for the audit), `--max-budget-usd 2.5` (2 for B) and `--no-session-persistence`.
+- Sets the limits `CLAUDE_CONTROLS` in `replay.ts`: 200,000 compact window, no 1M context, 32,000 output tokens, no retries or non-streaming fallback, no title, suggestion or other nonessential traffic.
+- `ai-memory` runs on a new, empty store over local HTTP, through the same `mcp-bridge --profile core`. Searches return nothing.
+- The role's memory hooks are replaced. `SessionStart` prints the text recorded in the original review's transcript, without lines that name a sampled order or quote a `Read the brief` session. `PreToolUse` refuses `Agent`, `Task` and `Workflow`; their schemas stay in the context.
+- Adds `Read` deny rules for every worktree of this repository, `~/.local/state/churn`, `~/.claude`, `~/.pi`, the `ai-memory` data directory and earlier runs' output.
+- Leaves out the account's own MCP servers: the user config was not read. Step 1 saw `context7` arrive in all three historical reviews and never be called, so A's context is about 3,200 tokens (estimated there) smaller after the first call.
+
+**Shell reads are not sandboxed.** The deny rules may not cover every command Claude Code runs without a rule. The audit (`outside` in `replay.ts`) marks a run contaminated for any successful call that reads, or might read, outside the clone and brief. A contaminated run does not count for finding coverage.
+
+**Accounts, checked 2026-12-28 with no model call.** `claude auth status`, run with no `CLAUDE_CONFIG_DIR`, gave `claude.ai firstParty max` (only those fields were printed). A and B load no user settings (`--setting-sources ""`). Pi's personal sign-in is the one in `~/.pi/agent`, listed with the binary the replay runs:
+
+```sh
+# <dir> is a new mode-0700 folder holding only a link, auth.json, to ~/.pi/agent/auth.json
+PI_CODING_AGENT_DIR=<dir> command ~/.pi/agent/bin/pi --offline --list-models
+```
+
+It listed `openai` and `openai-codex` models, `openai-codex/gpt-6.2-sol` among them, and no `anthropic` one. In the owner's interactive shells `pi` is a function that defaults to the work profile (`~/.pi/agent-work`); run Pi by its path. This attempt's first two listings went through that function: both reported no models, and called none.
+
+**Pi's choices:** with no Claude model in that account, **C changes the harness and the model together**. `gpt-6.2-sol` is the model the repository's Pi roles already use; `medium` thinking is a choice of this spike. Its settings are `transport: sse`, no agent or provider retries, no compaction, no cache warming.
+
+### How Pi is stopped
+
+The extension prices each request before it is sent: the payload's bytes plus 20,000 as input tokens, all at the dearest input rate, plus 128,000 output tokens. It calls `ctx.abort()` if that and the run's spend so far pass the run's US$6 reservation. An approved request that reports no usage is counted at that worst case, and leaves the whole reservation open.
+
+Shown against a local stub, with a made-up sign-in: an aborted request does not reach the provider, and the second request is not sent once the first one's usage leaves too little. Pi only logs an exception in `before_provider_request` and sends the request, so every refusal is `ctx.abort()`. This model declares its tools in `additional_tools` items inside `input`, not in `tools`; the guard reads both and requires exactly the four.
+
+What the bound rests on:
+
+- No token is shorter than one byte.
+- 20,000 tokens covers what the provider adds out of sight. **This is an assumption.**
+- The provider keeps to the model's [128,000 output limit](https://developers.openai.com/api/docs/models/gpt-6.2-sol), which includes reasoning. Pi sends no `max_output_tokens`.
+- A request costs at most the list price. The account is a subscription, so the figures are notional.
+
+Bytes overstate tokens about threefold, so the guard may stop a long review early. Above about 250,000 bytes the long-context rates apply to the worst case.
+
+### The stop rule
+
+Before each launch, `reserve` in `replay.ts` writes a ledger row holding the run's **exposure**, the most it can cost. It refuses the run if any of these holds:
+
+- spend so far (settled costs, and the full exposure of every open run) plus the run's **budget** passes US$12
+- spend so far plus the run's **exposure** passes US$15
+- the model has no price, or the setup has had five replays
+- an earlier Claude run resolved to a model other than `claude-opus-5-6`, an earlier run named an unpriced model, or a settled run cost more than its exposure
+
+| setup | budget | exposure | made of |
+| --- | --- | --- | --- |
+| A | 2.50 | 4.99 | budget + one response of 200,000 input at the 1-hour write rate and 32,000 output (US$2.24) + US$0.25 for helpers |
+| B | 2.00 | 4.49 | the same |
+| C | min(6, what is left of 12); refused under 2.50 | the same | the guard below sends no request whose worst case would pass it |
+
+A run whose result is missing, names an unpriced model, or reports more cost than its token counts explain stays open at its full exposure. All Claude cache writes are settled at the 1-hour rate.
+
+**What the Claude exposure rests on**, none of it observed:
+
+- The documented overshoot is one response: "Spend can therefore pass the cap by up to the cost of that one response, plus anything that subagents still running at that moment spend" ([agent loop](https://code.claude.com/docs/en/agent-sdk/agent-loop)). Subagents are refused by A's hook and absent from B's tools.
+- No request exceeds 200,000 input or 32,000 output tokens. `CLAUDE_CODE_DISABLE_1M_CONTEXT` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` are client settings.
+- Helper requests cost at most US$0.25. The nonessential ones are turned off.
+- With retries and the non-streaming fallback off, nothing sends a request again outside the budget. The docs read do not describe output-limit recovery.
+
+The owner accepted the overshoot and helper charges. A budget is checked against US$12 before a run, so planned spend stays under it; a later run is refused if the ledger shows a bound broken.
+
+**Not verified in task 3:**
+
+- No A or B launch: whether `claude` accepts the rendered flags, which model `opus` resolves to, and what its JSON output holds are first seen in task 5.
+- No Pi request to the real provider: the guard and the usage it records were run against the local stub only.
+- Spiker session cost, which is separate from the replay cap: unavailable.
+
+**Expected spend is not reserved.** The historical reviews cost US$0.33–1.13, with a warm cache and smaller briefs than S2 and S3. Nine runs may not all fit in US$12; a run that reaches its budget is partial and counts. An open Claude run takes US$4.49–4.99 of the US$12, so two of them would end the replays.
+
+## Price card
+
+US$ per million tokens, standard tier, read 2026-12-28. The same values are in `PRICES` in `pi-reviewer.ts`.
+
+| model | input | 5-minute write | 1-hour write | cache read | output |
+| --- | --- | --- | --- | --- | --- |
+| `claude-opus-5-6` | 4 | 5 | 8 | 0.20 | 20 |
+| `claude-sonnet-5-6` | 2 | 2.50 | 4 | 0.10 | 10 |
+| `claude-haiku-5-5`, to 100,000 input | 0.10 | 0.125 | 0.20 | 0.01 | 0.50 |
+| `claude-haiku-5-5`, above | 0.50 | 0.625 | 1 | 0.05 | 2.50 |
+| `claude-haiku-4-5-20251001` | 1 | 1.25 | 2 | 0.10 | 5 |
+| `gpt-6.2-sol`, to 272,000 input | 2 | 2.50 | 5 | 0.10 | 10 |
+| `gpt-6.2-sol`, above | 4 | 5 | 10 | 0.20 | 15 |
+
+Sources: [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [OpenAI](https://developers.openai.com/api/docs/pricing). The fitted Opus rates of step 1 agree. OpenAI labels its two write rates "30m" and "12h"; Pi reports one write count, so the dearer one is used. A Claude result does not split cache writes, so all are settled at the 1-hour rate. A model not listed here keeps its run open.
+
+## Spend ledger
+
+`replay.ts` writes a row before each launch and settles it from reported usage. An open row counts its whole reservation. A row it would not have written itself is refused.
+
+<!-- ledger:begin -->
+
+| run | setup | change | model | status | reserved US$ | settled US$ | usage (input/read/write5m/write1h/output) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+<!-- ledger:end -->
 

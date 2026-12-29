@@ -1,15 +1,30 @@
 // `account`: where the tokens of three recent build reviews went. `select`: which landed changes to replay. `prepare`:
 // their fixture repositories and briefs, in private scratch. Reads a reviewer attempt's brief.md, attempt.json and the
 // transcript that attempt.json names, and only lists directories otherwise. Prints no message text.
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// `run <S1..S3> <A|B|C>`: one replay, reserved in REPORT.md's ledger first. `ledger`: checks and totals it.
+// `selfcheck`: proves the stop rule and the setups with no model call.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  rmSync, writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zstdDecompressSync } from "node:zlib";
+import { createClaudeCodeAdapter } from "../../packages/agents/src/claude-code.ts";
 import { readDirection } from "../../packages/agents/src/direction.ts";
 import { orderGit } from "../../packages/cli/src/order-git.ts";
+import { agentDir, isolation, spawnPi } from "../../packages/cli/src/pi.ts";
 import { changeId } from "../../packages/cli/src/review.ts";
+import type { Role } from "../../packages/contracts/src/index.ts";
+import { directorySource, loadDefinition } from "../../packages/definition/src/index.ts";
+import {
+  DIFF_ARGS, fileTools, offeredTools, PI_MODEL, PRICES, price, rates as card, TOOLS, type PiConfig, type Usage, worstCase,
+} from "./pi-reviewer.ts";
 
 const orders = process.env.LEAN_ORDERS_DIR ?? join(homedir(), ".local/state/churn/projects/churn/orders");
 // Later reviews would otherwise change the selection.
@@ -27,6 +42,8 @@ const table = (head: string[], rows: (string | number)[][]) =>
 
 // Fitted to the CLI's own costUSD for Opus 5.6, in US$ per million tokens; `reconcile` checks it. Not an official list.
 const rates = { input: 4, output: 20, read: 0.2, write1h: 8 };
+// Not fitted: no review wrote at this rate. From the price card.
+const write5mRate = PRICES["claude-opus-5-6"]!.write5m;
 
 function select() {
   const found = [];
@@ -370,6 +387,20 @@ async function account() {
     ),
   );
 
+  // What the first call read, had it had to be written instead.
+  const cold = (r: Review, write: number) => (r.calls[0]!.read * (write - rates.read)) / 1e6;
+  const at5m = (r: Review) => r.mainCost - ((r.total.write1h + r.residual.write) * (rates.write1h - write5mRate)) / 1e6;
+  section(
+    "The same reviews at 5-minute cache writes (counterfactual, Opus US$)",
+    table(
+      ["", "as billed (1h)", "5m, same cache reads", "1h, first call cold", "5m, first call cold"],
+      reviews.map((r, i) => [
+        names[i]!, r.mainCost.toFixed(4), at5m(r).toFixed(4), (r.mainCost + cold(r, rates.write1h)).toFixed(4),
+        (at5m(r) + cold(r, write5mRate)).toFixed(4),
+      ]),
+    ),
+  );
+
   const doubled = reviews.map(copies);
   section(
     "Second copy of the diff",
@@ -551,15 +582,756 @@ function prepare() {
   return output;
 }
 
-const [command, flag] = process.argv.slice(2);
-const commands: Record<string, () => string | Promise<string>> = { account, select: selection, prepare };
-if (!commands[command!]) throw new Error("usage: replay.ts account|select|prepare [--check | --write]");
+// ── The ledger ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Planned spend: the spend so far plus a run's budget stays under this. */
+const CAP = 12;
+/** Only an overrun of a run's budget may go past CAP, and the whole exposure never past this. */
+const OUTER = 15;
+const RUNS_PER_SETUP = 5;
+const LEDGER = ["<!-- ledger:begin -->", "<!-- ledger:end -->"] as const;
+const LEDGER_HEAD = "| run | setup | change | model | status | reserved US$ | settled US$ | usage (input/read/write5m/write1h/output) |";
+const LEDGER_RULE = "| --- | --- | --- | --- | --- | --- | --- | --- |";
+
+interface Row {
+  run: string;
+  setup: string;
+  change: string;
+  model: string;
+  reserved: number;
+  /** Undefined while the run is open: its whole reservation counts. */
+  usage?: Usage[];
+}
+
+const usageText = (usage: Usage[]) =>
+  usage.map((u) => `${u.model} ${u.input}/${u.read}/${u.write5m}/${u.write1h}/${u.output}`).join("; ") || "no request";
+const cost = (usage: Usage[]) => usage.reduce((total, u) => total + price(u), 0);
+const line = (r: Row) =>
+  `| ${r.run} | ${r.setup} | ${r.change} | ${r.model} | ${r.usage ? "settled" : "open"} | ${r.reserved.toFixed(6)} | ` +
+  `${r.usage ? cost(r.usage).toFixed(6) : "-"} | ${r.usage ? usageText(r.usage) : "-"} |`;
+
+/** Refuses any row that `line` would not have written, so a hand edit cannot lower what is counted unnoticed. */
+function readLedger(file: string | URL) {
+  const text = readFileSync(file, "utf8");
+  if (LEDGER.some((marker) => text.split(marker).length !== 2)) {
+    throw new Error("damaged ledger: its markers are missing or repeated");
+  }
+  const start = text.indexOf(LEDGER[0]);
+  const end = text.indexOf(LEDGER[1]);
+  const [before, after] = [text.slice(0, start), text.slice(end + LEDGER[1].length)];
+  const held = text.slice(start + LEDGER[0].length, end).trim().split("\n");
+  if (held[0] !== LEDGER_HEAD || held[1] !== LEDGER_RULE) throw new Error("damaged ledger: its head differs");
+  const rows = held.slice(2).map((written): Row => {
+    const [, run, setup, change, model, status, reserved, , used] = written.split("|").map((cell) => cell.trim());
+    const usage =
+      status !== "settled" ? undefined : used === "no request" ? [] : used!.split("; ").map((entry): Usage => {
+        const [name, counts] = entry.split(" ");
+        const [input, read, write5m, write1h, output] = (counts ?? "").split("/").map(Number);
+        return { model: name!, input: input!, read: read!, write5m: write5m!, write1h: write1h!, output: output! };
+      });
+    const row = { run: run!, setup: setup!, change: change!, model: model!, reserved: Number(reserved), usage };
+    let rewritten: string | undefined;
+    try {
+      rewritten = line(row);
+    } catch {
+      // A count or a model that cannot be priced.
+    }
+    if (!(row.reserved > 0) || rewritten !== written) throw new Error(`damaged ledger: row "${run}"`);
+    return row;
+  });
+  if (new Set(rows.map((r) => r.run)).size !== rows.length) throw new Error("damaged ledger: a run is listed twice");
+  return { rows, before, after };
+}
+
+const committed = (rows: Row[]) => rows.reduce((total, r) => total + (r.usage ? cost(r.usage) : r.reserved), 0);
+
+function writeLedger(file: string | URL, rows: Row[], { before, after }: { before: string; after: string }) {
+  const path = typeof file === "string" ? file : fileURLToPath(file);
+  const body = [LEDGER_HEAD, LEDGER_RULE, ...rows.map(line)].join("\n");
+  writeFileSync(`${path}.tmp`, `${before}${LEDGER[0]}\n\n${body}\n\n${LEDGER[1]}${after}`);
+  renameSync(`${path}.tmp`, path);
+}
+
+/** `row.reserved` is the most the run can cost; `budget` is what it is meant to cost at most. */
+function reserve(file: string | URL, row: Omit<Row, "run" | "usage">, budget = row.reserved): string {
+  const ledger = readLedger(file);
+  card(row.model);
+  if (!(budget > 0 && Number.isFinite(row.reserved) && row.reserved >= budget)) throw new Error("the reservation has no bound");
+  // An unpriced model in an earlier run, or a run dearer than its reservation, means that a bound was wrong.
+  for (const r of ledger.rows) {
+    card(r.model);
+    if (r.setup !== "C" && r.model !== CLAUDE_MODEL) throw new Error(`refused: ${r.run} ran ${r.model}, not ${CLAUDE_MODEL}`);
+    if (r.usage && cost(r.usage) > r.reserved) throw new Error(`refused: ${r.run} cost more than its reservation`);
+  }
+  const spent = committed(ledger.rows);
+  if (!(spent + budget <= CAP)) throw new Error(`refused: US$${(spent + budget).toFixed(4)} would pass the US$${CAP} cap`);
+  if (!(spent + row.reserved <= OUTER)) {
+    throw new Error(`refused: the exposure, US$${(spent + row.reserved).toFixed(4)}, would pass US$${OUTER}`);
+  }
+  const earlier = ledger.rows.filter((r) => r.setup === row.setup).length;
+  if (earlier >= RUNS_PER_SETUP) throw new Error(`refused: setup ${row.setup} has had ${earlier} replays`);
+  const run = `${row.change}-${row.setup}-${earlier + 1}`;
+  // Six places is what the table holds: round up.
+  writeLedger(file, [...ledger.rows, { ...row, run, reserved: Math.ceil(row.reserved * 1e6) / 1e6 }], ledger);
+  return run;
+}
+
+/** With no usage the run stays open, and its reservation stays counted. `resolved` is the model the output named. */
+function settle(file: string | URL, run: string, usage: Usage[] | undefined, resolved?: string) {
+  const ledger = readLedger(file);
+  const row = ledger.rows.find((r) => r.run === run);
+  if (!row || row.usage) throw new Error(`no open run "${run}"`);
+  row.usage = usage;
+  row.model = resolved ?? row.model;
+  writeLedger(file, ledger.rows, ledger);
+}
+
+function ledgerSummary() {
+  const { rows } = readLedger(report);
+  const open = rows.filter((r) => !r.usage);
+  const total = committed(rows);
+  if (total > OUTER) throw new Error(`the ledger holds US$${total}, over the US$${OUTER} ceiling`);
+  return [
+    `${rows.length} runs; US$${(total - committed(open)).toFixed(6)} settled, US$${committed(open).toFixed(6)} still reserved, ` +
+      `US$${(CAP - total).toFixed(6)} of US$${CAP} left${total > CAP ? " (a run overran its budget)" : ""}.`,
+    ...open.map((r) => `${r.run}: open, because its usage is not known; all of US$${r.reserved} stays counted.`),
+  ].join("\n");
+}
+
+// ── The setups ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const DIFF_COMMAND = `git ${DIFF_ARGS.join(" ")}`;
+const startMessage = (brief: string) => `Read the brief at ${brief} and do what it says.`;
+
+const CLAUDE_MODEL = "claude-opus-5-6";
+const CLAUDE_CONTROLS = {
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+  CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
+  CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000",
+  CLAUDE_CODE_MAX_RETRIES: "0",
+  CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1",
+  CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
+  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+};
+const CLAUDE_BUDGETS = { A: 2.5, B: 2 };
+/** For helper requests that the budget may not see. An allowance, not an observed bound. */
+const CLAUDE_HELPERS = 0.25;
+/** One request at the assumed bounds: 200,000 input tokens at the dearest rate and 32,000 of output. */
+const claudeRequest = () => price({ model: CLAUDE_MODEL, input: 0, read: 0, write5m: 0, write1h: 200_000, output: 32_000 });
+/** The budget, the one response that may cross it, and the helpers. */
+const claudeExposure = (setup: "A" | "B") => CLAUDE_BUDGETS[setup] + claudeRequest() + CLAUDE_HELPERS;
+
+/** What a child gets of this process. Of the Claude variables, only the config directory. */
+function cleanEnv(from: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const route = Object.keys(from).filter((name) =>
+    /^ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN|OAUTH_TOKEN|CUSTOM_HEADERS)$|^CLAUDE_CODE_(OAUTH_TOKEN|USE_)|_BASE_URL$/.test(name),
+  );
+  if (route.length) throw new Error(`refused: ${route.join(", ")} is set`);
+  const kept = ["HOME", "USER", "TMPDIR", "LANG", "PATH", "CLAUDE_CONFIG_DIR"];
+  return Object.fromEntries(kept.flatMap((name) => (from[name] ? [[name, from[name]!]] : [])));
+}
+
+/** A personal subscription signed in at claude.ai. Prints nothing of the account. */
+function assertPersonalClaude(env: Record<string, string>) {
+  const status = JSON.parse(execFileSync("claude", ["auth", "status"], { env, encoding: "utf8" }));
+  const personal =
+    status.authMethod === "claude.ai" && status.apiProvider === "firstParty" && ["pro", "max"].includes(status.subscriptionType);
+  if (!personal) throw new Error("needs_input: Claude Code is not signed in to a personal account");
+}
+
+async function reviewerRole(): Promise<Role> {
+  const loaded = await loadDefinition(directorySource(root));
+  if (!loaded.ok) throw new Error("the factory definition does not load");
+  return loaded.definition.roles.reviewer!;
+}
+
+/** Where verdicts, Churn state and other projects' history are. */
+function forbidden(runs: string, own: string) {
+  const worktrees = [...repoGit("worktree", "list", "--porcelain").matchAll(/^worktree (.+)$/gm)].map((m) => m[1]!);
+  const earlier = existsSync(runs) ? readdirSync(runs).map((name) => join(runs, name)).filter((dir) => dir !== own) : [];
+  const personal = [".local/state/churn", ".claude", ".pi", "Library/Application Support/ai-memory"].map((p) => join(homedir(), p));
+  return [...worktrees, ...personal, ...earlier];
+}
+
+interface Fixture {
+  clone: string;
+  brief: string;
+}
+
+/** Today's launch from the adapter (A), or the lean one (B), with only what a replay has to change. */
+async function claudeLaunch(
+  setup: "A" | "B",
+  { clone, brief }: Fixture,
+  runDir: string,
+  memory: { url: string; data: string; sessionText: string },
+) {
+  const today = await reviewerRole();
+  const role: Role =
+    setup === "A" ? today : {
+      ...today, guidance: [], hooks: [], mcpServers: {}, skills: [],
+      permissions: { ...today.permissions, allow: ["Read", "Grep", "Glob", `Bash(${DIFF_COMMAND})`] },
+    };
+  const launch = await createClaudeCodeAdapter({ HOME: homedir() }).prepare({
+    runId: "lean-reviewer" as never, role, worktree: clone, runDir, briefPath: brief, sessionId: randomUUID(), message: "start",
+    churnPath: join(homedir(), ".local/state/churn/bin/churn"), account: { env: {}, secretEnv: {} },
+  });
+  const argv = [...launch.argv.slice(1)];
+  const file = (flag: string) => argv[argv.indexOf(flag) + 1]!;
+  const rewrite = (path: string, change: (value: any) => void) => {
+    const value = JSON.parse(readFileSync(path, "utf8"));
+    change(value);
+    writeFileSync(path, JSON.stringify(value, null, 2));
+  };
+
+  rewrite(file("--settings"), (settings) => {
+    settings.permissions.deny.push(...forbidden(join(runDir, ".."), realpathSync(runDir)).map((dir) => `Read(/${dir}/**)`));
+    if (setup === "B") return;
+    const text = join(runDir, "session-start.txt");
+    writeFileSync(text, memory.sessionText, { mode: 0o600 });
+    const command = (run: string, matcher = "") => [{ matcher, hooks: [{ type: "command", command: run }] }];
+    // The role's own hooks would write this session into the owner's memory.
+    settings.hooks = {
+      SessionStart: command(`cat '${text}'`),
+      PreToolUse: command("echo 'a replay starts no subagent' >&2; exit 2", "Agent|Task|Workflow"),
+    };
+  });
+  if (setup === "A") {
+    rewrite(file("--mcp-config"), (config) => {
+      config.mcpServers["ai-memory"].args.push("--data-dir", memory.data, "--server-url", memory.url);
+    });
+  } else {
+    argv[argv.indexOf("--append-system-prompt-file")] = "--system-prompt-file";
+  }
+  argv.splice(
+    argv.indexOf("--"), 0,
+    "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+    "--max-budget-usd", String(CLAUDE_BUDGETS[setup]),
+    ...(setup === "B" ? ["--tools", "Read,Grep,Glob,Bash", "--disable-slash-commands"] : []),
+  );
+  return argv;
+}
+
+/** A throwaway ai-memory store on a local port, for A's MCP bridge. */
+async function memoryStore(dir: string) {
+  const data = join(dir, "data");
+  mkdirSync(data, { recursive: true, mode: 0o700 });
+  const port = 40_000 + Math.floor(Math.random() * 20_000);
+  const env = { HOME: dir, PATH: process.env.PATH! };
+  const server = spawn("ai-memory", ["--data-dir", data, "serve", "--transport", "http", "--bind", `127.0.0.1:${port}`], {
+    env, stdio: "ignore",
+  });
+  const url = `http://127.0.0.1:${port}`;
+  for (let tries = 0; ; tries++) {
+    try {
+      await fetch(url);
+      break;
+    } catch {
+      if (tries === 100) {
+        server.kill();
+        throw new Error("the throwaway memory server did not start");
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
+  return { url, data, env, stop: () => server.kill() };
+}
+
+/** The recorded session-start text, without any line that could be about a sampled order. */
+function sessionText(recorded: string, orderSlugs: string[]) {
+  const marks = orderSlugs.flatMap((slug) => [slug.slice(0, 20), slug.replaceAll("-", " ").slice(0, 20)]);
+  return recorded
+    .replace(/^SessionStart hook additional context: /, "")
+    .split("\n")
+    .filter((l) => !/Read the brief/i.test(l) && !marks.some((mark) => l.toLowerCase().includes(mark)))
+    .join("\n");
+}
+
+function recordedSessionText(transcript: string, orderSlugs: string[]) {
+  const entry = readFileSync(transcript, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .find((e) => e.type === "api-request-blob" && e.message.role === "system");
+  const text: string | undefined = entry?.message.content[0].text;
+  const end = text?.indexOf("\n# Environment\n") ?? -1;
+  if (!text?.startsWith("SessionStart") || end < 0) throw new Error("the transcript records no session-start text");
+  return sessionText(text.slice(0, end), orderSlugs);
+}
+
+/** The calls that read outside the clone and the brief, or might have. */
+function outside(uses: { name: string; input: any }[], { clone, brief }: Fixture) {
+  const inside = (path: string) => {
+    const full = resolve(clone, path);
+    return full === brief || full === clone || full.startsWith(clone + sep);
+  };
+  return uses.filter(({ name, input }) => {
+    if (name.startsWith("mcp__ai-memory__") || name === "ToolSearch") return false;
+    if (name === "Read") return !inside(input.file_path);
+    if (name === "Grep") return !inside(input.path ?? ".");
+    if (name === "Glob") return !inside(input.path ?? ".") || /^[/~]|\.\./.test(input.pattern);
+    if (name !== "Bash") return true;
+    if (input.command === DIFF_COMMAND) return false;
+    const words: string[] = input.command.split(/[\s'"=<>|;&()]+/);
+    return words.some((word) => /[$`~]/.test(word) || ((word.startsWith("/") || word.includes("..")) && !inside(word)));
+  });
+}
+
+/** Settings of the throwaway Pi: one request for each approval, and none that no handler sees. */
+const PI_SETTINGS = {
+  transport: "sse",
+  retry: { enabled: false, provider: { maxRetries: 0 } },
+  compaction: { enabled: false },
+  cacheWarming: "off",
+};
+/** The guard's limit, so budget and exposure are one. Less is used when less is left, and nothing under the minimum. */
+const PI_BUDGET = 6;
+const PI_MINIMUM = 2.5;
+/** The matched replays: nine runs. S4 and S5 are not planned. */
+const REPLAYED = ["S1", "S2", "S3"];
+const PI_EXTENSION = fileURLToPath(new URL("./pi-reviewer.ts", import.meta.url));
+
+async function runReviewer(config: PiConfig, dir: string, runDir: string, extra: string[] = []) {
+  writeFileSync(join(dir, "settings.json"), JSON.stringify(PI_SETTINGS), { mode: 0o600 });
+  const role = await reviewerRole();
+  const runs = join(runDir, "runs");
+  const args = [
+    ...isolation(PI_EXTENSION, TOOLS),
+    "--system-prompt", role.instructions, "--append-system-prompt", "",
+    "--model", `openai-codex/${PI_MODEL}`, "--thinking", "medium",
+    "--agent-dir", dir, "--session-dir", join(runDir, "session"),
+    ...extra,
+    startMessage(config.brief),
+  ];
+  let failed: string | undefined;
+  try {
+    await spawnPi(args, {
+      cwd: join(runDir, "cwd"), runs, env: { LEAN_PI: JSON.stringify(config) }, limitMs: 20 * 60_000,
+      command: join(homedir(), ".pi/agent/bin/pi"),
+    });
+  } catch (error) {
+    failed = (error as Error).message;
+  }
+  const jsonl = (file: string): any[] =>
+    existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)) : [];
+  const guard = jsonl(config.log);
+  const events = readdirSync(runs).flatMap((name) => jsonl(join(runs, name)));
+  const approved = guard.filter((g) => g.approved !== undefined).length;
+  const used: Usage[] = guard.flatMap((g) => (g.usage ? [g.usage] : []));
+  // Every approved request has to have said what it used, or the whole reservation stays.
+  const known = guard.length > 0 && used.length === approved;
+  const answer = events.findLast((e) => e.type === "message_end" && e.message.role === "assistant")?.message.content;
+  return { failed, guard, events, usage: known ? used : undefined, answer };
+}
+
+function fixture(change: string) {
+  const row = readFileSync(report, "utf8").split("\n").find((l) => l.startsWith(`| ${change} | \``));
+  if (!row) throw new Error(`no change "${change}" in REPORT.md's sample`);
+  const cells = row.split("|").map((c) => c.trim().replaceAll("`", ""));
+  const [order, hash] = [cells[2]!, cells[9]!];
+  const dir = join(scratch, "fixtures", order);
+  if (!existsSync(join(dir, "brief.md")) || sha256(readFileSync(join(dir, "brief.md"), "utf8")) !== hash) {
+    throw new Error("the fixture is missing or differs: run `replay.ts prepare`");
+  }
+  return { order, clone: realpathSync(join(dir, "repo")), brief: realpathSync(join(dir, "brief.md")) };
+}
+
+async function replay(change: string, setup: string) {
+  if (!["A", "B", "C"].includes(setup) || !REPLAYED.includes(change)) throw new Error("usage: replay.ts run <S1|S2|S3> <A|B|C>");
+  const env = cleanEnv();
+  const found = fixture(change);
+
+  const lock = join(scratch, "ledger.lock");
+  // One replay at a time. A lock left by a killed run is removed by hand.
+  closeSync(openSync(lock, "wx"));
+  try {
+    const runs = join(scratch, "runs");
+    mkdirSync(runs, { recursive: true, mode: 0o700 });
+    const runDir = mkdtempSync(join(runs, `${change}-${setup}-`));
+    let result: object;
+    if (setup === "C") {
+      if (!existsSync(join(homedir(), ".pi/agent/auth.json"))) throw new Error("needs_input: Pi has no personal sign-in");
+      // Rounded down to the table's six places, with one to spare for the sum's own rounding.
+      const left = Math.floor((CAP - committed(readLedger(report).rows)) * 1e6 - 1) / 1e6;
+      const budget = Math.min(PI_BUDGET, left);
+      if (!(budget >= PI_MINIMUM)) throw new Error(`refused: US$${left} is left, under Pi's minimum of US$${PI_MINIMUM}`);
+      const run = reserve(report, { setup, change, model: PI_MODEL, reserved: budget });
+      const config = { ...found, capUsd: budget, log: join(runDir, "guard.jsonl") };
+      const started = Date.now();
+      const { failed, guard, events, usage, answer } = await runReviewer(config, agentDir(runDir), runDir);
+      settle(report, run, usage);
+      const calls = events.filter((e) => e.type === "tool_execution_end");
+      result = {
+        run, failed, models: [...new Set(events.flatMap((e) => (e.message?.role === "assistant" ? [e.message.model] : [])))],
+        usage, costUsd: usage && cost(usage), seconds: (Date.now() - started) / 1000,
+        refusedRequests: guard.filter((g) => g.refused), refusedCalls: calls.filter((e) => e.isError).length,
+        contaminated: calls.some((e) => !TOOLS.includes(e.toolName)), answer,
+      };
+    } else {
+      assertPersonalClaude(env);
+      const slugs = [...readFileSync(report, "utf8").matchAll(/^\| S\d \| `([^`]+)` \|/gm)].map((m) => m[1]!);
+      const transcript = candidates().eligible.find((c) => c.order === found.order)!.attempt.transcriptPath;
+      const store = await memoryStore(join(runDir, "memory"));
+      try {
+        const memory = { ...store, sessionText: recordedSessionText(transcript, slugs) };
+        const argv = await claudeLaunch(setup as "A" | "B", found, runDir, memory);
+        const profile = setup as "A" | "B";
+        const reserved = claudeExposure(profile);
+        const run = reserve(report, { setup, change, model: CLAUDE_MODEL, reserved }, CLAUDE_BUDGETS[profile]);
+        const output = join(runDir, "output.jsonl");
+        const file = openSync(output, "w", 0o600);
+        const started = Date.now();
+        const child = spawn("claude", argv, { cwd: found.clone, env: { ...env, ...CLAUDE_CONTROLS }, stdio: ["ignore", file, "inherit"] });
+        closeSync(file);
+        const limit = setTimeout(() => child.kill("SIGKILL"), 20 * 60_000);
+        await new Promise((done) => child.on("close", done).on("error", done));
+        clearTimeout(limit);
+        const events = readFileSync(output, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+        const last = events.find((e) => e.type === "result");
+        const models = Object.entries<any>(last?.modelUsage ?? {});
+        // The result does not split the cache writes, so all are priced as 1-hour ones.
+        let usage: Usage[] | undefined =
+          models.length && models.every(([model]) => PRICES[model])
+            ? models.map(([model, m]) => ({
+                model, input: m.inputTokens, read: m.cacheReadInputTokens, write5m: 0,
+                write1h: m.cacheCreationInputTokens, output: m.outputTokens,
+              }))
+            : undefined;
+        // A dearer figure from the CLI means that something was billed that the counts do not show.
+        if (usage && !(last.total_cost_usd <= cost(usage) + 1e-6)) usage = undefined;
+        const resolved: string | undefined = events.find((e) => e.type === "system" && e.subtype === "init")?.model;
+        settle(report, run, usage, resolved);
+        const blocks = events.flatMap((e) => (Array.isArray(e.message?.content) ? e.message.content : []));
+        const errors = new Set(blocks.filter((b: any) => b.type === "tool_result" && b.is_error).map((b: any) => b.tool_use_id));
+        const read = blocks.filter((b: any) => b.type === "tool_use" && !errors.has(b.id));
+        result = {
+          run, subtype: last?.subtype, resolved, models: models.map(([model]) => model), usage, costUsd: usage && cost(usage),
+          cliCostUsd: last?.total_cost_usd,
+          seconds: (Date.now() - started) / 1000, refusedCalls: last?.permission_denials?.length,
+          contaminated: outside(read, found).length > 0, answer: last?.result,
+        };
+      } finally {
+        store.stop();
+      }
+    }
+    writeFileSync(join(runDir, "result.json"), JSON.stringify(result, null, 2), { mode: 0o600 });
+    return `${JSON.stringify(result, null, 2)}\n\nraw output (not committed): ${runDir}`;
+  } finally {
+    rmSync(lock);
+  }
+}
+
+// ── The selfcheck ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A local stand-in for the Codex endpoint: each request takes the next turn's tool calls, or a last word. */
+async function stubProvider(turns: { calls: [string, object][]; output?: number }[]) {
+  const received: any[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    let body = Buffer.concat(chunks);
+    if (request.headers["content-encoding"] === "zstd") body = zstdDecompressSync(body);
+    received.push(JSON.parse(body.toString()));
+    const n = received.length;
+    const turn = turns[n - 1] ?? { calls: [] };
+    const items: any[] = turn.calls.length
+      ? turn.calls.map(([name, args], i) => ({
+          type: "function_call", id: `fc_${n}_${i}`, call_id: `call_${n}_${i}`, name, arguments: JSON.stringify(args),
+        }))
+      : [{
+          type: "message", id: "msg_1", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: "OUTCOME: approve", annotations: [] }],
+        }];
+    const usage = {
+      input_tokens: 1000, output_tokens: turn.output ?? 10, total_tokens: 1010, input_tokens_details: { cached_tokens: 400 },
+    };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const send = (event: object) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+    send({ type: "response.created", response: { id: `resp_${n}` } });
+    items.forEach((item, output_index) => {
+      const added = item.type === "message" ? { ...item, content: [] } : { ...item, arguments: "" };
+      send({ type: "response.output_item.added", output_index, item: added });
+      send({ type: "response.output_item.done", output_index, item });
+    });
+    send({ type: "response.completed", response: { id: `resp_${n}`, status: "completed", usage } });
+    response.end();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return { received, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => server.close() };
+}
+
+async function selfcheck() {
+  const passed: string[] = [];
+  const check = async (name: string, run: () => unknown) => {
+    await run();
+    passed.push(`ok - ${name}`);
+  };
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "lean-selfcheck-")));
+  try {
+    // A small fixture of its own, so that nothing here depends on the owner's records.
+    const clone = join(temp, "repo");
+    const brief = join(temp, "brief.md");
+    mkdirSync(clone);
+    const git = (...args: string[]) =>
+      orderGit(["-C", clone, "-c", "user.name=s", "-c", "user.email=s@localhost", ...args], { encoding: "utf8" });
+    git("init", "--quiet", "--initial-branch=main");
+    writeFileSync(join(clone, "a.txt"), "one\n");
+    git("add", "a.txt");
+    git("commit", "--quiet", "-m", "base");
+    git("checkout", "--quiet", "-b", "change");
+    writeFileSync(join(clone, "a.txt"), "one\ntwo\n");
+    git("commit", "--quiet", "-am", "change");
+    writeFileSync(brief, "BRIEF-MARK\n");
+    writeFileSync(join(temp, "secret.txt"), "SECRET-MARK\n");
+
+    const copy = join(temp, "REPORT.md");
+    const empty = `before\n${LEDGER[0]}\n\n${LEDGER_HEAD}\n${LEDGER_RULE}\n\n${LEDGER[1]}\nafter\n`;
+    const row = { setup: "C", change: "S1", model: PI_MODEL, reserved: 4 };
+    await check("the report's own ledger is readable", () => readLedger(report));
+    await check("a launch over the cap is refused", () => {
+      writeFileSync(copy, empty);
+      assert.throws(() => reserve(copy, { ...row, reserved: 12.01 }), /cap/);
+      reserve(copy, { ...row, reserved: 8 });
+      assert.throws(() => reserve(copy, { ...row, reserved: 4.01 }), /cap/);
+      assert.equal(readLedger(copy).rows.length, 1);
+    });
+    await check("planned spend stops at US$12, and the exposure at US$15", () => {
+      const claude = { setup: "A", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("A") };
+      assert.equal(claude.reserved.toFixed(2), "4.99");
+      const spentTo = (usd: number) => {
+        writeFileSync(copy, empty);
+        settle(copy, reserve(copy, row), [{ model: PI_MODEL, input: 0, read: 0, write5m: 0, write1h: 0, output: usd * 1e5 }]);
+      };
+      writeFileSync(copy, empty);
+      for (const change of ["S1", "S2", "S3"]) reserve(copy, { ...row, change });
+      assert.throws(() => reserve(copy, row), /cap/);
+      spentTo(3.9);
+      reserve(copy, claude, CLAUDE_BUDGETS.A);
+      spentTo(3.9);
+      assert.throws(() => reserve(copy, { ...claude, reserved: 11.2 }, CLAUDE_BUDGETS.A), /exposure/);
+    });
+    await check("an unpriced or other model, or a run over its reservation, stops further runs", () => {
+      const claude = { setup: "B", change: "S1", model: CLAUDE_MODEL, reserved: claudeExposure("B") };
+      for (const resolved of ["claude-unknown", "claude-sonnet-5-6"]) {
+        writeFileSync(copy, empty);
+        settle(copy, reserve(copy, claude, CLAUDE_BUDGETS.B), undefined, resolved);
+        assert.throws(() => reserve(copy, row), /no price|not claude-opus/);
+      }
+      writeFileSync(copy, empty);
+      const over = { model: PI_MODEL, input: 0, read: 0, write5m: 0, write1h: 0, output: 500_000 };
+      settle(copy, reserve(copy, row), [over]);
+      assert.throws(() => reserve(copy, row), /more than its reservation/);
+    });
+    await check("an unknown price, or no bound, is refused", () => {
+      writeFileSync(copy, empty);
+      assert.throws(() => reserve(copy, { ...row, model: "gpt-unknown" }), /no price/);
+      assert.throws(() => reserve(copy, { ...row, reserved: Number.NaN }), /no bound/);
+      assert.equal(readFileSync(copy, "utf8"), empty);
+    });
+    await check("unknown usage keeps its reservation; known usage is settled", () => {
+      writeFileSync(copy, empty);
+      settle(copy, reserve(copy, row), undefined);
+      assert.equal(committed(readLedger(copy).rows), 4);
+      settle(copy, reserve(copy, row), [{ model: PI_MODEL, input: 1000, read: 0, write5m: 0, write1h: 0, output: 100 }]);
+      assert.equal(committed(readLedger(copy).rows).toFixed(6), "4.003000");
+    });
+    await check("a damaged ledger is refused", () => {
+      const good = readFileSync(copy, "utf8");
+      const damaged = [
+        good.replace("0.003000", "0.000001"), good.replace(LEDGER[1], ""),
+        good.replace("| open |", "| settled |"), good.replace("4.000000", "-4"),
+      ];
+      for (const bad of damaged) {
+        assert.notEqual(bad, good);
+        writeFileSync(copy, bad);
+        assert.throws(() => reserve(copy, row), /damaged ledger/);
+      }
+    });
+    await check("each setup has at most five replays", () => {
+      writeFileSync(copy, empty);
+      for (let i = 0; i < 5; i++) reserve(copy, { ...row, reserved: 0.1 });
+      assert.throws(() => reserve(copy, { ...row, reserved: 0.1 }), /replays/);
+    });
+    await check("the diff arguments match exactly", () => {
+      assert.equal(
+        DIFF_COMMAND,
+        "git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options main",
+      );
+      assert.match(fileTools(clone, brief).reviewDiff(), /^\+two$/m);
+    });
+    await check("the file tools refuse paths outside the clone and brief", () => {
+      const files = fileTools(clone, brief);
+      assert.match(files.read(brief), /BRIEF-MARK/);
+      for (const path of ["../secret.txt", join(temp, "secret.txt"), ".git/config", "/etc/hosts"]) {
+        assert.throws(() => files.read(path), /outside|ignored|does not exist/);
+      }
+      assert.throws(() => files.ls(".."), /outside/);
+      assert.throws(() => files.grep("SECRET", ".."), /outside/);
+      assert.equal(files.grep("SECRET"), "no match");
+    });
+    await check("a worst case is above what the same bytes could cost", () => {
+      assert.ok(worstCase({ input: "x".repeat(1000) }) > 1.28);
+      assert.ok(worstCase({ input: "x".repeat(300_000) }) > worstCase({ input: "x".repeat(200_000) }) + 1);
+    });
+
+    // Pi itself, against the stub. No sign-in is linked, and the key is made up.
+    const claim = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "stub" } })).toString("base64url");
+    const pi = async (name: string, capUsd: number, turns: Parameters<typeof stubProvider>[0]) => {
+      const stub = await stubProvider(turns);
+      const runDir = join(temp, name);
+      const dir = join(runDir, "agent");
+      mkdirSync(dir, { recursive: true });
+      const madeUp = { type: "oauth", access: `x.${claim}.x`, refresh: "x", expires: 4e12, accountId: "stub" };
+      writeFileSync(join(dir, "auth.json"), JSON.stringify({ "openai-codex": madeUp }), { mode: 0o600 });
+      const config = { clone, brief, capUsd, log: join(runDir, "guard.jsonl"), stubUrl: stub.url };
+      try {
+        const run = await runReviewer(config, dir, runDir);
+        return { ...run, received: stub.received };
+      } finally {
+        stub.stop();
+      }
+    };
+    await check("Pi offers exactly the four tools, runs them, and refuses a path outside", async () => {
+      const calls: [string, object][] = [
+        ["review_diff", {}], ["read", { path: brief }], ["read", { path: "../secret.txt" }], ["ls", { path: ".." }],
+        ["grep", { pattern: "SECRET", path: temp }],
+      ];
+      const run = await pi("tools", 4, [{ calls }]);
+      assert.equal(run.failed, undefined);
+      assert.equal(run.received.length, 2);
+      for (const request of run.received) assert.deepEqual(offeredTools(request), TOOLS);
+      const outputs: string[] = run.received[1].input
+        .filter((i: any) => i.type === "function_call_output")
+        .map((i: any) => JSON.stringify(i.output));
+      assert.equal(outputs.length, 5);
+      assert.match(outputs[0]!, /\+two/);
+      assert.match(outputs[1]!, /BRIEF-MARK/);
+      for (const output of outputs.slice(2)) assert.match(output, /outside the repository/);
+      assert.doesNotMatch(JSON.stringify(run.received), /SECRET-MARK/);
+      assert.equal(run.usage?.length, 2);
+      assert.deepEqual(run.usage![0], { model: PI_MODEL, input: 600, read: 400, write5m: 0, write1h: 0, output: 10 });
+    });
+    await check("an aborted Pi request never reaches the provider", async () => {
+      const run = await pi("abort", 0.01, []);
+      assert.equal(run.received.length, 0);
+      assert.ok(run.guard[0].refused);
+      assert.deepEqual(run.usage, []);
+    });
+    await check("Pi stops before the request that could pass the run's reservation", async () => {
+      // The first answer alone costs more than the cap leaves.
+      const run = await pi("second", 3, [{ calls: [["ls", {}]], output: 200_000 }]);
+      assert.equal(run.received.length, 1);
+      assert.equal(run.guard.filter((g) => g.refused).length, 1);
+      assert.equal(run.usage?.length, 1);
+    });
+
+    await check("a gateway, custom endpoint or injected key is refused, and Claude variables are dropped", () => {
+      const routes = [
+        "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+      ];
+      for (const name of routes) assert.throws(() => cleanEnv({ [name]: "x" }), /refused/);
+      assert.deepEqual(
+        cleanEnv({ HOME: "/h", CLAUDE_CONFIG_DIR: "/c", CLAUDE_EFFORT: "max", CLAUDECODE: "1" }),
+        { HOME: "/h", CLAUDE_CONFIG_DIR: "/c" },
+      );
+    });
+    await check("session-start text loses the lines about sampled orders", () => {
+      const text =
+        "SessionStart hook additional context: > brief\n- Read the brief at /x (session 1)\n" +
+        "- Fix the thing (`orders/fix-the-thing-when-it-b.md`)\n- kept";
+      assert.equal(sessionText(text, ["fix-the-thing-when-it-breaks"]), "> brief\n- kept");
+    });
+    await check("A and B render with their differences, their denies and no hook of the owner's", async () => {
+      const memory = { url: "http://127.0.0.1:1", data: join(temp, "data"), sessionText: "text" };
+      for (const setup of ["A", "B"] as const) {
+        const argv = await claudeLaunch(setup, { clone, brief }, join(temp, "launch", setup), memory);
+        const after = (flag: string) => argv[argv.indexOf(flag) + 1]!;
+        const settings = JSON.parse(readFileSync(after("--settings"), "utf8"));
+        const mcp = JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers;
+        assert.doesNotMatch(JSON.stringify(settings.hooks ?? {}), /ai-memory/);
+        for (const dir of [root.replace(/\/$/, ""), join(homedir(), ".claude"), join(homedir(), ".local/state/churn")]) {
+          assert.ok(settings.permissions.deny.includes(`Read(/${dir}/**)`), dir);
+        }
+        assert.equal(after("--permission-mode"), "dontAsk");
+        assert.equal(after("--max-budget-usd"), String(CLAUDE_BUDGETS[setup]));
+        assert.equal(after("--model"), "opus");
+        if (setup === "A") {
+          assert.ok(mcp["ai-memory"].args.includes(memory.url));
+          assert.ok(argv.includes("--append-system-prompt-file"));
+        } else {
+          assert.deepEqual(mcp, {});
+          assert.equal(settings.hooks, undefined);
+          assert.equal(after("--tools"), "Read,Grep,Glob,Bash");
+          assert.ok(!argv.includes("--append-system-prompt-file"));
+          assert.doesNotMatch(readFileSync(after("--system-prompt-file"), "utf8"), /# AGENTS\.md/);
+          assert.deepEqual(settings.permissions.allow.filter((r: string) => r.startsWith("Bash(")), [`Bash(${DIFF_COMMAND})`]);
+        }
+      }
+    });
+    await check("the audit flags a read outside the clone and brief", () => {
+      const found = { clone, brief };
+      const bash = (command: string) => ({ name: "Bash", input: { command } });
+      const good = [bash(DIFF_COMMAND), bash(`cat ${clone}/a.txt`), { name: "Read", input: { file_path: brief } }];
+      assert.equal(outside(good, found).length, 0);
+      const bad = [
+        bash("cat ../secret.txt"), bash("cat $HOME/x"), bash("grep x /etc/hosts"),
+        { name: "Read", input: { file_path: "/etc/hosts" } }, { name: "WebFetch", input: {} },
+      ];
+      assert.equal(outside(bad, found).length, bad.length);
+    });
+    await check("only S1 to S3 are replayed", async () => {
+      const before = readFileSync(report, "utf8");
+      for (const setup of ["A", "B", "C"]) await assert.rejects(replay("S4", setup), /usage/);
+      assert.equal(readFileSync(report, "utf8"), before);
+    });
+    await check("the throwaway memory store serves the twelve tools a reviewer saw", async () => {
+      const store = await memoryStore(join(temp, "memory"));
+      try {
+        const bridge = spawn("ai-memory", ["mcp-bridge", "--profile", "core", "--data-dir", store.data, "--server-url", store.url], {
+          env: { ...store.env, CLAUDE_CODE_SESSION_ID: randomUUID() }, stdio: ["pipe", "pipe", "ignore"],
+        });
+        const send = (message: object) => bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+        const client = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "selfcheck", version: "0" } };
+        send({ id: 1, method: "initialize", params: client });
+        send({ method: "notifications/initialized" });
+        send({ id: 2, method: "tools/list" });
+        let output = "";
+        const names = await new Promise<string[]>((done, fail) => {
+          const limit = setTimeout(() => fail(new Error("no tool list")), 20_000);
+          bridge.stdout.on("data", (chunk) => {
+            output += chunk;
+            const listed = output.split("\n").slice(0, -1).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+            if (!listed) return;
+            clearTimeout(limit);
+            done(listed.result.tools.map((t: any) => t.name));
+          });
+        }).finally(() => bridge.kill());
+        const core = [
+          "feedback", "handoff_accept", "handoff_list", "message_cancel", "message_list", "message_pop", "message_send",
+          "patch_page", "query", "read_page", "recent", "write_page",
+        ];
+        assert.deepEqual(names.sort(), core.map((n) => `memory_${n}`));
+      } finally {
+        store.stop();
+      }
+    });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+  return [...passed, `${passed.length} checks passed; no model was called.`].join("\n");
+}
+
+const [command, ...rest] = process.argv.slice(2);
+const flag = command === "run" ? undefined : rest[0];
+const commands: Record<string, () => string | Promise<string>> = {
+  account, select: selection, prepare, run: () => replay(rest[0]!, rest[1]!), ledger: ledgerSummary, selfcheck,
+};
+if (!commands[command!]) {
+  throw new Error("usage: replay.ts account|select|prepare [--check | --write] | run <change> <setup> | ledger | selfcheck");
+}
 const output = await commands[command!]!();
 if (!flag) console.log(output);
 else {
   const markers = [`<!-- ${command}:begin -->`, `<!-- ${command}:end -->`] as const;
-  const [before, rest] = readFileSync(report, "utf8").split(markers[0]);
-  const [held, after] = rest!.split(markers[1]);
+  const [before, tail] = readFileSync(report, "utf8").split(markers[0]);
+  const [held, after] = tail!.split(markers[1]);
   if (flag === "--write") writeFileSync(report, `${before}${markers[0]}\n\n${output}\n\n${markers[1]}${after}`);
   else if (held!.trim() !== output.trim()) throw new Error("REPORT.md's tables differ from this run");
   else console.log("REPORT.md's tables match");
