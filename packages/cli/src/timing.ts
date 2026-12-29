@@ -158,7 +158,25 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
   };
 }
 
-type Timing = ReturnType<typeof measure>;
+/** Each attempt of the group and its recorded tokens. A null lifetime is not recorded, which is not zero. */
+const attemptsOf = (orders: Orders, records: Records) => {
+  const ids = new Set(orders.map((order) => order.orderId));
+  return records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started").map((a) => ({
+    id: a.attemptId,
+    role: a.role,
+    tokens: a.inputTokens === null ? null : {
+      input: a.inputTokens,
+      cacheRead: a.cacheReadTokens!,
+      cacheCreation: a.cacheCreationTokens!,
+      cacheCreation5m: a.cacheCreation5mTokens,
+      cacheCreation1h: a.cacheCreation1hTokens,
+      output: a.outputTokens!,
+    },
+  }));
+};
+
+/** `attempts` is there only when one feature or order is named. */
+type Timing = ReturnType<typeof measure> & { attempts?: ReturnType<typeof attemptsOf> };
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -191,6 +209,13 @@ function priceText(t: Timing["lifetime"]): string {
       : []),
     "API list-price equivalent, not a bill",
   ].join("; ");
+}
+
+function attemptText({ id, role, tokens }: ReturnType<typeof attemptsOf>[number]): string {
+  if (!tokens) return `    ${id}  ${role}; tokens not recorded`;
+  const lifetime = (created: number | null) => created ?? "not recorded";
+  return `    ${id}  ${role}; ${tokensText(tokens, 0)}; cache creation: ` +
+    `${lifetime(tokens.cacheCreation5m)} for 5 minutes, ${lifetime(tokens.cacheCreation1h)} for 1 hour`;
 }
 
 function text(t: Timing): string {
@@ -232,6 +257,7 @@ function text(t: Timing): string {
     row("lifetime", `${count(t.lifetime.runs, "run")} with intake and foreman; ` +
       tokensText(t.lifetime.tokens, t.lifetime.missingTokenRuns)),
     row("list price", priceText(t.lifetime)),
+    ...(t.attempts ? ["  attempts", ...t.attempts.map(attemptText)] : []),
   ].join("\n");
 }
 
@@ -240,14 +266,17 @@ export async function timing(id: string | undefined, json = false): Promise<void
   const repo = id === undefined ? mainCheckout(process.cwd()) : undefined;
   const card = await configuredCard();
   const now = Date.now();
-  const found = dbDirs().flatMap((paths) => {
+  const found = dbDirs().flatMap((paths): Timing[] => {
     const db = openDbForReading(paths.db);
     try {
       const records = timingRecords(db);
       const orders = records.orders.filter((order) => repo === undefined || order.repo === repo);
       return [...timingGroups(orders)]
         .filter(([key, group]) => id === undefined || key === id || group.some((order) => order.orderId === id))
-        .map(([, group]) => measure(group, records, now, card));
+        .map(([, group]) => ({
+          ...measure(group, records, now, card),
+          ...(id !== undefined && { attempts: attemptsOf(group, records) }),
+        }));
     } finally {
       db.close();
     }

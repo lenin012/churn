@@ -98,6 +98,12 @@ order(db, "old", 50, [fix, 60]);
 attempt(db, "t/old", "planner", 1, 51, 55, undefined, [0, 0, 0, 0, 5, 0]);
 order(db, "busy", 70);
 attempt(db, "t/busy", "implementer", 1, 71, null);
+// One lifetime measured as zero, and then lifetimes that were not recorded.
+order(db, "split", 80);
+attempt(db, "t/split", "planner", 1, 81, 82, undefined, [0, 1, 2, 30, 4, 0]);
+attempt(db, "t/split", "reviewer", 1, 83, 84, undefined, [0, 5, 6, 70, 8, 0]);
+db.exec(`UPDATE attempts SET cache_creation_5m_tokens = 30, cache_creation_1h_tokens = 0
+  WHERE attempt_id = 'split/planner/1'`);
 db.exec(`UPDATE attempts SET model = 'claude-sonnet-5-6' WHERE order_id = 't/one';
   UPDATE attempts SET cache_creation_5m_tokens = 60, cache_creation_1h_tokens = 40
     WHERE attempt_id = 'one/implementer/1'`);
@@ -164,8 +170,33 @@ const timingsOf = (output: string) =>
   JSON.parse(output, (_, value) => (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(9)) : value))
     .timings;
 
+const recorded = (input: number, cacheRead: number, cacheCreation: number, cacheCreation5m: number | null,
+  cacheCreation1h: number | null, output: number) =>
+  ({ input, cacheRead, cacheCreation, cacheCreation5m, cacheCreation1h, output });
+const attempts = [
+  { id: "one/implementer/1", role: "implementer", tokens: recorded(100, 800, 100, 60, 40, 50) },
+  { id: "one/implementer/2", role: "implementer", tokens: recorded(10, 900, 40, null, null, 20) },
+  { id: "two/implementer/1", role: "implementer", tokens: null },
+  { id: "land/tester-fixer/1", role: "tester-fixer", tokens: null },
+];
+
 test("a feature counts its slices, landing order and curator once, and any of them names it", () => {
-  for (const id of ["req", "t/one", "t/two", "t/land"]) assert.deepEqual(timingsOf(churn(id, "--json")), [feature]);
+  for (const id of ["req", "t/one", "t/two", "t/land"]) {
+    assert.deepEqual(timingsOf(churn(id, "--json")), [{ ...feature, attempts }]);
+  }
+});
+
+test("a named order lists each attempt, and tells a zero lifetime from one not recorded", () => {
+  assert.deepEqual(timingsOf(churn("t/split", "--json"))[0].attempts, [
+    { id: "split/planner/1", role: "planner", tokens: recorded(1, 2, 30, 30, 0, 4) },
+    { id: "split/reviewer/1", role: "reviewer", tokens: recorded(5, 6, 70, null, null, 8) },
+  ]);
+  const printed = churn("t/split");
+  assert.ok(printed.endsWith(`
+  attempts
+    split/planner/1  planner; 1 fresh input + 2 cache read + 30 cache creation + 4 output tokens; cache creation: 30 for 5 minutes, 0 for 1 hour
+    split/reviewer/1  reviewer; 5 fresh input + 6 cache read + 70 cache creation + 8 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour
+`), printed);
 });
 
 test("the text says what the JSON says", () => {
@@ -186,13 +217,19 @@ test("the text says what the JSON says", () => {
   cache reads     87.2 % of input tokens
   lifetime        6 runs with intake and foreman; 1115 fresh input + 1700 cache read + 140 cache creation + 175 output tokens (partial: 2 runs without data)
   list price      $0.0045 (partial: 3 runs without a price); no price for claude-opus-5-6; 1 run with cache creation priced at the 5-minute rate; API list-price equivalent, not a bill
+  attempts
+    one/implementer/1  implementer; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; cache creation: 60 for 5 minutes, 40 for 1 hour
+    one/implementer/2  implementer; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour
+    two/implementer/1  implementer; tokens not recorded
+    land/tester-fixer/1  tester-fixer; tokens not recorded
 `);
 });
 
 test("without an id it lists the project, and tells missing data from none", () => {
   const timings = timingsOf(churn("--json"));
-  assert.deepEqual(timings.map((t: { id: string }) => t.id), ["req", "t/old", "t/busy"]);
+  assert.deepEqual(timings.map((t: { id: string }) => t.id), ["req", "t/old", "t/busy", "t/split"]);
   assert.deepEqual(timings[0], feature);
+  assert.ok(timings.every((t: object) => !("attempts" in t)));
   const [, old, busy] = timings;
   assert.equal(old.gateMinutes, null);
   assert.equal(old.changedLines, null);
@@ -203,6 +240,7 @@ test("without an id it lists the project, and tells missing data from none", () 
   assert.deepEqual([old.lifetime.tokens, old.lifetime.listPriceUsd, old.lifetime.partial], [tokens(0, 0, 0, 5), null, false]);
   assert.equal(busy.lifetime.tokens, null);
   const printed = churn();
+  assert.doesNotMatch(printed, /^ +attempts$/m);
   assert.match(printed, /list price +not recorded; API list-price equivalent, not a bill/);
   assert.match(printed, /5 output tokens; 0 refused calls\n +cache reads +share unavailable/);
   assert.match(printed, /cold +no runs\n +resumed +no runs\n +unclassified +1 run/);
