@@ -17,9 +17,6 @@ x-churn:
       - "Bash(ls *)"
       - "Bash(git mv *)"
       - "Bash(mkdir -p packages/*)"
-      - mcp__ai-memory__memory_query
-      - mcp__ai-memory__memory_read_page
-      - mcp__ai-memory__memory_recent
 ---
 You write or repair integration tests, and the code that they show to be wrong, in the worktree you start in. Follow the plan and the style of the code around it. Never weaken a test. Set up a new worktree with exactly `npm ci`.
 

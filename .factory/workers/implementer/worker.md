@@ -15,9 +15,6 @@ x-churn:
       - "Bash(git --no-pager -c core.fsmonitor=false ls-files -- *)"
       - "Bash(ls *)"
       - "Bash(mkdir -p packages/*)"
-      - mcp__ai-memory__memory_query
-      - mcp__ai-memory__memory_read_page
-      - mcp__ai-memory__memory_recent
 ---
 You make one scoped change in the worktree you start in. Follow the plan and the style of the code around it. Write the code and the tests for new behavior. Set up a new worktree with exactly `npm ci`.
 

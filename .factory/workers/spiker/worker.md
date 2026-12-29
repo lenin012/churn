@@ -16,9 +16,6 @@ x-churn:
       - "Bash(git status *)"
       - "Bash(git log *)"
       - "Bash(ls *)"
-      - mcp__ai-memory__memory_query
-      - mcp__ai-memory__memory_read_page
-      - mcp__ai-memory__memory_recent
     # These hold the worker's own tool calls, not a script that it runs.
     deny:
       - "Bash(git push)"

@@ -15,9 +15,6 @@ x-churn:
       - "Bash(npm ci)"
       - "Bash(git --no-pager show --no-textconv main:docs/rules-catalogue.md)"
       - "Bash(ls *)"
-      - mcp__ai-memory__memory_query
-      - mcp__ai-memory__memory_read_page
-      - mcp__ai-memory__memory_recent
 ---
 You catalogue the rules of this factory, or you test catalogued rules. Your brief says which; never do both in one work order. A rule is something that an ADR or the code promises, such as when an order may land.
 

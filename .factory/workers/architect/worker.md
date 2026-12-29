@@ -8,7 +8,7 @@ x-churn:
   permissions:
     access: read
     unlisted: deny
-    allow: [Read, Grep, Glob, "Bash(git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- *)", "Bash(ls *)", mcp__ai-memory__memory_query, mcp__ai-memory__memory_read_page, mcp__ai-memory__memory_recent]
+    allow: [Read, Grep, Glob, "Bash(git --no-pager log --no-show-signature --pretty=medium --no-ext-diff --no-textconv --max-count=50 --stat -- *)", "Bash(ls *)"]
     deny:
       - "Read(.env*)"
       - "Read(**/*.pem)"

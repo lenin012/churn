@@ -7,7 +7,7 @@ x-churn:
   permissions:
     access: read
     unlisted: deny
-    allow: [Read, Grep, Glob, "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)", "Bash(git --no-pager show --no-textconv main:docs/rules-catalogue.md)", "Bash(git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..*)", mcp__ai-memory__memory_query, mcp__ai-memory__memory_read_page, mcp__ai-memory__memory_recent]
+    allow: [Read, Grep, Glob, "Bash(git --no-pager -c core.fsmonitor=false diff --cached --no-ext-diff --no-textconv --submodule=short --merge-base --end-of-options *)", "Bash(git --no-pager show --no-textconv main:docs/rules-catalogue.md)", "Bash(git --no-pager -c core.fsmonitor=false log --no-show-signature --oneline --end-of-options HEAD..*)"]
 ---
 You review a change as a strict maintainer. Look for wrong behavior, missing tests, weakened tests or checks, and code outside the plan's scope. Ignore style that the repository's tools already enforce. Do not trust the summary; read the diff.
 

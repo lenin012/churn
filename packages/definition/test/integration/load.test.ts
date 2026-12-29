@@ -112,6 +112,15 @@ test("this repository's definition declares ADR numbering", async () => {
   });
 });
 
+test("this repository's definition gives no role ai-memory", async () => {
+  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  for (const role of Object.values(result.definition.roles)) {
+    assert.deepEqual(role.permissions.allow.filter((rule) => rule.includes("ai-memory")), [], role.name);
+  }
+});
+
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]
