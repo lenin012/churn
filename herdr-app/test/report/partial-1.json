@@ -119,6 +119,7 @@
    "orders": [
     {
      "id": "00000000-0000-0000-0000-00000000000a",
+     "orderId": "churn/feature-0000000a",
      "landed": true,
      "runs": 24,
      "listPriceUsd": 43.03,
@@ -126,6 +127,7 @@
     },
     {
      "id": "churn/retries-count",
+     "orderId": "churn/retries-count",
      "landed": true,
      "runs": 18,
      "listPriceUsd": 29.82,
@@ -133,6 +135,7 @@
     },
     {
      "id": "00000000-0000-0000-0000-00000000000b",
+     "orderId": "churn/feature-0000000b",
      "landed": true,
      "runs": 14,
      "listPriceUsd": 25.86,
@@ -140,6 +143,7 @@
     },
     {
      "id": "churn/pause-flag",
+     "orderId": "churn/pause-flag",
      "landed": true,
      "runs": 10,
      "listPriceUsd": 21.62,
@@ -147,6 +151,7 @@
     },
     {
      "id": "churn/old-loader",
+     "orderId": "churn/old-loader",
      "landed": false,
      "runs": 11,
      "listPriceUsd": 19.28,
@@ -154,6 +159,7 @@
     },
     {
      "id": "churn/logs-write",
+     "orderId": "churn/logs-write",
      "landed": true,
      "runs": 9,
      "listPriceUsd": 16.47,
@@ -161,6 +167,7 @@
     },
     {
      "id": "churn/config-keys",
+     "orderId": "churn/config-keys",
      "landed": true,
      "runs": 7,
      "listPriceUsd": 12.9,
@@ -168,6 +175,7 @@
     },
     {
      "id": "churn/retry-docs",
+     "orderId": "churn/retry-docs",
      "landed": true,
      "runs": 5,
      "listPriceUsd": 9.29,
@@ -175,6 +183,7 @@
     },
     {
      "id": "churn/spinner-size",
+     "orderId": "churn/spinner-size",
      "landed": true,
      "runs": 4,
      "listPriceUsd": 6.41,
@@ -182,6 +191,7 @@
     },
     {
      "id": "churn/export-header",
+     "orderId": "churn/export-header",
      "landed": true,
      "runs": 4,
      "listPriceUsd": 5.02,
@@ -189,6 +199,7 @@
     },
     {
      "id": "00000000-0000-0000-0000-00000000000c",
+     "orderId": "churn/feature-0000000c",
      "landed": true,
      "runs": 3,
      "listPriceUsd": 3.77,
@@ -196,6 +207,7 @@
     },
     {
      "id": "churn/docs-home",
+     "orderId": "churn/docs-home",
      "landed": true,
      "runs": 2,
      "listPriceUsd": 2.15,
@@ -203,6 +215,7 @@
     },
     {
      "id": "8c1f0b52-4d7a-4e19-9a3e-6f2b17c0d915",
+     "orderId": "churn/feature-17c0d915",
      "landed": false,
      "runs": 2,
      "listPriceUsd": 1.48,
@@ -210,12 +223,73 @@
     },
     {
      "id": "churn/drop-unused-flag",
+     "orderId": "churn/drop-unused-flag",
      "landed": true,
      "runs": 1,
      "listPriceUsd": 0.92,
      "partial": false
     }
    ]
+  }
+ },
+ "previous": {
+  "from": "2026-12-27T00:00:00.000Z",
+  "to": "2026-12-28T00:00:00.000Z",
+  "usage": {
+   "window": {
+    "listPriceUsd": 253.0048,
+    "runs": 204,
+    "unpricedRuns": 7,
+    "ordersLanded": 19,
+    "listPriceUsdPerLanding": 13.316042105263158,
+    "byRole": {
+     "curator": {
+      "listPriceUsd": 0,
+      "runs": 0,
+      "unpricedRuns": 0
+     },
+     "foreman": {
+      "listPriceUsd": 0,
+      "runs": 0,
+      "unpricedRuns": 0
+     },
+     "implementer": {
+      "listPriceUsd": 64.6687,
+      "runs": 111,
+      "unpricedRuns": 0
+     },
+     "integration": {
+      "listPriceUsd": 0,
+      "runs": 0,
+      "unpricedRuns": 0
+     },
+     "planner": {
+      "listPriceUsd": 58.6744,
+      "runs": 22,
+      "unpricedRuns": 0
+     },
+     "reviewer": {
+      "listPriceUsd": 39.4658,
+      "runs": 25,
+      "unpricedRuns": 0
+     },
+     "rules-tester": {
+      "listPriceUsd": 0,
+      "runs": 0,
+      "unpricedRuns": 0
+     },
+     "spiker": {
+      "listPriceUsd": 30.6783,
+      "runs": 30,
+      "unpricedRuns": 0
+     },
+     "tester-fixer": {
+      "listPriceUsd": 59.5175,
+      "runs": 16,
+      "unpricedRuns": 1
+     }
+    }
+   }
   }
  }
 }

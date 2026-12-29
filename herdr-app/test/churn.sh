@@ -47,9 +47,9 @@ if [ "$1" = timing ] && [ "$mode" != missing ] && [ "$mode" != broken ]; then
 fi
 # `report`: the fixtures of test/report. `costs-slow`, `costs-old`, `costs-empty` and `costs-partial` change only it.
 if [ "$1" = report ] && [ "$mode" != missing ] && [ "$mode" != broken ]; then
-  # report --repo <repo> --days <n> --json
+  # report --repo <repo> --days <n> --previous --json
   days="$5"
-  if [ "$days" = 30 ]; then days=7; elif [ "$days" = 60 ]; then days=14; fi
+  if [ "$days" = 30 ]; then days=7; fi
   case "$mode" in
     costs-slow) sleep 30 ;;
     costs-old) echo '{"overall":{}}'; exit ;;

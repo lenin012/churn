@@ -47,8 +47,6 @@ const kindsOf = (byKind, total) => KINDS.map(([key, label]) => {
 });
 const bySpend = (a, b) => b.total - a.total;
 const pricedRuns = (part) => (part ? part.runs - part.unpricedRuns : 0);
-// The two reports are read at almost the same time, so a difference of nothing can come out as a hair below it.
-const less = (all, recent) => Math.max(0, (all ?? 0) - (recent ?? 0));
 
 // `change`: `{amount, part}` against the period before, or null where there is nothing to compare with.
 function changeOf(now, before) {
@@ -57,23 +55,23 @@ function changeOf(now, before) {
   return { amount, part: shareOf(Math.abs(amount), before) };
 }
 
-// The period before is the report of twice the days less the report of the days.
-export function readCosts(report, doubled) {
+// `previous` is the period before, which the report adds with `--previous`.
+export function readCosts(report) {
   const now = report?.usage?.window;
-  const both = doubled?.usage?.window;
-  if (!now?.byRole || !both?.byRole || !report.usage.settledOrders) throw new Error("the report has no usage");
+  const before = report?.previous?.usage?.window;
+  if (!now?.byRole || !before?.byRole || !report.usage.settledOrders) throw new Error("the report has no usage");
 
   const total = now.listPriceUsd ?? 0;
   const priced = pricedRuns(now);
-  const beforePriced = pricedRuns(both) - priced;
-  const beforeTotal = beforePriced > 0 ? less(both.listPriceUsd, now.listPriceUsd) : null;
-  const beforeLanded = both.ordersLanded === null || now.ordersLanded === null ? null : less(both.ordersLanded, now.ordersLanded);
+  const beforePriced = pricedRuns(before);
+  const beforeTotal = beforePriced > 0 ? before.listPriceUsd : null;
+  const beforeLanded = now.ordersLanded === null ? null : before.ordersLanded;
   const beforePerLanding = beforeTotal !== null && beforeLanded > 0 ? beforeTotal / beforeLanded : null;
   const perLanding = priced > 0 ? now.listPriceUsdPerLanding : null;
 
   const roles = Object.entries(now.byRole).map(([role, part]) => {
-    const earlier = both.byRole[role];
-    const had = pricedRuns(earlier) - pricedRuns(part) > 0;
+    const earlier = before.byRole[role];
+    const had = pricedRuns(earlier) > 0;
     const spent = part.listPriceUsd ?? 0;
     return {
       role,
@@ -83,7 +81,7 @@ export function readCosts(report, doubled) {
       unpriced: part.unpricedRuns,
       perRun: part.perRun?.listPriceUsd ?? null,
       share: shareOf(spent, total),
-      change: had ? changeOf(spent, less(earlier.listPriceUsd, part.listPriceUsd)) : null,
+      change: had ? changeOf(spent, earlier.listPriceUsd) : null,
       wrongLifetimeRuns: part.wrongLifetimeRuns ?? null,
     };
   }).sort(bySpend);
@@ -112,7 +110,7 @@ export function readCosts(report, doubled) {
     roles,
     models: models.map((m) => ({ ...m, share: shareOf(m.total, modelTotal) })),
     orders: report.usage.settledOrders.orders
-      .map((o) => ({ id: o.id, title: o.title ?? null, landed: o.landed, runs: o.runs, cost: o.listPriceUsd, partial: o.partial }))
+      .map((o) => ({ id: o.id, orderId: o.orderId, title: o.title ?? null, landed: o.landed, runs: o.runs, cost: o.listPriceUsd, partial: o.partial }))
       .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1)),
     failed: {
       cost: failed.listPriceUsd ?? (failed.runs ? null : 0),
@@ -165,11 +163,11 @@ function fallbackName(id) {
   return titled(id.slice(id.indexOf("/") + 1).replaceAll("-", " "));
 }
 
-// A settled order of the report, with its order in the roster (by its own id, or as the feature it lands) and its
-// name. `titled`: the name is a title, from the report or else the roster.
+// A settled order of the report, with its order in the roster (by its `orderId`, which for a feature is the
+// order that lands it) and its name. `titled`: the name is a title, from the report or else the roster.
 export function orderLabel(project, settled) {
   const feature = project.features?.find((f) => f.feature === settled.id);
-  const order = project.orders.find((o) => o.order === (feature ? feature.order : settled.id));
+  const order = project.orders.find((o) => o.order === settled.orderId);
   const title = settled.title || feature?.title || order?.title || null;
   return { order: order ?? null, name: title ?? fallbackName(settled.id), titled: Boolean(title) };
 }

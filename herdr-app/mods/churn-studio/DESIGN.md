@@ -133,7 +133,7 @@ the factory view's own field.
 ## Costs
 
 The Costs page takes the factory panel's place, as "Needs you" does (`costs-view.js`; the numbers are in `costs.js`).
-It reads the report of the period and of twice the period, and the difference is the period before. A read is kept for
+It reads one report of the period, which holds the period before too (`--previous`). A read is kept for
 five minutes. A finished order opens under its row, as on the work list, and only an order of the roster takes a press.
 Above it stands why it cost what it did, from the order's timing, which is read once it is opened and then kept.
 The overview header shows the cost for each landed order over the last day, and that press opens the page.

@@ -23,8 +23,8 @@ test("roles and models read as names", () => {
   assert.deepEqual(["claude-opus-5-6", "gpt-6.2-sol"].map(modelName), ["Claude Opus 5.6", "GPT-6.2 Sol"]);
 });
 
-test("the period before is twice the days less the days", () => {
-  const costs = readCosts(fixture("1"), fixture("2"));
+test("the period before is read from the report", () => {
+  const costs = readCosts(fixture("1"));
   assert.equal(usd(costs.perLanding), "$10.23");
   assert.equal(usd(costs.before.perLanding), "$13.32");
   assert.equal(usd(costs.change.amount), "$3.08");
@@ -35,7 +35,7 @@ test("the period before is twice the days less the days", () => {
 });
 
 test("a period with no priced run has no figure and no comparison", () => {
-  const costs = readCosts(fixture("empty-1"), fixture("empty-2"));
+  const costs = readCosts(fixture("empty-1"));
   assert.equal(costs.priced, 0);
   assert.equal(costs.perLanding, null);
   assert.equal(costs.change, null);
@@ -43,56 +43,62 @@ test("a period with no priced run has no figure and no comparison", () => {
 });
 
 test("wrong-lifetime writes show only where the report has them", () => {
-  assert.equal(readCosts(fixture("1"), fixture("2")).wrongLifetime, null);
-  assert.deepEqual(readCosts(fixture("7"), fixture("14")).wrongLifetime, { runs: 15, roles: ["Reviewer", "Implementer"] });
+  assert.equal(readCosts(fixture("1")).wrongLifetime, null);
+  assert.deepEqual(readCosts(fixture("7")).wrongLifetime, { runs: 15, roles: ["Reviewer", "Implementer"] });
 });
 
 test("rework is one sentence, and nothing without its runs or its price", () => {
-  assert.equal(reworkLine(readCosts(fixture("1"), fixture("2"))), "Rework took $103.85 of this period, 21%.");
+  assert.equal(reworkLine(readCosts(fixture("1"))), "Rework took $103.85 of this period, 21%.");
   for (const rework of [undefined, { runs: 0, listPriceUsd: null }, { runs: 2, listPriceUsd: null }]) {
     const report = fixture("1");
     report.usage.window.rework = rework;
-    assert.equal(reworkLine(readCosts(report, fixture("2"))), "");
+    assert.equal(reworkLine(readCosts(report)), "");
   }
 });
 
 test("a report without usage is refused", () => {
-  assert.throws(() => readCosts({ overall: {} }, { overall: {} }));
+  assert.throws(() => readCosts({ overall: {} }));
+});
+
+test("a report without the period before is refused", () => {
+  const report = fixture("1");
+  delete report.previous;
+  assert.throws(() => readCosts(report), /the report has no usage/);
 });
 
 test("a settled order takes its title from the report, then the roster", () => {
   const project = { orders: [{ order: "a/land", title: "Finish it" }], features: [{ feature: "f1", order: "a/land", title: "Pause" }] };
-  assert.equal(orderLabel(project, { id: "f1" }).name, "Pause");
-  assert.equal(orderLabel(project, { id: "f1" }).order.order, "a/land");
-  assert.equal(orderLabel(project, { id: "a/land" }).name, "Finish it");
-  assert.equal(orderLabel(project, { id: "a/land", title: "As reported" }).name, "As reported");
+  assert.equal(orderLabel(project, { id: "f1", orderId: "a/land" }).name, "Pause");
+  assert.equal(orderLabel(project, { id: "f1", orderId: "a/land" }).order.order, "a/land");
+  assert.equal(orderLabel(project, { id: "a/land", orderId: "a/land" }).name, "Finish it");
+  assert.equal(orderLabel(project, { id: "a/land", orderId: "a/land", title: "As reported" }).name, "As reported");
 });
 
 test("a settled order with no title has a readable name, and no order to open", () => {
   const project = { orders: [] };
-  assert.deepEqual(orderLabel(project, { id: "89520d71-1f7b-4432-83d0-ddead1a9d1d7" }),
+  assert.deepEqual(orderLabel(project, { id: "89520d71-1f7b-4432-83d0-ddead1a9d1d7", orderId: "churn/a-land" }),
     { order: null, name: "Feature 89520d71", titled: false });
-  assert.equal(orderLabel(project, { id: "churn/add-a-worked-web-ui-lane" }).name, "Add a worked web ui lane");
+  assert.equal(orderLabel(project, { id: "churn/add-a-worked-web-ui-lane", orderId: "churn/add-a-worked-web-ui-lane" }).name, "Add a worked web ui lane");
 });
 
 // The 7-day fixture is as the real report of 7 days was: no landed count, nothing before, and ids with no title.
 test("a landed count that is not known is not none", () => {
-  const costs = readCosts(fixture("7"), fixture("14"));
+  const costs = readCosts(fixture("7"));
   assert.equal(costs.landed, null);
   assert.equal(costs.undated, 53);
   assert.equal(costs.perLanding, null);
 });
 
 test("a period with nothing priced before it is not compared", () => {
-  const costs = readCosts(fixture("7"), fixture("14"));
+  const costs = readCosts(fixture("7"));
   assert.equal(costs.compared, false);
   assert.equal(costs.change, null);
   assert.ok(costs.roles.every((role) => role.change === null));
-  assert.equal(readCosts(fixture("1"), fixture("2")).compared, true);
+  assert.equal(readCosts(fixture("1")).compared, true);
 });
 
 test("the 7-day fixture has orders of each kind of name", () => {
-  const names = readCosts(fixture("7"), fixture("14")).orders.map((o) => orderLabel({ orders: [] }, o).name);
+  const names = readCosts(fixture("7")).orders.map((o) => orderLabel({ orders: [] }, o).name);
   assert.ok(names.includes("Feature 89520d71"));
   assert.ok(names.includes("Add a read only production report"));
 });

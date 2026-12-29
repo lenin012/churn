@@ -35,11 +35,9 @@ export function loadCosts(view, cx, repo, days, again = false) {
   view.reports.set(key, { ...entry, loading: true });
   cx.spawn(async (cx) => {
     try {
-      const [report, doubled] = await Promise.all([days, days * 2].map(async (n) => {
-        const args = ["report", "--repo", repo, "--days", `${n}`, "--json"];
-        return JSON.parse((await callChurn(exec, args, { timeout: 60_000 })).stdout);
-      }));
-      view.reports.set(key, { costs: readCosts(report, doubled), at: Date.now() });
+      const args = ["report", "--repo", repo, "--days", `${days}`, "--previous", "--json"];
+      const { stdout } = await callChurn(exec, args, { timeout: 60_000 });
+      view.reports.set(key, { costs: readCosts(JSON.parse(stdout)), at: Date.now() });
     } catch {
       view.reports.set(key, { failed: true, at: Date.now() });
     }

@@ -18,5 +18,19 @@
   "settledOrders": {
    "orders": []
   }
+ },
+ "previous": {
+  "from": "2026-12-27T00:00:00.000Z",
+  "to": "2026-12-28T00:00:00.000Z",
+  "usage": {
+   "window": {
+    "listPriceUsd": null,
+    "runs": 0,
+    "unpricedRuns": 0,
+    "ordersLanded": 0,
+    "listPriceUsdPerLanding": null,
+    "byRole": {}
+   }
+  }
  }
 }
