@@ -11,7 +11,7 @@ import { runCurator } from "./curator-pi.ts";
 import {
   addAnswer, alive, createRequest, type Db, type DelegatedAnswer, discardRequest, type DraftFeature, type DraftOrder,
   failRequest,
-  finishRequest, grantById, handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
+  addPiRun, finishRequest, grantById,handIn, isRepairRequest, lock, once, openDb, ordersInLane, type Provenance, refreshDraft,
   requestById, requestEntries, requestRevision, type RequestRow, requestRows, savedResult, setOneOrderFeature, setRunner,
   startTime, storeTakenDefaults, takenDefaults, transaction, workOf,
 } from "./db.ts";
@@ -273,10 +273,15 @@ export async function curateRun(requestId: string): Promise<void> {
         : undefined;
       const run = { paths, id: requestId, repo, prompt, answers, lanes, definition: facts, request, defaults, ...access };
       // Only tests set CHURN_PI. A stand-in on PATH would lose to a real pi beside Node, whose folder spawnPi puts first.
-      const spend = spendOn(db, { launchId: randomUUID(), subjectId: requestId, kind: "curator" },
+      const runId = randomUUID();
+      const spend = spendOn(db, { launchId: runId, subjectId: requestId, kind: "curator" },
         () => currentAuthority(repo, definition));
       try {
-        result = await runCurator(role, definition.curator, run, { command: process.env.CHURN_PI, spend });
+        result = await runCurator(role, definition.curator, run, {
+          command: process.env.CHURN_PI,
+          spend,
+          record: (use) => addPiRun(db, { ...use, runId, kind: "curator", requestId }),
+        });
       } finally {
         // Before the request shows what the run ended with, so that a draft is never seen without them.
         keepDefaults(paths, db, requestId, { failed: !result });

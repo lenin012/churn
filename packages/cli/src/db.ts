@@ -663,6 +663,24 @@ export const migrations = [
    ALTER TABLE attempts ADD COLUMN model_calls INTEGER;
    ALTER TABLE attempts ADD COLUMN cache_creation_5m_tokens INTEGER;
    ALTER TABLE attempts ADD COLUMN cache_creation_1h_tokens INTEGER;`,
+  // The curator and foreman runs that ended, each of a request or of a work order (ADR 0100).
+  `CREATE TABLE pi_runs (
+     run_id TEXT PRIMARY KEY,
+     kind TEXT NOT NULL CHECK (kind IN ('curator', 'foreman')),
+     order_id TEXT REFERENCES orders,
+     request_id TEXT REFERENCES requests,
+     started_at TEXT NOT NULL,
+     ended_at TEXT NOT NULL,
+     model TEXT,
+     model_calls INTEGER,
+     input_tokens INTEGER,
+     cache_read_tokens INTEGER,
+     cache_creation_tokens INTEGER,
+     output_tokens INTEGER,
+     cache_creation_5m_tokens INTEGER,
+     cache_creation_1h_tokens INTEGER,
+     CHECK ((order_id IS NULL) != (request_id IS NULL))
+   );`,
 ];
 
 export type Db = DatabaseSync;
@@ -1138,6 +1156,25 @@ function setUsage(db: Db, attemptId: string, usage?: Usage) {
   ).run(tokens?.input ?? null, tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
     refusedCalls, model ?? null, modelCalls ?? null, cacheLifetimes?.fiveMinutes ?? null,
     cacheLifetimes?.oneHour ?? null, attemptId);
+}
+
+/** A curator run of a request, or a foreman run of a work order, that ended. */
+export type PiRun = Omit<Usage, "refusedCalls"> & {
+  runId: string;
+  startedAt: string;
+  endedAt: string;
+} & ({ kind: "curator"; requestId: string } | { kind: "foreman"; orderId: string });
+
+export function addPiRun(db: Db, run: PiRun) {
+  const { tokens, cacheLifetimes } = run;
+  db.prepare(
+    `INSERT INTO pi_runs (run_id, kind, order_id, request_id, started_at, ended_at, model, model_calls, input_tokens,
+       cache_read_tokens, cache_creation_tokens, output_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(run.runId, run.kind, "orderId" in run ? run.orderId : null, "requestId" in run ? run.requestId : null,
+    run.startedAt, run.endedAt, run.model ?? null, run.modelCalls ?? null, tokens?.input ?? null,
+    tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
+    cacheLifetimes?.fiveMinutes ?? null, cacheLifetimes?.oneHour ?? null);
 }
 
 /** Says whether it recorded the result. */
@@ -4357,6 +4394,7 @@ export const recordTables: [table: string, where: string][] = [
   ["gate_runs", isMoved("order_id")],
   ["owner_gates", isMoved("order_id")],
   ["requests", isMoved("request_id")],
+  ["pi_runs", `${isMoved("order_id")} OR ${isMoved("request_id")}`],
   ["request_entries", isMoved("request_id")],
   ["features", isMoved("request_id")],
   ["feature_slices", isMoved("order_id")],
@@ -5280,7 +5318,10 @@ export function fullCheckRecords(db: Db) {
     });
 }
 
-/** What `churn timing` reads: every work order with the feature it belongs to, its attempts, and its merges' checks. */
+/**
+ * What `churn timing` reads: every work order with the feature it belongs to, its attempts, its merges' checks, and the
+ * curator and foreman runs.
+ */
 export function timingRecords(db: Db) {
   const all = <T>(sql: string) => db.prepare(sql).all().map((row) => ({ ...row }) as unknown as T);
   return transaction(db, () => ({
@@ -5328,6 +5369,22 @@ export function timingRecords(db: Db) {
     gates: all<{ orderId: string; startedAt: string; endedAt: string }>(
       "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
     ),
+    piRuns: all<{
+      runId: string; kind: "curator" | "foreman"; orderId: string | null; requestId: string | null; repo: string;
+      startedAt: string; endedAt: string; model: string | null; modelCalls: number | null; inputTokens: number | null;
+      cacheReadTokens: number | null; cacheCreationTokens: number | null; outputTokens: number | null;
+      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null;
+    }>(
+      `SELECT run_id AS runId, pi_runs.kind, pi_runs.order_id AS orderId, pi_runs.request_id AS requestId,
+         COALESCE(orders.repo, requests.repo) AS repo, started_at AS startedAt, ended_at AS endedAt, model,
+         model_calls AS modelCalls, input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens,
+         cache_creation_5m_tokens AS cacheCreation5mTokens, cache_creation_1h_tokens AS cacheCreation1hTokens
+       FROM pi_runs
+       LEFT JOIN orders ON orders.order_id = pi_runs.order_id
+       LEFT JOIN requests ON requests.request_id = pi_runs.request_id
+       ORDER BY pi_runs.rowid`,
+    ),
   }));
 }
 
@@ -5347,6 +5404,7 @@ export function reportRecords(db: Db, repo: string) {
       orders,
       attempts: records.attempts.filter((attempt) => ids.has(attempt.orderId)),
       gates: records.gates.filter((gate) => ids.has(gate.orderId)),
+      piRuns: records.piRuns.filter((run) => run.repo === repo),
       reviewReports: all<{ orderId: string; endedAt: string; summary: string | null }>(
         `SELECT order_id AS orderId, ended_at AS endedAt, summary FROM attempts
          WHERE result = 'reported' AND outcome IN ('changes_requested', '${TOO_LARGE}') AND order_id IN ${ofRepo}

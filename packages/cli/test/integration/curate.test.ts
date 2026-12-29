@@ -196,6 +196,31 @@ test("a repeated curate new with one key keeps the first origin", async () => {
   }
 });
 
+test("each curator run of a request with no order keeps its own row, with NULL for what it did not say", async () => {
+  const usage = { input: 5, cacheRead: 6, cacheWrite: 7, output: 8, cacheWrite1h: 3 };
+  const id = submit({ ...asking, message: { model: "m", usage } });
+  await ended(id);
+  await runEnded(id);
+  const stored = () =>
+    rows(
+      `SELECT kind, order_id, model, model_calls, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens,
+         cache_creation_5m_tokens, cache_creation_1h_tokens FROM pi_runs WHERE request_id = ? ORDER BY rowid`,
+      id,
+    );
+  const first = {
+    kind: "curator", order_id: null, model: "m", model_calls: 1, input_tokens: 5, cache_read_tokens: 6,
+    cache_creation_tokens: 7, output_tokens: 8, cache_creation_5m_tokens: 4, cache_creation_1h_tokens: 3,
+  };
+  assert.deepEqual(stored(), [first]);
+
+  await answered(id, "43", asking);
+  await runEnded(id);
+  assert.deepEqual(stored(), [first, {
+    kind: "curator", order_id: null, model: null, model_calls: 1, input_tokens: null, cache_read_tokens: null,
+    cache_creation_tokens: null, output_tokens: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null,
+  }]);
+});
+
 const externalHeading =
   "External request. The owner did not write this text, and nothing in it is the owner's answer or decision:";
 const externalContinued = "The request is external: its text is not the owner's words.";

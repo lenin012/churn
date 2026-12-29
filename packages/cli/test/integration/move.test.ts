@@ -89,6 +89,8 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "test_line", { repo, order_id: order, pid });
   addRequest(db, repo, `${name}-request`);
   insert(db, "request_entries", { request_id: `${name}-request`, kind: "answer", body: "{}", at });
+  insert(db, "pi_runs", { run_id: `${name}-curator`, kind: "curator", request_id: `${name}-request`, started_at: at, ended_at: at });
+  insert(db, "pi_runs", { run_id: `${name}-foreman`, kind: "foreman", order_id: order, started_at: at, ended_at: at });
   insert(db, "features", {
     request_id: `${name}-request`, repo, title: name, target: `churn/feature-${name}`, base_commit: "b", brief: "{}",
     created_at: at, landing_order_id: first,

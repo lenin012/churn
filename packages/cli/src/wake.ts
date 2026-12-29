@@ -13,7 +13,7 @@ import { assertRecordAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { evidenceDir, ownChecks } from "./checks.ts";
 import {
-  addForemanRun, addMerge, blockFacts, blockIfIdle, blockOrder,blockRejected, claimTask, type Db, endedReview, type Event, failRun,
+  addForemanRun, addMerge, addPiRun,blockFacts, blockIfIdle, blockOrder,blockRejected, claimTask, type Db, endedReview, type Event, failRun,
   HELD, heldForLead, openOwnerGate, ownerDirections, settleEvent, homePatchOf, isLanding, lock, locked, mergeDecided, type MergeFailure, newestCheckFailure, nextEvent, oneOrderFeature,
   openDb, type Order, orderById, orderHistory, originEvent, ownerHold, pendingStops, queuedStart, recheckClaim,
   removeForemanRun,
@@ -95,10 +95,16 @@ async function ask(db: Db, paths: StatePaths, order: Order, event: Event): Promi
   });
   addForemanRun(db, order.orderId);
   try {
-    const spend = spendOn(db, { launchId: randomUUID(), subjectId: order.orderId, kind: "foreman" },
+    const runId = randomUUID();
+    const spend = spendOn(db, { launchId: runId, subjectId: order.orderId, kind: "foreman" },
       () => currentAuthority(order.repo, definition));
     // Never `CHURN_PI`: only an isolated test takes pi's place.
-    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, { ...access, spend, command: testForemanPi() });
+    return await runPi(definition.roles[definition.foreman]!, context, paths, prompt, {
+      ...access,
+      spend,
+      record: (use) => addPiRun(db, { ...use, runId, kind: "foreman", orderId: order.orderId }),
+      command: testForemanPi(),
+    });
   } finally {
     removeForemanRun(db, order.orderId);
   }

@@ -41,7 +41,10 @@ const remember = (message: object) => {
 };
 
 const emit = (content: object[], stopReason: string, usage: object, errorMessage?: string) =>
-  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content, stopReason, errorMessage, usage } }));
+  console.log(JSON.stringify({
+    type: "message_end",
+    message: { role: "assistant", model: model.id, content, stopReason, errorMessage, usage },
+  }));
 const noUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 /** One reply of the model, from its stream. */

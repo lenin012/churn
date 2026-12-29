@@ -8,7 +8,7 @@ import type { StatePaths } from "@churn/journal";
 import { defaultsText } from "./curator-defaults.ts";
 import type { CuratorContext, CuratorResult } from "./curator.ts";
 import { type DefinitionFacts, KINDS } from "./draft.ts";
-import { isolation, type PiAccess, type Spend, spawnPi, withAgentDir } from "./pi.ts";
+import { isolation, type PiAccess, type PiUse, type Spend, spawnPi, withAgentDir } from "./pi.ts";
 import { reader } from "./reader.ts";
 
 const LIMIT_MS = 5 * 60_000;
@@ -54,7 +54,12 @@ export async function runCurator(
     /** Only for a request that takes defaults. */
     defaults?: CuratorContext["defaults"];
   } & PiAccess,
-  { command, limitMs = LIMIT_MS, spend }: { command?: string; limitMs?: number; spend?: Spend } = {},
+  { command, limitMs = LIMIT_MS, spend, record }: {
+    command?: string;
+    limitMs?: number;
+    spend?: Spend;
+    record?: (use: PiUse) => void;
+  } = {},
 ): Promise<CuratorResult> {
   if (role.harness.type !== "pi") throw new Error(`the curator's harness must be pi, not ${role.harness.type}`);
   const repo = realpathSync.native(run.repo);
@@ -109,6 +114,7 @@ export async function runCurator(
       limitMs,
       command,
       spend,
+      record,
     }),
   );
   if (existsSync(context.result)) return JSON.parse(readFileSync(context.result, "utf8"));

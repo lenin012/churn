@@ -56,11 +56,31 @@ test("an isolated wake runs a scripted real tool, and the decision is recorded",
   assert.ok(existsSync(join(PROJECT_STATE_DIR, "orders/asks/foreman/asks.stand-in.json")));
 });
 
+const piRuns = (slug: string) =>
+  rows(
+    `SELECT kind, request_id, model, model_calls, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens,
+       cache_creation_5m_tokens, cache_creation_1h_tokens FROM pi_runs WHERE order_id = ?`,
+    `t/${slug}`,
+  );
+const foremanRun = {
+  kind: "foreman", request_id: null, cache_creation_tokens: 0, cache_creation_5m_tokens: null,
+  cache_creation_1h_tokens: null,
+};
+
+test("a foreman run with a tool call leaves one row with the usage of both its replies", () => {
+  assert.deepEqual(piRuns("asks"), [
+    { ...foremanRun, model: "fake", model_calls: 2, input_tokens: 120, cache_read_tokens: 80, output_tokens: 20 },
+  ]);
+});
+
 test("a model error blocks the order as a failed foreman", options, async () => {
   model.scripts.broken = () => "fail";
   handIn("broken");
   await blocked("broken");
   assert.match(order("broken").reason, /^foreman failed: .*fake model error/);
+  assert.deepEqual(piRuns("broken"), [
+    { ...foremanRun, model: null, model_calls: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
+  ]);
 });
 
 test("the foreman does not run what CHURN_PI names", options, async () => {

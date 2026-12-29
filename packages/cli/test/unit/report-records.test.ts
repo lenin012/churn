@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, blockOrder, claimAttempt, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setMerged,
+  addInput, addPiRun, blockOrder,claimAttempt, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setMerged,
 } from "../../src/db.ts";
 import { requiredKinds } from "../../src/report.ts";
 
@@ -61,7 +61,21 @@ test("the report reads only its repository, and the one text it reads is that of
     ('p', '/repo', 'periodic', 'passed', 1, 'at'), ('m', '/repo', 'manual', 'passed', 1, 'at'),
     ('o', '/other', 'periodic', 'passed', 1, 'at')`);
 
+  const times = { startedAt: "at", endedAt: "end" };
+  addPiRun(db, { runId: "curator", kind: "curator", requestId, ...times });
+  addPiRun(db, { runId: "foreman", kind: "foreman", orderId: "t/mine", ...times });
+  addPiRun(db, { runId: "elsewhere", kind: "foreman", orderId: "t/theirs", ...times });
+  const only = createRequest(db, { repo: "/asked-only", text: "x" });
+  addPiRun(db, { runId: "only", kind: "curator", requestId: only, model: "m", modelCalls: 0, ...times });
+  assert.deepEqual(reportRecords(db, "/asked-only").piRuns.map((r) => [r.runId, r.repo, r.model, r.modelCalls]), [
+    ["only", "/asked-only", "m", 0],
+  ]);
+
   const records = reportRecords(db, "/repo");
+  assert.deepEqual(records.piRuns.map((r) => [r.runId, r.orderId, r.requestId]), [
+    ["curator", null, requestId],
+    ["foreman", "t/mine", null],
+  ]);
   assert.deepEqual(records.orders.map((o) => [o.orderId, o.lane, o.requestId, o.homePatch]), [
     ["t/mine", "docs", null, 0],
     ["t/handed", null, requestId, 0],

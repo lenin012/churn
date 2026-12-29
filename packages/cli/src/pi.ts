@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { gatewayProblem, gatewayToken, isGatewayAddress } from "@churn/agents";
 import type { FactoryDefinition, Role, TokenCounts, UserConfig } from "@churn/contracts";
 import { factoryAccount, loadUserConfig } from "@churn/definition";
+import type { Usage } from "./db.ts";
 import { sourceFor } from "./project-home.ts";
 import type { StatePaths } from "@churn/journal";
 import type { ForemanContext } from "./foreman.ts";
@@ -333,22 +334,79 @@ function usedBy(messages: { usage?: Record<string, unknown> }[]): TokenCounts | 
   return messages.length ? sum : undefined;
 }
 
+/** What one run of pi used, as far as its output says. */
+export type PiUse = Omit<Usage, "refusedCalls"> & { startedAt: string; endedAt: string };
+
+/** The model's messages among these lines of pi's output. */
+const answersIn = (lines: string[]): any[] =>
+  lines
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line))
+    .filter((record) => record.type === "message_end" && record.message.role === "assistant")
+    .map((record) => record.message);
+
+function useOf(messages: any[]): Omit<Usage, "refusedCalls"> {
+  const real = messages.filter(({ stopReason }) => stopReason !== "error" && stopReason !== "aborted");
+  const [model, ...others] = new Set(
+    real.map(({ provider, model, responseModel }) => {
+      const name = responseModel ?? model;
+      return typeof name === "string" && name.startsWith(`${provider}/`) ? name.slice(provider.length + 1) : name;
+    }),
+  );
+  const tokens = usedBy(messages);
+  let cacheLifetimes: Usage["cacheLifetimes"];
+  // `cacheWrite1h` is the 1-hour part of `cacheWrite`; a message without it has no split.
+  for (const { usage } of tokens ? messages : []) {
+    const oneHour = usage.cacheWrite1h;
+    if (!Number.isFinite(oneHour) || oneHour > usage.cacheWrite) continue;
+    cacheLifetimes ??= { fiveMinutes: 0, oneHour: 0 };
+    cacheLifetimes.fiveMinutes += usage.cacheWrite - oneHour;
+    cacheLifetimes.oneHour += oneHour;
+  }
+  return {
+    ...(tokens && { tokens }),
+    ...(typeof model === "string" && !others.length && { model }),
+    ...(messages.length > 0 && { modelCalls: real.length }),
+    ...(cacheLifetimes && { cacheLifetimes }),
+  };
+}
+
+/** Never throws: what cannot be read is unknown, and what cannot be recorded changes nothing of the run. */
+function keepUse(record: (use: PiUse) => void, startedAt: string, output: string) {
+  const endedAt = new Date().toISOString();
+  let use: Omit<Usage, "refusedCalls"> = {};
+  try {
+    // The piece after the last newline is empty, or a line that pi did not finish.
+    use = useOf(answersIn(readFileSync(output, "utf8").split("\n").slice(0, -1)));
+  } catch {
+    // Unknown.
+  }
+  try {
+    record({ ...use, startedAt, endedAt });
+  } catch (error) {
+    console.error(`the run's usage was not recorded: ${(error as Error).message}`);
+  }
+}
+
 /** Runs pi once. Returns the last message of the model, or throws why the run does not count. */
 export async function spawnPi(
   args: string[],
-  { cwd, runs, env, limitMs, command = "pi", spend }: {
+  { cwd, runs, env, limitMs, command = "pi", spend, record }: {
     cwd: string;
     runs: string;
     env: Record<string, string>;
     limitMs: number;
     command?: string;
     spend?: Spend;
+    /** Told once what a run that started used, however it ended. */
+    record?: (use: PiUse) => void;
   },
 ) {
   for (const dir of [runs, cwd]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const output = join(runs, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
   await spend?.begin();
   const file = openSync(output, "w", 0o600);
+  const startedAt = new Date().toISOString();
   const child = spawn(command, args, {
     cwd,
     env: { ...piEnvironment(), ...env },
@@ -359,15 +417,12 @@ export async function spawnPi(
   child.stderr!.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
   // Not the `timeout` of `spawn`, which keeps its timer, and so this process, when the command cannot be started.
   const limit = setTimeout(() => child.kill("SIGKILL"), limitMs);
+  // Rejects when the command cannot be started, which is no run.
   const [code, signal] = await once(child, "close").finally(() => clearTimeout(limit));
+  if (record) keepUse(record, startedAt, output);
   if (signal) throw new Error(`pi was ended by ${signal}; a run has ${limitMs / 60_000} minutes`);
 
-  const answers = readFileSync(output, "utf8")
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line))
-    .filter((record) => record.type === "message_end" && record.message.role === "assistant")
-    .map((record) => record.message);
+  const answers = answersIn(readFileSync(output, "utf8").split("\n"));
   const last = answers.at(-1);
   // In JSON mode pi exits 0 on a model error, so the exit code alone says little.
   if (last?.errorMessage) throw new Error(oneLine(last.errorMessage));
@@ -384,7 +439,7 @@ export async function runPi(
   context: ForemanContext,
   paths: StatePaths,
   prompt: string,
-  { command, spend, ...access }: PiAccess & { command?: string; spend?: Spend } = {},
+  { command, spend, record, ...access }: PiAccess & { command?: string; spend?: Spend; record?: (use: PiUse) => void } = {},
 ): Promise<string> {
   if (role.harness.type !== "pi") throw new Error(`the foreman's harness must be pi, not ${role.harness.type}`);
   const sessionDir = join(paths.order(context.slug), "foreman");
@@ -392,6 +447,7 @@ export async function runPi(
     spawnPi(piArgs(role, context, sessionDir, dir, prompt), {
       command,
       spend,
+      record,
       // Empty, and never the repository.
       cwd: join(paths.top, "pi-cwd"),
       runs: join(sessionDir, "runs"),

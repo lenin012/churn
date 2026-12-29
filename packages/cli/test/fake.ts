@@ -69,6 +69,8 @@ export async function fakeModel(stateDir: string, home: string, { realPi = false
     }));
     chunk(toolCalls.length ? { tool_calls: toolCalls } : { content: "That is all." }, null);
     chunk({}, toolCalls.length ? "tool_calls" : "stop");
+    const usage = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, prompt_tokens_details: { cached_tokens: 40 } };
+    res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", choices: [], usage })}\n\n`);
     res.end("data: [DONE]\n\n");
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
