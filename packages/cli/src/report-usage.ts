@@ -1,8 +1,10 @@
 // The `usage` section of `churn report`: what the runs of the project used, and its list price (ADR 0101).
-import type { PriceCard } from "./list-price.ts";
+import { partRuns, type PriceCard } from "./list-price.ts";
 import { type Run, summarize, usdText } from "./run-usage.ts";
 
-const BASIS = "API list-price equivalents, not a bill; subagents and lead runs are not counted.";
+const BASIS = "API list-price equivalents, not a bill. An attempt counts every request in its session record, helpers " +
+  "and subagents included; `lowerBoundRuns` counts those known only from the transcript, whose tokens are a lower " +
+  "bound. Lead runs are not counted.";
 
 /** What of one order's records says when its rework began. */
 export interface OrderHistory {
@@ -106,7 +108,7 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
       : null;
   };
   const counted = landed.some((group) => group.summary.tokens);
-  const { partial, unpricedRuns, missingTokenRuns } = summaryOf(landed);
+  const { partial, unpricedRuns, missingTokenRuns, lowerBoundRuns } = summaryOf(landed);
   return {
     undatedGroups,
     orders: settled.map(({ id, landed, changedLines, summary }) => ({ id, landed, changedLines, ...summary })),
@@ -120,6 +122,7 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
       partial,
       unpricedRuns,
       missingTokenRuns,
+      lowerBoundRuns,
     },
     withoutLanding: { groups: unlanded.length, ...summaryOf(unlanded) },
     mostExpensive: settled.filter((group) => group.summary.listPriceUsd !== null)
@@ -133,6 +136,7 @@ function settledSection(groups: SettledGroup[], undatedGroups: number, card: Pri
         changedLines,
         partial: summary.partial,
         unpricedRuns: summary.unpricedRuns,
+        lowerBoundRuns: summary.lowerBoundRuns,
       })),
   };
 }
@@ -153,6 +157,8 @@ export function usageSection(
   const starts = reworkStarts(histories);
   const summary = summarize(ended, card);
   const summaryOf = (some: Run[]) => summarize(some, card);
+  // By model, a split run counts once in each model that it used, with that part's tokens and price.
+  const parts = ended.flatMap(partRuns);
   return {
     basis: BASIS,
     window: {
@@ -160,8 +166,8 @@ export function usageSection(
       ordersLanded,
       listPriceUsdPerLanding: ordersLanded && summary.listPriceUsd !== null ? summary.listPriceUsd / ordersLanded : null,
       byRole: byName(ended, (run) => run.role, (some) => roleOf(some, card)),
-      byModel: byName(ended.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
-      withoutModel: summaryOf(ended.filter((run) => run.model === null)),
+      byModel: byName(parts.filter((run) => run.model !== null), (run) => run.model!, summaryOf),
+      withoutModel: summaryOf(parts.filter((run) => run.model === null)),
       // Only an attempt has a result.
       failedAttempts: summaryOf(ended.filter((run) =>
         run.result !== null && (run.result !== "reported" || run.outcome === "failed"))),

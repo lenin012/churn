@@ -388,6 +388,26 @@ cached("reviewer", 2, 1, 13, [1, 2, 100, 3], 60, 40);
 cached("reviewer", 2, 2, 14, [1, 2, 70, 3]);
 cached("tester-fixer", 3, 1, 15, [1, 2, 80, 3], 80);
 cached("architect", 4, 1, 16);
+
+// Attempts split by model in `/split`, and attempts whose tokens are complete, a lower bound or neither in `/bounds`.
+const part = (model: string, input: number) =>
+  ({ model, tokens: { input, cacheRead: 0, cacheCreation: 0, output: 0 } });
+function measured(slug: string, k: number, model: string | null, input: number, lowerBound: number | null,
+  parts: ReturnType<typeof part>[] | null = null) {
+  attempt(db, slug, 10 + k, null, { task: k, k });
+  const id = `${slug}/implementer/${k}`;
+  used(db, id, model, [input, 0, 0, 0]);
+  db.prepare("UPDATE attempts SET tokens_lower_bound = ?, model_parts = ? WHERE attempt_id = ?")
+    .run(lowerBound, parts && JSON.stringify(parts), id);
+}
+for (const slug of ["priced", "unpriced", "unsplit"]) order(db, slug, { repo: "/split" });
+measured("priced", 1, "main", 3 * M, 0, [part("main", 2 * M), part("helper", M)]);
+measured("unpriced", 1, "main", 2 * M, 0, [part("main", M), part("unlisted", M)]);
+measured("unsplit", 1, null, 7, 0);
+order(db, "bounds", { repo: "/bounds", merged: ["x", 30] });
+measured("bounds", 1, "main", M, 1);
+measured("bounds", 2, "main", M, 0);
+measured("bounds", 3, "main", M, null);
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -484,6 +504,7 @@ test("the window prices the runs that ended in it, by role and model", () => {
     partial: true,
     unpricedRuns: 2,
     missingTokenRuns: 0,
+    lowerBoundRuns: 0,
     missingModelRuns: 1,
     fiveMinuteRateRuns: 1,
     missingPriceModels: ["claude-opus-5-6"],
@@ -534,6 +555,43 @@ test("a role's tokens show the cache lifetimes only where every run recorded the
   assert.match(text, /^      architect:\n        runs: 1\n        tokens: not recorded$/m);
 });
 
+/** A card whose dollars per million input tokens are these. */
+const inputCard = (rates: Record<string, number>) => ({
+  path: "card",
+  models: Object.fromEntries(Object.entries(rates).map(([model, rate]) => [model, { input_cost_per_token: rate / M }])),
+});
+const twoModels = inputCard({ main: 2, helper: 1 });
+
+test("a split attempt is priced by its parts, and counts once in each of its models", () => {
+  const found = reportOf("/split", ms(10), ms(40), twoModels);
+  const { byModel, withoutModel, ...all } = nine(found.usage.window);
+  assert.deepEqual(
+    [all.runs, all.tokens, all.listPriceUsd, all.partial, all.unpricedRuns, all.missingModelRuns, all.missingPriceModels],
+    [3, tokens(5 * M + 7, 0, 0, 0), 5, true, 2, 1, ["unlisted"]],
+  );
+  const each = ({ runs, tokens: used, listPriceUsd }: any) => [runs, used.input, listPriceUsd];
+  assert.deepEqual(Object.entries(byModel).map(([model, some]) => [model, ...each(some)]), [
+    ["helper", 1, M, 1], ["main", 2, 3 * M, 6], ["unlisted", 1, M, null],
+  ]);
+  assert.deepEqual(each(withoutModel), [1, 7, null]);
+  const text = reportText(found);
+  assert.match(text, /^    listPriceUsd: \$5\.00 \(partial: 2 runs without a price\)$/m);
+  assert.match(text, /^  basis: .*helpers and subagents included.*`lowerBoundRuns` counts.*Lead runs are not counted\.$/m);
+  assert.match(text, /^    missingPriceModels: unlisted$/m);
+  assert.match(text, /^      main:\n        runs: 2$/m);
+});
+
+test("attempts whose tokens are only a lower bound are counted, and leave no figure partial", () => {
+  const found = reportOf("/bounds", ms(0), ms(100), twoModels);
+  const { window, settledOrders: { landed, mostExpensive } } = nine(found.usage);
+  assert.deepEqual(
+    [window.runs, window.listPriceUsd, window.partial, window.missingTokenRuns, window.lowerBoundRuns],
+    [3, 6, false, 0, 1],
+  );
+  assert.deepEqual([landed.lowerBoundRuns, mostExpensive[0].lowerBoundRuns], [1, 1]);
+  assert.match(reportText(found), /^    lowerBoundRuns: 1$/m);
+});
+
 test("a repository with only requests has its curator runs, and no price per landing", () => {
   const { runs, listPriceUsd, ordersLanded, listPriceUsdPerLanding, rework } = windowOf("/asked-only");
   assert.deepEqual([runs, listPriceUsd, ordersLanded, listPriceUsdPerLanding, rework.runs], [1, 10, 0, null, 0]);
@@ -570,6 +628,7 @@ test("settled orders give medians, per-line figures, the unlanded ones and the m
     partial: false,
     unpricedRuns: 0,
     missingTokenRuns: 0,
+    lowerBoundRuns: 0,
   });
   assert.deepEqual([withoutLanding.groups, withoutLanding.runs, withoutLanding.listPriceUsd], [1, 1, 20]);
   assert.deepEqual(mostExpensive.map((m: any) => [m.id, m.listPriceUsd, m.runs, m.changedLines]), [
@@ -592,6 +651,7 @@ test("a landed group with no priced run is in no dollar figure, and one priced i
     partial: true,
     unpricedRuns: 2,
     missingTokenRuns: 0,
+    lowerBoundRuns: 0,
   });
   assert.deepEqual(mostExpensive.map((m: any) => [m.id, m.listPriceUsd, m.partial, m.unpricedRuns]),
     [["t/p-part", 20, true, 1], ["t/p-full", 10, false, 0]]);
@@ -868,7 +928,7 @@ test("without records the report is empty, and creates no state", () => {
   const { usage, ...empty } = reportJson([], repo, { CHURN_STATE_DIR: state });
   const nothing = {
     runs: 0, tokens: null, listPriceUsd: null, listPriceUsdByKind: null, partial: false, unpricedRuns: 0,
-    missingTokenRuns: 0, missingModelRuns: 0, fiveMinuteRateRuns: 0, missingPriceModels: [],
+    missingTokenRuns: 0, lowerBoundRuns: 0, missingModelRuns: 0, fiveMinuteRateRuns: 0, missingPriceModels: [],
   };
   assert.deepEqual(usage.window, {
     ...nothing, ordersLanded: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
@@ -879,7 +939,7 @@ test("without records the report is empty, and creates no state", () => {
     orders: [],
     landed: {
       groups: 0, listPriceUsd: null, tokens: null, listPriceUsdPerChangedLine: null, tokensPerChangedLine: null,
-      missingLineGroups: 0, partial: false, unpricedRuns: 0, missingTokenRuns: 0,
+      missingLineGroups: 0, partial: false, unpricedRuns: 0, missingTokenRuns: 0, lowerBoundRuns: 0,
     },
     withoutLanding: { groups: 0, ...nothing },
     mostExpensive: [],

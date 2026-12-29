@@ -1,6 +1,6 @@
 // What the runs behind features and work orders used, and its list price (ADR 0100, 0101). Workers, curator and foreman.
 import type { TokenCounts } from "@churn/contracts";
-import { type PriceCard, priceOf, type RunTokens } from "./list-price.ts";
+import { partRuns, type PriceCard, priceOf, type RunTokens } from "./list-price.ts";
 import type { Records } from "./timing.ts";
 
 /** An attempt, or a curator or foreman run. */
@@ -16,6 +16,8 @@ export type Run = RunTokens & {
   /** Of an attempt; NULL for a curator or foreman run. */
   result: string | null;
   outcome: string | null;
+  /** 1 where an attempt's tokens are the transcript's alone, so at least what it used (ADR 0103). */
+  tokensLowerBound?: number | null;
 };
 
 export function runsOf(records: Pick<Records, "attempts" | "piRuns">): Run[] {
@@ -67,7 +69,12 @@ export function summarize(runs: Run[], card: PriceCard) {
       if (price.fiveMinuteRate) fiveMinuteRateRuns++;
     } else {
       unpricedRuns++;
-      if (price.unpriced === "model not on the card" || price.unpriced === "no rate") missingPriceModels.add(run.model!);
+      for (const part of partRuns(run)) {
+        const why = priceOf(part, card);
+        if ("unpriced" in why && (why.unpriced === "model not on the card" || why.unpriced === "no rate")) {
+          missingPriceModels.add(part.model!);
+        }
+      }
     }
   }
   return {
@@ -78,7 +85,8 @@ export function summarize(runs: Run[], card: PriceCard) {
     partial: byKind !== null && unpricedRuns > 0,
     unpricedRuns,
     missingTokenRuns,
-    missingModelRuns: runs.filter((run) => run.model === null).length,
+    lowerBoundRuns: runs.filter((run) => run.tokensLowerBound === 1).length,
+    missingModelRuns: runs.filter((run) => partRuns(run).some((part) => part.model === null)).length,
     fiveMinuteRateRuns,
     missingPriceModels: [...missingPriceModels].sort(),
   };

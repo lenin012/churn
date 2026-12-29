@@ -63,6 +63,30 @@ test("a missing or null rate matters only for tokens of its kind, and a zero rat
   }
 });
 
+const tokens = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
+  ({ input, cacheRead, cacheCreation, output });
+
+test("a split run is priced part by part, and not at all if one part has no price", () => {
+  const rates = (rate: number) => ({
+    input_cost_per_token: rate, output_cost_per_token: 2 * rate, cache_read_input_token_cost: 3 * rate,
+    cache_creation_input_token_cost: 4 * rate, cache_creation_input_token_cost_above_1hr: 5 * rate,
+  });
+  const card: PriceCard = { path: "card", models: { a: rates(1), b: rates(10), bare: {} } };
+  const first = { model: "a", tokens: tokens(1, 1, 2, 1), cacheLifetimes: { fiveMinutes: 1, oneHour: 1 } };
+  const second = { model: "b", tokens: tokens(1, 1, 1, 1) };
+  const split = { model: "a", inputTokens: 2, cacheReadTokens: 2, cacheCreationTokens: 3, outputTokens: 2 };
+  assert.deepEqual(priced({ ...split, modelParts: [first, second] }, card), {
+    usd: { input: 11, cacheRead: 33, cacheCreation: 49, output: 22 },
+    fiveMinuteRate: true,
+  });
+  assert.equal(priced({ ...split, modelParts: [first] }, card).fiveMinuteRate, false);
+  for (const [model, unpriced] of [[null, "no model"], ["c", "model not on the card"], ["bare", "no rate"]] as const) {
+    const modelParts = [first, { ...second, model }];
+    assert.deepEqual(priceOf(run({ ...split, modelParts }), card), { unpriced }, String(model));
+  }
+  assert.deepEqual(priced({ model: "a", inputTokens: 1, modelParts: null }, card).usd.input, 1);
+});
+
 test("a bad card is refused by its path, and a bad rate also by model and field", () => {
   const missing = join(root, "none.json");
   for (const path of [missing, file("text.json", "{"), file("array.json", []), file("flat.json", { m: 1 })]) {

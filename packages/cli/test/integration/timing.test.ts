@@ -159,6 +159,7 @@ const feature = {
     partial: true,
     unpricedRuns: 3,
     missingTokenRuns: 2,
+    lowerBoundRuns: 0,
     missingModelRuns: 2,
     fiveMinuteRateRuns: 1,
     missingPriceModels: ["claude-opus-5-6"],
@@ -274,6 +275,36 @@ test("reading changes nothing", () => {
   churn();
   churn("t/busy", "--json");
   assert.deepEqual(readFileSync(database), before);
+});
+
+test("a split attempt is priced by its parts, in timing as in the report", (t) => {
+  const card = join(root, "parts-card.json");
+  const config = join(env.CHURN_CONFIG_DIR, "config.yaml");
+  mkdirSync(env.CHURN_CONFIG_DIR, { recursive: true });
+  writeFileSync(config, `reporting: { priceCardPath: ${JSON.stringify(card)} }\n`);
+  t.after(() => rmSync(config));
+  writeFileSync(card, JSON.stringify({ main: { input_cost_per_token: 2 }, helper: { input_cost_per_token: 1 } }));
+
+  const db = openDb(database);
+  order(db, "parts", 90, [two, 95]);
+  attempt(db, "t/parts", "implementer", 1, 91, 92, undefined, [0, 3, 0, 0, 0, 0]);
+  attempt(db, "t/parts", "reviewer", 1, 92, 93, undefined, [0, 1, 0, 0, 0, 0]);
+  const part = (model: string, input: number) =>
+    ({ model, tokens: { input, cacheRead: 0, cacheCreation: 0, output: 0 } });
+  db.prepare("UPDATE attempts SET model = 'main', tokens_lower_bound = 0, model_parts = ? WHERE attempt_id = ?")
+    .run(JSON.stringify([part("main", 2), part("helper", 1)]), "parts/implementer/1");
+  db.exec("UPDATE attempts SET model = 'main', tokens_lower_bound = 1 WHERE attempt_id = 'parts/reviewer/1'");
+  db.close();
+
+  const [{ lifetime }] = timingsOf(churn("t/parts", "--json"));
+  assert.deepEqual([lifetime.listPriceUsd, lifetime.partial, lifetime.lowerBoundRuns], [7, false, 1]);
+  assert.match(churn("t/parts"), /^ +lifetime .* output tokens; 1 run with lower-bound tokens$/m);
+  const report = spawnSync(process.execPath, [cli, "report", "--days", "100000", "--json"],
+    { cwd: repo, env, encoding: "utf8" });
+  assert.equal(report.status, 0, report.stderr);
+  const { id, landed, changedLines, ...summary } = JSON.parse(report.stdout).usage.settledOrders.orders
+    .find((found: { id: string }) => found.id === "t/parts");
+  assert.deepEqual(summary, lifetime);
 });
 
 test("an unknown id is refused", () => {

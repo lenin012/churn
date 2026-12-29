@@ -258,7 +258,8 @@ function text(t: Timing): string {
       ? `${(t.usage.cacheReadShare * 100).toFixed(1)} % of input tokens`
       : "share unavailable"),
     row("lifetime", `${count(t.lifetime.runs, "run")} with intake and foreman; ` +
-      tokensText(t.lifetime.tokens, t.lifetime.missingTokenRuns)),
+      tokensText(t.lifetime.tokens, t.lifetime.missingTokenRuns) +
+      (t.lifetime.lowerBoundRuns ? `; ${count(t.lifetime.lowerBoundRuns, "run")} with lower-bound tokens` : "")),
     row("list price", priceText(t.lifetime)),
     ...(t.attempts ? ["  attempts", ...t.attempts.map(attemptText)] : []),
   ].join("\n");

@@ -1,6 +1,7 @@
 // API list-price equivalents of recorded usage, from a local card in LiteLLM's format (ADR 0101). Not a bill.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { ModelPart } from "@churn/contracts";
 import { loadUserConfig } from "@churn/definition";
 
 export interface PriceCard {
@@ -17,6 +18,23 @@ export interface RunTokens {
   outputTokens: number | null;
   cacheCreation5mTokens: number | null;
   cacheCreation1hTokens: number | null;
+  /** What each model used of the tokens above (ADR 0103), priced part by part. */
+  modelParts?: ModelPart[] | null;
+}
+
+/** A run that is split by model as one run for each part, and any other as it is. */
+export function partRuns<T extends RunTokens>(run: T): T[] {
+  return run.modelParts?.map(({ model, tokens, cacheLifetimes }) => ({
+    ...run,
+    model,
+    modelParts: null,
+    inputTokens: tokens.input,
+    cacheReadTokens: tokens.cacheRead,
+    cacheCreationTokens: tokens.cacheCreation,
+    outputTokens: tokens.output,
+    cacheCreation5mTokens: cacheLifetimes?.fiveMinutes ?? null,
+    cacheCreation1hTokens: cacheLifetimes?.oneHour ?? null,
+  })) ?? [run];
 }
 
 export type Price =
@@ -61,7 +79,25 @@ export async function configuredCard(dir = process.env.CHURN_CONFIG_DIR!): Promi
   return path === undefined ? bundledCard() : loadPriceCard(path);
 }
 
-export function priceOf(run: RunTokens, { path, models }: PriceCard): Price {
+/** A split run has no price unless every part has one. */
+export function priceOf(run: RunTokens, card: PriceCard): Price {
+  if (!run.modelParts) return priceOfModel(run, card);
+  const usd = { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 };
+  let fiveMinuteRate = false;
+  for (const part of partRuns(run)) {
+    const price = priceOfModel(part, card);
+    if ("unpriced" in price) return price;
+    usd.input += price.usd.input;
+    usd.cacheRead += price.usd.cacheRead;
+    usd.cacheCreation += price.usd.cacheCreation;
+    usd.output += price.usd.output;
+    fiveMinuteRate ||= price.fiveMinuteRate;
+  }
+  return { usd, fiveMinuteRate };
+}
+
+/** The price of a run's tokens at the rates of its one model. */
+function priceOfModel(run: RunTokens, { path, models }: PriceCard): Price {
   const { model, inputTokens, cacheReadTokens, cacheCreationTokens, outputTokens } = run;
   if (inputTokens === null || cacheReadTokens === null || cacheCreationTokens === null || outputTokens === null) {
     return { unpriced: "no tokens" };
