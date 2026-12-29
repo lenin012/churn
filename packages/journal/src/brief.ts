@@ -9,6 +9,90 @@ const defaultOutcomes: Record<"done" | ReservedOutcome, string> = {
   failed: "You cannot do the work. Say why in your final message.",
 };
 
+/** Every section a brief may have, as `[id, heading]`, in the order that it stands in the brief. */
+export const briefSections = [
+  // Current work
+  ["assignment", "Assignment"],
+  ["note", "Note"],
+  ["stage", "Stage"],
+  ["directions", "The owner's directions"],
+  ["conflict", "Resolve the conflict first"],
+  ["unfinished", "Continue the unfinished work"],
+  ["homeEdit", "Where to edit"],
+  ["adrNumbers", "ADR numbers"],
+  ["findings", "Findings to fix"],
+  ["wholeReview", "The review of the whole change"],
+  // Reporting
+  ["findingsFormat", "Findings format 1"],
+  ["outcomes", "Outcomes"],
+  ["report", "Report"],
+  // Reference
+  ["goal", "Goal"],
+  ["plan", "Plan"],
+  ["need", "The feature's need"],
+  ["settled", "Settled decisions"],
+  ["decisions", "Draft decisions"],
+  ["assumptions", "Draft assumptions"],
+  ["workSoFar", "The work so far"],
+  ["previousReview", "The previous review"],
+  ["reference", "Factory definition reference"],
+  ["slices", "Slices"],
+  ["earlierReports", "Reports of earlier stages"],
+  ["failedChecks", "Failed checks"],
+  // Long reference, last
+  ["changedFiles", "Changed files"],
+  ["omittedFiles", "Files not pasted"],
+  ["fixDiff", "The fix diff"],
+  ["homePatch", "Home patch"],
+  ["diff", "Diff"],
+] as const;
+
+export type BriefSectionId = (typeof briefSections)[number][0];
+
+/** The bodies of a brief's sections, without headings. The renderer writes `outcomes` and `report` itself. */
+export type BriefSections = Partial<Record<Exclude<BriefSectionId, "outcomes" | "report">, string>>;
+
+const outcomesText = (outcomes: Record<string, string>) =>
+  Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n");
+
+const reportText = (outcomes: Record<string, string>) =>
+  "Ending your turn ends your attempt. If you started a command in the background, wait for it in the foreground before you report.\n\n" +
+  "Finish with a final message that says what you did. Put the outcome alone on its last line, as " +
+  `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.` +
+  (Object.hasOwn(outcomes, "done") ? " Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work." : "");
+
+/**
+ * A brief with its sections in the order of `briefSections`, after a list of where each one stands.
+ * A section's text may hold headings of its own, so that list is what says where a section is.
+ */
+export function renderBrief({
+  attemptId,
+  sections,
+  outcomes = defaultOutcomes,
+}: {
+  attemptId: string;
+  sections: BriefSections;
+  outcomes?: Record<string, string>;
+}): string {
+  const bodies: Partial<Record<BriefSectionId, string>> = { ...sections, outcomes: outcomesText(outcomes), report: reportText(outcomes) };
+  const blocks = briefSections.flatMap(([id, heading]) => {
+    const body = bodies[id]?.trim();
+    return body ? [{ heading, text: `## ${heading}\n\n${body}` }] : [];
+  });
+  // Seven lines stand before the rows, and a blank one after them.
+  let line = 8 + blocks.length;
+  const rows = blocks.map(({ heading, text }) => {
+    const first = line;
+    const last = first + text.split("\n").length - 1;
+    line = last + 2;
+    return `- ${heading}: lines ${first}-${last}, ${Buffer.byteLength(text)} bytes`;
+  });
+  const contents =
+    "## Contents\n\nThe sections of this brief, with their lines in this file and their size in UTF-8 bytes. " +
+    `Only these are sections: a heading inside one is part of its text.\n\n${rows.join("\n")}`;
+  return `${[`# Attempt ${attemptId}`, contents, ...blocks.map(({ text }) => text)].join("\n\n")}\n`;
+}
+
 /** Writes brief.md into the run directory and returns its path. Only an attempt that can be `done` may name a commit. */
 export async function writeBrief(
   runDir: string,
@@ -17,11 +101,8 @@ export async function writeBrief(
   const sections = [
     `# Attempt ${attemptId}`,
     brief.trim(),
-    `## Outcomes\n\n${Object.entries(outcomes).map(([outcome, when]) => `- \`${outcome}\`: ${when}`).join("\n")}`,
-    "## Report\n\nEnding your turn ends your attempt. If you started a command in the background, wait for it in the foreground before you report.\n\n" +
-      "Finish with a final message that says what you did. Put the outcome alone on its last line, as " +
-      `${Object.keys(outcomes).map((outcome) => `\`OUTCOME: ${outcome}\``).join(", ")}.` +
-      (Object.hasOwn(outcomes, "done") ? " Before that line you may add `COMMIT: <subject>`, a conventional-commit subject for your work." : ""),
+    `## Outcomes\n\n${outcomesText(outcomes)}`,
+    `## Report\n\n${reportText(outcomes)}`,
   ];
   const path = join(runDir, "brief.md");
   await writeFileAtomic(path, `${sections.join("\n\n")}\n`);

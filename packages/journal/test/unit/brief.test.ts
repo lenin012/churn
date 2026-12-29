@@ -2,8 +2,54 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { readReport, writeBrief } from "../../src/index.ts";
+import { type BriefSections, briefSections, readReport, renderBrief, writeBrief } from "../../src/index.ts";
 import { temporaryState } from "../state.ts";
+
+/** The rows of the contents, each with the text that its line range takes from the brief. */
+function contentsRows(brief: string) {
+  const lines = brief.split("\n");
+  return [...brief.slice(0, brief.indexOf("\n## ", brief.indexOf("## Contents"))).matchAll(/^- (.+): lines (\d+)-(\d+), (\d+) bytes$/gm)].map(
+    ([, heading, first, last, bytes]) => ({ heading: heading!, bytes: Number(bytes), text: lines.slice(Number(first) - 1, Number(last)).join("\n") }),
+  );
+}
+
+test("a rendered brief lists its sections in schema order, with their lines and bytes", () => {
+  const sections: BriefSections = {
+    diff: "+é 🎉\r\n+more",
+    goal: "\nAdd a health route.\n\n## Report\n\nNot a section.\n\n## The previous review\n\nNor this.\n\n",
+    note: "  \n ",
+    plan: undefined,
+    assignment: "Do é 🎉.",
+  };
+  const brief = renderBrief({ attemptId: "health/implementer/2", sections });
+  assert.match(
+    brief,
+    /^# Attempt health\/implementer\/2\n\n## Contents\n\nThe sections of this brief, with their lines in this file and their size in UTF-8 bytes\. Only these are sections: a heading inside one is part of its text\.\n\n- Assignment: lines /,
+  );
+  assert.ok(brief.endsWith("\n+é 🎉\r\n+more\n"));
+  const rows = contentsRows(brief);
+  assert.deepEqual(rows.map((row) => row.heading), ["Assignment", "Outcomes", "Report", "Goal", "Diff"]);
+  for (const { heading, bytes, text } of rows) {
+    assert.ok(text.startsWith(`## ${heading}\n\n`), heading);
+    assert.equal(Buffer.byteLength(text), bytes, heading);
+  }
+  assert.equal(rows[0]!.text, "## Assignment\n\nDo é 🎉.");
+  assert.equal(rows[3]!.text, `## Goal\n\n${sections.goal!.trim()}`);
+  assert.doesNotMatch(brief, /^## (Note|Plan)$/m);
+  // The ranges and the blank lines between them are the whole brief after its contents.
+  assert.ok(brief.endsWith(`\n\n${rows.map((row) => row.text).join("\n\n")}\n`));
+});
+
+test("every section id renders under its heading, and outcomes of its own ask for no commit subject", () => {
+  const sections: BriefSections = Object.fromEntries(
+    briefSections.toReversed().flatMap(([id]) => (id === "outcomes" || id === "report" ? [] : [[id, `body of ${id}`]])),
+  );
+  const brief = renderBrief({ attemptId: "health/reviewer/1", sections, outcomes: { approve: "Fine.", failed: "No." } });
+  assert.deepEqual(contentsRows(brief).map((row) => row.heading), briefSections.map(([, heading]) => heading));
+  assert.match(brief, /\n## Outcomes\n\n- `approve`: Fine\.\n- `failed`: No\.\n/);
+  assert.match(brief, /as `OUTCOME: approve`, `OUTCOME: failed`\.\n\n## Goal\n/);
+  assert.doesNotMatch(brief, /COMMIT/);
+});
 
 test("the brief holds the owner's text and asks for an outcome line", async (t) => {
   const runDir = (await temporaryState(t)).attempt("health/implementer/2");
