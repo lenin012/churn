@@ -11,7 +11,8 @@ guide states both, and **the code wins**: match the screen that exists.
 
 | Size | Role |
 |---|---|
-| 26 | "Welcome to Churn Studio" on the first run, only |
+| 44 | the headline figure of the Costs page, only |
+| 26 | "Welcome to Churn Studio" on the first run; "No landed order" on the Costs page |
 | 20, 22 | a count on a station or summary card |
 | 18 | the title of a page or a dialog |
 | 16 | the title of the command guide |
@@ -31,7 +32,7 @@ guide states both, and **the code wins**: match the screen that exists.
 | label | 12 | 12 |
 | terminal | 12.5 | the terminal's own; Studio draws no terminal text |
 
-A `.text_size()` must be one of 10, 10.5, 11, 11.5, 12, 12.5, 12.8, 13, 13.5, 14, 15, 18 or 26. `studio-ui.test.js`
+A `.text_size()` must be one of 10, 10.5, 11, 11.5, 12, 12.5, 12.8, 13, 13.5, 14, 15, 18, 26 or 44. `studio-ui.test.js`
 fails on any other. It does not read the size that `text()` is given.
 
 The interface font is Geist: ask for a weight (`font_medium`, `font_semibold`, `font_bold`) and name no family.

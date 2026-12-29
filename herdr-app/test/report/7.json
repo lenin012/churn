@@ -1,0 +1,205 @@
+{
+ "usage": {
+  "window": {
+   "runs": 2337,
+   "listPriceUsd": 2407.004,
+   "listPriceUsdByKind": {
+    "input": 10.8844,
+    "cacheRead": 347.1336,
+    "cacheCreation": 1632.6874,
+    "output": 416.2991
+   },
+   "unpricedRuns": 34,
+   "ordersLanded": 212,
+   "listPriceUsdPerLanding": 11.353792452830188,
+   "byRole": {
+    "curator": {
+     "runs": 98,
+     "unpricedRuns": 0,
+     "listPriceUsd": 9.4962,
+     "perRun": {
+      "listPriceUsd": 0.0969
+     }
+    },
+    "foreman": {
+     "runs": 343,
+     "unpricedRuns": 0,
+     "listPriceUsd": 10.6374,
+     "perRun": {
+      "listPriceUsd": 0.031
+     }
+    },
+    "implementer": {
+     "runs": 911,
+     "unpricedRuns": 15,
+     "listPriceUsd": 481.9008,
+     "perRun": {
+      "listPriceUsd": 0.5374
+     },
+     "wrongLifetimeRuns": 12
+    },
+    "integration": {
+     "runs": 59,
+     "unpricedRuns": 0,
+     "listPriceUsd": 14.2036,
+     "perRun": {
+      "listPriceUsd": 0.2416
+     }
+    },
+    "planner": {
+     "runs": 245,
+     "unpricedRuns": 15,
+     "listPriceUsd": 605.1642,
+     "perRun": {
+      "listPriceUsd": 2.6277
+     },
+     "wrongLifetimeRuns": 0
+    },
+    "reviewer": {
+     "runs": 348,
+     "unpricedRuns": 0,
+     "listPriceUsd": 488.3521,
+     "perRun": {
+      "listPriceUsd": 1.4037
+     },
+     "wrongLifetimeRuns": 3
+    },
+    "rules-tester": {
+     "runs": 69,
+     "unpricedRuns": 0,
+     "listPriceUsd": 273.1917,
+     "perRun": {
+      "listPriceUsd": 3.9824
+     }
+    },
+    "spiker": {
+     "runs": 98,
+     "unpricedRuns": 5,
+     "listPriceUsd": 86.8481,
+     "perRun": {
+      "listPriceUsd": 0.9328
+     }
+    },
+    "tester-fixer": {
+     "runs": 181,
+     "unpricedRuns": 0,
+     "listPriceUsd": 437.2099,
+     "perRun": {
+      "listPriceUsd": 2.4115
+     }
+    }
+   },
+   "byModel": {
+    "claude-haiku-5-5": {
+     "runs": 78,
+     "listPriceUsd": 0.8884
+    },
+    "claude-opus-5-6": {
+     "runs": 828,
+     "listPriceUsd": 1803.0349
+    },
+    "claude-sonnet-5-6": {
+     "runs": 1049,
+     "listPriceUsd": 582.9476
+    },
+    "gpt-6.2-sol": {
+     "runs": 441,
+     "listPriceUsd": 20.1341
+    }
+   },
+   "failedAttempts": {
+    "runs": 39,
+    "unpricedRuns": 34,
+    "listPriceUsd": 2.9351
+   }
+  },
+  "settledOrders": {
+   "orders": [
+    {
+     "id": "00000000-0000-0000-0000-00000000000a",
+     "landed": true,
+     "runs": 24,
+     "listPriceUsd": 43.03,
+     "partial": false
+    },
+    {
+     "id": "churn/retries-count",
+     "landed": true,
+     "runs": 18,
+     "listPriceUsd": 29.82,
+     "partial": false
+    },
+    {
+     "id": "00000000-0000-0000-0000-00000000000b",
+     "landed": true,
+     "runs": 14,
+     "listPriceUsd": 25.86,
+     "partial": false
+    },
+    {
+     "id": "churn/pause-flag",
+     "landed": true,
+     "runs": 10,
+     "listPriceUsd": 21.62,
+     "partial": false
+    },
+    {
+     "id": "churn/old-loader",
+     "landed": false,
+     "runs": 11,
+     "listPriceUsd": 19.28,
+     "partial": false
+    },
+    {
+     "id": "churn/logs-write",
+     "landed": true,
+     "runs": 9,
+     "listPriceUsd": 16.47,
+     "partial": false
+    },
+    {
+     "id": "churn/config-keys",
+     "landed": true,
+     "runs": 7,
+     "listPriceUsd": 12.9,
+     "partial": false
+    },
+    {
+     "id": "churn/retry-docs",
+     "landed": true,
+     "runs": 5,
+     "listPriceUsd": 9.29,
+     "partial": false
+    },
+    {
+     "id": "churn/spinner-size",
+     "landed": true,
+     "runs": 4,
+     "listPriceUsd": 6.41,
+     "partial": false
+    },
+    {
+     "id": "churn/export-header",
+     "landed": true,
+     "runs": 4,
+     "listPriceUsd": 5.02,
+     "partial": false
+    },
+    {
+     "id": "00000000-0000-0000-0000-00000000000c",
+     "landed": true,
+     "runs": 3,
+     "listPriceUsd": 3.77,
+     "partial": false
+    },
+    {
+     "id": "churn/docs-home",
+     "landed": true,
+     "runs": 2,
+     "listPriceUsd": 2.15,
+     "partial": false
+    }
+   ]
+  }
+ }
+}

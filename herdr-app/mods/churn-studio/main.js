@@ -9,13 +9,14 @@ import { restoreDrafts, submit } from "./intake.js";
 import { closeWork, initWork, workDialog } from "./intake-view.js";
 import { closeMenu, initMenu, menu } from "./menu-view.js";
 import {
-  bar, button, firstRun, fitEmpty, newTerminal, NEW_WORK, noTerminals, OPEN, openInstallGuide, showAsked, SUMMARY,
+  bar, button, COSTS, firstRun, fitEmpty, newTerminal, NEW_WORK, noTerminals, OPEN, openInstallGuide, showAsked, SUMMARY,
   SUMMARY_AGE, welcome,
 } from "./native.js";
 import { isOnboarding } from "./onboard.js";
 import { approveRepository, chooseRepository, onboardPanel, openOnboarding } from "./onboard-view.js";
 import { callChurn, followed, isOld, joinProjects, outsideOf, readState, suggestProject } from "./project.js";
 import { closeSwitcher, initSwitcher, switcher } from "./switcher-view.js";
+import { costsPage, loadCosts } from "./costs-view.js";
 import { CONTENT, header as factoryHeader, NARROW, overviewBody } from "./factory-view.js";
 import { paneHead } from "./pane-view.js";
 import { initSideMenu, place, sideMenu } from "./side-menus.js";
@@ -105,6 +106,9 @@ export default class ChurnStudio extends View {
     // The text filter of the work list: the factory view's own.
     this.query = null;
     this.action = null;
+    // The cost reports read, by period and project, and whether the Costs page lists every order.
+    this.reports = new Map();
+    this.allCostOrders = false;
     this.flash = null;
     this.onboard = null;
     const role = props()?.role;
@@ -163,6 +167,7 @@ export default class ChurnStudio extends View {
   // The layout's factory view does what the bar and the overlays ask.
   serve(cx) {
     this.follow(cx);
+    this.readCosts(cx);
     // The bar's New Work: this waits for the first read, to know the projects.
     const opened = shared(NEW_WORK);
     if (opened && this.projects) {
@@ -194,6 +199,16 @@ export default class ChurnStudio extends View {
       }
       cx.notify();
     }
+  }
+
+  // The report behind the Costs page, or behind the overview's figure.
+  readCosts(cx) {
+    const project = this.costsProject(viewState());
+    if (project && window()?.visible !== false) loadCosts(this, cx, project.repo, shared(COSTS)?.days ?? 1);
+  }
+
+  costsProject(view) {
+    return this.projects?.find((p) => p.repo === view.project && p.registered);
   }
 
   // The panel goes to the project of each workspace as it is selected. What the switcher picks stays until then.
@@ -460,7 +475,12 @@ export default class ChurnStudio extends View {
     // "Needs you" is a page of its own, over every project, with its own header.
     const old = isOld(this.state, this.dataAt, Date.now());
     const body = root
-      .gap(12)
+      .gap(12);
+    if (shared(COSTS) && !needsYou) {
+      const width = this.panelWidth ?? 1000;
+      return body.children(costsPage(this, this.costsProject(view), Math.min(width, CONTENT) - (width < NARROW ? 32 : 40), cx));
+    }
+    body
       .when(!needsYou, (el) => el.child(factoryHeader(this, t, project, project?.label ?? "All projects")))
       .when(old, (el) => el.child(this.staleBanner(t)))
       .when(this.state === "ready" && Boolean(this.flash), (el) => el.child(this.flashStrip(t)))
@@ -579,6 +599,7 @@ export default class ChurnStudio extends View {
   closeInnermost() {
     if (this.onboard) this.onboard = null;
     else if (shared(OPEN)) setShared(OPEN, false);
+    else if (shared(COSTS)) setShared(COSTS, null);
     else return false;
     return true;
   }

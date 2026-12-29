@@ -1,0 +1,202 @@
+{
+ "usage": {
+  "window": {
+   "runs": 4198,
+   "listPriceUsd": 4322.7826,
+   "listPriceUsdByKind": {
+    "input": 19.5474,
+    "cacheRead": 623.4237,
+    "cacheCreation": 2932.1732,
+    "output": 747.6392
+   },
+   "unpricedRuns": 62,
+   "ordersLanded": 401,
+   "listPriceUsdPerLanding": 10.780006483790523,
+   "byRole": {
+    "curator": {
+     "runs": 176,
+     "unpricedRuns": 0,
+     "listPriceUsd": 17.0544,
+     "perRun": {
+      "listPriceUsd": 0.0969
+     }
+    },
+    "foreman": {
+     "runs": 616,
+     "unpricedRuns": 0,
+     "listPriceUsd": 19.1039,
+     "perRun": {
+      "listPriceUsd": 0.031
+     }
+    },
+    "implementer": {
+     "runs": 1637,
+     "unpricedRuns": 26,
+     "listPriceUsd": 865.4545,
+     "perRun": {
+      "listPriceUsd": 0.5374
+     }
+    },
+    "integration": {
+     "runs": 106,
+     "unpricedRuns": 0,
+     "listPriceUsd": 25.5086,
+     "perRun": {
+      "listPriceUsd": 0.2416
+     }
+    },
+    "planner": {
+     "runs": 440,
+     "unpricedRuns": 26,
+     "listPriceUsd": 1086.8255,
+     "perRun": {
+      "listPriceUsd": 2.6277
+     }
+    },
+    "reviewer": {
+     "runs": 625,
+     "unpricedRuns": 0,
+     "listPriceUsd": 877.0406,
+     "perRun": {
+      "listPriceUsd": 1.4037
+     }
+    },
+    "rules-tester": {
+     "runs": 123,
+     "unpricedRuns": 0,
+     "listPriceUsd": 490.6299,
+     "perRun": {
+      "listPriceUsd": 3.9824
+     }
+    },
+    "spiker": {
+     "runs": 176,
+     "unpricedRuns": 9,
+     "listPriceUsd": 155.9721,
+     "perRun": {
+      "listPriceUsd": 0.9328
+     }
+    },
+    "tester-fixer": {
+     "runs": 326,
+     "unpricedRuns": 0,
+     "listPriceUsd": 785.1932,
+     "perRun": {
+      "listPriceUsd": 2.4115
+     }
+    }
+   },
+   "byModel": {
+    "claude-haiku-5-5": {
+     "runs": 141,
+     "listPriceUsd": 1.5954
+    },
+    "claude-opus-5-6": {
+     "runs": 1487,
+     "listPriceUsd": 3238.1034
+    },
+    "claude-sonnet-5-6": {
+     "runs": 1883,
+     "listPriceUsd": 1046.9263
+    },
+    "gpt-6.2-sol": {
+     "runs": 792,
+     "listPriceUsd": 36.1592
+    }
+   },
+   "failedAttempts": {
+    "runs": 70,
+    "unpricedRuns": 62,
+    "listPriceUsd": 5.2712
+   }
+  },
+  "settledOrders": {
+   "orders": [
+    {
+     "id": "00000000-0000-0000-0000-00000000000a",
+     "landed": true,
+     "runs": 24,
+     "listPriceUsd": 43.03,
+     "partial": false
+    },
+    {
+     "id": "churn/retries-count",
+     "landed": true,
+     "runs": 18,
+     "listPriceUsd": 29.82,
+     "partial": false
+    },
+    {
+     "id": "00000000-0000-0000-0000-00000000000b",
+     "landed": true,
+     "runs": 14,
+     "listPriceUsd": 25.86,
+     "partial": false
+    },
+    {
+     "id": "churn/pause-flag",
+     "landed": true,
+     "runs": 10,
+     "listPriceUsd": 21.62,
+     "partial": false
+    },
+    {
+     "id": "churn/old-loader",
+     "landed": false,
+     "runs": 11,
+     "listPriceUsd": 19.28,
+     "partial": false
+    },
+    {
+     "id": "churn/logs-write",
+     "landed": true,
+     "runs": 9,
+     "listPriceUsd": 16.47,
+     "partial": false
+    },
+    {
+     "id": "churn/config-keys",
+     "landed": true,
+     "runs": 7,
+     "listPriceUsd": 12.9,
+     "partial": false
+    },
+    {
+     "id": "churn/retry-docs",
+     "landed": true,
+     "runs": 5,
+     "listPriceUsd": 9.29,
+     "partial": false
+    },
+    {
+     "id": "churn/spinner-size",
+     "landed": true,
+     "runs": 4,
+     "listPriceUsd": 6.41,
+     "partial": false
+    },
+    {
+     "id": "churn/export-header",
+     "landed": true,
+     "runs": 4,
+     "listPriceUsd": 5.02,
+     "partial": false
+    },
+    {
+     "id": "00000000-0000-0000-0000-00000000000c",
+     "landed": true,
+     "runs": 3,
+     "listPriceUsd": 3.77,
+     "partial": false
+    },
+    {
+     "id": "churn/docs-home",
+     "landed": true,
+     "runs": 2,
+     "listPriceUsd": 2.15,
+     "partial": false
+    }
+   ]
+  }
+ }
+}

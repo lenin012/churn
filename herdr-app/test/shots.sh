@@ -1,13 +1,14 @@
 #!/bin/sh
 # Takes every screenshot of Churn Studio in a Herdr of its own, after docs/screenshots/ of Herdr Power Tools
 # (https://github.com/stefanoginella/herdr-powertools). Usage: sh herdr-app/test/shots.sh <output folder>
+# SHOTS="<name> <name>" takes only those.
 # With `--plan <plan> <evidence dir>` it takes only the plan's screens and records them (herdr-app/DESIGN.md).
 set -eu
 
 usage() { echo "usage: sh $0 <output folder> | sh $0 --plan <plan> <evidence dir>" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 # The screens to take; empty takes all.
-wanted=
+wanted="${SHOTS:+ $SHOTS}"
 evidence=
 if [ "${1:-}" = --plan ]; then
   [ $# -eq 3 ] || usage
@@ -176,7 +177,7 @@ poke() {
 
 # view [filter] [open orders] [project]: what the factory shows. The keys are those of DESIGN.md.
 view() {
-  printf '"churn.studio.view":{"space":"%s","project":%s,"closed":{},"filter":%s,"groups":{},"open":{%s},"more":{},"sort":"oldest","listSort":"newest"},"churn.studio.open":false' \
+  printf '"churn.studio.view":{"space":"%s","project":%s,"closed":{},"filter":%s,"groups":{},"open":{%s},"more":{},"sort":"oldest","listSort":"newest"},"churn.studio.open":false,"churn.studio.costs":null' \
     "$at" "${3:-\"/tmp/demo/churn\"}" "${1:-null}" "${2:-}"
 }
 
@@ -247,6 +248,33 @@ if want factory-overview work-list; then
   fresh normal factory
   shoot factory-overview
   shoot work-list
+fi
+
+# The Costs page, which the menu opens. `costs <days>` is the shared key it sets.
+costs() { printf '%s,"churn.studio.costs":{"days":%s}' "$(view)" "$1"; }
+if want costs; then
+  fresh normal factory "$(costs 1)"
+  shoot costs
+fi
+if want costs-7-days; then
+  fresh normal factory "$(costs 7)"
+  shoot costs-7-days
+fi
+if want costs-loading; then
+  fresh costs-slow factory "$(costs 1)"
+  shoot costs-loading
+fi
+if want costs-empty; then
+  fresh costs-empty factory "$(costs 1)"
+  shoot costs-empty
+fi
+if want costs-partial; then
+  fresh costs-partial factory "$(costs 1)"
+  shoot costs-partial
+fi
+if want costs-unreadable; then
+  fresh costs-old factory "$(costs 1)"
+  shoot costs-unreadable
 fi
 
 if want needs-you; then

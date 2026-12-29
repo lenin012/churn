@@ -13,8 +13,9 @@ const files = readdirSync(MOD)
 const icons = readdirSync(new URL("icons/", MOD)).filter((name) => name.endsWith(".svg")).map((name) => name.slice(0, -4));
 
 // Text sizes of churn-studio-brand/tokens.json and of the design guide of Power Tools.
+// 44: the headline figure of the Costs page.
 // 26: "Welcome to Churn Studio" on the first run (native.js), as the owner's mockup draws it.
-const SIZES = [10, 10.5, 11, 11.5, 12, 12.5, 12.8, 13, 13.5, 14, 15, 18, 26];
+const SIZES = [10, 10.5, 11, 11.5, 12, 12.5, 12.8, 13, 13.5, 14, 15, 18, 26, 44];
 const ICON_CHARACTERS = /[×✕✗▸▾▴◂‹›✓□●↗⚠]/g;
 const NO_COLOR = "#00000000";
 

@@ -3,6 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, setShared, spaces, theme } from "herdr";
 import * as C from "./controls.js";
+import { costsFigure } from "./costs-view.js";
 import { needCard, openItem } from "./attention-view.js";
 import { OPEN } from "./native.js";
 import { accentButton, ago, badge, chip, COLUMNS, dropdown, icon, MONO, path, pill, press, text, tint } from "./ui.js";
@@ -381,6 +382,7 @@ export function header(view, t, project, label) {
       .when(!narrow, (row) => row
         .child(text(project.repo, 12, t.muted).font_family(MONO).flex_shrink(1).min_w(0).truncate())))
     .child(div().flex_1())
+    .when(Boolean(project?.registered), (el) => el.child(costsFigure(view, t, project, narrow)))
     .when(!narrow, (el) => el.child(press("refresh", "Refresh factory data", (_e, cx) => view.refresh(cx, true)).gap(6)
       .child(text(view.dataAt ? `Updated ${Math.max(0, Math.floor((Date.now() - view.dataAt) / 1000))} s ago` : "Reading…", 12, t.muted))))
     .child(C.icon(t, "factory-both", path("panel-right"), "Terminals and factory", () => {

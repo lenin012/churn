@@ -8,7 +8,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, run, setAgentOrder, setShared, shared } from "herdr";
-import { OPEN, showTerminals, SUMMARY } from "./native.js";
+import { COSTS, OPEN, showTerminals, SUMMARY } from "./native.js";
 import { age, sidebarList } from "./side-model.js";
 import { sectionHeading, sidebarRow } from "./side-spaces.js";
 import { icon, text } from "./ui.js";
@@ -21,6 +21,7 @@ function showOrder(order) {
   run("layout.hide", { id: "rail" });
   const view = shared(VIEW) ?? {};
   setShared(OPEN, false);
+  setShared(COSTS, null);
   setShared(VIEW, {
     ...view,
     project: view.project === "all" ? "all" : order.repo,

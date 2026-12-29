@@ -36,6 +36,20 @@ allowance_held="$(cat <<EOF
   "tasks":[{"n":1,"role":"implementer","state":"waiting","attempts":[],"proofs":[]}]}
 EOF
 )"
+# `report`: the fixtures of test/report. `costs-slow`, `costs-old`, `costs-empty` and `costs-partial` change only it.
+if [ "$1" = report ] && [ "$mode" != missing ] && [ "$mode" != broken ]; then
+  # report --repo <repo> --days <n> --json
+  days="$5"
+  if [ "$days" = 30 ]; then days=7; elif [ "$days" = 60 ]; then days=14; fi
+  case "$mode" in
+    costs-slow) sleep 30 ;;
+    costs-old) echo '{"overall":{}}'; exit ;;
+    costs-empty) days="empty-$days" ;;
+    costs-partial) days="partial-$days" ;;
+  esac
+  cat "$dir/report/$days.json"
+  exit
+fi
 case "$mode" in
   missing) exit 127 ;;
   broken) echo "stand-in: the records database cannot be opened" >&2; exit 1 ;;

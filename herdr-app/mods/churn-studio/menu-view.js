@@ -4,6 +4,7 @@ import { h_flex, Input, InputState, v_flex } from "gpui-base";
 import { keys, layouts, props, run, setShared, shared, theme } from "herdr";
 import * as C from "./controls.js";
 import { guide, PLACES } from "./commands.js";
+import { openCosts } from "./costs-view.js";
 import { closeSelf } from "./host.js";
 import { MENU } from "./native.js";
 import { icon, MONO, path, popover, press, text } from "./ui.js";
@@ -101,6 +102,11 @@ export function menu(view, t = theme()) {
   const list = popover(t, 264).id("studio-menu-list").max_h("100%").overflow_y_scroll().p(6).gap(1)
     .child(row("studio-palette", "search", "Search and commands", command("app.palette", {})))
     .child(row("studio-guide-row", "terminal", "Command guide", (_e, cx) => toggleGuide(view, cx), { on: Boolean(view.guide) }))
+    .child(row("studio-costs", "coins", "Costs", () => {
+      openCosts();
+      closeSelf();
+      run("layout.show", { id: "factory" });
+    }))
     .child(row("studio-help", "keyboard", "Keyboard shortcuts", command("app.help", {})))
     .child(line())
     .child(row("studio-look", "sun", "Appearance", command("app.settings", { section: "look" })))

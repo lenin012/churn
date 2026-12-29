@@ -20,6 +20,8 @@ import { emptyState, icon, path, press, text } from "./ui.js";
 const NARROW = 480;
 // Whether the factory view shows what needs the owner.
 export const OPEN = "churn.studio.open";
+// `{days}`: the factory view shows the Costs page over that period. Null: it does not.
+export const COSTS = "churn.studio.costs";
 // `{needs, at}`: the count, and when it was read. `{missing: true, at}`: Churn is not installed.
 export const SUMMARY = "churn.studio.summary";
 export const SUMMARY_AGE = 60_000;
