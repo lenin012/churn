@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { alive } from "../../src/db.ts";
-import { cli, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
+import { cli, git, HOME, makeRepo,PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, until } from "../env.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 import { waking } from "../wait-state.ts";
@@ -24,11 +24,26 @@ files[".factory/factory.yaml"] = files[".factory/factory.yaml"]!.replace(
   `fixed: { run: "touch ${checking}; while test -e ${holdCheck}; do sleep 0.1; done; echo checked; `,
 );
 makeRepo(files);
+// Git runs no hooks in order worktrees (ADR 0095), but it signs inside `git commit`. The hold ends by itself after a minute.
+const signer = join(root, "fake-gpg");
 writeFileSync(
-  join(repo, ".git/hooks/pre-commit"),
-  `#!/bin/sh\ntouch ${committing}\nwhile test -e ${holdCommit}; do sleep 0.1; done\n`,
-  { mode: 0o755 },
+  signer,
+  `#!/bin/sh
+cat > /dev/null
+pwd -P > '${committing}.tmp' && mv '${committing}.tmp' '${committing}'
+n=0
+while test -e '${holdCommit}'; do
+  n=$((n + 1))
+  test "$n" -le 600 || exit 1
+  sleep 0.1
+done
+printf -- '-----BEGIN PGP SIGNATURE-----\\nsynthetic\\n-----END PGP SIGNATURE-----\\n'
+printf '\\n[GNUPG:] SIG_CREATED ' >&2
+`,
+  { mode: 0o700 },
 );
+git(repo, "config", "gpg.program", signer);
+git(repo, "config", "commit.gpgsign", "true");
 const model = await fakeModel(CHURN_STATE_DIR!, HOME!);
 const options = { timeout: 120_000 };
 
@@ -61,7 +76,7 @@ const wrappers = (runDir: string) =>
   spawnSync("pgrep", ["-f", `main.ts attempt ${runDir}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
 
 /** Hands in an order, and signals its wrapper while `hold` keeps the wrapper at the step that touches `marker`. */
-async function signalled(slug: string, marker: string, hold: string) {
+async function signalled(slug: string, marker: string, hold: string, whileHeld?: () => void) {
   rmSync(marker, { force: true });
   writeFileSync(hold, "");
   try {
@@ -75,6 +90,7 @@ async function signalled(slug: string, marker: string, hold: string) {
     const [wrapper] = wrappers(attempt(slug).run_dir);
     // Without this, a wrapper that is not found would signal the test's own process group.
     assert.ok(wrapper);
+    whileHeld?.();
     process.kill(Number(wrapper), "SIGTERM");
     process.kill(Number(wrapper), "SIGHUP");
     await sleep(300);
@@ -95,9 +111,13 @@ async function signalled(slug: string, marker: string, hold: string) {
 
 test("a wrapper signalled during a check finishes its work", options, () => signalled("in-check", checking, holdCheck));
 
-test("a wrapper signalled during the commit finishes its work", options, () =>
-  signalled("in-commit", committing, holdCommit),
-);
+test("a wrapper signalled during the commit finishes its work", options, async () => {
+  await signalled("in-commit", committing, holdCommit, () => {
+    assert.equal(readFileSync(committing, "utf8"), `${repo}.churn-in-commit\n`);
+    assert.equal(attempt("in-commit").head_commit, null);
+  });
+  assert.ok(attempt("in-commit").head_commit);
+});
 
 test("closed output and an unknown terminal do not stop the wake", options, async () => {
   const { attempt_id: attemptId, run_dir: runDir } = attempt("in-check");
