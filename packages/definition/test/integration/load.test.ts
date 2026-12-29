@@ -127,6 +127,22 @@ test("this repository's definition gives no role ai-memory", async () => {
   assert.ok(!existsSync(join(root, ".ai-memory.toml")));
 });
 
+test("this repository's Claude Code roles cache for five minutes, except the two that wait on checks", async () => {
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  const result = await loadDefinition(directorySource(root));
+  assert.deepEqual(result.problems, []);
+  assert.ok(result.ok);
+  const roles = Object.values(result.definition.roles);
+  const claude = roles.filter((role) => role.harness.type === "claude-code");
+  const pi = roles.filter((role) => role.harness.type === "pi");
+  assert.equal(claude.length + pi.length, roles.length);
+  assert.ok(pi.length > 0);
+  const hour = claude.filter((role) => role.promptCacheTtl === "1h");
+  assert.deepEqual(hour.map((role) => role.name).sort(), ["integration", "tester-fixer"]);
+  for (const role of claude.filter((role) => !hour.includes(role))) assert.equal(role.promptCacheTtl, "5m", role.name);
+  for (const role of pi) assert.equal(Object.hasOwn(role, "promptCacheTtl"), false, role.name);
+});
+
 test("workerDefaults are inherited, overridden by key, and lists are replaced", async () => {
   let files = replace(example, factory, "  runner: mac\n", `  runner: mac
   secrets: [A]

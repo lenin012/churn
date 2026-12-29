@@ -35,7 +35,7 @@ Inherited `CLAUDE*` variables are already dropped at launch. An account's own `e
 
 A role on another harness does not inherit the default, and gets no warning for it. If it declares the key itself, loading warns and the value has no effect.
 
-This repository's factory takes the `5m` default, and `1h` for the tester-fixer and the integration worker, in a later order. The runtime that reads the key lands first, and the owner runs `churn update`: the owner's merge reads the changed `.factory/` with the running release, and an older one refuses the key.
+This repository's factory sets the `5m` default, and `1h` for the tester-fixer and the integration worker. An older runtime refuses the key, so before the owner merges a change that sets it, the selected release must support it; if it does not, the owner runs `churn update` first.
 
 ## Consequences
 

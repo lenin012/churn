@@ -4,6 +4,7 @@ workerRole: verify
 harness:
   model: opus
 x-churn:
+  promptCacheTtl: 1h
   limits: { minutes: 120, diffLines: 400 }
   permissions:
     access: write

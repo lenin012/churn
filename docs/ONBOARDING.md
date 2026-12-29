@@ -748,7 +748,7 @@ It needs Claude Code v2.1.242 or later, and it covers the main conversation only
 - **Checking one order:** run `churn timing <order>` on a new order. An attempt of a `5m` role should show a positive count for 5 minutes (`cacheCreation5m` with `--json`) and 0 for 1 hour (`cacheCreation1h`), and one of a `1h` role the reverse.
 - **Reading the counts:** `not recorded` is not zero. If the two counts add up to less than the cache creation (`cacheCreation`), the rest has no recorded lifetime. A price at the 5-minute rate proves nothing.
 
-Churn's own factory does not set it yet. A later order, after the owner's `churn update` to a release that reads the key, sets the `5m` default, and `1h` for the tester-fixer and the integration worker.
+Churn's own factory sets the `5m` default, and `1h` for the tester-fixer and the integration worker, which wait on checks. Before the owner merges a change that sets the key, the selected release must support it: run `churn update` first if it does not.
 
 ### Ask for a lane
 
