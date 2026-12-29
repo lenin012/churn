@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { modelName, percent, readCosts, roleName, rosterOrder, usd } from "./costs.js";
+import { modelName, percent, plural, readCosts, roleName, rosterOrder, usd } from "./costs.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../test/report/${name}.json`, import.meta.url), "utf8"));
 
 test("money has cents below $1,000 and none from it", () => {
   assert.deepEqual([0, 10.233, 999.99, 999.996, 1000, 1234567.8].map(usd),
     ["$0.00", "$10.23", "$999.99", "$1,000", "$1,000", "$1,234,568"]);
+});
+
+test("counts have their thousands marked", () => {
+  assert.deepEqual([1, 2337].map((n) => plural(n, "run")), ["1 run", "2,337 runs"]);
 });
 
 test("shares are whole, and a small one still shows", () => {

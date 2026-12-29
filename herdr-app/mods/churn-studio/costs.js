@@ -17,7 +17,9 @@ export function percent(part) {
   return `${Math.round(part * 100)}%`;
 }
 
-export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
+// Herdr's engine has no locale formatting.
+export const counted = (value) => String(value).replace(/\B(?=(\d{3})+$)/g, ",");
+export const plural = (count, word) => `${counted(count)} ${word}${count === 1 ? "" : "s"}`;
 
 export const periodName = (days) => (days === 1 ? "1 day" : `${days} days`);
 export const beforeName = (days) => (days === 1 ? "the day before" : `the ${days} days before`);

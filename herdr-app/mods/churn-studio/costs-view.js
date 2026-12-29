@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, setShared, shared, theme } from "herdr";
 import * as C from "./controls.js";
-import { beforeName, percent, periodName, PERIODS, plural, readCosts, rosterOrder, usd } from "./costs.js";
+import { beforeName, counted, percent, periodName, PERIODS, plural, readCosts, rosterOrder, usd } from "./costs.js";
 import { COSTS, OPEN } from "./native.js";
 import { callChurn } from "./project.js";
 import { badge, card, COLUMNS, emptyState, icon, MONO, path, pill, press, text, tint } from "./ui.js";
@@ -94,22 +94,25 @@ function stat(t, label, value, was) {
     .when(Boolean(was), (el) => el.child(text(was, 12, t.muted)));
 }
 
+const unpricedPill = (t, costs) =>
+  pill(`${counted(costs.unpriced)} of ${plural(costs.runs, "run")} unpriced`, t.blocked, "alert");
+
 function headline(t, costs, days, narrow) {
   const before = costs.before;
   const was = (value) => (value === null ? "" : `was ${value}`);
   const main = v_flex().flex_none().gap(8)
     .child(h_flex().gap(8).items_center()
       .child(text("Cost for each landed order", 13, t.muted).font_semibold())
-      .when(costs.unpriced > 0 && !narrow, (el) => el.child(pill(`${plural(costs.unpriced, "run")} unpriced`, t.blocked, "alert"))))
+      .when(costs.unpriced > 0 && !narrow, (el) => el.child(unpricedPill(t, costs))))
     .child(text(costs.perLanding === null ? "No landed order" : usd(costs.perLanding), costs.perLanding === null ? 26 : 44)
       .font_bold().line_height(1.1))
     .child(changeLine(t, costs.change, days))
-    .when(costs.unpriced > 0 && narrow, (el) => el.child(h_flex()
-      .child(pill(`${plural(costs.unpriced, "run")} unpriced`, t.blocked, "alert"))));
+    .when(costs.unpriced > 0 && narrow, (el) => el.child(h_flex().child(unpricedPill(t, costs))));
   const stats = h_flex().gap(16).items_start()
     .child(stat(t, "List price", usd(costs.total), was(before.total === null ? null : usd(before.total))))
-    .child(stat(t, "Orders landed", costs.landed === null ? "Unknown" : `${costs.landed}`, was(before.landed)))
-    .child(stat(t, "Runs", costs.runs.toLocaleString("en-US"), ""));
+    .child(stat(t, "Orders landed", costs.landed === null ? "Unknown" : counted(costs.landed),
+      was(before.landed === null ? null : counted(before.landed))))
+    .child(stat(t, "Runs", counted(costs.runs), ""));
   const box = card(t).flex().flex_none().p(20).border_color(t.input);
   if (narrow) return box.flex_col().p(16).gap(16).child(main).child(stats.pt(12).border_t(1).border_color(t.border));
   return box.gap(24).items_center().child(main.flex_1().min_w(0))
@@ -186,7 +189,7 @@ function roles(t, costs, days, compact) {
       bar(role),
       text(usd(role.total), 13).font_bold(),
       text(percent(role.share), 12, t.muted),
-      text(role.runs.toLocaleString("en-US"), 12, t.muted),
+      text(counted(role.runs), 12, t.muted),
       text(perRun(role), 12, t.muted),
       roleChange(t, role),
     ]))));
@@ -278,13 +281,15 @@ function orders(view, t, project, costs, width) {
 }
 
 function footer(t, costs) {
-  const priced = !costs.unpriced
-    ? "Every run in this period has a price."
-    : `${costs.unpriced} of ${plural(costs.runs, "run")} in this period ${costs.unpriced === 1 ? "has" : "have"} no price.`;
+  const priced = !costs.runs
+    ? ""
+    : !costs.unpriced
+      ? " Every run in this period has a price."
+      : ` ${counted(costs.unpriced)} of ${plural(costs.runs, "run")} in this period ${costs.unpriced === 1 ? "has" : "have"} no price.`;
   return h_flex().flex_none().px(4).gap(8).items_start()
     .child(div().flex_none().pt(2).child(icon("help", 13, t.muted)))
     .child(div().flex_1().min_w(0).whitespace_normal().line_height(1.4).text_size(12).text_color(t.muted)
-      .child(`Figures are API list-price equivalents, not a bill. ${priced}`));
+      .child(`Figures are API list-price equivalents, not a bill.${priced}`));
 }
 
 // The shape of the page, while its report runs.
@@ -323,7 +328,8 @@ function body(view, t, project, days, width, cx) {
       id: "costs-none",
       mark: "coins",
       title: days === 1 ? "No costs in the last day" : `No costs in the last ${periodName(days)}`,
-      line: longer ? "No run with a price ended in this period. Choose a longer one." : "No run with a price ended in this period.",
+      line: `${costs.runs ? "No run that ended in this period has a price." : "No run ended in this period."}${longer
+        ? " Choose a longer one." : ""}`,
       buttons: longer ? [{ id: "costs-longer", label: `Show ${periodName(longer)}`, action: (cx) => setPeriod(view, cx, longer) }] : [],
     }), footer(t, costs)];
   }
@@ -336,9 +342,9 @@ function body(view, t, project, days, width, cx) {
       h_flex().flex_none().gap(12).items_stretch()
         .child(column(1).child(headline(t, costs, days, false).flex_grow(1)))
         .child(column(1).child(kinds(t, costs, false).flex_grow(1))),
-      h_flex().flex_none().gap(12).items_start()
-        .child(column(11).child(roles(t, costs, days, false)))
-        .child(column(6).child(models(t, costs)).child(waste(t, costs)))
+      h_flex().flex_none().gap(12).items_stretch()
+        .child(column(11).child(roles(t, costs, days, false).flex_grow(1)))
+        .child(column(6).child(models(t, costs)).child(waste(t, costs).flex_grow(1)))
         .child(column(10).child(list((width - 24) * 10 / 27))),
       footer(t, costs),
     ];
@@ -348,9 +354,9 @@ function body(view, t, project, days, width, cx) {
     headline(t, costs, days, width < STACK),
     kinds(t, costs, narrow),
     ...(split
-      ? [h_flex().flex_none().gap(12).items_start()
-        .child(v_flex().flex_1().min_w(0).child(roles(t, costs, days, false)))
-        .child(v_flex().flex_none().w(300).gap(12).child(models(t, costs)).child(waste(t, costs)))]
+      ? [h_flex().flex_none().gap(12).items_stretch()
+        .child(v_flex().flex_1().min_w(0).child(roles(t, costs, days, false).flex_grow(1)))
+        .child(v_flex().flex_none().w(300).gap(12).child(models(t, costs)).child(waste(t, costs).flex_grow(1)))]
       : [roles(t, costs, days, narrow), models(t, costs), waste(t, costs)]),
     list(width),
     footer(t, costs),
@@ -383,6 +389,8 @@ export function costsPage(view, project, width, cx) {
       .border(1).border_color(t.border)
       .child(text(project.label, 12, t.muted).font_semibold().min_w(0).truncate())))
     .child(div().flex_1())
+    .when(Boolean(project && view.reports.get(keyOf(project.repo, days))?.loading && view.reports.get(keyOf(project.repo, days))?.costs),
+      (el) => el.child(icon("loader", 14, t.muted)))
     .when(Boolean(periods) && !narrow, (el) => el.child(periods))
     .when(Boolean(project), (el) => el.child(C.icon(t, "costs-refresh", path("refresh"), "Read the costs again",
       (cx) => loadCosts(view, cx, project.repo, days, true))));

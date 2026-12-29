@@ -91,7 +91,7 @@ terminals are always those of the project shown.
 
 ## Shared keys
 
-`churn.studio.view`, `.summary`, `.open`, `.drafts`, `.onboard`, `.side.narrow`
+`churn.studio.view`, `.summary`, `.open`, `.costs`, `.drafts`, `.onboard`, `.side.narrow`
 (the sidebar was folded because the window is narrow), each under the
 `churn.studio` prefix.
 
@@ -129,6 +129,14 @@ the factory view's own field.
   `side-model.js`). An agent whose terminal is an attempt's of a listed order is that order's row.
 - Waiting and Completed start folded below `WIDE`, unless a filter is on.
 - A copy with no `role` (`mod.open`) is the menu.
+
+## Costs
+
+The Costs page takes the factory panel's place, as "Needs you" does (`costs-view.js`; the numbers are in `costs.js`).
+It reads the report of the period and of twice the period, and the difference is the period before. A read is kept for
+five minutes. The overview header shows the cost for each landed order over the last day, and that press opens the page.
+By the width of its content: under 560 a role takes two lines; under 700 the headline stacks; from 940 models and waste
+stand beside the roles; from 1460 the page has three columns.
 
 ## Widths
 

@@ -268,10 +268,6 @@ if want costs-empty; then
   fresh costs-empty factory "$(costs 1)"
   shoot costs-empty
 fi
-if want costs-partial; then
-  fresh costs-partial factory "$(costs 1)"
-  shoot costs-partial
-fi
 if want costs-unreadable; then
   fresh costs-old factory "$(costs 1)"
   shoot costs-unreadable
@@ -414,6 +410,13 @@ costs_at() {
   fresh normal factory "$(costs "${4:-1}")"
   shoot "$1"
 }
+# A tall window, so that the line about runs without a price is seen.
+if want costs-partial; then
+  stop
+  start 1280 1380
+  fresh costs-partial factory "$(costs 1)"
+  shoot costs-partial
+fi
 costs_at costs-full 1280 1380
 costs_at costs-narrow 532 1380
 costs_at costs-500 592 1380

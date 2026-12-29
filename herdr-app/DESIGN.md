@@ -153,8 +153,8 @@ The names are those of the files of `sh herdr-app/test/shots.sh`.
 | `narrow-900` | `12 Narrow window, 900 px.png` |
 | `wide` | `Wide frame, 3440 x 1330.png` |
 
-No mockup: `action-form`, `action-merge`, `sidebar-menu`, `tabs-menu`, `not-onboarded`. Build those from the rules
-above.
+No mockup: `action-form`, `action-merge`, `sidebar-menu`, `tabs-menu`, `not-onboarded` and the `costs` screens. Build
+those from the rules above.
 
 A mockup is a picture of the intent, not of the data. Where it draws what Churn cannot know, such as records on
 another machine, the screen says what is true.
