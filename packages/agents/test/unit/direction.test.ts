@@ -128,7 +128,8 @@ test("a resumed attempt reads nothing of the attempts before it", async () => {
   for (const earlier of [turn("OUTCOME: done"), jsonl(limit({ quotaLimits: quota }))]) {
     const path = transcript(earlier);
     const from = statSync(path).size;
-    assert.deepEqual(await readDirection(path, from), { todos: [], recentTools: [], denied: [], refusedCalls: 0 });
+    const nothing = { todos: [], recentTools: [], denied: [], refusedCalls: 0, modelCalls: 0 };
+    assert.deepEqual(await readDirection(path, from), nothing);
     appendFileSync(path, turn("Näxt.\nOUTCOME: failed"));
     const result = (await readDirection(path, from))!;
     assert.equal(result.lastMessage, "Näxt.\nOUTCOME: failed");
@@ -219,6 +220,59 @@ test("counts every distinct call a permission rule refused", async () => {
 
 test("a transcript shorter than where the launch began cannot be read", async () => {
   assert.equal(await readDirection(transcript(turn("a")), 10_000), undefined);
+});
+
+const response = (id: string, model = "claude-sonnet-9", cache?: object, extra: object = {}) =>
+  said(id, {
+    message: {
+      id,
+      model,
+      content: [{ type: "text", text: id }],
+      usage: { input_tokens: 1, cache_creation_input_tokens: 10, output_tokens: 1, ...(cache && { cache_creation: cache }) },
+    },
+    ...extra,
+  });
+const split = (fiveMinutes: unknown, oneHour: unknown) =>
+  ({ ephemeral_5m_input_tokens: fiveMinutes, ephemeral_1h_input_tokens: oneHour });
+
+test("counts each real response of the main conversation once, after the start", async () => {
+  const path = transcript(jsonl(response("before", "claude-opus-9")));
+  const from = statSync(path).size;
+  appendFileSync(path, jsonl(
+    response("a"),
+    response("a"),
+    response("b"),
+    response("side", "claude-haiku-9", undefined, { isSidechain: true }),
+    response("synthetic", "<synthetic>"),
+    response("error", "claude-haiku-9", undefined, { isApiErrorMessage: true }),
+  ));
+  const result = (await readDirection(path, from))!;
+  assert.equal(result.modelCalls, 2);
+  assert.equal(result.model, "claude-sonnet-9");
+});
+
+test("gives no model when the responses name two", async () => {
+  const result = (await direction(transcript(jsonl(response("a"), response("b", "claude-opus-9")))))!;
+  assert.equal(result.modelCalls, 2);
+  assert.equal(result.model, undefined);
+});
+
+test("adds the cache lifetimes that messages record, as each last line gives them", async () => {
+  const lifetimesOf = async (...entries: object[]) => (await direction(transcript(jsonl(...entries))))!.cacheLifetimes;
+  const whole = [response("a", undefined, split(9, 0)), response("a", undefined, split(4, 6))];
+  assert.deepEqual(await lifetimesOf(...whole), { fiveMinutes: 4, oneHour: 6 });
+  const partly = [response("b"), response("c", undefined, split(1, 2))];
+  assert.deepEqual(await lifetimesOf(...whole, ...partly), { fiveMinutes: 5, oneHour: 8 });
+  for (const cache of [undefined, split(5, 6), split("1", 2), split(1, undefined)]) {
+    const result = (await direction(transcript(jsonl(response("a", undefined, cache)))))!;
+    assert.equal(result.cacheLifetimes, undefined, JSON.stringify(cache));
+    assert.equal(result.tokens?.cacheCreation, 10);
+  }
+});
+
+test("tells no model calls apart from an unreadable transcript", async () => {
+  assert.equal((await direction(transcript("")))?.modelCalls, 0);
+  assert.equal((await direction(transcript("not json\n")))?.modelCalls, undefined);
 });
 
 const metadata = { type: "system", subtype: "turn_duration" };

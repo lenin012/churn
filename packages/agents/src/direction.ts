@@ -53,6 +53,13 @@ function readTokens(usage: any): TokenCounts | undefined {
   return Object.values(counts).every(Number.isFinite) ? counts : undefined;
 }
 
+function readLifetimes(usage: any, total: number): Direction["cacheLifetimes"] {
+  const fiveMinutes = usage?.cache_creation?.ephemeral_5m_input_tokens;
+  const oneHour = usage?.cache_creation?.ephemeral_1h_input_tokens;
+  if (!Number.isFinite(fiveMinutes) || !Number.isFinite(oneHour) || fiveMinutes + oneHour > total) return undefined;
+  return { fiveMinutes, oneHour };
+}
+
 function parse(text: string): { direction: Direction; endsWithMessage: boolean } {
   const todos = new Map<string, Direction["todos"][number]>();
   const calls = new Map<string, { name: string; input: any }>();
@@ -60,7 +67,9 @@ function parse(text: string): { direction: Direction; endsWithMessage: boolean }
   const denied: Direction["denied"] = [];
   const refused = new Set<string>();
   // One message is written as several lines, each with its usage so far.
-  const usage = new Map<string, TokenCounts>();
+  const usage = new Map<string, TokenCounts & { lifetimes: Direction["cacheLifetimes"] }>();
+  // The model that each real response names, by message ID.
+  const responses = new Map<string, unknown>();
   let lastMessage: string | undefined;
   let lastMessageId: string | undefined;
   // Whether the last work was an assistant's text. Metadata entries are not work.
@@ -90,7 +99,10 @@ function parse(text: string): { direction: Direction; endsWithMessage: boolean }
       context = readContext(entry.message);
       const id = entry.message?.id;
       const counts = readTokens(entry.message?.usage);
-      if (typeof id === "string" && counts) usage.set(id, counts);
+      if (typeof id === "string" && counts) {
+        usage.set(id, { ...counts, lifetimes: readLifetimes(entry.message.usage, counts.cacheCreation) });
+      }
+      if (typeof id === "string" && entry.message.model !== "<synthetic>") responses.set(id, entry.message.model);
     }
     if (!Array.isArray(content)) continue;
     for (const block of content) {
@@ -122,13 +134,19 @@ function parse(text: string): { direction: Direction; endsWithMessage: boolean }
     }
   }
   let tokens: TokenCounts | undefined;
+  let cacheLifetimes: Direction["cacheLifetimes"];
   for (const counts of usage.values()) {
     tokens ??= { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 };
     tokens.input += counts.input;
     tokens.cacheRead += counts.cacheRead;
     tokens.cacheCreation += counts.cacheCreation;
     tokens.output += counts.output;
+    if (!counts.lifetimes) continue;
+    cacheLifetimes ??= { fiveMinutes: 0, oneHour: 0 };
+    cacheLifetimes.fiveMinutes += counts.lifetimes.fiveMinutes;
+    cacheLifetimes.oneHour += counts.lifetimes.oneHour;
   }
+  const [model, ...others] = new Set(responses.values());
   const direction = {
     todos: [...todos.values()],
     ...(lastMessage !== undefined && { lastMessage }),
@@ -137,6 +155,9 @@ function parse(text: string): { direction: Direction; endsWithMessage: boolean }
     recentTools: recentTools.slice(-10),
     denied: denied.slice(-10),
     refusedCalls: refused.size,
+    modelCalls: responses.size,
+    ...(typeof model === "string" && !others.length && { model }),
+    ...(cacheLifetimes && { cacheLifetimes }),
     // The unfinished line may be model output after the error, so it confirms no rejection.
     ...(apiError && { apiError: unfinished ? {} : apiError }),
   };

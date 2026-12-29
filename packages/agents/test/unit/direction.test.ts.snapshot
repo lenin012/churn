@@ -44,6 +44,7 @@ exports[`reads the direction from a real session 1`] = `
     }
   ],
   "denied": [],
-  "refusedCalls": 0
+  "refusedCalls": 0,
+  "modelCalls": 6
 }
 `;

@@ -122,7 +122,10 @@ test("late writes of a stopped attempt change nothing", () => {
   const order = orderById(db, orderId);
 
   const late = () => {
-    const usage = { tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 }, refusedCalls: 5 };
+    const usage = {
+      tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 }, refusedCalls: 5,
+      model: "m", modelCalls: 6, cacheLifetimes: { fiveMinutes: 1, oneHour: 2 },
+    };
     assert.equal(recordResult(db, id, { result: "reported", changedLines: 9, endedAt: new Date().toISOString(), usage }), false);
     finishAttempt(db, id, true, undefined, "change");
     setHeadCommit(db, id, "after");
@@ -411,7 +414,7 @@ test("a file at schema version 21 keeps its attempts and proofs, and takes a sto
 
   const db = openDb(path);
   assert.deepEqual(rowsOf(db), [
-    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null })),
+    attempts!.map((row) => ({ ...row, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null })),
     proofs!.map((row) => ({ ...row, home_commit: null })),
   ]);
   assert.deepEqual(rows(db, "PRAGMA foreign_key_check"), []);

@@ -44,6 +44,12 @@ export interface Direction {
   context?: { used: number; window: number };
   /** Of the main conversation's messages, each counted once; absent when none recorded usage. */
   tokens?: TokenCounts;
+  /** The one model of every real response of the main conversation; absent when they differ or none names one. */
+  model?: string;
+  /** Real responses of the main conversation, each counted once; 0 is a count. */
+  modelCalls?: number;
+  /** The parts of `tokens.cacheCreation` by cache lifetime; absent when no message recorded a split. */
+  cacheLifetimes?: { fiveMinutes: number; oneHour: number };
   recentTools: { name: string; summary: string; at: string }[]; // newest last, at most 10
   denied: { tool: string; input: string }[]; // refused by a permission rule; newest last, at most 10
   refusedCalls: number; // distinct calls a permission rule refused, not cut to the ten in `denied`

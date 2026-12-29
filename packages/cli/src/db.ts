@@ -658,12 +658,17 @@ export const migrations = [
    ALTER TABLE test_line ADD COLUMN merges_ahead INTEGER NOT NULL DEFAULT 0;
    UPDATE test_line SET "merge" = 'fifo' WHERE EXISTS (SELECT 1 FROM merges
      WHERE merges.order_id = test_line.order_id AND merges.pid = test_line.pid);`,
+  // What a price needs of an attempt's usage (ADR 0100). NULL is unknown.
+  `ALTER TABLE attempts ADD COLUMN model TEXT;
+   ALTER TABLE attempts ADD COLUMN model_calls INTEGER;
+   ALTER TABLE attempts ADD COLUMN cache_creation_5m_tokens INTEGER;
+   ALTER TABLE attempts ADD COLUMN cache_creation_1h_tokens INTEGER;`,
 ];
 
 export type Db = DatabaseSync;
 
 /** What a reading of an attempt's transcript says it used. */
-export type Usage = Pick<Direction, "tokens" | "refusedCalls">;
+export type Usage = Pick<Direction, "tokens" | "refusedCalls" | "model" | "modelCalls" | "cacheLifetimes">;
 
 const now = () => new Date().toISOString();
 
@@ -1125,12 +1130,14 @@ const isDropped = (db: Db, attemptId: string) =>
 /** Without a reading the columns stay NULL. Call inside the transaction that settles the attempt. */
 function setUsage(db: Db, attemptId: string, usage?: Usage) {
   if (!usage) return;
-  const { tokens, refusedCalls } = usage;
+  const { tokens, refusedCalls, model, modelCalls, cacheLifetimes } = usage;
   db.prepare(
     `UPDATE attempts SET input_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, output_tokens = ?,
-       refused_calls = ? WHERE attempt_id = ?`,
+       refused_calls = ?, model = ?, model_calls = ?, cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ?
+     WHERE attempt_id = ?`,
   ).run(tokens?.input ?? null, tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
-    refusedCalls, attemptId);
+    refusedCalls, model ?? null, modelCalls ?? null, cacheLifetimes?.fiveMinutes ?? null,
+    cacheLifetimes?.oneHour ?? null, attemptId);
 }
 
 /** Says whether it recorded the result. */
@@ -5306,13 +5313,16 @@ export function timingRecords(db: Db) {
       baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
       inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
       outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
-      stoppedBy: StopCause | null;
+      stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
+      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null;
     }>(
       `SELECT attempt_id AS attemptId, order_id AS orderId, task_id AS taskId, outcome, stopped_by AS stoppedBy, role,
          result, started_at AS startedAt, ended_at AS endedAt,
          base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
          input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
-         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls
+         cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
+         model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
+         cache_creation_1h_tokens AS cacheCreation1hTokens
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
     ),
     gates: all<{ orderId: string; startedAt: string; endedAt: string }>(

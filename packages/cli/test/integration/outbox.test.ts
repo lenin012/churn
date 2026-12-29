@@ -289,7 +289,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   old.close();
   Object.assign(before[0]![0]!, { owner_action: null, lead_wait_cancelled: 0, home_commit: null, landed_home_commit: null, block_cause: null, lane: null });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null, stage: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null });
   Object.assign(before[3]![0]!, { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" });
 
   const db = openDb(path);
@@ -365,13 +365,23 @@ test("an attempt ends once, whichever path ends it and however often", () => {
 
 test("a lost wrapper's own result keeps its usage", () => {
   const db = openDb(join(root, "usage.sqlite"));
-  const usage = (n: number) => ({ tokens: { input: n, cacheRead: n, cacheCreation: n, output: n }, refusedCalls: n });
+  const usage = (n: number) => ({
+    tokens: { input: n, cacheRead: n, cacheCreation: n, output: n },
+    refusedCalls: n,
+    model: `model-${n}`,
+    modelCalls: n,
+    cacheLifetimes: { fiveMinutes: n, oneHour: 0 },
+  });
   const id = claim(db, "written");
   assert.equal(recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString(), usage: usage(1) }), true);
   assert.equal(settleLost(db, id, usage(2)), true);
   assert.deepEqual(
-    rows(db, "SELECT result, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, refused_calls FROM attempts"),
-    [{ result: "reported", input_tokens: 1, cache_read_tokens: 1, cache_creation_tokens: 1, output_tokens: 1, refused_calls: 1 }],
+    rows(db, `SELECT result, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, refused_calls,
+      model, model_calls, cache_creation_5m_tokens, cache_creation_1h_tokens FROM attempts`),
+    [{
+      result: "reported", input_tokens: 1, cache_read_tokens: 1, cache_creation_tokens: 1, output_tokens: 1,
+      refused_calls: 1, model: "model-1", model_calls: 1, cache_creation_5m_tokens: 1, cache_creation_1h_tokens: 0,
+    }],
   );
   db.close();
 });
