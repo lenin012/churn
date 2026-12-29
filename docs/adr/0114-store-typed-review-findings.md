@@ -13,7 +13,7 @@ The owner asked for smaller briefs for the tester-fixer and the repeat review. A
 
 **The record.** A finding has exactly `id`, `file`, `startLine`, `endLine`, `kind`, `required`, `text` and `state`. The id is up to 40 letters, digits, `_` or `-`, starting with a letter or digit, and unique in its report. `file` and `text` are not blank. The lines are positive integers in order. The kinds are those of 0096. The state is `open` or `fixed`. The records of an attempt are stored as JSON beside its summary.
 
-**Across reviews.** A repeat review must give every earlier open required finding again, as `open` or `fixed`. A reused id keeps its `text` and `kind`, an open required finding stays required, and its file and lines may move. A new finding starts `open`. Earlier findings are the last record of each id over the order's completed reviews, so that an id is not used again. They are none when the newest completed review has no records.
+**Across reviews.** A repeat review must give every earlier open required finding again, as `open` or `fixed`. A reused id keeps its `text` and `kind`, an open required finding stays required, and its file and lines may move. A new finding starts `open`. Earlier findings are the last record of each id over the order's completed reviews, so that a repeat review does not use an id again for another finding. They are none when the newest completed review has no records, and for a review that is no repeat, such as one after an approval, which may use an id again.
 
 **Verdicts.** `changes_requested` and `too_large` need at least one open required finding, and `approve` allows none. A fixed finding never justifies a rejection.
 

@@ -77,7 +77,8 @@ const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function fileDiffCommand(from: string, to: string, path: string): string | undefined {
   for (const id of [from, to]) if (!COMMIT_ID.test(id)) throw new Error(`not a full commit id: ${id}`);
   if (!/^[\w ./@+=,()[\]-]+$/.test(path)) return undefined;
-  const typed = /^[\w./@+=,-]+$/.test(path) ? path : `'${path}'`;
+  // zsh expands a leading `=`.
+  const typed = /^(?!=)[\w./@+=,-]+$/.test(path) ? path : `'${path}'`;
   return "git --no-pager --literal-pathspecs -c core.fsmonitor=false diff --no-ext-diff --no-textconv --no-color " +
     `--find-renames ${from} ${to} -- ${typed}`;
 }

@@ -125,9 +125,10 @@ test("gives each live role only its Git reads, in the spelling that starts no he
 test("lets the live reviewer and tester-fixer run each listed one-file diff, and nothing wider", async () => {
   const from = "a".repeat(40);
   const to = "b".repeat(40);
-  const paths = ["src/a.ts", "a (b)/[c].ts"];
+  const paths = ["src/a.ts", "a (b)/[c].ts", "=ls"];
   const commands = paths.map((path) => fileDiffCommand(from, to, path)!);
   const one = commands[0]!;
+  assert.ok(commands[2]!.endsWith(" -- '=ls'"), commands[2]);
 
   for (const name of ["reviewer", "tester-fixer"]) {
     const { permitted } = await livePermissions(name, { from, to, paths });

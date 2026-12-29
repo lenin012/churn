@@ -68,7 +68,8 @@ test("a new feature is one work order with one plan, one implementer session, on
   const [, first, second, , verifier] = records;
   assert.equal(second.session, first.session);
   assert.equal(second.worktree, first.worktree);
-  assert.equal(verifier.session, first.session);
+  assert.notEqual(verifier.session, first.session);
+  assert.equal(verifier.resumes, undefined);
   assert.deepEqual(records.map((record) => record.limits.diffLines), [undefined, 1200, 1200, undefined, undefined]);
   assert.notEqual(second.base, first.base);
 
