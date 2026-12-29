@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
-  addInput, addPiRun, blockOrder,claimAttempt, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setMerged,
+  addInput, addPiRun, blockOrder,claimAttempt, createOrder, createRequest, handIn, openDb, recordMergeFailure, reportRecords, setDefaultLanding, setMerged,
 } from "../../src/db.ts";
 import { requiredKinds } from "../../src/report.ts";
 
@@ -101,5 +101,20 @@ test("the report reads only its repository, and the one text it reads is that of
     ["t/handed", "input", null, null],
   ]);
   assert.deepEqual(records.fullRuns, [{ runId: "p", commit: null, askedAt: "at", endedAt: null, result: "passed" }]);
+  db.close();
+});
+
+test("an order has landed lines only when it merged at the commit of its landing record", () => {
+  const db = openDb(join(root, "landed.sqlite"));
+  const { orderId } = createOrder(db, {
+    factory: "t", repo: "/repo", slug: "one", title: "one", goal: "g", direct: true, definitionHash: "h",
+  });
+  setDefaultLanding(db, orderId, { attemptId: "a", target: "main", commit: "c", homeCommit: null, changedLines: 12 });
+  const landed = () => reportRecords(db, "/repo").orders[0]!.landedLines;
+  assert.equal(landed(), null);
+  setMerged(db, orderId, "other");
+  assert.equal(landed(), null);
+  db.prepare("UPDATE orders SET merged_commit = 'c' WHERE order_id = ?").run(orderId);
+  assert.equal(landed(), 12);
   db.close();
 });

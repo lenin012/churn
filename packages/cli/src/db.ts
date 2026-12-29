@@ -681,6 +681,8 @@ export const migrations = [
      cache_creation_1h_tokens INTEGER,
      CHECK ((order_id IS NULL) != (request_id IS NULL))
    );`,
+  // The added plus deleted lines of a landing (ADR 0100). NULL is unknown.
+  `ALTER TABLE default_landings ADD COLUMN changed_lines INTEGER;`,
 ];
 
 export type Db = DatabaseSync;
@@ -1869,13 +1871,20 @@ export function setLanding(db: Db, orderId: string, commit: string) {
 }
 
 /** A proved and authorized commit that a merge is about to put on the default branch. */
-export type DefaultLanding = { attemptId: string; target: string; commit: string; homeCommit: string | null };
+export type DefaultLanding = {
+  attemptId: string;
+  target: string;
+  commit: string;
+  homeCommit: string | null;
+  changedLines: number | null;
+};
 
-export function setDefaultLanding(db: Db, orderId: string, { attemptId, target, commit, homeCommit }: DefaultLanding) {
+export function setDefaultLanding(db: Db, orderId: string, landing: DefaultLanding) {
+  const { attemptId, target, commit, homeCommit, changedLines } = landing;
   db.prepare(
-    `INSERT OR REPLACE INTO default_landings (order_id, attempt_id, target, commit_sha, home_commit)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(orderId, attemptId, target, commit, homeCommit);
+    `INSERT OR REPLACE INTO default_landings (order_id, attempt_id, target, commit_sha, home_commit, changed_lines)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(orderId, attemptId, target, commit, homeCommit, changedLines);
 }
 
 export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefined {
@@ -1885,6 +1894,7 @@ export function defaultLanding(db: Db, orderId: string): DefaultLanding | undefi
     target: row.target as string,
     commit: row.commit_sha as string,
     homeCommit: row.home_commit as string | null,
+    changedLines: row.changed_lines as number | null,
   };
 }
 
@@ -5330,6 +5340,7 @@ export function timingRecords(db: Db) {
       updatedAt: string; mergedCommit: string | null; mergedAt: string | null; featureId: string | null;
       featureTitle: string | null; landing: number; lane: string | null; blockCause: BlockCause | null;
       ownerActionKind: OwnerAction["kind"] | null; homePatch: number; requestId: string | null; handedInAt: string | null;
+      landedLines: number | null;
     }>(
       `SELECT orders.order_id AS orderId, orders.repo, slug, orders.title, state, orders.created_at AS createdAt,
          updated_at AS updatedAt, merged_commit AS mergedCommit,
@@ -5341,7 +5352,9 @@ export function timingRecords(db: Db) {
          EXISTS (SELECT 1 FROM home_patches WHERE home_patches.order_id = orders.order_id) AS homePatch,
          COALESCE(features.request_id, one.request_id, link.request_id) AS requestId,
          (SELECT updated_at FROM requests WHERE state = 'handed_in'
-            AND requests.request_id = COALESCE(features.request_id, one.request_id, link.request_id)) AS handedInAt
+            AND requests.request_id = COALESCE(features.request_id, one.request_id, link.request_id)) AS handedInAt,
+         (SELECT changed_lines FROM default_landings WHERE default_landings.order_id = orders.order_id
+            AND orders.state = 'merged' AND commit_sha = orders.merged_commit) AS landedLines
        FROM orders
        LEFT JOIN features ON features.landing_order_id = orders.order_id
          OR features.request_id = (SELECT feature_id FROM feature_slices WHERE feature_slices.order_id = orders.order_id)

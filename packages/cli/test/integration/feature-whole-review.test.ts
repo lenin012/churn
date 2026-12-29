@@ -67,8 +67,10 @@ const results = (slug: string) => rows(`SELECT result FROM decisions JOIN events
   WHERE order_id = 't/${slug}'`).map((row) => row.result);
 
 test("one cold review of the whole change goes to the warm tester-fixer, and the full gate lands it", options, async () => {
+  const main = mainHead();
   seed("both", foreman(["a1", "a2"], "changes_requested", { repair: "write a1 fixed" }));
   await merged("both");
+  assert.equal(storedLines("both"), numstat(main, orderOf("both").merged_commit!));
   assert.deepEqual(rolesOf("both"), ["planner", "implementer", "implementer", "reviewer", "tester-fixer"]);
 
   const review = briefOf("both/reviewer/1");
@@ -184,6 +186,13 @@ async function reconciled(slug: string) {
   await until(() => orderOf(slug).state !== "open" && !rows("SELECT * FROM merges").length, `${slug} to settle`);
 }
 
+/** Added plus deleted lines as Git counts them; a binary file's "-" counts 0. */
+const numstat = (base: string, head: string) =>
+  git(repo, "diff", "--numstat", base, head).split("\n")
+    .reduce((sum, row) => sum + row.split("\t").slice(0, 2).reduce((some, n) => some + (Number(n) || 0), 0), 0);
+const storedLines = (slug: string) =>
+  rows(`SELECT changed_lines FROM default_landings WHERE order_id = 't/${slug}'`)[0]!.changed_lines;
+
 const branchHead = (slug: string) => git(repo, "rev-parse", `churn/${slug}`);
 const starts = () => ledgerLines().filter((line) => line.edge === "start");
 
@@ -193,6 +202,7 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
     test(`a ${kind} merge killed after main moves is finished by reconcile, target ${target}`, options, async () => {
       const slug = `${name}-${target}`;
       await approved(slug, kind);
+      const base = mainHead();
       await interruptPush(slug, { moment: "after" });
       const tip = branchHead(slug);
       assert.equal(mainHead(), tip);
@@ -208,6 +218,8 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
 
       assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
       assert.equal(orderOf(slug).merged_commit, tip);
+      assert.ok(numstat(base, tip) > 0);
+      assert.equal(storedLines(slug), numstat(base, tip));
       assert.equal(rows(`SELECT landed_home_commit FROM orders WHERE order_id = 't/${slug}'`)[0]!.landed_home_commit, home);
       assert.equal(mainHead(), main);
       assert.equal(git(repo, "log", "--format=%H", "main").split("\n").filter((commit) => commit === tip).length, 1);
@@ -228,10 +240,12 @@ for (const [kind, name] of [["standalone", "alone"], ["one-order feature", "whol
 test("a fast-forward that fails after main moved keeps its record for the next merge", options, async () => {
   const slug = "push-died";
   await approved(slug, "standalone");
+  const base = mainHead();
   await interruptPush(slug, { moment: "after", victim: "wt" });
   await blocked(slug);
   const tip = branchHead(slug);
   assert.equal(mainHead(), tip);
+  assert.equal(storedLines(slug), numstat(base, tip));
   const checked = starts().length;
 
   const result = churn(["merge", `t/${slug}`]);
@@ -257,12 +271,14 @@ for (const [slug, gone] of [["aborted", false], ["renamed", true]] as const) {
     if (gone) withDb((db) => db.prepare("UPDATE default_landings SET target = 'gone' WHERE order_id = ?").run(`t/${slug}`));
 
     commitOnMain(`past-${slug}`);
+    const base = mainHead();
     await reconciled(slug);
 
     assert.equal(orderOf(slug).state, "merged", orderOf(slug).reason);
     const landed = orderOf(slug).merged_commit!;
     assert.notEqual(landed, tip);
     assert.equal(mainHead(), landed);
+    assert.equal(storedLines(slug), numstat(base, landed));
     const checked = starts().filter((line) => line.commit === landed).map((line) => line.check);
     assert.deepEqual(checked, ["install", "typecheck", "test"]);
   });
@@ -285,9 +301,30 @@ test("a database from before the landing records keeps its orders and gains the 
   try {
     assert.equal(orderById(db, "t/old").state, "open");
     assert.equal(defaultLanding(db, "t/old"), undefined);
-    const landing = { attemptId: "t/old/reviewer/1", target: "main", commit: "c", homeCommit: "h" };
+    const landing = { attemptId: "t/old/reviewer/1", target: "main", commit: "c", homeCommit: "h", changedLines: 7 };
     setDefaultLanding(db, "t/old", landing);
     assert.deepEqual(defaultLanding(db, "t/old"), landing);
+  } finally {
+    db.close();
+  }
+});
+
+test("a landing recorded before changed lines were counted has none", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "churn-")), "factory.db");
+  const before = migrations.findIndex((migration) =>
+    migration.includes("ALTER TABLE default_landings ADD COLUMN changed_lines"));
+  const old = new DatabaseSync(path);
+  old.exec("CREATE TABLE schema_version (version INTEGER NOT NULL)");
+  for (const migration of migrations.slice(0, before)) old.exec(migration);
+  old.prepare("INSERT INTO schema_version VALUES (?)").run(before);
+  old.exec(`INSERT INTO orders (order_id, factory, repo, slug, title, goal, branch, state, definition_hash, created_at, updated_at)
+      VALUES ('t/old', 't', '/r', 'old', 'old', 'g', 'churn/old', 'open', '', 'at', 'at');
+    INSERT INTO default_landings (order_id, attempt_id, target, commit_sha) VALUES ('t/old', 'a', 'main', 'c');`);
+  old.close();
+
+  const db = openDb(path);
+  try {
+    assert.equal(defaultLanding(db, "t/old")!.changedLines, null);
   } finally {
     db.close();
   }

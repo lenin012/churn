@@ -555,7 +555,10 @@ async function land(
     // An empty merge lands nothing, so it leaves no record that could pass for a landing.
     else if (head !== pinned) {
       const attemptId = newestAttempt(db, order.orderId);
-      setDefaultLanding(db, order.orderId, { attemptId, target, commit: head, homeCommit: factory.homeCommit });
+      const changedLines = landedLines(worktree.path, pinned, head);
+      setDefaultLanding(db, order.orderId, {
+        attemptId, target, commit: head, homeCommit: factory.homeCommit, changedLines,
+      });
     }
 
     // Also before the fast-forward, so that a killed merge leaves its landing to be counted.
@@ -575,6 +578,21 @@ async function land(
     return { commit: head, homeCommit: factory.homeCommit };
   }
   throw new Error(`${targetName()} moved during each of ${RETRIES + 1} tries`);
+}
+
+/** Added plus deleted lines, where a binary file has none; null when Git cannot say, which stops no landing. */
+function landedLines(worktree: string, base: string, head: string): number | null {
+  try {
+    const args = ["-C", worktree, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, head, "--"];
+    return orderGit(args, { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"] })
+      .split("\n")
+      .reduce((sum, row) => {
+        const [added, deleted] = row.split("\t");
+        return sum + (Number(added) || 0) + (Number(deleted) || 0);
+      }, 0);
+  } catch {
+    return null;
+  }
 }
 
 /**
