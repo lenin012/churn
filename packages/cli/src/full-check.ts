@@ -1,5 +1,6 @@
 // `churn full-check`: every check of one commit, in a copy of its own. It takes no turn, and no proof or selection
-// comes of it. With layered checks on, its result is recorded as a manual full run (ADR 0085).
+// comes of it. With layered checks on, its result is recorded as a manual full run (ADR 0085). A periodic run takes
+// the check turn of its project, which `churn update` shares (ADR 0109).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import {
   checkAccount, commitSource, declaredChecks, laneDefinition, loadDefinition, loadUserConfig,
 } from "@churn/definition";
-import type { StatePaths } from "@churn/journal";
+import { type StatePaths, statePaths } from "@churn/journal";
 import { assertAdmitted } from "./admission.ts";
 import { excerpt } from "./check-log.ts";
 import { type Check, logName, ownChecks, runCheck, withEvidence } from "./checks.ts";
@@ -18,6 +19,7 @@ import {
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { finishRun, isAncestor, scheduleAfterRun, settleLandings, withRecords } from "./periodic-full-checks.ts";
 import { sourceFor } from "./project-home.ts";
+import { takeCheckTurn } from "./release-check-turn.ts";
 import { leave } from "./release-guard.ts";
 import { candidateEnvironment, copyAt, resolveCommit, SCRATCH_VARIABLES } from "./release-prepare.ts";
 import { loadFactory, mainCheckout } from "./start.ts";
@@ -127,7 +129,7 @@ const hasNoVerdict = (exitCode: number | null) =>
 /** Runs every check on a copy of `commit`, and says which failed, which gave no verdict, and whether the copy changed. */
 export async function runEveryCheck(
   { repo, commit, checks, logs: logsDir, onStart }:
-    { repo: string; commit: string; checks: Check[]; logs?: string; onStart?: (group: number) => void },
+    { repo: string; commit: string; checks: Check[]; logs?: string; onStart?: (group: number) => void | Promise<void> },
 ) {
   const folder = mkdtempSync(join(tmpdir(), "churn-full-check-"));
   const copy = join(folder, "copy");
@@ -218,13 +220,22 @@ async function recordedRun(
   paths: StatePaths,
   runId: string,
   { repo, commit, checks, target }: { repo: string; commit: string; checks: Check[]; target?: string },
+  takeTurn?: () => ReturnType<typeof takeCheckTurn>,
 ) {
   const logs = join(paths.root, "full-checks", runId);
   const finish = (result: RunResult) => withRecords(paths, (db) => finishRun(db, runId, { ...result, target }));
   let result: RunResult;
   try {
-    const onStart = (group: number) => withRecords(paths, (db) => setRunGroup(db, runId, group));
-    result = verdictOf(await runEveryCheck({ repo, commit, checks, logs, onStart }));
+    const turn = await takeTurn?.();
+    const onStart = (group: number) => {
+      turn?.onStart(group);
+      withRecords(paths, (db) => setRunGroup(db, runId, group));
+    };
+    try {
+      result = verdictOf(await runEveryCheck({ repo, commit, checks, logs, onStart }));
+    } finally {
+      await turn?.release();
+    }
   } catch (error) {
     finish({ state: "interrupted", reason: (error as Error).message, failures: [] });
     throw error;
@@ -245,8 +256,8 @@ function recordsOfRun(runId: string) {
 }
 
 /**
- * The detached periodic run. It holds the release guard only until it knows its commit and checks, and takes no turn
- * and no lock.
+ * The detached periodic run. It holds the release guard only until it knows its commit and checks. Its checks take the
+ * project's check turn, but no turn in the test line and no landing lock.
  */
 export async function fullCheckRun(runId: string): Promise<void> {
   const found = recordsOfRun(runId);
@@ -280,6 +291,8 @@ export async function fullCheckRun(runId: string): Promise<void> {
     db.close();
     leave();
   }
-  await recordedRun(paths, runId, { repo, ...claimed });
+  const { commit } = claimed;
+  await recordedRun(paths, runId, { repo, ...claimed }, () =>
+    takeCheckTurn(statePaths(process.env).top, repo, { suite: "periodic", commit }));
   await scheduleAfterRun(paths, repo);
 }

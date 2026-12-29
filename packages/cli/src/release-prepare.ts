@@ -11,6 +11,7 @@ import { type Check, DefinitionRejected, logName, runCheck } from "./checks.ts";
 import { assertInCheckout, mainCheckoutOf } from "./driver-project.ts";
 import { knownDefaultBranch } from "./onboard-preflight.ts";
 import { canonical } from "./project-home.ts";
+import { takeCheckTurn } from "./release-check-turn.ts";
 import { mainOf, type RuntimeRelease, runtimeDir, type Selection } from "./release-state.ts";
 
 /** For `npm ci`, `release-info` and `definition-info`, which no factory declares. */
@@ -198,8 +199,15 @@ export async function prepareRelease(top: string, source: string, commit: string
       });
     const checks = Object.entries(declaredChecks(definition));
     if (!checks.length) throw new Error(`commit ${commit} declares no check, so nothing would prove it`);
-    for (const [name, spec] of checks) {
-      await prove({ name, ...spec }, runtime, join(logs, logName(name)), env, { set: SCRATCH_VARIABLES });
+    // Of the source, which names the project, and not of the copy.
+    const turn = await takeCheckTurn(top, source, { suite: "update", commit });
+    try {
+      for (const [name, spec] of checks) {
+        const options = { set: SCRATCH_VARIABLES, onStart: turn.onStart };
+        await prove({ name, ...spec }, runtime, join(logs, logName(name)), env, options);
+      }
+    } finally {
+      await turn.release();
     }
 
     if (git(runtime, "rev-parse", "HEAD") !== commit || git(runtime, "status", "--porcelain")) {
