@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { checkEnvironment, launchEnvironment, readDirection, readTranscript } from "@churn/agents";
+import { checkEnvironment, launchEnvironment, readSettlement, readTranscript } from "@churn/agents";
 import { loadUserConfig } from "@churn/definition";
 import type { HcDriver, HcTerminal } from "@churn/contracts";
 import { createHcDriver } from "@churn/hc";
@@ -464,7 +464,7 @@ export async function attempt(runDir: string): Promise<void> {
   }
 
   const direction = record.transcriptPath
-    ? await readDirection(record.transcriptPath, record.transcriptOffset)
+    ? await readSettlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
   const report = direction?.lastMessage === undefined ? undefined : readReport(direction.lastMessage, record.review?.outcomes);
   const changed = changedLines(record.worktree, record.base);

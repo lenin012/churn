@@ -1,7 +1,7 @@
 // An attempt that the Claude allowance ended (ADR 0060): how it is told apart, and how it is settled.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readDirection } from "@churn/agents";
+import { readSettlement } from "@churn/agents";
 import type { AllowanceRejection, Direction } from "@churn/contracts";
 import { writeFileAtomic } from "@churn/journal";
 import { recordHold } from "./allowance.ts";
@@ -33,7 +33,7 @@ export async function lostReading(runDir: string) {
     return undefined;
   }
   const direction = record.transcriptPath
-    ? await readDirection(record.transcriptPath, record.transcriptOffset)
+    ? await readSettlement(record.transcriptPath, record.transcriptOffset)
     : undefined;
   return { record, direction, rejection: confirmedRejection(record, direction, "lost") };
 }

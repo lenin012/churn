@@ -69,7 +69,7 @@ test("an older database takes the allowance column, empty", () => {
   const db = openDb(path);
   assert.equal(attempt(db, "a").allowance, null);
   const added = ["resumed", "input_tokens", "cache_read_tokens", "cache_creation_tokens", "output_tokens", "refused_calls",
-    "model", "model_calls", "cache_creation_5m_tokens", "cache_creation_1h_tokens"];
+    "model", "model_calls", "cache_creation_5m_tokens", "cache_creation_1h_tokens", "tokens_lower_bound", "model_parts"];
   for (const column of added) assert.equal(attempt(db, "a")[column], null, column);
   assert.equal(orderHistory(db, "t/o").tasks[0]!.used, 1);
   db.close();
@@ -82,8 +82,11 @@ test("a rejected attempt is not charged, and its task is queued under a settled 
   const usage = {
     tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 }, refusedCalls: 0,
     model: "m", modelCalls: 5, cacheLifetimes: { fiveMinutes: 1, oneHour: 2 },
+    modelParts: [{ model: "m", tokens: { input: 1, cacheRead: 2, cacheCreation: 3, output: 4 } }], lowerBound: false,
   };
   assert.deepEqual(settleRejected(db, first, { ...ending, usage }), { newlyBlocked: undefined });
+  assert.equal(attempt(db, first).tokens_lower_bound, 0);
+  assert.deepEqual(JSON.parse(attempt(db, first).model_parts as string), usage.modelParts);
 
   const row = attempt(db, first);
   assert.deepEqual(

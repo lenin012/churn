@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { AdrNumbering, AllowanceRejection, Direction } from "@churn/contracts";
+import type { AdrNumbering, AllowanceRejection, ModelPart, SettlementReading } from "@churn/contracts";
 import type { CuratorResult } from "./curator.ts";
 import type { Reservation } from "./delegated-spend.ts";
 import type { Confirmation, Grant, Scope } from "./delegation.ts";
@@ -683,12 +683,19 @@ export const migrations = [
    );`,
   // The added plus deleted lines of a landing (ADR 0100). NULL is unknown.
   `ALTER TABLE default_landings ADD COLUMN changed_lines INTEGER;`,
+  // Whether an attempt's tokens are only a lower bound, and what each model used of them, as JSON (ADR 0103).
+  // NULL is unknown.
+  `ALTER TABLE attempts ADD COLUMN tokens_lower_bound INTEGER;
+   ALTER TABLE attempts ADD COLUMN model_parts TEXT;`,
 ];
 
 export type Db = DatabaseSync;
 
-/** What a reading of an attempt's transcript says it used. */
-export type Usage = Pick<Direction, "tokens" | "refusedCalls" | "model" | "modelCalls" | "cacheLifetimes">;
+/** What a reading of an attempt's session says it used. */
+export type Usage = Pick<
+  SettlementReading,
+  "tokens" | "refusedCalls" | "model" | "modelCalls" | "cacheLifetimes" | "modelParts" | "lowerBound"
+>;
 
 const now = () => new Date().toISOString();
 
@@ -1150,18 +1157,20 @@ const isDropped = (db: Db, attemptId: string) =>
 /** Without a reading the columns stay NULL. Call inside the transaction that settles the attempt. */
 function setUsage(db: Db, attemptId: string, usage?: Usage) {
   if (!usage) return;
-  const { tokens, refusedCalls, model, modelCalls, cacheLifetimes } = usage;
+  const { tokens, refusedCalls, model, modelCalls, cacheLifetimes, modelParts, lowerBound } = usage;
   db.prepare(
     `UPDATE attempts SET input_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?, output_tokens = ?,
-       refused_calls = ?, model = ?, model_calls = ?, cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ?
+       refused_calls = ?, model = ?, model_calls = ?, cache_creation_5m_tokens = ?, cache_creation_1h_tokens = ?,
+       tokens_lower_bound = ?, model_parts = ?
      WHERE attempt_id = ?`,
   ).run(tokens?.input ?? null, tokens?.cacheRead ?? null, tokens?.cacheCreation ?? null, tokens?.output ?? null,
     refusedCalls, model ?? null, modelCalls ?? null, cacheLifetimes?.fiveMinutes ?? null,
-    cacheLifetimes?.oneHour ?? null, attemptId);
+    cacheLifetimes?.oneHour ?? null, lowerBound === undefined ? null : Number(lowerBound),
+    modelParts ? JSON.stringify(modelParts) : null, attemptId);
 }
 
 /** A curator run of a request, or a foreman run of a work order, that ended. */
-export type PiRun = Omit<Usage, "refusedCalls"> & {
+export type PiRun = Omit<Usage, "refusedCalls" | "modelParts" | "lowerBound"> & {
   runId: string;
   startedAt: string;
   endedAt: string;
@@ -5336,6 +5345,15 @@ export function fullCheckRecords(db: Db) {
  */
 export function timingRecords(db: Db) {
   const all = <T>(sql: string) => db.prepare(sql).all().map((row) => ({ ...row }) as unknown as T);
+  type AttemptRow = {
+    attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
+    baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
+    inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
+    outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
+    stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
+    cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null; tokensLowerBound: number | null;
+    modelParts: string | null;
+  };
   return transaction(db, () => ({
     orders: all<{
       orderId: string; repo: string; slug: string; title: string; state: Order["state"]; createdAt: string;
@@ -5364,23 +5382,20 @@ export function timingRecords(db: Db) {
        LEFT JOIN request_orders link ON link.order_id = orders.order_id
        ORDER BY orders.rowid`,
     ),
-    attempts: all<{
-      attemptId: string; orderId: string; role: string; result: string; startedAt: string; endedAt: string | null;
-      baseCommit: string | null; headCommit: string | null; sessionId: string | null; resumed: number | null;
-      inputTokens: number | null; cacheReadTokens: number | null; cacheCreationTokens: number | null;
-      outputTokens: number | null; refusedCalls: number | null; taskId: string; outcome: string | null;
-      stoppedBy: StopCause | null; model: string | null; modelCalls: number | null;
-      cacheCreation5mTokens: number | null; cacheCreation1hTokens: number | null;
-    }>(
+    attempts: all<AttemptRow>(
       `SELECT attempt_id AS attemptId, order_id AS orderId, task_id AS taskId, outcome, stopped_by AS stoppedBy, role,
          result, started_at AS startedAt, ended_at AS endedAt,
          base_commit AS baseCommit, head_commit AS headCommit, session_id AS sessionId, resumed,
          input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens,
          cache_creation_tokens AS cacheCreationTokens, output_tokens AS outputTokens, refused_calls AS refusedCalls,
          model, model_calls AS modelCalls, cache_creation_5m_tokens AS cacheCreation5mTokens,
-         cache_creation_1h_tokens AS cacheCreation1hTokens
+         cache_creation_1h_tokens AS cacheCreation1hTokens, tokens_lower_bound AS tokensLowerBound,
+         model_parts AS modelParts
        FROM attempts JOIN tasks USING (task_id, order_id) ORDER BY attempts.rowid`,
-    ),
+    ).map(({ modelParts, ...attempt }) => ({
+      ...attempt,
+      modelParts: modelParts === null ? null : (JSON.parse(modelParts) as ModelPart[]),
+    })),
     gates: all<{ orderId: string; startedAt: string; endedAt: string }>(
       "SELECT order_id AS orderId, started_at AS startedAt, ended_at AS endedAt FROM gate_runs ORDER BY rowid",
     ),

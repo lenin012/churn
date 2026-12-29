@@ -137,6 +137,40 @@ test("a second step runs in the session of the first, as a new attempt", options
   assert.notEqual(sessionOf(after.record.id), sessionOf(silent.record.id));
 });
 
+test("a step stores what the session's totals gained, by model, or else a lower bound", options, async () => {
+  const provenance = (id: string) => {
+    const [row] = rows(`SELECT input_tokens, output_tokens, tokens_lower_bound, model_parts
+      FROM attempts WHERE attempt_id = '${id}'`);
+    return { ...row, model_parts: row!.model_parts === null ? null : JSON.parse(row!.model_parts!) };
+  };
+  const part = (model: string, input: number, output: number, fiveMinutes: number) => ({
+    model,
+    tokens: { input, cacheRead: 0, cacheCreation: 0, output },
+    cacheLifetimes: { fiveMinutes, oneHour: 0 },
+  });
+  const costed = (file: string, main: number[], helper: number[]) =>
+    `${step(file, "10 0 0 4")}\ncost ${JSON.stringify({ "claude-haiku-stub": main, "claude-helper": helper })}`;
+  await run("planner", "costed", plan);
+
+  const first = await run("implementer", "costed", costed("a", [100, 0, 0, 40, 0], [7, 0, 0, 3, 0]));
+  assert.deepEqual(provenance(first.record.id), {
+    input_tokens: 107, output_tokens: 43, tokens_lower_bound: 0,
+    model_parts: [part("claude-haiku-stub", 100, 40, 0), part("claude-helper", 7, 3, 0)],
+  });
+
+  const second = await run("implementer", "costed", costed("b", [150, 0, 0, 60, 0], [9, 0, 0, 4, 0]));
+  assert.equal(second.record.resumes, first.record.id);
+  assert.deepEqual(provenance(second.record.id), {
+    input_tokens: 52, output_tokens: 21, tokens_lower_bound: 0,
+    model_parts: [part("claude-haiku-stub", 50, 20, 0), part("claude-helper", 2, 1, 0)],
+  });
+
+  const third = await run("implementer", "costed", step("c", "10 0 0 4"));
+  assert.deepEqual(provenance(third.record.id), {
+    input_tokens: 10, output_tokens: 4, tokens_lower_bound: 1, model_parts: null,
+  });
+});
+
 test("a step after a failed, full, slow or lost session starts cold with the plan and the commits", options, async () => {
   await run("planner", "cold", plan);
   await run("implementer", "cold", step("a", 160_000));

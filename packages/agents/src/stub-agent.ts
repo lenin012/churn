@@ -48,6 +48,17 @@ for (const line of script.split("\n").filter((l) => l.trim())) {
       cache_creation_input_tokens: cacheCreation,
       output_tokens: output,
     };
+  } else if (command === "cost") {
+    // The session's running totals so far, by model: input, cache read, cache creation, output and, if given, the
+    // 5-minute part of the creation. Any `say` comes first, or the totals are stale.
+    const modelUsage = Object.fromEntries(Object.entries<number[]>(JSON.parse(words)).map(([model, counts]) => {
+      const [inputTokens, cacheReadInputTokens, cacheCreationInputTokens, outputTokens, fiveMinutes] = counts;
+      return [model, {
+        inputTokens, cacheReadInputTokens, cacheCreationInputTokens, outputTokens,
+        cacheCreationEphemeral5mInputTokens: fiveMinutes,
+      }];
+    }));
+    appendFileSync(transcriptPath!, `${JSON.stringify({ type: "cost-state", modelUsage })}\n`);
   } else if (command === "say") {
     record("assistant", textBlock(words));
   } else if (command === "more") {

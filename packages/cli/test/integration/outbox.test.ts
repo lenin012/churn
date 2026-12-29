@@ -1,6 +1,6 @@
 // The outbox of outward events.
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -8,8 +8,9 @@ import { statePaths } from "@churn/journal";
 import {
   addInput, addTask, blockIfIdle, blockOrder, claimAttempt, claimTask, createOrder, createRequest, type Db, failRequest,
   failRun, finishAttempt, finishRequest, migrations, openDb, orderById, recordMergeFailure, recordResult, setMerged,
-  setNotStarted, setPreTurn, settleEvent, settleLost, settleNotStarted, settleUnbegun,
+  setNotStarted, setPreTurn, settleEvent, settleLost, settleNotStarted, settleUnbegun, timingRecords,
 } from "../../src/db.ts";
+import { lostReading } from "../../src/rejection.ts";
 import { git, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn } from "../env.ts";
 import { foremanFactory } from "../foreman-factory.ts";
 
@@ -289,7 +290,7 @@ test("an existing database keeps its rows and gets an empty outbox", () => {
   old.close();
   Object.assign(before[0]![0]!, { owner_action: null, lead_wait_cancelled: 0, home_commit: null, landed_home_commit: null, block_cause: null, lane: null });
   Object.assign(before[1]![0]!, { retired_by: null, retired_at: null, retired_reason: null, stage: null });
-  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null });
+  Object.assign(before[2]![0]!, { reviewed_change: null, stopped_by: null, group_pid: null, group_started: null, queued_at: null, allowance: null, direct: null, session_id: null, resumed: null, input_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, output_tokens: null, refused_calls: null, home_commit: null, launched_at: null, end_reason: null, model: null, model_calls: null, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null, tokens_lower_bound: null, model_parts: null });
   Object.assign(before[3]![0]!, { origin: "owner", lane: null, runner_started: null, assume_defaults: 0, taken_defaults: "[]" });
 
   const db = openDb(path);
@@ -371,19 +372,45 @@ test("a lost wrapper's own result keeps its usage", () => {
     model: `model-${n}`,
     modelCalls: n,
     cacheLifetimes: { fiveMinutes: n, oneHour: 0 },
+    modelParts: [{ model: `part-${n}`, tokens: { input: n, cacheRead: n, cacheCreation: n, output: n } }],
+    lowerBound: n === 1,
   });
+  const provenance = (attemptId: string) => {
+    const row = db.prepare("SELECT tokens_lower_bound, model_parts FROM attempts WHERE attempt_id = ?").get(attemptId)!;
+    return [row.tokens_lower_bound, JSON.parse(row.model_parts as string)];
+  };
+  const running = claim(db, "running");
+  assert.equal(settleLost(db, running, usage(2)), true);
+  assert.deepEqual(provenance(running), [0, usage(2).modelParts]);
+
   const id = claim(db, "written");
   assert.equal(recordResult(db, id, { result: "reported", changedLines: 0, endedAt: new Date().toISOString(), usage: usage(1) }), true);
   assert.equal(settleLost(db, id, usage(2)), true);
   assert.deepEqual(
     rows(db, `SELECT result, input_tokens, cache_read_tokens, cache_creation_tokens, output_tokens, refused_calls,
-      model, model_calls, cache_creation_5m_tokens, cache_creation_1h_tokens FROM attempts`),
+      model, model_calls, cache_creation_5m_tokens, cache_creation_1h_tokens FROM attempts WHERE attempt_id = '${id}'`),
     [{
       result: "reported", input_tokens: 1, cache_read_tokens: 1, cache_creation_tokens: 1, output_tokens: 1,
       refused_calls: 1, model: "model-1", model_calls: 1, cache_creation_5m_tokens: 1, cache_creation_1h_tokens: 0,
     }],
   );
+  assert.deepEqual(provenance(id), [1, usage(1).modelParts]);
+  assert.deepEqual(
+    timingRecords(db).attempts.map((attempt) => [attempt.tokensLowerBound, attempt.modelParts]),
+    [[0, usage(2).modelParts], [1, usage(1).modelParts]],
+  );
   db.close();
+});
+
+test("the reading of a lost wrapper's run takes the session's totals", async () => {
+  const runDir = mkdtempSync(join(root, "lost-run-"));
+  const transcriptPath = join(runDir, "session.jsonl");
+  const counts = { inputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 2 };
+  writeFileSync(transcriptPath, `${JSON.stringify({ type: "cost-state", modelUsage: { helper: counts } })}\n`);
+  writeFileSync(join(runDir, "attempt.json"), JSON.stringify({ transcriptPath }));
+  const { direction } = (await lostReading(runDir))!;
+  assert.equal(direction?.lowerBound, false);
+  assert.deepEqual(direction?.tokens, { input: 5, cacheRead: 0, cacheCreation: 0, output: 2 });
 });
 
 test("a failed start is settled once, and a late wrapper adds nothing", () => {
