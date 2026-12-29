@@ -1,15 +1,15 @@
 // `churn merge` and the foreman's merge tool, with stub workers in real hc terminals and the stand-in foreman against a fake model.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { wtDriver } from "@churn/wt";
 import { finished, git, hc, PROJECT_STATE_DIR, repo, churn, started, until } from "../env.ts";
+import { interruptPush } from "../git-fault.ts";
 import {
   commitOnMain, hasBranch, head, idle, merge, mergeLog, model, move, options, order, proofs, refused, rosterOrder, script,
   sql, task, toolNames, worktree,
 } from "../merge-env.ts";
-import { drained } from "../wait-state.ts";
 
 test("a passed order lands as the branch's own commits, and the worktree and branch go", options, async () => {
   await task("clean", "clean-a");
@@ -127,21 +127,10 @@ test("churn merge finishes the removal for an order already marked merged", opti
 test("churn merge killed after the fast-forward ends merged when run again", options, async () => {
   await task("killed", "killed-a");
   const tip = head("churn/killed");
-  // git runs this as main takes its new commit, and only that once. pkill would skip the merge, its own ancestor.
-  const hook = join(repo, ".git/hooks/reference-transaction");
-  writeFileSync(
-    hook,
-    `#!/bin/sh\n[ "$1" = committed ] && grep -q ' refs/heads/main$' || exit 0\nrm "$0"\nps -ax -o pid=,command= | awk '/main.ts merge-run t\\/killed$/ { print $1 }' | xargs kill -9\n`,
-  );
-  chmodSync(hook, 0o700);
-  await merge("killed");
-  rmSync(hook, { force: true });
-  await drained(`${worktree("killed")} step push`);
+  await interruptPush("killed", { moment: "after" });
   assert.equal(head("main"), tip);
   assert.equal(order("killed").state, "open");
   assert.ok(existsSync(worktree("killed")));
-  // What wt may not have finished in the main checkout.
-  git(repo, "reset", "-q", "--hard");
 
   await merge("killed");
   assert.deepEqual(order("killed"), { state: "merged", reason: null, merged_commit: tip }, mergeLog("killed"));

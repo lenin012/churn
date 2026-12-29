@@ -2,7 +2,7 @@
 import { git, HOME, makeRepo, PROJECT_STATE_DIR, repo, root, CHURN_STATE_DIR, churn, TEST_LIMIT_MS, until, worker } from "../env.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync,readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { handInDraft } from "../../src/curate.ts";
@@ -12,7 +12,7 @@ import type { FeatureDraft } from "../../src/draft.ts";
 import { pathsOfRequest } from "../../src/state.ts";
 import { type Call, fakeModel } from "../fake.ts";
 import { foremanWorker } from "../foreman-factory.ts";
-import { drained, merging, refCommit } from "../wait-state.ts";
+import { interruptPush } from "../git-fault.ts";
 
 // The typecheck waits while this file exists, and the test check leaves a mark and fails. No stage runs the test check:
 // it makes the factory a full gate, under which every other landing would run it.
@@ -418,7 +418,7 @@ test("the foreman may not land a protected path on the feature branch, and the o
 
 test("a merge killed after the feature branch moves is recorded once by reconcile", options, async () => {
   const slug = "replay-a";
-  // The foreman leaves the merge to the owner, so that the hook is in place before it.
+  // The foreman leaves the merge to the owner, so that the merge can be interrupted.
   const delivered = deliver(slug);
   model.scripts[slug] = (prompt) => (prompt.includes("The review approved the change.") ? [] : delivered(prompt));
   const { target, main } = await enrolled("A replayed feature", [slice("s1", slug, []), slice("s2", "replay-b", ["s1"])]);
@@ -427,24 +427,7 @@ test("a merge killed after the feature branch moves is recorded once by reconcil
   await until(() => rows(settled).length === 2, "the reviewed slice to wait");
   const tip = git(repo, "rev-parse", `churn/${slug}`);
 
-  // git runs this as the feature branch takes its new commit, and only that once.
-  const hook = join(repo, ".git/hooks/reference-transaction");
-  writeFileSync(
-    hook,
-    `#!/bin/sh\n[ "$1" = committed ] && grep -q ' refs/heads/${target}$' || exit 0\nrm "$0"\nps -ax -o pid=,command= | awk '/main.ts merge-run t\\/${slug}$/ { print $1 }' | xargs kill -9\n`,
-  );
-  chmodSync(hook, 0o700);
-  try {
-    const result = churn(["merge", `t/${slug}`]);
-    assert.equal(result.status, 0, result.stderr);
-    await until(
-      () => refCommit(repo, `refs/heads/${target}`) === tip && !merging(`t/${slug}`),
-      "the merge to be killed",
-    );
-  } finally {
-    rmSync(hook, { force: true });
-  }
-  await drained(`${repo}.churn-${slug} step push`);
+  await interruptPush(slug, { target, moment: "after" });
   assert.equal(git(repo, "rev-parse", target), tip);
   assert.equal(orderOf(slug).state, "open");
 
