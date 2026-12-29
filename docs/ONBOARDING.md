@@ -691,6 +691,31 @@ A review sends findings back at most twice. The third request for changes since 
 - **Owner blocks:** the five most frequent kinds of block begun in the window, a count of those of unknown kind (a past block's kind is kept only if an owner gate opened with it), and every order blocked now with its recorded kind and age.
 - **Full runs:** periodic full runs asked for in the window, for the project only, each as running, passed, failed or interrupted; manual runs are left out.
 
+#### Usage and list price
+
+`usage`, printed first, is for the project only. It prices the recorded tokens of worker, curator and foreman runs at API list prices. It is **not a bill**: it says nothing about what you paid. Subagents and lead runs are not counted, and neither is a run whose own Churn process was killed; the count of a killed curator or foreman run may be too low.
+
+It has two cohorts, which differ on purpose, so their totals do not add up to each other:
+
+- **`window`:** every run that ended in the window, whatever became of its order. It is what the window used.
+- **`settledOrders`:** every group that landed or was cancelled in the window, with all the runs of its lifetime, those before the window too. It is what finished work cost. A group whose landing or cancellation cannot be dated is counted in `undatedGroups` and left out.
+
+The denominators:
+
+- **Per landing:** the window's dollars divided by `output.landed`; not recorded if that is 0 or unknown.
+- **Per run (`byRole`):** each average is over the runs of the role that have the value.
+- **Median and p90:** over the landed groups that have the value, dollars and each token kind on its own. A group with no priced run is left out of the dollar figures and of `mostExpensive`.
+- **Per changed line:** the sum of the value divided by the sum of the lines, over the landed groups that have both and a stored count above 0. An order that landed before Churn stored the count has no line figure; `missingLineGroups` counts such groups.
+
+A figure marked `partial` leaves out runs without a price (`unpricedRuns`): no recorded tokens, no recorded model, a model that the price card lacks (`missingPriceModels`), or no rate for a kind that the run used. Where a run does not say how long its cache creation lives, it is priced at the 5-minute rate, and `fiveMinuteRateRuns` counts it. `rework` is the runs of an order that started after its first review that asked for changes, or its first failed merge; it may overlap `failedAttempts`.
+
+The bundled price card covers only `claude-sonnet-5-6`; [its README](../packages/cli/assets/pricing/README.md) gives its source and date. To price other models, or other rates, name a file in LiteLLM's format in your user `config.yaml`. It replaces the bundled card, and nothing is downloaded. `churn timing` uses the same card.
+
+```yaml
+reporting:
+  priceCardPath: ~/prices/model_prices_and_context_window.json
+```
+
 ### Ask for a lane
 
 A lane is a route of its own that a factory declares. This repository's factory declares five. The starter declares none.

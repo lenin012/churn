@@ -2,7 +2,7 @@
 import { hasRecords, openAsIs, openDbForReading, readSnapshot, reportRecords } from "./db.ts";
 import { bundledCard, configuredCard } from "./list-price.ts";
 import { usageSection, usageText } from "./report-usage.ts";
-import { runsOf } from "./run-usage.ts";
+import { lifetimeRuns, runsOf } from "./run-usage.ts";
 import { mainCheckout } from "./start.ts";
 import { dbDirs, firstOfEach } from "./state.ts";
 import { TOO_LARGE } from "./review.ts";
@@ -55,6 +55,7 @@ function recordsIn(path: string, repo: string) {
           events: own(records.events),
           ownerGates: own(records.ownerGates),
           started: new Set(records.startedAttempts),
+          runs: lifetimeRuns(orders, records),
         };
       });
       return { groups, fullRuns: records.fullRuns, runs: runsOf(records) };
@@ -193,6 +194,9 @@ function closureOf(group: Group, from: number, to: number) {
     };
   }
   return {
+    id: group.key,
+    runs: group.runs,
+    storedLines: landed ? landing!.landedLines : null,
     lane: (final ?? orders[0]!).lane,
     open,
     landed,
@@ -277,6 +281,9 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
   const runs = firstOfEach(found.flatMap((records) => records.runs),
     (run) => JSON.stringify([run.role, run.orderId, run.requestId, run.runId]));
   const overall = summaryOf(groups);
+  const settled = groups.filter((group) => group.landed || group.cancelled === true)
+    .map(({ id, landed, storedLines, runs }) => ({ id, landed: !!landed, changedLines: storedLines, runs }));
+  const undatedGroups = groups.filter((group) => group.undated || group.cancelled === null).length;
   const fullRuns = firstOfEach(found.flatMap((records) => records.fullRuns), (run) => run.runId)
     .filter((run) => ms(run.askedAt) >= from && ms(run.askedAt) < to)
     .sort((a, b) => ms(a.askedAt) - ms(b.askedAt));
@@ -289,7 +296,7 @@ export function reportOf(repo: string, from: number, to: number, card = bundledC
     overall,
     lanes: lanes.map((lane) => ({ lane, ...summaryOf(groups.filter((group) => group.lane === lane)) })),
     fullRuns,
-    usage: usageSection(runs, histories, overall.output.landed, from, to, card),
+    usage: usageSection(runs, histories, overall.output.landed, from, to, card, settled, undatedGroups),
   };
 }
 

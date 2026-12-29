@@ -308,6 +308,42 @@ request(db, "u-request", 0, "drafted", "/usage");
 curated("u-request", "u-curator", 30);
 request(db, "only-request", 0, "drafted", "/asked-only");
 curated("only-request", "only-curator", 20);
+
+// Settled orders, in a repository whose commits a test removes. An order of `n` million output tokens costs $10n.
+const settled = join(root, "settled");
+const inSettled = (...args: string[]) => execFileSync("git", ["-C", settled, "-c", "user.name=test",
+  "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+mkdirSync(settled);
+inSettled("init", "-q", "-b", "main");
+inSettled("commit", "-q", "--allow-empty", "-m", "landed");
+const sha = inSettled("rev-parse", "HEAD");
+function spent(slug: string, millions: number) {
+  attempt(db, slug, 1, null);
+  used(db, `${slug}/implementer/1`, "claude-sonnet-5-6", [0, 0, 0, millions * M]);
+}
+[1, 2, 3, 4, 6, 6, 7, 8, 9, 10].forEach((millions, index) => {
+  const slug = `s-${String(index + 1).padStart(2, "0")}`;
+  order(db, slug, { repo: settled, merged: [sha, 11 + index] });
+  spent(slug, millions);
+  // The first changed no line, and the second landed before lines were counted.
+  if (index !== 1) {
+    db.prepare(`INSERT INTO default_landings (order_id, attempt_id, target, commit_sha, changed_lines)
+      VALUES (?, 'a', 'main', ?, ?)`).run(`t/${slug}`, sha, index ? 100 : 0);
+  }
+});
+request(db, "s-request", 0, "handed_in", settled);
+link(db, "s-03", "s-request");
+addPiRun(db, {
+  runId: "s-curator", kind: "curator", requestId: "s-request", model: "claude-sonnet-5-6",
+  tokens: { input: 0, cacheRead: 0, cacheCreation: 0, output: 0 }, startedAt: at(0), endedAt: at(1),
+});
+order(db, "s-cancelled", { repo: settled, state: "cancelled", updated: 30 });
+spent("s-cancelled", 2);
+// Cancelled at a time that the records cannot tell.
+order(db, "s-unsure", { repo: settled, state: "cancelled", updated: 150 });
+attempt(db, "s-unsure", 10, null, { result: "stopped", stoppedBy: "cancel" });
+order(db, "s-open", { repo: settled });
+spent("s-open", 50);
 db.close();
 
 const run = (args: string[], cwd = repo, extra: Record<string, string> = {}) =>
@@ -386,11 +422,10 @@ test("required findings are counted by kind, in every review of the window that 
   assert.equal(found.overall.firstPassYield, 0);
 });
 
-/** The window of `of`, with dollars to nine places: they are not rounded in the report. */
-const windowOf = (of: string, from = 10, to = 40) => JSON.parse(
-  JSON.stringify(reportOf(of, ms(from), ms(to)).usage.window),
-  (_, value) => (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(9)) : value),
-);
+/** `found` with its numbers to nine places: the report does not round dollars. */
+const nine = (found: unknown) => JSON.parse(JSON.stringify(found),
+  (_, value) => (typeof value === "number" && !Number.isInteger(value) ? Number(value.toFixed(9)) : value));
+const windowOf = (of: string, from = 10, to = 40) => nine(reportOf(of, ms(from), ms(to)).usage.window);
 const tokens = (input: number, cacheRead: number, cacheCreation: number, output: number) =>
   ({ input, cacheRead, cacheCreation, output });
 
@@ -440,6 +475,54 @@ test("the usage text rounds dollars and labels partial figures", () => {
   assert.match(text, /^    listPriceUsdPerLanding: \$31\.10 \(partial: 2 runs without a price\)$/m);
   assert.match(text, /^    missingPriceModels: claude-opus-5-6$/m);
   assert.ok(text.indexOf("\nUsage\n") < text.indexOf("\nProject\n"));
+});
+
+const settledOrders = () => reportOf(settled, ms(0), ms(100)).usage.settledOrders;
+
+test("settled orders give medians, per-line figures, the unlanded ones and the most expensive", () => {
+  const { undatedGroups, orders, landed, withoutLanding, mostExpensive } = nine(settledOrders());
+  assert.equal(undatedGroups, 1);
+  assert.deepEqual(orders.map(({ id }: { id: string }) => id),
+    ["t/s-01", "t/s-02", "t/s-03", "t/s-04", "t/s-05", "t/s-06", "t/s-07", "t/s-08", "t/s-09", "t/s-10", "t/s-cancelled"]
+      .toSorted());
+  const zero = { median: 0, p90: 0 };
+  assert.deepEqual(landed, {
+    groups: 10,
+    listPriceUsd: { median: 60, p90: 90 },
+    tokens: { input: zero, cacheRead: zero, cacheCreation: zero, output: { median: 6 * M, p90: 9 * M } },
+    listPriceUsdPerChangedLine: 530 / 800,
+    tokensPerChangedLine: { input: 0, cacheRead: 0, cacheCreation: 0, output: (53 * M) / 800 },
+    missingLineGroups: 1,
+    partial: false,
+    unpricedRuns: 0,
+  });
+  assert.deepEqual([withoutLanding.groups, withoutLanding.runs, withoutLanding.listPriceUsd], [1, 1, 20]);
+  assert.deepEqual(mostExpensive.map((m: any) => [m.id, m.listPriceUsd, m.runs, m.changedLines]), [
+    ["t/s-10", 100, 1, 100], ["t/s-09", 90, 1, 100], ["t/s-08", 80, 1, 100], ["t/s-07", 70, 1, 100],
+    ["t/s-05", 60, 1, 100],
+  ]);
+});
+
+test("a settled order's figures are those of its lifetime in timing", () => {
+  for (const { id, landed, changedLines, ...summary } of settledOrders().orders) {
+    const result = run(["timing", id, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(summary, JSON.parse(result.stdout).timings[0].lifetime, id);
+  }
+});
+
+test("usage reads no commit, and writes nothing", () => {
+  const before = readFileSync(database);
+  const found = reportOf(settled, ms(0), ms(100)).usage;
+  rmSync(join(settled, ".git"), { recursive: true });
+  assert.deepEqual(reportOf(settled, ms(0), ms(100)).usage, found);
+  assert.deepEqual(readFileSync(database), before);
+});
+
+test("the usage text lists the settled orders, and labels the partial figures", () => {
+  const text = reportText(reportOf("/usage", ms(10), ms(40)));
+  assert.match(text, /^  settledOrders:\n    undatedGroups: 0\n    orders:\n      t\/u-one:\n        landed: true\n/m);
+  assert.match(text, /^      listPriceUsd: \(partial: 2 runs without a price\)\n        median: \$/m);
 });
 
 test("standalone orders and features count once each, by lane", () => {
@@ -677,6 +760,16 @@ test("without records the report is empty, and creates no state", () => {
   assert.deepEqual(usage.window, {
     ...nothing, ordersLanded: 0, listPriceUsdPerLanding: null, byRole: {}, byModel: {}, withoutModel: nothing,
     failedAttempts: nothing, rework: nothing,
+  });
+  assert.deepEqual(usage.settledOrders, {
+    undatedGroups: 0,
+    orders: [],
+    landed: {
+      groups: 0, listPriceUsd: null, tokens: null, listPriceUsdPerChangedLine: null, tokensPerChangedLine: null,
+      missingLineGroups: 0, partial: false, unpricedRuns: 0,
+    },
+    withoutLanding: { groups: 0, ...nothing },
+    mostExpensive: [],
   });
   assert.deepEqual(empty, {
     repo, from: empty.from, to: empty.to,

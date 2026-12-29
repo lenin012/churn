@@ -51,7 +51,78 @@ const byName = <T>(runs: Run[], name: (run: Run) => string, of: (some: Run[]) =>
   Object.fromEntries([...Map.groupBy(runs, name)].sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([key, some]) => [key, of(some)]));
 
-/** The runs that ended in the window `[from, to)`, and the orders that landed in it. */
+/** A group that landed or was cancelled in the window, with every run of its lifetime. */
+export interface SettledGroup {
+  id: string;
+  landed: boolean;
+  /** As stored when it landed; NULL for a cancelled group, and where no count was stored. */
+  changedLines: number | null;
+  runs: Run[];
+}
+
+const TOKEN_KINDS = ["input", "cacheRead", "cacheCreation", "output"] as const;
+const byKind = <T>(of: (kind: (typeof TOKEN_KINDS)[number]) => T) =>
+  Object.fromEntries(TOKEN_KINDS.map((kind) => [kind, of(kind)]));
+
+/** The median, as the midpoint of an even count, and the nearest-rank p90. */
+function spread(values: number[]) {
+  const sorted = values.toSorted((a, b) => a - b);
+  const n = sorted.length;
+  return n
+    ? { median: (sorted[Math.floor((n - 1) / 2)]! + sorted[Math.floor(n / 2)]!) / 2, p90: sorted[Math.ceil((n * 9) / 10) - 1]! }
+    : null;
+}
+
+function settledSection(groups: SettledGroup[], undatedGroups: number, card: PriceCard) {
+  const settled = groups.toSorted((a, b) => (a.id < b.id ? -1 : 1))
+    .map((group) => ({ ...group, summary: summarize(group.runs, card) }));
+  type Settled = (typeof settled)[number];
+  const landed = settled.filter((group) => group.landed);
+  const unlanded = settled.filter((group) => !group.landed);
+  const summaryOf = (some: Settled[]) => summarize(some.flatMap((group) => group.runs), card);
+  const perLine = (value: (group: Settled) => number | undefined) => {
+    const counted = landed.flatMap((group) => {
+      const of = value(group);
+      return of !== undefined && group.changedLines !== null && group.changedLines > 0
+        ? [{ of, lines: group.changedLines }]
+        : [];
+    });
+    return counted.length
+      ? counted.reduce((sum, { of }) => sum + of, 0) / counted.reduce((sum, { lines }) => sum + lines, 0)
+      : null;
+  };
+  const counted = landed.some((group) => group.summary.tokens);
+  const { partial, unpricedRuns } = summaryOf(landed);
+  return {
+    undatedGroups,
+    orders: settled.map(({ id, landed, changedLines, summary }) => ({ id, landed, changedLines, ...summary })),
+    landed: {
+      groups: landed.length,
+      listPriceUsd: spread(landed.flatMap((group) => group.summary.listPriceUsd ?? [])),
+      tokens: counted ? byKind((kind) => spread(landed.flatMap((group) => group.summary.tokens?.[kind] ?? []))) : null,
+      listPriceUsdPerChangedLine: perLine((group) => group.summary.listPriceUsd ?? undefined),
+      tokensPerChangedLine: counted ? byKind((kind) => perLine((group) => group.summary.tokens?.[kind])) : null,
+      missingLineGroups: landed.filter((group) => group.changedLines === null).length,
+      partial,
+      unpricedRuns,
+    },
+    withoutLanding: { groups: unlanded.length, ...summaryOf(unlanded) },
+    mostExpensive: settled.filter((group) => group.summary.listPriceUsd !== null)
+      // The sort is stable, so ties stay in the order of their IDs.
+      .sort((a, b) => b.summary.listPriceUsd! - a.summary.listPriceUsd!)
+      .slice(0, 5)
+      .map(({ id, changedLines, summary }) => ({
+        id,
+        listPriceUsd: summary.listPriceUsd,
+        runs: summary.runs,
+        changedLines,
+        partial: summary.partial,
+        unpricedRuns: summary.unpricedRuns,
+      })),
+  };
+}
+
+/** The runs that ended in the window `[from, to)`, and the orders that landed or were cancelled in it. */
 export function usageSection(
   runs: Run[],
   histories: OrderHistory[],
@@ -59,6 +130,8 @@ export function usageSection(
   from: number,
   to: number,
   card: PriceCard,
+  settled: SettledGroup[],
+  undatedGroups: number,
 ) {
   const ended = runs.filter((run) =>
     run.endedAt !== null && Date.parse(run.endedAt) >= from && Date.parse(run.endedAt) < to);
@@ -81,6 +154,7 @@ export function usageSection(
       rework: summaryOf(ended.filter((run) =>
         run.orderId !== null && Date.parse(run.startedAt) > (starts.get(run.orderId) ?? Infinity))),
     },
+    settledOrders: settledSection(settled, undatedGroups, card),
   };
 }
 
@@ -88,7 +162,11 @@ export function usageSection(
 function textOf(key: string, value: unknown, indent: string, dollars = false, label = ""): string[] {
   const inDollars = dollars || key.startsWith("listPriceUsd");
   if (value === null) return [`${indent}${key}: not recorded`];
-  if (Array.isArray(value)) return [`${indent}${key}: ${value.join(", ") || "none"}`];
+  // A list holds names, or entries that are told apart by their `id`.
+  if (Array.isArray(value)) {
+    if (typeof value[0] !== "object") return [`${indent}${key}: ${value.join(", ") || "none"}`];
+    return [`${indent}${key}:`, ...value.flatMap(({ id, ...rest }) => textOf(id, rest, `${indent}  `, inDollars))];
+  }
   if (typeof value !== "object") {
     const shown = inDollars && typeof value === "number" ? usdText(value) : String(value);
     return [`${indent}${key}: ${shown}${label}`];
