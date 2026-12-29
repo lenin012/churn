@@ -198,6 +198,26 @@ const attemptsOf = (slug: string) =>
   rows(`SELECT result, base_commit FROM attempts WHERE order_id = 't/${slug}' ORDER BY rowid`);
 const orderOf = (slug: string) => rows(`SELECT state, reason FROM orders WHERE order_id = 't/${slug}'`)[0]!;
 
+/** Waits until each order's first attempt has a base commit. Says why if an order stops first, or the wait times out. */
+async function bothStarted(slugs: string[]) {
+  try {
+    await until(() => {
+      for (const slug of slugs) assert.equal(orderOf(slug).state, "open", `${slug} left open`);
+      return slugs.every((slug) => attemptsOf(slug)[0]?.base_commit);
+    }, "both independent slices to start");
+  } catch (error) {
+    const why = slugs.map((slug) => {
+      const log = join(PROJECT_STATE_DIR, "orders", slug, "wake.log");
+      return [
+        `${slug}: ${JSON.stringify(orderOf(slug))}`,
+        JSON.stringify(rows(`SELECT result, summary FROM attempts WHERE order_id = 't/${slug}' ORDER BY rowid`)),
+        existsSync(log) ? readFileSync(log, "utf8") : "no wake.log",
+      ].join("\n");
+    });
+    throw new Error(`${(error as Error).message}\n${why.join("\n")}`, { cause: error });
+  }
+}
+
 test("independent slices run together from one base on the feature branch", options, async () => {
   const slugs = ["pair-one", "pair-two", "pair-three"];
   for (const slug of slugs) model.scripts[slug] = implement(slug);
@@ -209,10 +229,7 @@ test("independent slices run together from one base on the feature branch", opti
   writeFileSync(hold, "");
   try {
     await enroll(requestId);
-    await until(
-      () => ["pair-one", "pair-two"].every((slug) => attemptsOf(slug)[0]?.base_commit),
-      "both independent slices to start",
-    );
+    await bothStarted(["pair-one", "pair-two"]);
     for (const slug of ["pair-one", "pair-two"]) {
       // The task runs until its check ends. The attempt's result is set as soon as the agent exits.
       const running = rows(
