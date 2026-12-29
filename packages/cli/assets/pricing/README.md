@@ -3,9 +3,10 @@
 `model_prices_and_context_window.json` holds API list prices in US dollars per token, in the format of the file of the same name in [LiteLLM](https://github.com/BerriAI/litellm) (BerriAI/litellm). Reports use it to price recorded usage ([ADR 0101](../../../../docs/adr/0101-report-local-list-price-equivalents.md)). The figures are list-price equivalents, not a bill.
 
 - **Date:** 2026-12-29.
-- **Source of the values:** the owner supplied the five rates.
-- **Covered:** `claude-sonnet-5-6`.
-- **Not covered:** `claude-opus-5-6` and `gpt-6.2-sol`. Their runs show tokens, and no price.
+- **Source of the values:** the owner supplied the rates. They were not checked against LiteLLM, and the card is not LiteLLM's whole file.
+- **Covered:** `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol` and `gpt-6-luna`.
+- **No 1-hour creation rate:** `gpt-6.2-sol` and `gpt-6-luna`.
+- **Not covered:** every other model. Its runs show tokens, and no price.
 
 ## Another card
 

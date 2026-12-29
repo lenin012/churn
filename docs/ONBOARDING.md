@@ -715,7 +715,7 @@ The denominators:
 
 A figure marked `partial` leaves out runs without a price (`unpricedRuns`): no recorded tokens, no recorded model, a model that the price card lacks (`missingPriceModels`), or no rate for a kind that the run used. Where a run does not say how long its cache creation lives, it is priced at the 5-minute rate, and `fiveMinuteRateRuns` counts it. `rework` is the runs of an order that started after its first review that asked for changes, or its first failed merge; it may overlap `failedAttempts`.
 
-The bundled price card covers only `claude-sonnet-5-6`; [its README](../packages/cli/assets/pricing/README.md) gives its source and date. To price other models, or other rates, name a file in LiteLLM's format in your user `config.yaml`. It replaces the bundled card, and nothing is downloaded. `churn timing` uses the same card.
+The bundled price card covers `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol` and `gpt-6-luna`; [its README](../packages/cli/assets/pricing/README.md) gives its source and date. To price other models, or other rates, name a file in LiteLLM's format in your user `config.yaml`. It replaces the bundled card, and nothing is downloaded. `churn timing` uses the same card.
 
 ```yaml
 reporting:

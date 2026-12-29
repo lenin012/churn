@@ -287,7 +287,7 @@ used(db, "u-one/implementer/1", "claude-sonnet-5-6", [M, 0, 2 * M, 0], 4, 2);
 db.exec(`UPDATE attempts SET cache_creation_5m_tokens = ${M}, cache_creation_1h_tokens = ${M}
   WHERE attempt_id = 'u-one/implementer/1'`);
 attempt(db, "u-one", 20, null, { role: "reviewer", task: 2, outcome: "changes_requested" });
-used(db, "u-one/reviewer/1", "claude-opus-5-6", [10, 0, 0, 0]);
+used(db, "u-one/reviewer/1", "unlisted-model", [10, 0, 0, 0]);
 attempt(db, "u-one", 22, null, { k: 2 });
 used(db, "u-one/implementer/2", "claude-sonnet-5-6", [0, 0, M, M], 2, 0);
 // Starts as the review ends, so it is not rework.
@@ -354,7 +354,7 @@ for (const [slug, minute] of [["p-full", 11], ["p-part", 12], ["p-none", 13]] as
 spent("p-full", 1);
 spent("p-part", 2);
 attempt(db, "p-part", 3, null, { role: "reviewer", task: 2 });
-used(db, "p-part/reviewer/1", "claude-opus-5-6", [0, 0, 0, 0]);
+used(db, "p-part/reviewer/1", "unlisted-model", [0, 0, 0, 0]);
 attempt(db, "p-none", 1, null);
 used(db, "p-none/implementer/1", null, [11, 0, 0, 0]);
 
@@ -507,7 +507,7 @@ test("the window prices the runs that ended in it, by role and model", () => {
     lowerBoundRuns: 0,
     missingModelRuns: 1,
     fiveMinuteRateRuns: 1,
-    missingPriceModels: ["claude-opus-5-6"],
+    missingPriceModels: ["unlisted-model"],
     ordersLanded: 1,
     listPriceUsdPerLanding: 31.1,
   });
@@ -524,7 +524,7 @@ test("the window prices the runs that ended in it, by role and model", () => {
   });
   assert.deepEqual([byRole.reviewer.listPriceUsd, byRole.reviewer.perRun.listPriceUsd], [null, null]);
   assert.deepEqual(Object.entries(byModel).map(([model, some]: [string, any]) => [model, some.runs, some.listPriceUsd]),
-    [["claude-opus-5-6", 1, null], ["claude-sonnet-5-6", 4, 31.1]]);
+    [["claude-sonnet-5-6", 4, 31.1], ["unlisted-model", 1, null]]);
   assert.deepEqual([withoutModel.runs, failedAttempts.runs, failedAttempts.tokens], [1, 1, tokens(5, 0, 0, 0)]);
   // The second implementer of `u-one`, and the one of `u-two`.
   assert.deepEqual([rework.runs, rework.listPriceUsd], [2, 12.6]);
@@ -603,7 +603,7 @@ test("the usage text rounds dollars and labels partial figures", () => {
   assert.match(text, /^    listPriceUsd: \$31\.10 \(partial: 2 runs without a price\)$/m);
   assert.match(text, /^    listPriceUsdByKind: \(partial: 2 runs without a price\)\n      input: \$2\.00\n      cacheRead: \$0\.1000$/m);
   assert.match(text, /^    listPriceUsdPerLanding: \$31\.10 \(partial: 2 runs without a price\)$/m);
-  assert.match(text, /^    missingPriceModels: claude-opus-5-6$/m);
+  assert.match(text, /^    missingPriceModels: unlisted-model$/m);
   // The average of a role, under its `perRun`.
   assert.match(text, /^          listPriceUsd: \$7\.03 \(partial: 1 run without a price\)$/m);
   assert.ok(text.indexOf("\nUsage\n") < text.indexOf("\nProject\n"));

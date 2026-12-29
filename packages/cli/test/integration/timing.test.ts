@@ -113,7 +113,7 @@ addPiRun(db, {
   tokens: { input: 1000, cacheRead: 0, cacheCreation: 0, output: 100 }, ...times,
 });
 addPiRun(db, {
-  runId: "foreman", kind: "foreman", orderId: "t/land", model: "claude-opus-5-6",
+  runId: "foreman", kind: "foreman", orderId: "t/land", model: "unlisted-model",
   tokens: { input: 5, cacheRead: 0, cacheCreation: 0, output: 5 }, ...times,
 });
 db.close();
@@ -162,7 +162,7 @@ const feature = {
     lowerBoundRuns: 0,
     missingModelRuns: 2,
     fiveMinuteRateRuns: 1,
-    missingPriceModels: ["claude-opus-5-6"],
+    missingPriceModels: ["unlisted-model"],
   },
 };
 
@@ -217,7 +217,7 @@ test("the text says what the JSON says", () => {
   usage           110 fresh input + 1700 cache read + 140 cache creation + 70 output tokens (partial: 2 runs without data); 2 refused calls (partial: 1 run without data)
   cache reads     87.2 % of input tokens
   lifetime        6 runs with intake and foreman; 1115 fresh input + 1700 cache read + 140 cache creation + 175 output tokens (partial: 2 runs without data)
-  list price      $0.0045 (partial: 3 runs without a price); no price for claude-opus-5-6; 1 run with cache creation priced at the 5-minute rate; API list-price equivalent, not a bill
+  list price      $0.0045 (partial: 3 runs without a price); no price for unlisted-model; 1 run with cache creation priced at the 5-minute rate; API list-price equivalent, not a bill
   attempts
     one/implementer/1  implementer; 100 fresh input + 800 cache read + 100 cache creation + 50 output tokens; cache creation: 60 for 5 minutes, 40 for 1 hour
     one/implementer/2  implementer; 10 fresh input + 900 cache read + 40 cache creation + 20 output tokens; cache creation: not recorded for 5 minutes, not recorded for 1 hour
