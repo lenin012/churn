@@ -222,3 +222,5 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0097](0097-opt-in-to-curator-defaults.md) | The owner may opt a request in to the curator's defaults | proposed |
 | [0098](0098-reserve-adr-numbers-at-hand-in.md) | Hand in reserves a work order's ADR numbers | proposed |
 | [0099](0099-bounded-merge-priority-in-the-test-line.md) | With layered checks, merges get bounded priority in the test line | proposed |
+| [0100](0100-record-factory-run-usage-and-landed-lines.md) | Churn records what a factory run used and how many lines an order landed | proposed |
+| [0101](0101-report-local-list-price-equivalents.md) | Reports price recorded usage from a local card at API list prices | proposed |
