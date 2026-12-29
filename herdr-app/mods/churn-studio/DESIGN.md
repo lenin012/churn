@@ -134,7 +134,8 @@ the factory view's own field.
 
 The Costs page takes the factory panel's place, as "Needs you" does (`costs-view.js`; the numbers are in `costs.js`).
 It reads the report of the period and of twice the period, and the difference is the period before. A read is kept for
-five minutes. The overview header shows the cost for each landed order over the last day, and that press opens the page.
+five minutes. A finished order opens under its row, as on the work list, and only an order of the roster takes a press.
+The overview header shows the cost for each landed order over the last day, and that press opens the page.
 By the width of its content: under 560 a role takes two lines; under 700 the headline stacks; from 940 models and waste
 stand beside the roles; from 1460 there are two halves, the roles and models in one, the orders and waste in the
 other. While the report runs, the same cards stand with placeholders.
