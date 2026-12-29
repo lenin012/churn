@@ -354,7 +354,7 @@ for (const [name, draft, expected] of adrCases) {
   });
 }
 
-const slicePlaces:[string, (draft: FeatureDraft) => void][] = [
+const slicePlaces: [string, (draft: FeatureDraft) => void][] = [
   ["a feature's title", (f) => (f.title = "Add ERR_NEW")],
   ["a slice's title", (f) => (f.slices[1]!.title = "Add ERR_NEW")],
   ["a slice's change", (f) => (f.slices[1]!.change = "Throw ERR_NEW.")],

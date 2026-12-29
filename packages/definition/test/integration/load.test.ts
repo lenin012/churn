@@ -471,7 +471,7 @@ test("ADR numbering loads as written, and a factory without it gains no key", as
   assert.equal(Object.hasOwn(await definitionOf(example), "adrNumbering"), false);
 });
 
-test("a curator on pi loads",async () => {
+test("a curator on pi loads", async () => {
   const role = (await definitionOf(addCurator(example))).roles.curator!;
   assert.equal(role.kind, "curator");
   assert.deepEqual(role.harness, { type: "pi", model: "a/b", effort: "high" });

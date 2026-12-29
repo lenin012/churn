@@ -81,7 +81,7 @@ function fill(db: Db, repo: string, name: string, pid: number) {
   insert(db, "adr_numbers", {
     order_id: order, number: 1, decision: "d", directory: "docs/adr", filename_pattern: "(\\d+)", reserved_at: at,
   });
-  insert(db, "gate_runs",{ order_id: order, name: "test", commit_sha: "c", started_at: at, ended_at: at });
+  insert(db, "gate_runs", { order_id: order, name: "test", commit_sha: "c", started_at: at, ended_at: at });
   insert(db, "owner_gates", {
     attempt_id: attempt, order_id: order, change: "c", digest: "d", code: "0", answers: "[]", opened_at: at,
   });

@@ -31,7 +31,7 @@ export function highestAdrNumber(repo: string, target: string, { directory, file
   );
   const pattern = new RegExp(filenamePattern);
   let highest = 0;
-  for (const path of listed.split("\0")) {
+  for (const path of listed.split("\0").filter(Boolean)) {
     const match = pattern.exec(basename(path));
     if (!match) continue;
     const number = Number(match[1]);

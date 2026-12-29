@@ -27,6 +27,8 @@ const numbering = { directory: "notes/decisions", filenamePattern: "^D(\\d+)_.+\
 test("the highest number is that of the committed files in the directory", () => {
   assert.equal(highestAdrNumber(repo, "main", numbering), 7);
   assert.equal(highestAdrNumber(repo, "main", { ...numbering, directory: "notes/none" }), 0);
+  // It matches an empty name, which no file has.
+  assert.equal(highestAdrNumber(repo, "main", { ...numbering, filenamePattern: "^(\\d*)$" }), 0);
 });
 
 test("a matching name without a usable number is refused", () => {

@@ -19,7 +19,7 @@ import { currentAuthority, spendOn } from "./delegated-spend.ts";
 import { type Grant, releaseEnded, replyAuthority } from "./delegation.ts";
 import { curateDetached, leadDetached, superviseDelegated, wakeDetached } from "./detach.ts";
 import { highestAdrNumber } from "./adr-numbers.ts";
-import { adrsOf, type FeatureDraft, operationProblem,type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
+import { adrsOf, type FeatureDraft, operationProblem, type OrderDraft, type Questions, type TakenDefault } from "./draft.ts";
 import { definitionFacts, laneGuide, laneOrderGoal, withPreview } from "./lane-authoring.ts";
 import { assertPi, assertPiSignIn, piAccess } from "./pi.ts";
 import { hasOwnerGate } from "./owner-gate.ts";
