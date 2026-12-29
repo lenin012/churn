@@ -94,6 +94,11 @@ export const timingGroups = (orders: Orders) => Map.groupBy(orders, (order) => o
 /** The order whose merge lands the group: the one that lands a feature, or else the only order. */
 export const finalLanding = (group: Orders) => (group[0]!.featureId ? group.find((order) => order.landing) : group[0]);
 
+function startedAttempts(orders: Orders, records: Records): Attempts {
+  const ids = new Set(orders.map((order) => order.orderId));
+  return records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
+}
+
 /** One feature, its slices and landing order counted together, or one standalone work order. */
 export function measure(orders: Orders, records: Records, now: number, card = bundledCard()) {
   const [first] = orders;
@@ -105,7 +110,7 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
     ? Math.max(...orders.map((order) => Date.parse(order.mergedAt ?? order.updatedAt)))
     : now;
 
-  const attempts = records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started");
+  const attempts = startedAttempts(orders, records);
   const running = (a: Attempts[number]) => a.result === "running" && !a.endedAt;
   // None of an attempt that ended at an unknown time.
   const intervals = (some: Attempts) => some.filter((a) => a.endedAt || running(a)).map((a): Interval =>
@@ -159,9 +164,8 @@ export function measure(orders: Orders, records: Records, now: number, card = bu
 }
 
 /** Each attempt of the group and its recorded tokens. A null lifetime is not recorded, which is not zero. */
-const attemptsOf = (orders: Orders, records: Records) => {
-  const ids = new Set(orders.map((order) => order.orderId));
-  return records.attempts.filter((a) => ids.has(a.orderId) && a.result !== "not_started").map((a) => ({
+const attemptsOf = (orders: Orders, records: Records) =>
+  startedAttempts(orders, records).map((a) => ({
     id: a.attemptId,
     role: a.role,
     tokens: a.inputTokens === null ? null : {
@@ -173,7 +177,6 @@ const attemptsOf = (orders: Orders, records: Records) => {
       output: a.outputTokens!,
     },
   }));
-};
 
 /** `attempts` is there only when one feature or order is named. */
 type Timing = ReturnType<typeof measure> & { attempts?: ReturnType<typeof attemptsOf> };
