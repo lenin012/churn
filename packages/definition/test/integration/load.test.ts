@@ -104,20 +104,6 @@ test("this repository's definition declares the spiker", async () => {
   assert.equal(roles.implementer!.permissions.unlisted, "deny");
 });
 
-test("this repository's Claude Code roles use the five-minute cache, except the two that wait on checks", async () => {
-  const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
-  assert.deepEqual(result.problems, []);
-  assert.ok(result.ok);
-  const roles = Object.values(result.definition.roles);
-  const claude = roles.filter((r) => r.harness.type === "claude-code");
-  assert.deepEqual(claude.filter((r) => r.promptCacheTtl === "1h").map((r) => r.name).sort(), ["integration", "tester-fixer"]);
-  assert.deepEqual(claude.filter((r) => r.promptCacheTtl !== "1h" && r.promptCacheTtl !== "5m"), []);
-  for (const name of ["planner", "reviewer", "implementer"]) assert.equal(result.definition.roles[name]!.promptCacheTtl, "5m");
-  const others = roles.filter((r) => r.harness.type !== "claude-code");
-  assert.ok(others.length > 0);
-  for (const role of others) assert.equal(Object.hasOwn(role, "promptCacheTtl"), false, role.name);
-});
-
 test("this repository's definition declares ADR numbering", async () => {
   const result = await loadDefinition(directorySource(fileURLToPath(new URL("../../../..", import.meta.url))));
   assert.deepEqual(result.problems, []);
