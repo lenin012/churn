@@ -1,5 +1,3 @@
-## Factory definition reference
-
 A factory definition is the `.factory/` folder. With a project home, edit its copy, `.churn-home/.factory/`; otherwise edit the repository's `.factory/`. The loader refuses the whole definition on any error, and also refuses keys that it does not know.
 
 ### Files

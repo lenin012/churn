@@ -122,11 +122,7 @@ const json = (value: unknown) => fenced(JSON.stringify(value, null, 2), "json");
 export function findingsSection(earlier: Finding[]): string {
   const open = earlier.filter((finding) => finding.state === "open");
   const fixed = earlier.filter((finding) => finding.state === "fixed").map((finding) => finding.id);
-  return `
-
-## Findings format 1
-
-Before the outcome line, write one fenced \`json\` block that holds \`{"findings": [...]}\`, with \`[]\` if you have none. For example:
+  return `Before the outcome line, write one fenced \`json\` block that holds \`{"findings": [...]}\`, with \`[]\` if you have none. For example:
 
 ${json({ findings: [EXAMPLE] })}
 

@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { createClaudeCodeAdapter, gatewayProblem, stubAdapter } from "@churn/agents";
 import {
   type FactoryDefinition, type HcDriver, HcError, type HcRunRequest, type HcTerminal, type Limits, type Unresolved,
-  type UserConfig,
+  type Role, type UserConfig,
 } from "@churn/contracts";
 import { checkAccount, factoryId, laneDefinition, loadDefinition, loadUserConfig, resolveLane } from "@churn/definition";
 import { createHcDriver } from "@churn/hc";
-import { lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
+import { type BriefSections, briefSections, lastRunDir, type StatePaths, writeBrief, writeFileAtomic } from "@churn/journal";
 import { wtDriver } from "@churn/wt";
 import { adrNumbersSection } from "./adr-numbers.ts";
 import { assertAdmitted } from "./admission.ts";
@@ -286,11 +286,7 @@ export interface ClaimedAttempt {
   shown?: string[];
 }
 
-const conflictSection = ({ files, notes, subjects }: Unresolved, target: string) => `
-
-## Resolve the conflict first
-
-The branch \`${target}\` changed the same things as this work order. These files hold conflict markers:
+const conflictSection = ({ files, notes, subjects }: Unresolved, target: string) => `The branch \`${target}\` changed the same things as this work order. These files hold conflict markers:
 
 ${files.map((file) => `- ${file}`).join("\n")}
 ${notes.length ? `\nGit says:\n\n${notes.map((note) => `- ${note}`).join("\n")}\n` : ""}
@@ -302,12 +298,22 @@ If the right resolution is to delete a file, run \`churn rm <path>\` exactly as 
 Do not empty the file or leave it half done.
 ${subjects.length ? `\nThis work order's commits so far:\n\n${subjects.map((subject) => `- ${subject}`).join("\n")}\n` : ""}`;
 
-const unfinishedSection = (attemptId: string) => `
-
-## Continue the unfinished work
-
-The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
+const unfinishedSection = (attemptId: string) => `The Claude allowance ended the attempt \`${attemptId}\` before it finished. Its uncommitted changes are in this worktree.
 Continue from them. Do not stash, reset, rebase or commit unfinished changes.`;
+
+/**
+ * The text that the sections make in a brief, in the order that they were filled. It goes away once briefs are
+ * rendered by the schema, which names three of these headings otherwise.
+ */
+function sectionsText(sections: BriefSections, kind: Role["kind"]): string {
+  const headings = new Map<string, string>(briefSections);
+  if (kind === "spec") headings.set("goal", "The feature");
+  if (kind === "implement") headings.set("plan", "The plan");
+  return Object.entries(sections)
+    .filter(([, body]) => body.trim())
+    .map(([id, body]) => `\n\n${id === "settled" ? "" : `## ${headings.get(id)}\n\n`}${body}`)
+    .join("");
+}
 
 /**
  * The branch that a slice of the feature starts from and is reviewed against, made if it is missing. One that is
@@ -439,17 +445,18 @@ export async function launchAttempt(
 
     // It exists already when a wake was killed here.
     mkdirSync(runDir, { recursive: true, mode: 0o700 });
-    let section = conflict?.files.length ? conflictSection(conflict, target) : "";
-    if (patch && !reviewedPatch) section += homeSection(patch.reviewed);
+    const sections: BriefSections = {};
+    if (conflict?.files.length) sections.conflict = conflictSection(conflict, target);
+    if (patch && !reviewedPatch) sections.homeEdit = homeSection(patch.reviewed);
     if (["spec", "implement", "review"].includes(role.kind) && isLineAssembly(definition, current.lane)) {
-      section += `\n\n${definitionReference()}`;
+      sections.reference = definitionReference();
     }
     const ended = worktree.dirty ? allowanceEndedBefore(db, id) : undefined;
-    if (ended) section += unfinishedSection(ended);
+    if (ended) sections.unfinished = unfinishedSection(ended);
     let review: AttemptRecord["review"];
     const implementers = Object.values(definition.roles).filter((r) => r.kind === "implement").map((r) => r.name);
     // Added by the code, so that no part of a long draft is lost on its way through the foreman.
-    if (whole && role.kind === "spec") section += `\n\n## The feature\n\n${goal.trim()}`;
+    if (whole && role.kind === "spec") sections.goal = goal.trim();
     const revisions = ownerRevisions(db, orderId).map(({ text }) => text);
     /** What a repeat review of a patch compares, and the run directory's copy of the patch that this one reads. */
     let proposal: { home: string; commit: string; tree: string; patch: string } | undefined;
@@ -466,25 +473,25 @@ export async function launchAttempt(
       copyFileSync(proposed, proposal.patch);
       const plan = newestPlan(db, orderId, definition)?.summary;
       const diff = readFileSync(proposal.patch, "utf8");
-      section += reviewSections({ goal, plan, change: patchSection(commit, diff) });
+      Object.assign(sections, reviewSections({ goal, plan, change: { homePatch: patchSection(commit, diff) } }));
     } else if (reviewing || role.kind === "verify") {
       const feature = role.kind === "verify" ? landing : undefined;
       const what = feature ? "feature" : "change of this work order";
       // A tester-fixer has its findings or failed checks, and a repeat review with a baseline has the earlier findings and
       // the fix: they open the files that they need. Every other review reads the whole diff.
       if (role.kind === "verify" || (previous?.findings && read)) listed = changedFiles(worktree.path, target, base);
-      const change = listed
-        ? changedFilesSection(what, target, listed)
-        : diffSection(what, target, await wtDriver.diff(worktree.path, target));
+      const change: BriefSections = listed
+        ? { changedFiles: changedFilesSection(what, target, listed) }
+        : { diff: diffSection(what, target, await wtDriver.diff(worktree.path, target)) };
       if (feature) {
         const slices = feature.slices.map((slice) =>
           ({ ...slice, report: newestPassedReport(db, slice.orderId, implementers) }));
-        section += featureSections({ brief: feature.brief, slices, change });
+        Object.assign(sections, featureSections({ brief: feature.brief, slices, change }));
       } else {
-        section += reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, change });
+        Object.assign(sections, reviewSections({ goal, plan: newestPlan(db, orderId, definition)?.summary, change }));
       }
       const reviewed = whole && role.kind === "verify" ? reviewReport(db, orderId) : undefined;
-      if (reviewed) section += wholeReviewSection(reviewed, revisions);
+      if (reviewed) sections.wholeReview = wholeReviewSection(reviewed, revisions);
     }
     if (reviewing) {
       if (previous && proposal) {
@@ -492,15 +499,15 @@ export async function launchAttempt(
         const tree = latestReview(db, orderId)!.change.split(":")[2]!;
         const earlier = join(previous.runDir, "home.patch");
         const diff = patchFixDiff({ ...proposal, earlier, read: tree }, runDir);
-        section += repeatReviewSection({ ...previous, commit: tree, head: proposal.tree, diff, patch: true });
+        Object.assign(sections, repeatReviewSection({ ...previous, commit: tree, head: proposal.tree, diff, patch: true }));
       } else if (previous) {
         const diff = read ? fixDiff(worktree.path, read, base) : undefined;
-        section += repeatReviewSection({ ...previous, head: base, diff, listed: Boolean(listed) });
+        Object.assign(sections, repeatReviewSection({ ...previous, head: base, diff, listed: Boolean(listed) }));
       }
       // Also once a revision is done, so that a later review does not reject its work as outside the plan.
-      if (revisions.length) section += ownerRevisionSection(revisions);
+      if (revisions.length) sections.directions = ownerRevisionSection(revisions);
       const earlier = previous ? earlierFindings(db, orderId) : [];
-      section += findingsSection(earlier);
+      sections.findingsFormat = findingsSection(earlier);
       review = {
         ...(proposal
           ? { outcomes: patchReviewOutcomes, change: `home:${proposal.commit}:${proposal.tree}` }
@@ -512,12 +519,13 @@ export async function launchAttempt(
     if (role.kind === "implement" && !session.resumes && !feature) {
       const plan = newestPlan(db, orderId, definition);
       const shown = plan && attempt.shown?.includes(plan.runDir);
-      section += workSoFar({ worktree: worktree.path, target, plan: shown ? undefined : plan?.summary });
+      Object.assign(sections, workSoFar({ worktree: worktree.path, target, plan: shown ? undefined : plan?.summary }));
     }
     if (session.why) console.error(`attempt ${id} ${session.why}`);
     // Every retry and step gets it again, from what Hand in stored.
-    if (role.kind === "spec" || role.kind === "implement") section += adrNumbersSection(adrNumbersOf(db, orderId));
-    const briefPath = await writeBrief(runDir, { attemptId: id, brief: attempt.brief + section, outcomes: review?.outcomes });
+    if (role.kind === "spec" || role.kind === "implement") sections.adrNumbers = adrNumbersSection(adrNumbersOf(db, orderId));
+    const brief = attempt.brief + sectionsText(sections, role.kind);
+    const briefPath = await writeBrief(runDir, { attemptId: id, brief, outcomes: review?.outcomes });
 
     const named = role.kind === "implement"
       ? selected.filter((name) => checks.some((check) => check.name === name))

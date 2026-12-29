@@ -4,7 +4,7 @@ import { diffSection, featureSections } from "../../src/review.ts";
 
 test("a feature verifier is given the draft, each slice and the change section, with no patch of its own", () => {
   const proof = { check: "test" as const, where: "a.test.ts", shows: "it adds" };
-  const text = featureSections({
+  const sections = featureSections({
     brief: {
       need: "Adding.",
       decisions: { follows: ["0001"], needs_adr: null },
@@ -13,21 +13,26 @@ test("a feature verifier is given the draft, each slice and the change section, 
       settled: ["## The owner's decisions\n\nUse integers."],
     },
     slices: [{ sliceId: "s1", landingCommit: "abc123", report: "Did the adding.\n" }],
-    change: "## Changed files\n\n- `a.ts`: +1 -0",
+    change: { changedFiles: "- `a.ts`: +1 -0" },
   });
 
+  assert.equal(sections.need, "Adding.");
+  assert.equal(sections.settled, "## The owner's decisions\n\nUse integers.");
+  assert.ok(sections.decisions!.includes('"0001"'), sections.decisions);
+  assert.ok(sections.assumptions!.includes("Integers only."), sections.assumptions);
   for (const part of [
-    "## The feature's need\n\nAdding.", "Use integers.", '"0001"', "Integers only.", "### s1: Add", "Change: Add two.",
-    "Outcome: Sums.", "Proof (test, a.test.ts): it adds", "Landing commit: abc123", "Did the adding.",
+    "### s1: Add", "Change: Add two.", "Outcome: Sums.", "Proof (test, a.test.ts): it adds", "Landing commit: abc123",
+    "Did the adding.",
   ]) {
-    assert.ok(text.includes(part), part);
+    assert.ok(sections.slices!.includes(part), part);
   }
-  assert.ok(text.endsWith("\n\n## Changed files\n\n- `a.ts`: +1 -0"), text);
-  assert.doesNotMatch(text, /```diff|## Diff/);
+  assert.equal(sections.changedFiles, "- `a.ts`: +1 -0");
+  assert.equal(sections.diff, undefined);
+  assert.doesNotMatch(Object.values(sections).join("\n"), /```diff/);
 });
 
 test("the whole diff stays inside a longer fence", () => {
   const section = diffSection("feature", "main", "+```\n");
-  assert.match(section, /^## Diff\n\nThe whole feature against `main`\./);
+  assert.match(section, /^The whole feature against `main`\./);
   assert.ok(section.endsWith("````diff\n+```\n````"), section);
 });

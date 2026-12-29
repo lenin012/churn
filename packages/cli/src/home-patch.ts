@@ -72,11 +72,7 @@ export function isApplied(home: ProjectHome, { orderId, base, patch }: { orderId
 }
 
 /** What the brief of a worker that edits the copy says. A `reviewed` patch stops for a review and the owner. */
-export const homeSection = (reviewed: boolean) => `
-
-## Where to edit
-
-\`${HOME_COPY}/\` is a copy of the factory's project home. It holds the edits of earlier steps. Change files
+export const homeSection = (reviewed: boolean) => `\`${HOME_COPY}/\` is a copy of the factory's project home. It holds the edits of earlier steps. Change files
 there and nowhere else. ${
   reviewed
     ? `Only \`${HOME_COPY}/.factory/\` may change. Run no git command: after the last step, the factory makes a patch of

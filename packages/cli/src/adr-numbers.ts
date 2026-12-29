@@ -5,15 +5,11 @@ import type { AdrNumbering } from "@churn/contracts";
 import type { ReservedAdr } from "./db.ts";
 import { collapse } from "./draft.ts";
 
-/** The part of a brief that names the order's reserved numbers, or "" if it has none. */
+/** The body of the brief section that names the order's reserved numbers, or "" if it has none. */
 export function adrNumbersSection(numbers: ReservedAdr[]): string {
   if (!numbers.length) return "";
   const { directory, filenamePattern } = numbers[0]!;
-  return `
-
-## ADR numbers
-
-This work order has these ADR numbers:
+  return `This work order has these ADR numbers:
 
 ${numbers.map(({ number, decision }) => `- ${number}: ${collapse(decision)}`).join("\n")}
 

@@ -18,5 +18,5 @@ test("only the lane of that name with the canonical definition check is the ship
 });
 
 test("the reference is bundled with the runtime", () => {
-  assert.match(definitionReference(), /^## Factory definition reference\n/);
+  assert.match(definitionReference(), /^A factory definition is the `\.factory\/` folder\./);
 });

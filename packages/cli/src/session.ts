@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readDirection } from "@churn/agents";
 import type { FactoryDefinition, Role } from "@churn/contracts";
+import type { BriefSections } from "@churn/journal";
 import { type Db, featureOf, isLanding, previousAttempt } from "./db.ts";
 import { orderGit } from "./order-git.ts";
 import type { AttemptRecord } from "./start.ts";
@@ -74,15 +75,13 @@ export async function chooseSession(db: Db, attempt: Attempt): Promise<Session> 
 }
 
 /** What the brief of a new implementer adds once the branch holds work that its session has not seen. */
-export function workSoFar({ worktree, target, plan }: { worktree: string; target: string; plan?: string }): string {
+export function workSoFar({ worktree, target, plan }: { worktree: string; target: string; plan?: string }): BriefSections {
   const commits = orderGit(["-C", worktree, "log", "--reverse", "--format=- %h %s", `${target}..HEAD`], {
     encoding: "utf8",
   }).trim();
-  if (!commits) return "";
-  return [
-    "\n\n## The work so far",
-    "This branch already holds these commits of the work order. You have not seen them: read what your step builds on.",
-    commits,
-    ...(plan?.trim() ? [`## The plan\n\n${plan.trim()}`] : []),
-  ].join("\n\n");
+  if (!commits) return {};
+  return {
+    workSoFar: `This branch already holds these commits of the work order. You have not seen them: read what your step builds on.\n\n${commits}`,
+    ...(plan?.trim() && { plan: plan.trim() }),
+  };
 }

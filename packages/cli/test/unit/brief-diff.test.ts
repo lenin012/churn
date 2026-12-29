@@ -29,7 +29,7 @@ test("each row gives the path as it must be typed, and the command is spelled on
     records("D", "gone.ts", "R100", "old.ts", "new.ts"),
   );
   const section = changedFilesSection("change of this work order", "main", { from, to, files });
-  assert.match(section, /^## Changed files\n\nThe change of this work order against `main`, /);
+  assert.match(section, /^The change of this work order against `main`, /);
   assert.ok(section.includes(`\n${command} <path>\n`), section);
   assert.equal(section.split(command).length, 2, section);
   for (const row of [

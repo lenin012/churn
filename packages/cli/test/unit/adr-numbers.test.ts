@@ -36,8 +36,9 @@ test("the brief section names each number, decision, directory and pattern, and 
     { number: 8, decision: "A store.", ...where },
     { number: 9, decision: "A\ncache.", ...where },
   ]);
+  assert.match(section, /^This work order has these ADR numbers:\n/);
   for (const text of [
-    "## ADR numbers", "- 8: A store.\n- 9: A cache.\n", "`notes/decisions`", "`^D(\\d+)_`", "leading zeros",
+    "- 8: A store.\n- 9: A cache.\n", "`notes/decisions`", "`^D(\\d+)_`", "leading zeros",
     "Use only these numbers for new ADRs. Take another only if a check reports a duplicate, and then as that check says.",
   ]) {
     assert.ok(section.includes(text), text);

@@ -136,7 +136,7 @@ test("the findings are read from the last json block that holds them, which leav
 
 test("the section of a brief shows the open earlier findings, and only the ids of the fixed ones", () => {
   const section = findingsSection([finding("F1"), finding("F2", { state: "fixed" })]);
-  assert.match(section, /^\n\n## Findings format 1\n/);
+  assert.match(section, /^Before the outcome line, /);
   assert.ok(section.includes('"text": "text of F1"'), section);
   assert.ok(!section.includes("text of F2"), section);
   assert.match(section, /which are taken: F2\./);
