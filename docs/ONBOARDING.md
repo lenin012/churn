@@ -333,6 +333,8 @@ To turn them off, set `enabled: false`. When Churn next sees that, such as at th
 
 Only Churn's own landings that move the default branch count, from the opt-in on. Slices that land on a feature branch, merges that change nothing or fail, and commits made outside Churn do not. A full run holds up no landing: it takes no turn in the test line and no landing lock. Each project has one run at a time.
 
+**The check turn** ([ADR 0109](adr/0109-serialize-release-and-periodic-checks.md), proposed). A periodic run and the checks of a `churn update` of the same project, in one state folder, do not run at the same time. This concerns only the source project of your runtime release. Landings and `churn full-check` do not take this turn. A periodic run that waits says so in `full-checks/run.log`, in the project's state folder, and its wait counts toward no check's time limit. While it waits for update checks, `churn roster --json` gives the project's `fullChecks` entry `waitingRun`, the full SHA of its commit, and the roster mod adds the line `Full run of <7 digits>: waiting for update checks`. Both go away when the wait ends. Last pass and Failing since stay as they were. The dashboard does not show the wait.
+
 You can also run one yourself, for example before you release what has landed:
 
 ```sh
@@ -467,6 +469,16 @@ churn update --commit <rev>
 ```
 
 `--commit` takes a commit, branch or tag of the source. Uncommitted changes are never taken.
+
+**An update can wait** ([ADR 0109](adr/0109-serialize-release-and-periodic-checks.md), proposed). Active work still refuses it first, with `<operation> <id> of project <project> is active`. A periodic full run of the source project is not such work: the update installs its copy, and then, before its first check, prints this and waits for the whole run:
+
+```
+waiting for the project's periodic full run of <sha> (process <pid>) to end
+```
+
+It waits for another update's checks in the same way. Press Ctrl-C to stop waiting: the copy is removed, its logs stay, and the release and databases are as they were. Work that starts during the wait makes the switch refuse after the checks.
+
+If the earlier holder was killed, its checks may still run. The next one ends them, and prints `waiting for the process group <group> of an earlier check to end`. A group whose first process has ended gets no signal. If that line stays, look at what runs in the group, and end it yourself with `kill -- -<group>`.
 
 **Roll back** to the release that you left:
 
