@@ -5183,7 +5183,7 @@ export function timingRecords(db: Db) {
 /**
  * What `churn report` reads of one repository: `timingRecords`, and the recorded history of its orders. Repositories with
  * the same factory id share a database. Only structured columns and fields are read, never a reason or other text,
- * except the summaries of the reviews that did not approve, from which the report counts finding kinds (ADR 0094).
+ * except the summaries of the reviews that did not approve, from which the report counts finding kinds (ADR 0096).
  */
 export function reportRecords(db: Db, repo: string) {
   const all = <T>(sql: string) => db.prepare(sql).all(repo).map((row) => ({ ...row }) as unknown as T);

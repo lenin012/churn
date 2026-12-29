@@ -48,7 +48,7 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | review | One attempt of the reviewer that reads an order's whole change and reports `approve` or `changes_requested`. It changes nothing. |
 | approval | A completed review with the outcome `approve`. It covers only the change that was read. |
 | fix diff | The diff from the commit that the previous review read to the one that the next review reads (ADR 0086). |
-| finding kind | What a reviewer records about a required finding: `wrong-behavior`, `missing-test`, `weakened-check`, `outside-plan` or `other` (ADR 0094). |
+| finding kind | What a reviewer records about a required finding: `wrong-behavior`, `missing-test`, `weakened-check`, `outside-plan` or `other` (ADR 0096). |
 | revision | The owner's directions that send a change back, at an owner-merge stop (ADR 0091) or an owner gate (ADR 0083). It approves nothing. |
 | limit | A declared bound on an attempt, such as minutes or changed lines. Over it, the attempt fails. |
 | allowance | A provider subscription's usage windows: how much of each is used, and when it resets. |
@@ -217,5 +217,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0093](0093-the-owner-confirms-feature-cancellation.md) | The owner cancels a whole feature after confirming it | proposed |
 | [0094](0094-run-changed-full-check-files-before-landing.md) | A merge runs the changed files of each `full` check | proposed |
 | [0095](0095-limit-check-environments-and-order-worktree-hooks.md) | A check gets a short environment, and Churn's Git runs no hooks in order worktrees | proposed |
-| [0092](0092-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
-| [0094](0094-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
+| [0096](0096-count-recorded-review-finding-kinds.md) | The production report counts the kinds that reviewers record | proposed |
