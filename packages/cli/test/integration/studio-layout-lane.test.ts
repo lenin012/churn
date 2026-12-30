@@ -5,7 +5,8 @@ import {
   TEST_LIMIT_MS, until, worker,
 } from "../env.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -129,10 +130,13 @@ function factory(smoke = "smoke"): Record<string, string> {
 
 makeRepo({
   ...factory(),
+  ".nvmrc": real(".nvmrc"),
   "herdr-app/test/check-layout.mjs": real("herdr-app/test/check-layout.mjs"),
   "herdr-app/test/studio-ui.test.js": 'require("node:test").test("the views", () => {});\n',
   "src/a.ts": "export const answer = 42;\n",
 });
+// The live design command loads nvm from its home. `userInfo` gives the real home, whatever HOME says.
+symlinkSync(join(userInfo().homedir, ".nvm"), join(HOME!, ".nvm"));
 
 const signIn = join(root, "sign-in");
 mkdirSync(signIn);
