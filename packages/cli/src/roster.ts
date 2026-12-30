@@ -116,13 +116,19 @@ export async function rosterOf(
   return { ...roster(shown, waits), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
 }
 
-/** A finished order says little more, so that a long history stays a short answer. */
+/**
+ * A finished order says little more, so that a long history stays a short answer. Its pending home patch stays, because
+ * it still needs the owner's attention.
+ */
 function shortOrder(found: object) {
   const order = found as any;
   if (order.state !== "merged" && order.state !== "cancelled") return order;
-  const { slug, title, state, lane, mergedCommit, updatedAt, unreadReply } = order;
+  const { slug, title, state, lane, mergedCommit, updatedAt, unreadReply, homePatch } = order;
   const attemptCount = order.tasks.reduce((count: number, task: any) => count + task.attempts.length, 0);
-  return { order: order.order, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, attemptCount };
+  return {
+    order: order.order, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, attemptCount,
+    ...(homePatch && { homePatch }),
+  };
 }
 
 /** What `churn roster --json` prints of `found`: with `order`, only that work order's record. */

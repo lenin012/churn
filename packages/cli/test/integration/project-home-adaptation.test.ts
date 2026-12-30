@@ -110,12 +110,16 @@ test("a patch order settles with a patch of the home, and nothing lands", option
   const [{ patch_path: patch }] = rows("SELECT patch_path FROM home_patches WHERE order_id = 't/adapted'");
   assert.ok(result.command.endsWith(` apply --index '${patch}'`), result.command);
 
-  const roster = () => {
-    const shown = churn(["roster", "--json"]);
+  const roster = (...args: string[]) => {
+    const shown = churn(["roster", "--json", ...args]);
     assert.equal(shown.status, 0, shown.stderr);
     return JSON.parse(shown.stdout).repos[0].orders.find((o: any) => o.slug === "adapted");
   };
   assert.deepEqual(roster().homePatch, { patch, base: approved, command: result.command });
+  const { order: id, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, homePatch } = roster();
+  assert.deepEqual(roster("--short"), {
+    order: id, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, attemptCount: 1, homePatch,
+  });
 
   const clone = join(root, "clone");
   git(root, "clone", "-q", home, clone);
@@ -130,6 +134,7 @@ test("a patch order settles with a patch of the home, and nothing lands", option
   // Once the owner approves another commit, the patch no longer fits.
   register({ path: home, commit: commitFiles(home, { "other.md": "newer\n" }) });
   assert.equal(roster().homePatch, undefined);
+  assert.ok(!("homePatch" in roster("--short")));
   register({ path: home, commit: approved });
 });
 
