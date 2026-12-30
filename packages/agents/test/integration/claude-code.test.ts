@@ -384,7 +384,7 @@ test("runs the declared test command on files of two packages", () => {
 test("runs each package's files from its folder, and stops at the first run that fails", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-run-files-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of ["node_modules", "scripts"]) symlinkSync(join(repo, name), join(root, name));
+  for (const name of [".nvmrc", "node_modules", "scripts"]) symlinkSync(join(repo, name), join(root, name));
   const write = (path: string, body: string) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), `import { writeFileSync } from "node:fs";\nimport { test } from "node:test";\n${body}\n`);
