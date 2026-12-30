@@ -39,6 +39,8 @@ export interface RequestRow extends Request {
   createdAt: string;
   updatedAt: string;
   entries: { kind: "questions" | "answer" | "order" | "feature"; at: string; [field: string]: unknown }[];
+  /** The work orders of a handed-in or discarded request. Set only when asked for. */
+  orderIds?: string[];
 }
 
 /** Inserts a running request and returns its id. */
@@ -147,6 +149,16 @@ export function failRequest(db: Db, requestId: string, reason: string, runnerPid
   });
 }
 
+/** The work orders that any link ties to the request, each once. */
+function orderIdsOf(db: Db, requestId: string): string[] {
+  return db.prepare(
+    `SELECT order_id FROM request_orders WHERE request_id = ?1
+     UNION SELECT order_id FROM one_order_features WHERE request_id = ?1
+     UNION SELECT landing_order_id FROM features WHERE request_id = ?1 AND landing_order_id IS NOT NULL
+     UNION SELECT order_id FROM feature_slices WHERE feature_id = ?1`,
+  ).all(requestId).map((row) => row.order_id as string);
+}
+
 /**
  * Ends a request that was not handed in. Its record stays. Returns the process group of its runner, unless that is this
  * process. One without a start time is never signalled, so it is returned only for a request that was running, whose
@@ -156,12 +168,7 @@ export function discardRequest(db: Db, requestId: string): Pick<Ticket, "group" 
   return transaction(db, () => {
     const { state } = requestById(db, requestId);
     if (state === "handed_in") {
-      const orders = db.prepare(
-        `SELECT order_id FROM request_orders WHERE request_id = ?1
-         UNION SELECT order_id FROM one_order_features WHERE request_id = ?1
-         UNION SELECT landing_order_id FROM features WHERE request_id = ?1 AND landing_order_id IS NOT NULL
-         UNION SELECT order_id FROM feature_slices WHERE feature_id = ?1`,
-      ).all(requestId).map((row) => row.order_id as string);
+      const orders = orderIdsOf(db, requestId);
       throw new Error(orders.length
         ? `request ${requestId} is handed_in. Cancel its work orders with \`churn cancel <order id>\`: ${orders.join(", ")}`
         : `request ${requestId} is handed_in, and no record links it to its work orders. Find them with \`churn roster\``);
@@ -214,7 +221,7 @@ export function requestRevision({ repo, requestId, state, reason, updatedAt, ent
 }
 
 /** Every request with its entries, newest first. */
-export function requestRows(db: Db): RequestRow[] {
+export function requestRows(db: Db, { orderIds = false } = {}): RequestRow[] {
   const requests = db.prepare(
     `SELECT request_id AS requestId, repo, text, state, origin, assume_defaults AS assumeDefaults, reason, lane,
      runner_pid AS runnerPid, created_at AS createdAt, updated_at AS updatedAt
@@ -226,6 +233,8 @@ export function requestRows(db: Db): RequestRow[] {
       ...(request as unknown as Omit<RequestRow, "entries">),
       assumeDefaults: Boolean(request.assumeDefaults),
       entries: requestEntries(db, request.requestId as string),
+      ...(orderIds && (request.state === "handed_in" || request.state === "discarded") &&
+        { orderIds: orderIdsOf(db, request.requestId as string) }),
     })),
   );
 }

@@ -650,24 +650,48 @@ export async function curateDiscard(requestId: string, { key }: { key?: string }
   }
 }
 
-/** What `churn curate list` shows of the rows of every database. */
-export function requestList(found: RequestRow[]) {
+/** Each request once, newest first. */
+function newestFirst(found: RequestRow[]): RequestRow[] {
   const rows = firstOfEach(found, (request) => request.requestId);
   // Stable, so that requests of one database made in the same millisecond keep its order.
-  rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return rows.map(({ requestId, repo, text, state, origin, assumeDefaults, reason, lane, createdAt, updatedAt, entries }) => ({
-    request: requestId, repo, name: basename(repo), text, state, origin, assumeDefaults, reason, lane, createdAt,
-    updatedAt, entries,
-  }));
+  return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export function curateList(): void {
+function fullRequest(
+  { requestId, repo, text, state, origin, assumeDefaults, reason, lane, createdAt, updatedAt, entries }: RequestRow,
+) {
+  return {
+    request: requestId, repo, name: basename(repo), text, state, origin, assumeDefaults, reason, lane, createdAt,
+    updatedAt, entries,
+  };
+}
+
+/** A finished request says little more, so that a long history stays a short answer. */
+function shortRequest(row: RequestRow) {
+  const { requestId, repo, state, origin, createdAt, orderIds } = row;
+  if (state !== "handed_in" && state !== "discarded") return fullRequest(row);
+  return { request: requestId, repo, state, origin, createdAt, ...(orderIds?.length && { orderIds }) };
+}
+
+/** What `churn curate list` shows of the rows of every database. */
+export function requestList(found: RequestRow[]) {
+  return newestFirst(found).map(fullRequest);
+}
+
+/** With `request`, prints only that request's record. */
+export function curateList({ short, request }: { short?: boolean; request?: string } = {}): void {
   const found = dbDirs().flatMap((paths) => {
     const db = openDb(paths.db);
     failKilled(db);
-    const found = requestRows(db);
+    const found = requestRows(db, { orderIds: short });
     db.close();
     return found;
   });
-  console.log(JSON.stringify({ requests: requestList(found) }));
+  if (request !== undefined) {
+    const one = requestList(found).find((record) => record.request === request);
+    if (!one) throw new Error(`no request ${request}`);
+    console.log(JSON.stringify(one));
+    return;
+  }
+  console.log(JSON.stringify({ requests: short ? newestFirst(found).map(shortRequest) : requestList(found) }));
 }

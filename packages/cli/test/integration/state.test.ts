@@ -6,8 +6,8 @@ import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test, type TestContext } from "node:test";
 import {
-  addTask, blockOrder, createOrder, createRequest, type Db, finishRequest, handIn as handInRequest, nextEvent, openDb,
-  setMerged, setRunner, settleEvent, transaction,
+  addTask, blockOrder, createOrder, createRequest, type Db, discardRequest, finishRequest, handIn as handInRequest,
+  nextEvent, openDb, setMerged, setRunner, settleEvent, transaction,
 } from "../../src/db.ts";
 import type { OrderDraft } from "../../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../../src/state.ts";
@@ -194,6 +194,25 @@ const still = (db: Db) => db.exec("UPDATE events SET settled_at = created_at; DE
 
 const read = (...args: string[]) => JSON.parse(ran(["roster", "--json", ...args]).stdout);
 
+function drafted(db: Db, text: string) {
+  const id = createRequest(db, { repo: "/repo", text });
+  db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(id);
+  return id;
+}
+
+const draftOrder = (id: string, after: string[] = []) =>
+  ({ id, title: id, slug: id, goal: "g", after, kind: "fix" as const, need: "n", files: [] });
+
+/** Hands the request in as a feature of the slices `s1` and `s2` and the order that lands it. */
+function handInFeature(db: Db, requestId: string) {
+  const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
+  const landing = { title: "Land", slug: "land", goal: "g", brief: "b", role: "implementer", checks: [], files: [] };
+  return handInRequest(
+    db, requestId, { id: "t", hash: "h" }, () => [draftOrder("s1"), draftOrder("s2", ["s1"])],
+    () => ({ title: "Feature", target: "churn-feature/feature", brief, landing }),
+  );
+}
+
 test("the default roster keeps every field of a finished order", () => {
   withDb(CHURN_STATE_DIR!, (db) => {
     const id = order(db, "done");
@@ -278,17 +297,7 @@ test("the short roster cuts down only merged and cancelled orders", () => {
     task(db, cancelled);
     db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(cancelled);
 
-    const requestId = createRequest(db, { repo: "/repo", text: "feature" });
-    db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(requestId);
-    const drafts = ["s1", "s2"].map((id, i) => (
-      { id, title: id, slug: id, goal: "g", after: i ? ["s1"] : [], kind: "fix" as const, need: "n", files: [] }
-    ));
-    const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
-    const landing = { title: "Land", slug: "land", goal: "g", brief: "b", role: "implementer", checks: [], files: [] };
-    const [s1] = handInRequest(
-      db, requestId, { id: "t", hash: "h" }, () => drafts,
-      () => ({ title: "Feature", target: "churn-feature/feature", brief, landing }),
-    );
+    const [s1] = handInFeature(db, drafted(db, "feature"));
     setMerged(db, s1!.orderId, "abcdef0123456789");
     still(db);
   });
@@ -361,6 +370,117 @@ test("the short roster of a long history is small", () => {
   assert.equal(orders.length, 300);
   assert.ok(orders.every((o: any) => o.attemptCount === 1));
   assert.ok(Buffer.byteLength(stdout) < 200_000, `${Buffer.byteLength(stdout)} bytes`);
+});
+
+test("the default list of requests keeps every field of a handed-in request", () => {
+  const id = seedRequest(CHURN_STATE_DIR!, "Change it.", "/repo");
+  withDb(CHURN_STATE_DIR!, (db) => {
+    db.prepare("INSERT INTO request_entries (request_id, kind, body, at) VALUES (?, 'order', ?, ?)")
+      .run(id, JSON.stringify({ order: { title: "Change it" } }), AT);
+    db.exec(`UPDATE request_entries SET at = '${AT}';
+      UPDATE requests SET state = 'handed_in', created_at = '${AT}', updated_at = '${AT}'`);
+  });
+
+  assert.deepEqual(JSON.parse(ran(["curate", "list", "--json"]).stdout), {
+    requests: [{
+      request: id,
+      repo: "/repo",
+      name: "repo",
+      text: "Change it.",
+      state: "handed_in",
+      origin: "owner",
+      assumeDefaults: false,
+      reason: null,
+      lane: null,
+      createdAt: AT,
+      updatedAt: AT,
+      entries: [
+        {
+          kind: "questions",
+          questions: [{ field: "name", question: "Which name?", options: ["a", "b"], default: "a", blocks: true }],
+          at: AT,
+        },
+        { kind: "order", order: { title: "Change it" }, at: AT },
+      ],
+    }],
+  });
+});
+
+test("the short list of requests cuts down only handed-in and discarded ones", () => {
+  const asked = seedRequest(CHURN_STATE_DIR!, "asked", "/repo");
+  const [running, single] = withDb(CHURN_STATE_DIR!, (db) => {
+    const running = createRequest(db, { repo: "/repo", text: "running" });
+    order(db, "taken");
+    const single = drafted(db, "single");
+    handInRequest(db, single, { id: "t", hash: "h" }, () => [draftOrder("taken")]);
+    still(db);
+    return [running, single];
+  });
+  mkdirSync(project("t"), { recursive: true });
+  const [plain, failed, discarded, feature, unlinked] = withDb(project("t"), (db) => {
+    const plain = drafted(db, "drafted");
+    const failed = drafted(db, "failed");
+    db.prepare("UPDATE requests SET state = 'failed', reason = 'r' WHERE request_id = ?").run(failed);
+    const discarded = drafted(db, "discarded");
+    discardRequest(db, discarded);
+    const feature = drafted(db, "feature");
+    handInFeature(db, feature);
+    const unlinked = drafted(db, "unlinked");
+    db.prepare("UPDATE requests SET state = 'handed_in' WHERE request_id = ?").run(unlinked);
+    still(db);
+    return [plain, failed, discarded, feature, unlinked];
+  });
+
+  const full = requests();
+  const short = JSON.parse(ran(["curate", "list", "--json", "--short"]).stdout).requests as any[];
+  assert.deepEqual(short.map((r) => r.request), full.map((r) => r.request));
+  assert.equal(short.length, 8);
+
+  const fulls = new Map(full.map((r) => [r.request, r]));
+  const shorts = new Map(short.map((r) => [r.request, r]));
+  for (const id of [running!, asked, plain!, failed!]) assert.deepEqual(shorts.get(id), fulls.get(id), id);
+  assert.deepEqual(
+    [running!, asked, plain!, failed!].map((id) => shorts.get(id).state),
+    ["running", "asked", "drafted", "failed"],
+  );
+  for (const [id, state, orderIds] of [
+    [single!, "handed_in", ["t/taken-2"]],
+    [feature!, "handed_in", ["t/land", "t/s1", "t/s2"]],
+    [unlinked!, "handed_in", undefined],
+    [discarded!, "discarded", undefined],
+  ] as const) {
+    const { repo, origin, createdAt } = fulls.get(id);
+    const found = shorts.get(id);
+    assert.deepEqual(
+      { ...found, ...(found.orderIds && { orderIds: found.orderIds.toSorted() }) },
+      { request: id, repo, state, origin, createdAt, ...(orderIds && { orderIds }) },
+      id,
+    );
+  }
+});
+
+test("the list of requests gives one request's full record by its exact ID", () => {
+  mkdirSync(project("t"), { recursive: true });
+  const id = withDb(project("t"), (db) => {
+    const id = drafted(db, "detail");
+    handInRequest(db, id, { id: "t", hash: "h" }, () => [draftOrder("detail")]);
+    still(db);
+    return id;
+  });
+
+  const one = JSON.parse(ran(["curate", "list", "--json", "--request", id]).stdout);
+  assert.deepEqual(one, requests()[0]);
+  for (const args of [
+    ["--request", "none"],
+    ["--request", id.slice(0, 8)],
+    ["--request", ""],
+    ["--request"],
+    ["--short", "--request", id],
+  ]) {
+    const result = churn(["curate", "list", "--json", ...args]);
+    assert.deepEqual([result.status, result.stdout], [1, ""], args.join(" "));
+  }
+  assert.equal(churn(["roster", "--json", "--request", id]).status, 1);
 });
 
 test("a work order kept in a project directory runs to merged", options, async () => {

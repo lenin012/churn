@@ -65,6 +65,8 @@ const usage = `usage:
   churn curate hand-in <request id> [--repo <path>] [--if-current <revision>] [--key <key>] [--lane <id>]
   churn curate discard <request id> [--key <key>]
   churn curate list --json
+  churn curate list --json --short
+  churn curate list --json --request <request id>
   churn attempt <run directory>
   churn check [name [file...]]
   churn full-check <commit>
@@ -242,6 +244,7 @@ async function main() {
       rollback: { type: "boolean" },
       "restore-backup": { type: "boolean" },
       short: { type: "boolean" },
+      request: { type: "string" },
     },
   });
   const [command, first, second] = positionals;
@@ -274,7 +277,9 @@ async function main() {
   if (command !== "report" && (values.days !== undefined || values.previous !== undefined)) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
-  if (command !== "roster" && values.short !== undefined) throw new Error(usage);
+  const curateListing = command === "curate" && first === "list";
+  if (command !== "roster" && !curateListing && values.short !== undefined) throw new Error(usage);
+  if (values.request !== undefined && (!curateListing || values.request === "" || values.short)) throw new Error(usage);
   if (command === "roster" && (values.order === "" || (values.short && values.order !== undefined))) {
     throw new Error(usage);
   }
@@ -359,7 +364,7 @@ async function main() {
   ) {
     await curateDiscard(second, { key: values.key });
   } else if (command === "curate" && first === "list" && values.json) {
-    curateList();
+    curateList({ short: values.short, request: values.request });
   } else if (command === "curate-run" && first) {
     // What `churn curate new` and `churn curate answer` start in the background.
     await curateRun(first);
