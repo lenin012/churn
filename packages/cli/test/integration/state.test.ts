@@ -5,7 +5,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test, type TestContext } from "node:test";
-import { blockOrder, createOrder, createRequest,finishRequest, nextEvent, openDb, setRunner, settleEvent } from "../../src/db.ts";
+import {
+  addTask, blockOrder, createOrder, createRequest, type Db, finishRequest, handIn as handInRequest, nextEvent, openDb,
+  setMerged, setRunner, settleEvent, transaction,
+} from "../../src/db.ts";
 import type { OrderDraft } from "../../src/draft.ts";
 import { pathsOfOrder, pathsOfRun, stateDirs } from "../../src/state.ts";
 import { fakeModel } from "../fake.ts";
@@ -154,6 +157,210 @@ test("the roster creates no database", () => {
   mkdirSync(project("t"), { recursive: true });
   assert.deepEqual(JSON.parse(ran(["roster", "--json"]).stdout), { repos: [] });
   assert.equal(existsSync(join(project("t"), "churn.sqlite")), false);
+});
+
+const AT = "2026-01-01T00:00:00.000Z";
+
+function withDb<T>(dir: string, run: (db: Db) => T): T {
+  const db = openDb(join(dir, "churn.sqlite"));
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+
+function order(db: Db, slug: string) {
+  return createOrder(db, { factory: "t", repo: "/repo", slug, title: slug, goal: "g", direct: true, definitionHash: "h" })
+    .orderId;
+}
+
+const task = (db: Db, orderId: string) => addTask(db, orderId, { role: "implementer", brief: "# Do it\n\nmore", checks: [] });
+
+/** An attempt that has ended, with the event of its end, so that reconcile leaves it alone. */
+function ended(db: Db, orderId: string, n: number, id: string, summary = "Did it.") {
+  db.prepare(
+    `INSERT INTO attempts (attempt_id, order_id, task_id, starter_pid, run_dir, result, outcome, summary, minutes,
+       started_at, ended_at, head_commit)
+     VALUES (?, ?, ?, 1, '/run', 'reported', 'done', ?, 1, ?, ?, 'abcdef0123456789')`,
+  ).run(id, orderId, `${orderId}#${n}`, summary, AT, AT);
+  db.prepare(
+    "INSERT INTO events (event_id, order_id, kind, payload, created_at, settled_at) VALUES (?, ?, 'attempt_ended', '{}', ?, ?)",
+  ).run(`ended:${id}`, orderId, AT, AT);
+}
+
+/** Settles every event and starts nothing, so that the roster wakes no order. */
+const still = (db: Db) => db.exec("UPDATE events SET settled_at = created_at; DELETE FROM queued_starts");
+
+const read = (...args: string[]) => JSON.parse(ran(["roster", "--json", ...args]).stdout);
+
+test("the default roster keeps every field of a finished order", () => {
+  withDb(CHURN_STATE_DIR!, (db) => {
+    const id = order(db, "done");
+    task(db, id);
+    ended(db, id, 1, "done/implementer/1", "x".repeat(2000));
+    db.exec(`UPDATE tasks SET state = 'passed';
+      UPDATE orders SET state = 'merged', branch = 'churn/done', merged_commit = 'abcdef0123456789',
+        created_at = '${AT}', updated_at = '${AT}';
+      UPDATE events SET created_at = '${AT}'`);
+    still(db);
+  });
+
+  assert.deepEqual(read(), {
+    repos: [{
+      repo: "/repo",
+      name: "repo",
+      running: 0,
+      orders: [{
+        order: "t/done",
+        slug: "done",
+        title: "done",
+        state: "merged",
+        lane: null,
+        reason: null,
+        ownerAction: null,
+        hold: null,
+        allowanceHold: null,
+        branch: "churn/done",
+        mergeable: false,
+        queued: false,
+        waitsFor: [],
+        merge: null,
+        linePlace: null,
+        mergeFailure: null,
+        unreadReply: false,
+        foreman: null,
+        mergedCommit: "abcdef0",
+        updatedAt: AT,
+        tasks: [{
+          n: 1,
+          role: "implementer",
+          title: "Do it",
+          state: "passed",
+          attempts: [{
+            attempt: "done/implementer/1",
+            terminal: null,
+            result: "reported",
+            stoppedBy: null,
+            outcome: "done",
+            summary: "x".repeat(2000),
+            changedLines: null,
+            minutes: 1,
+            startedAt: AT,
+            endedAt: AT,
+            headCommit: "abcdef0",
+          }],
+          proofs: [],
+        }],
+      }],
+    }],
+  });
+});
+
+test("the short roster cuts down only merged and cancelled orders", () => {
+  withDb(CHURN_STATE_DIR!, (db) => {
+    const open = order(db, "open");
+    task(db, open);
+    db.exec("UPDATE tasks SET state = 'running'");
+    const merged = order(db, "merged");
+    task(db, merged);
+    task(db, merged);
+    ended(db, merged, 1, "merged/implementer/1");
+    ended(db, merged, 1, "merged/implementer/2");
+    ended(db, merged, 2, "merged/implementer/3");
+    setMerged(db, merged, "abcdef0123456789");
+    still(db);
+  });
+  mkdirSync(project("t"), { recursive: true });
+  withDb(project("t"), (db) => {
+    blockOrder(db, order(db, "blocked"), "stuck");
+    const cancelled = order(db, "cancelled");
+    task(db, cancelled);
+    db.prepare("UPDATE orders SET state = 'cancelled' WHERE order_id = ?").run(cancelled);
+
+    const requestId = createRequest(db, { repo: "/repo", text: "feature" });
+    db.prepare("UPDATE requests SET state = 'drafted' WHERE request_id = ?").run(requestId);
+    const drafts = ["s1", "s2"].map((id, i) => (
+      { id, title: id, slug: id, goal: "g", after: i ? ["s1"] : [], kind: "fix" as const, need: "n", files: [] }
+    ));
+    const brief = { need: "n", decisions: { follows: [], needs_adr: null }, assumptions: [], slices: [], settled: [] };
+    const landing = { title: "Land", slug: "land", goal: "g", brief: "b", role: "implementer", checks: [], files: [] };
+    const [s1] = handInRequest(
+      db, requestId, { id: "t", hash: "h" }, () => drafts,
+      () => ({ title: "Feature", target: "churn-feature/feature", brief, landing }),
+    );
+    setMerged(db, s1!.orderId, "abcdef0123456789");
+    still(db);
+  });
+
+  const full = read();
+  const short = read("--short");
+
+  const ids = (found: any) => ({
+    ...found,
+    repos: found.repos.map((r: any) => ({ ...r, orders: r.orders.map((o: any) => o.order) })),
+  });
+  assert.deepEqual(ids(short), ids(full));
+  assert.equal(short.repos[0].running, 1);
+  assert.equal(short.repos[0].features.length, 1);
+
+  const records = (found: any) => new Map<string, any>(found.repos[0].orders.map((o: any) => [o.order, o]));
+  const [fulls, shorts] = [records(full), records(short)];
+  for (const id of ["t/open", "t/blocked", "t/s2", "t/land"]) assert.deepEqual(shorts.get(id), fulls.get(id), id);
+  for (const [id, attemptCount] of [["t/merged", 3], ["t/cancelled", 0], ["t/s1", 0]] as const) {
+    const { slug, title, state, lane, mergedCommit, updatedAt, unreadReply } = fulls.get(id);
+    assert.deepEqual(
+      shorts.get(id),
+      { order: id, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, attemptCount },
+      id,
+    );
+  }
+});
+
+test("the roster gives one order's full record by its exact ID", () => {
+  mkdirSync(project("t"), { recursive: true });
+  withDb(project("t"), (db) => {
+    const id = order(db, "detail");
+    task(db, id);
+    ended(db, id, 1, "detail/implementer/1");
+    setMerged(db, id, "abcdef0123456789");
+    still(db);
+  });
+
+  assert.deepEqual(read("--order", "t/detail"), rosterOrder("t/detail"));
+  for (const args of [
+    ["--order", "t/none"],
+    ["--order", "detail"],
+    ["--order", "t/det"],
+    ["--order", ""],
+    ["--order"],
+    ["--short", "--order", "t/detail"],
+  ]) {
+    const result = churn(["roster", "--json", ...args]);
+    assert.deepEqual([result.status, result.stdout], [1, ""], args.join(" "));
+  }
+  assert.equal(churn(["reconcile", "--short"]).status, 1);
+});
+
+test("the short roster of a long history is small", () => {
+  withDb(CHURN_STATE_DIR!, (db) => {
+    transaction(db, () => {
+      for (let i = 0; i < 300; i++) {
+        const id = order(db, `old-${i}`);
+        task(db, id);
+        ended(db, id, 1, `old-${i}/implementer/1`, "x".repeat(20_000));
+        setMerged(db, id, "abcdef0123456789");
+      }
+      db.exec("UPDATE tasks SET state = 'passed'");
+      still(db);
+    });
+  });
+
+  const { stdout } = ran(["roster", "--json", "--short"]);
+  const orders = JSON.parse(stdout).repos.flatMap((r: any) => r.orders);
+  assert.equal(orders.length, 300);
+  assert.ok(orders.every((o: any) => o.attemptCount === 1));
+  assert.ok(Buffer.byteLength(stdout) < 200_000, `${Buffer.byteLength(stdout)} bytes`);
 });
 
 test("a work order kept in a project directory runs to merged", options, async () => {

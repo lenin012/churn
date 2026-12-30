@@ -463,6 +463,26 @@ function killAll(runDir: string) {
 /** Cleans up after a test that failed before it killed its processes. */
 const stopAll = (runDir: string) => processes(runDir).forEach((pid) => spawnSync("kill", ["-9", pid]));
 
+test("a short or exact-ID roster reconciles first", async () => {
+  for (const [slug, args] of [["by-short", ["--short"]], ["by-id", ["--order", "t/by-id"]]] as const) {
+    const { runDir, terminal } = started("implementer", slug, "sleep 60");
+    try {
+      await until(agentRunning(runDir), "the agent");
+      killAll(runDir);
+      await finished(terminal);
+    } finally {
+      stopAll(runDir);
+    }
+    const result = churn(["roster", "--json", ...args]);
+    assert.equal(result.status, 0, result.stderr);
+    const shown = JSON.parse(result.stdout);
+    const record = shown.repos ? shown.repos[0].orders.find((order: any) => order.slug === slug) : shown;
+    assert.equal(record.tasks.at(-1).attempts.at(-1).result, "lost");
+    assert.equal(attemptRow(slug).result, "lost");
+    assert.deepEqual(taskStates(slug), ["failed"]);
+  }
+});
+
 test("reconcile ends an attempt lost at a startup prompt as not started, once, and a late wrapper adds nothing", async () => {
   const { runDir, terminal } = started("implementer", "signin", "status blocked:kind=auth\nsleep 60");
   try {

@@ -39,7 +39,7 @@ import { restoreLandings } from "./restore-landings.ts";
 import { restoreUsage } from "./restore-usage.ts";
 import { superviseRun } from "./supervision-wake.ts";
 import { rm } from "./rm.ts";
-import { rosterOf } from "./roster.ts";
+import { rosterOf, rosterView } from "./roster.ts";
 import { loadFactory, mainCheckout, start } from "./start.ts";
 import { dbDirs, readDbs } from "./state.ts";
 import { timing } from "./timing.ts";
@@ -75,6 +75,8 @@ const usage = `usage:
   churn update --rollback [--restore-backup]
   churn move-state [--repo <path>]
   churn roster --json
+  churn roster --json --short
+  churn roster --json --order <order id>
   churn driver [<repo>] [-- <claude args...>]
   churn console [<repo>] [--continue]
   churn driver-floor --repo <repo> --json [--details [--after <seq>]]
@@ -124,8 +126,8 @@ async function warnNoSide() {
   if (config && config.side === undefined) console.error(noSideWarning(join(dir, "config.yaml")));
 }
 
-/** `churn reconcile` and `churn roster`, which first reconciles. */
-async function reconciled(print: boolean) {
+/** `churn reconcile` and `churn roster`, which first reconciles. With `view`, it prints the roster. */
+async function reconciled(view?: Parameters<typeof rosterView>[1]) {
   const hc = createHcDriver();
   try {
     const rows: ReturnType<typeof rosterRows> = [];
@@ -135,7 +137,7 @@ async function reconciled(print: boolean) {
       const db = openDb(paths.db);
       try {
         await reconcile(db, hc, paths, { unhandled: true });
-        if (print) {
+        if (view) {
           rows.push(...rosterRows(db));
           checked.push(...fullCheckRecords(db));
           waits.push(...runtimeWaits(db));
@@ -144,9 +146,9 @@ async function reconciled(print: boolean) {
         db.close();
       }
     }
-    if (print) {
+    if (view) {
       const fullChecks = await fullCheckStatus((await findProjects()).projects, checked);
-      console.log(JSON.stringify(await rosterOf(rows, statePaths(process.env).top, fullChecks, waits)));
+      console.log(JSON.stringify(rosterView(await rosterOf(rows, statePaths(process.env).top, fullChecks, waits), view)));
     }
   } finally {
     await hc.close();
@@ -239,6 +241,7 @@ async function main() {
       details: { type: "boolean" },
       rollback: { type: "boolean" },
       "restore-backup": { type: "boolean" },
+      short: { type: "boolean" },
     },
   });
   const [command, first, second] = positionals;
@@ -271,6 +274,10 @@ async function main() {
   if (command !== "report" && (values.days !== undefined || values.previous !== undefined)) throw new Error(usage);
   if (command !== "console" && values.continue !== undefined) throw new Error(usage);
   if (command !== "driver-floor" && values.details !== undefined) throw new Error(usage);
+  if (command !== "roster" && values.short !== undefined) throw new Error(usage);
+  if (command === "roster" && (values.order === "" || (values.short && values.order !== undefined))) {
+    throw new Error(usage);
+  }
 
   // Absolute, so that the shim, the adapter, and the labels name the same directories from anywhere.
   process.env.CHURN_STATE_DIR = resolve(statePaths(process.env).root);
@@ -402,13 +409,13 @@ async function main() {
   } else if (command === "rm" && first && !second) {
     await rm(first);
   } else if (command === "reconcile") {
-    await reconciled(false);
+    await reconciled();
     await warnRefused();
     await warnGateway();
   } else if (command === "move-state" && !first) {
     await moveState(values.repo);
   } else if (command === "roster" && values.json) {
-    await reconciled(true);
+    await reconciled({ short: values.short, order: values.order });
     await warnHomes(await warnRefused());
   } else if (command === "driver" && !second && !Object.keys(values).length) {
     await driver(first, cut < 0 ? [] : argv.slice(cut + 1));

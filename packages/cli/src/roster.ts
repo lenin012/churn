@@ -116,7 +116,30 @@ export async function rosterOf(
   return { ...roster(shown, waits), ...(release && { release }), ...(checked.length > 0 && { fullChecks: checked }) };
 }
 
-/** The shape that herdr-app's roster mod reads. `rows` and `waits` are those of every database. */
+/** A finished order says little more, so that a long history stays a short answer. */
+function shortOrder(found: object) {
+  const order = found as any;
+  if (order.state !== "merged" && order.state !== "cancelled") return order;
+  const { slug, title, state, lane, mergedCommit, updatedAt, unreadReply } = order;
+  const attemptCount = order.tasks.reduce((count: number, task: any) => count + task.attempts.length, 0);
+  return { order: order.order, slug, title, state, lane, mergedCommit, updatedAt, unreadReply, attemptCount };
+}
+
+/** What `churn roster --json` prints of `found`: with `order`, only that work order's record. */
+export function rosterView(
+  found: Awaited<ReturnType<typeof rosterOf>>,
+  { short, order }: { short?: boolean; order?: string },
+) {
+  if (order !== undefined) {
+    const one = found.repos.flatMap((repo) => repo.orders).find((record: any) => record.order === order);
+    if (!one) throw new Error(`no work order ${order}`);
+    return one;
+  }
+  if (!short) return found;
+  return { ...found, repos: found.repos.map((repo) => ({ ...repo, orders: repo.orders.map(shortOrder) })) };
+}
+
+/** The shape that herdr-app's roster mod reads.`rows` and `waits` are those of every database. */
 export function roster(rows: ReturnType<typeof rosterRows>, waits: RuntimeWait[] = []) {
   type Repo = {
     repo: string; name: string; running: number; orders: object[]; features?: object[];
