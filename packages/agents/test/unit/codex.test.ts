@@ -141,11 +141,26 @@ test("writes the rules that the hook judges by", async () => {
       join(state, "definitions"),
       join(root, "config"),
       join(root, "codex/.env"),
+      join(root, "codex/auth.json"),
     ],
     allow: ["Bash(git log *)"],
     deny: ["Bash(rm *)"],
   });
   assert.ok(!rules.protected.some((path: string) => box.request.briefPath.startsWith(path)));
+});
+
+test("protects the login files and where their links lead", async () => {
+  const box = sandbox(reader);
+  const kept = temporary();
+  for (const name of [".env", "auth.json"]) symlinkSync(put(join(kept, name)), join(box.root, "codex", name));
+  const launch = await box.adapter.prepare(box.request);
+  const profile = launch.argv.find((arg) => arg.startsWith("permissions.factory.filesystem="))!;
+  for (const path of [join(box.root, "codex/auth.json"), join(kept, "auth.json"), join(kept, ".env")]) {
+    assert.ok(profile.includes(`${JSON.stringify(path)}="deny"`), path);
+  }
+  const text = instructionsOf(launch.argv);
+  assert.ok(text.includes("a wildcard that may lead out of the worktree"));
+  assert.ok(text.includes("of a folder that holds a protected path"));
 });
 
 test("protects a linked folder under both of its paths", async () => {

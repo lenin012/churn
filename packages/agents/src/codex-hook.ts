@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { HOOK_DENIAL } from "./codex-direction.ts";
@@ -42,27 +42,133 @@ const envNames = [".env", ".env.local", ".env.*.local", ".env.development", ".en
 // The file system may ignore case.
 const envName = /^\.env(\.(local|development|production|staging|test)|\..*\.local)?$/i;
 
+/** The real path, or the path itself of something that does not exist. */
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/** Whether `child` is `parent` or inside it, by its text or by the files that both paths reach. */
+function holds(parent: string, child: string): boolean {
+  // The file system may ignore case.
+  const [root, lower] = [parent.toLowerCase(), child.toLowerCase()];
+  if (lower === root || lower.startsWith(root.endsWith("/") ? root : `${root}/`)) return true;
+  try {
+    const { dev, ino } = statSync(parent, { bigint: true });
+    let path = child;
+    while (path !== dirname(path) && !existsSync(path)) path = dirname(path);
+    for (path = realpathSync(path); ; path = dirname(path)) {
+      const found = statSync(path, { bigint: true });
+      if (found.dev === dev && found.ino === ino) return true;
+      if (path === dirname(path)) return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 function isProtected(rules: HookRules, path: string): boolean {
-  const lower = path.toLowerCase();
-  return rules.protected.some((entry) => {
-    const root = entry.toLowerCase();
-    return lower === root || lower.startsWith(`${root}/`);
+  return rules.protected.some((entry) => holds(entry, path));
+}
+
+/** The path that a word names. */
+function named(cwd: string, word: string): string {
+  return word === "~" || word.startsWith("~/") ? join(homedir(), word.slice(1)) : resolve(cwd, word);
+}
+
+/** A word and what follows each `=` in it, any of which may be a path. */
+const values = (word: string) => [word, ...word.split("=").slice(1)];
+
+const wildcard = /[*?[]/;
+const patternLimit = 20_000;
+
+/** One segment of a pattern, matching at least what any shell would, or nothing for an unclosed `[`. */
+function segment(part: string): RegExp | undefined {
+  let unclosed = false;
+  const source = part.replace(/\*|\?|\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]|[.+^${}()|[\]\\]/g, (found) => {
+    if (found === "*") return ".*";
+    if (found === "?") return ".";
+    if (found === "[") unclosed = true;
+    // A quoted bracket expression names itself.
+    if (found.length > 1) return `(?:.|${found.replace(/[*?.+^${}()|[\]\\]/g, "\\$&")})`;
+    return `\\${found}`;
   });
+  return unclosed ? undefined : new RegExp(`^${source}$`, "isu");
+}
+
+/** Whether all that the pattern can reach is in the worktree and not protected. */
+function staysInside(rules: HookRules, cwd: string, pattern: string): boolean {
+  const parts = (pattern === "~" || pattern.startsWith("~/") ? homedir() + pattern.slice(1) : pattern)
+    .split("/")
+    .filter((part) => part !== "" && part !== ".");
+  const first = parts.findIndex((part) => wildcard.test(part));
+  if (first < 0) return true;
+  if (pattern.includes("***") || parts.slice(first).includes("..")) return false;
+  // One segment at a time, so that `..` leaves the folder that a link leads to.
+  let start = /^[/~]/.test(pattern) ? "/" : real(cwd);
+  for (const part of parts.slice(0, first)) start = real(join(start, part));
+  if (!holds(rules.worktree, start)) return false;
+
+  let count = 0;
+  const entries = (folder: string) => {
+    let list;
+    try {
+      list = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return []; // the shell cannot list it either
+    }
+    count += list.length;
+    if (count > patternLimit) throw new RangeError("too many entries");
+    return list;
+  };
+  const below = (folder: string): string[] =>
+    entries(folder).flatMap((entry) => {
+      const path = join(folder, entry.name);
+      return entry.isDirectory() ? [path, ...below(path)] : [path];
+    });
+
+  let found = [start];
+  try {
+    for (const part of parts.slice(first)) {
+      let step: (folder: string) => string[];
+      if (part === "**") step = (folder) => [folder, ...below(folder)];
+      else if (!wildcard.test(part)) step = (folder) => [join(folder, part)];
+      else {
+        const name = segment(part);
+        if (!name) return false;
+        step = (folder) => entries(folder).filter((entry) => name.test(entry.name)).map((entry) => join(folder, entry.name));
+      }
+      found = found.flatMap(step).map(real);
+    }
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+  return found.every((path) => holds(rules.worktree, path) && !isProtected(rules, path));
+}
+
+interface Word {
+  value: string;
+  at: number;
+  glob: boolean; // it has a wildcard that the shell expands
 }
 
 /** Why a command may not name this word as a path. */
-function pathProblem(rules: HookRules, cwd: string, word: string): string | undefined {
-  for (const value of [word, ...word.split("=").slice(1)]) {
+function pathProblem(rules: HookRules, cwd: string, word: Word): string | undefined {
+  for (const value of values(word.value)) {
     if (value.split("/").some((part) => envName.test(part) || /^\..*[*?[]/.test(part))) return "it names an env file";
-    const path = value === "~" || value.startsWith("~/") ? join(homedir(), value.slice(1)) : resolve(cwd, value);
-    if (isProtected(rules, path)) return "it names a protected path";
+    if (word.glob && !staysInside(rules, cwd, value)) return "the pattern may lead out of the worktree";
+    if (isProtected(rules, named(cwd, value))) return "it names a protected path";
   }
   return undefined;
 }
 
 interface Simple {
-  words: { value: string; at: number }[];
-  targets: string[]; // the files that input redirects read
+  words: Word[];
+  targets: Word[]; // the files that input redirects read
   start: number;
   end: number;
 }
@@ -74,22 +180,25 @@ const redirected = "output may not be redirected to a file";
 function split(command: string): Simple[] | string {
   const commands: Simple[] = [];
   let words: Simple["words"] = [];
-  let targets: string[] = [];
+  let targets: Simple["targets"] = [];
   let start = 0;
   let word: string | undefined;
   let at = 0;
   let quoted = false;
+  let glob = false;
   let redirect: "in" | "out" | "dup-in" | "dup-out" | undefined;
   let redirects = false;
 
   const add = (char: string, index: number) => {
-    if (word === undefined) [word, at, quoted] = ["", index, false];
+    if (word === undefined) [word, at, quoted, glob] = ["", index, false, false];
     word += char;
   };
   const endWord = (): string | undefined => {
     if (word === undefined) return undefined;
-    if (redirect === undefined) words.push({ value: word, at });
-    else if (redirect === "in") targets.push(word);
+    // A lone `[` is the test command.
+    const read = { value: word, at, glob: glob && word !== "[" };
+    if (redirect === undefined) words.push(read);
+    else if (redirect === "in") targets.push(read);
     else if (redirect === "out" && word !== "/dev/null") return redirected;
     else if (redirect !== "out" && !/^(\d+|-)$/.test(word) && word !== "/dev/null") return redirected;
     word = redirect = undefined;
@@ -164,6 +273,7 @@ function split(command: string): Simple[] | string {
       // `~name`, `~+` and the like are folders that this reading does not know.
       if (char === "~" && (word === undefined || word.endsWith("=")) && !/[\s/;&|<>]/.test(next ?? " ")) return uncertain;
       add(char, i);
+      if (wildcard.test(char)) glob = true;
     }
   }
   return endCommand(command.length) ?? commands;
@@ -219,12 +329,11 @@ function judgeSimple(
   last: boolean,
 ): string | undefined {
   const { words, targets, end } = simple;
-  const values = words.map((word) => word.value);
   for (const target of targets) {
     const problem = pathProblem(rules, cwd, target);
     if (problem) return problem;
   }
-  const [first, ...args] = values;
+  const [first, ...args] = words.map((word) => word.value);
   if (first === undefined) return "the command is not listed";
   if (/^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(first)) return "a variable may not be assigned";
   // The file system may ignore case, so `GIT` runs `git`.
@@ -272,9 +381,19 @@ function judgeSimple(
   if (patterns(rules.deny, "Bash").some((rule) => rule.test(typed) || rule.test(plain.join(" ")))) {
     return "a deny rule of the role matches";
   }
-  for (const value of values) {
-    const problem = pathProblem(rules, cwd, value);
+  for (const word of words) {
+    const problem = pathProblem(rules, cwd, word);
     if (problem) return problem;
+  }
+  const recursive =
+    /^(find|rg|[ef]?grep|diff)$/.test(name) ||
+    (name === "ls" && args.some((arg) => /^(-[^-]*R|--rec)/.test(arg))) ||
+    (name === "git" && args.some((arg) => arg.startsWith("--no-i")));
+  if (recursive) {
+    const folders = [cwd, ...words.flatMap((word) => values(word.value)).map((value) => named(cwd, value))];
+    if (folders.some((folder) => rules.protected.some((entry) => holds(folder, entry)))) {
+      return "it reads a folder that holds a protected path";
+    }
   }
   if (patterns(rules.allow, "Bash").some((rule) => rule.test(typed))) return undefined;
   return reads(first, args) ? undefined : "the command is not listed";

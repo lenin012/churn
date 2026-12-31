@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { type HookRules, judge, sandboxSettings, unknownRules } from "../../src/codex-hook.ts";
 
 const rules: HookRules = {
   access: "write",
   worktree: "/work/tree",
-  protected: ["/state/token", "/config", `${homedir()}/.codex/.env`, `${homedir()}/secret`],
+  protected: [
+    "/state/token",
+    "/config",
+    `${homedir()}/.codex/.env`,
+    `${homedir()}/.codex/auth.json`,
+    `${homedir()}/secret`,
+  ],
   allow: ["Bash(npm ci)", "Bash(npm run *)", "Bash(node tool.js *)", "Bash(git log *)"],
   deny: ["Bash(npm run publish *)", "Bash(git log -p *)", "apply_patch(*.lock)"],
 };
@@ -41,6 +49,12 @@ const allowed = [
   "ls ~; ls ~",
   "printf '%s $x' a",
   "node tool.js -p x",
+  "ls src/*.ts",
+  "cat src/**/*.ts",
+  "rg x src",
+  "grep '*' a.txt",
+  "[ -f a.txt ] && echo \\* '?'",
+  "ls -l ~",
 ];
 
 const refused: [string, string][] = [
@@ -146,6 +160,26 @@ const refused: [string, string][] = [
   ["npm publish", "not listed"],
   ["git status", "not listed"],
   ["< a.txt", "not listed"],
+  // the login file, wildcards and recursive reads
+  ["cat ~/.codex/auth.json", "protected"],
+  ["cat ~/.codex/*", "pattern"],
+  ["cat ../*/x", "pattern"],
+  ["cat */../../x", "pattern"],
+  ["cat < ../*", "pattern"],
+  ["ls --a=../*", "pattern"],
+  ["cat a[", "pattern"],
+  ["cat ***/x", "pattern"],
+  ["rg x ~", "holds a protected path"],
+  ["rg / src", "holds a protected path"],
+  ["grep -r x /", "holds a protected path"],
+  ["egrep x ~", "holds a protected path"],
+  ["fgrep x ~", "holds a protected path"],
+  ["diff -r ~ a", "holds a protected path"],
+  ["find ~", "holds a protected path"],
+  ["env find ~", "holds a protected path"],
+  ["ls -lR ~", "holds a protected path"],
+  ["ls --recursive ~", "holds a protected path"],
+  ["git diff --no-index ~ a", "holds a protected path"],
 ];
 
 test("allows the commands that the rules allow", () => {
@@ -161,6 +195,76 @@ test("judges the tool", () => {
   assert.ok(judge(rules, { tool_name: "web_search", tool_input: {} }));
   assert.ok(bash(["ls"]));
   assert.ok(judge(rules, { tool_name: "Bash" }));
+});
+
+test("refuses a recursive read from a folder above a protected path", () => {
+  for (const cwd of ["/state", "/"]) {
+    const reason = judge(rules, { tool_name: "Bash", tool_input: { command: "rg x" }, cwd });
+    assert.ok(reason?.includes("holds a protected path"), `${cwd}: ${reason}`);
+  }
+});
+
+/** A worktree and a synthetic Codex home beside it, with the judge of commands run in that worktree. */
+function linked() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "churn-hook-")));
+  const [worktree, codex] = [join(root, "wt"), join(root, "home/.codex")];
+  for (const folder of [join(worktree, "src/deep"), join(worktree, "app/[id]"), codex, join(root, "outside")]) {
+    mkdirSync(folder, { recursive: true });
+  }
+  for (const file of ["wt/src/a.ts", "wt/src/deep/b.ts", "home/.codex/auth.json", "outside/secret.txt"]) {
+    writeFileSync(join(root, file), "");
+  }
+  const mine: HookRules = { ...rules, worktree, protected: [join(codex, "auth.json")] };
+  const run = (command: string) => judge(mine, { tool_name: "Bash", tool_input: { command }, cwd: worktree });
+  return { root, worktree, codex, run };
+}
+
+test("follows links to a protected file", () => {
+  const { worktree, codex, run } = linked();
+  symlinkSync(join(codex, "auth.json"), join(worktree, "login"));
+  linkSync(join(codex, "auth.json"), join(worktree, "hard"));
+  symlinkSync(codex, join(worktree, "codex"));
+  for (const command of ["cat login", "cat < login", "cat hard", "cat codex/auth.json"]) {
+    assert.ok(run(command)?.includes("protected"), `${command}: ${run(command)}`);
+  }
+  assert.ok(run("cat *")?.includes("pattern"));
+  assert.ok(run("rg x codex")?.includes("holds a protected path"));
+});
+
+test("allows a pattern that stays inside the worktree", () => {
+  const { worktree, run } = linked();
+  symlinkSync(join(worktree, "src"), join(worktree, "also"));
+  const commands = [
+    "ls src/*.ts",
+    "cat src/**/*.ts",
+    "cat **",
+    "cat */a.ts s?c/[a-z].ts",
+    `cat ${worktree}/src/*`,
+    "cat app/'[id]'/*",
+    "cat none/*",
+  ];
+  for (const command of commands) assert.equal(run(command), undefined, command);
+});
+
+test("refuses a pattern that passes through a link out of the worktree", () => {
+  const { root, worktree, run } = linked();
+  symlinkSync(join(root, "outside"), join(worktree, "app/[id]/out"));
+  const commands = [
+    "cat app/*/out/*",
+    "cat app/'[id]'/*/secret.txt",
+    "cat app/'[id]'/out/*",
+    "cat app/**",
+    "cat */*/*/secret.txt",
+    "wc -l < app/*/o?t/secret.txt",
+  ];
+  for (const command of commands) assert.ok(run(command)?.includes("pattern"), `${command}: ${run(command)}`);
+});
+
+test("refuses a pattern that reaches too many entries", () => {
+  const { worktree, run } = linked();
+  mkdirSync(join(worktree, "many"));
+  for (let i = 0; i <= 20_000; i++) writeFileSync(join(worktree, "many", String(i)), "");
+  assert.ok(run("ls many/*")?.includes("pattern"));
 });
 
 const patch = (...headers: string[]) => `*** Begin Patch\n${headers.map((header) => `*** ${header}\n+x\n`).join("")}*** End Patch`;

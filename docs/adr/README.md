@@ -250,3 +250,4 @@ The project is Churn and its command is `churn` ([ADR 0067](0067-the-factory-is-
 | [0117](0117-unify-worker-briefs.md) | Every worker brief has one schema, and a first review lists generated and deleted files | proposed |
 | [0118](0118-stage-codex-worker-rollout.md) | Codex workers arrive in stages, by the owner's switch: a role can declare the adapter, with its sandbox, fail-closed hook and new session each time; workers stop inheriting OpenAI and Codex variables, and each attempt records its launch settings | proposed |
 | [0119](0119-record-late-worker-sessions.md) | A late-bound start records the session that its agent announces, in `attempt.json` and then in the attempt row | proposed |
+| [0120](0120-enforce-the-codex-worker-launch-boundary.md) | A Codex worker cannot reach the login file or another protected path through a link, a wildcard or a recursive read | proposed |

@@ -72,8 +72,15 @@ function protectedPaths(state: string, config: string, home: string): string[] {
     ...list(state).filter((name) => name.startsWith("daemon.")).map((name) => join(state, name)),
     join(state, "definitions"),
     config,
-    join(home, ".env"),
+    ...logins(home),
   ];
+}
+
+/** The files of the Codex home that hold a login, and where those that are links lead. */
+function logins(home: string): string[] {
+  const files = [join(home, ".env"), join(home, "auth.json")];
+  const linked = files.filter((path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink());
+  return [...files, ...linked.map(real)];
 }
 
 function instructions(role: Role, diffs: boolean, skills: string[]) {
@@ -90,7 +97,8 @@ function instructions(role: Role, diffs: boolean, skills: string[]) {
     ...(deny.length ? [`Refused by the role, even where an allowed rule matches:\n\n${listed(deny)}`] : []),
     "Always refused: `git commit`, `git push`, `git merge`, `wt`, `hc`, `.env` files, the factory's state and " +
       "configuration, output redirected to a file, variable assignments and expansions, `cd` before another command, " +
-      "and any other command. " +
+      "a wildcard that may lead out of the worktree, a recursive read (such as `find`, `rg`, `grep` or `ls -R`) " +
+      "of a folder that holds a protected path, and any other command. " +
       "A pipe or chain is judged part by part, and if one part may not run, none of it runs.",
     ...(access === "write" ? ["Change files only with `apply_patch`."] : []),
     "`churn check` and `churn rm` are not available here.",
