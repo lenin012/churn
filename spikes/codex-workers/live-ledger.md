@@ -13,6 +13,10 @@ Stop: none
 |---|---|---|---|---|---|---|---|---|
 
 Preflight:
+- 2026-12-31T15:39:46.664Z home: ok
+- 2026-12-31T15:39:46.675Z system-config: ok
+- 2026-12-31T15:39:46.684Z environment: ok
+- 2026-12-31T15:39:46.691Z installation: not established
 
 Totals: 0 prompts of 16, 0 sessions of 6.
 <!-- ledger:end -->
