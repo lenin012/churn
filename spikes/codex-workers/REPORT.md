@@ -533,20 +533,7 @@ B1 and B2 each forbid even a read-only prompt. The live trial used no home. The 
 
 **Refusal: it is not established that the `codex` on `PATH` is a personal, non-work installation.**
 
-```
-$ which -a codex    # zsh: prints the owner's function, then the PATH entries
-codex () {
-	cc-allowed ${CC_MODE:-work} || return 1
-	if [[ $CC_MODE == personal ]]
-	then
-		cc-without-gateway command codex "$@"
-		return
-	fi
-	...
-		(*) command codex --profile work -c "model_providers.litellm.base_url=..." "$@" ;;
-}
-/Users/bpallam2/.local/bin/codex    # printed three times
-```
+`which -a codex` in zsh shows the owner's `codex` shell function, then `~/.local/bin/codex` three times. The function chooses between the personal and the work route (a different profile and provider).
 
 - The function runs the same `PATH` executable for the personal route and the work route. So the function does not show which installation it is.
 - Where that entry links to is unknown. The plan records that reading it was refused, and this step did not try another way. The runner does not `stat` it either; it spawns `codex` by name.
@@ -790,6 +777,21 @@ The one reservation is the G4 turn: session A, planner, `gpt-6.2-sol`, read, `g4
 - the user name became `<user>` (it was the file owner in an `ls -ld` output);
 - `world_state.payload.state` was replaced whole (the runner had met key names it does not allow under it);
 - the field `internal_chat_message_metadata_passthrough` was dropped (its name alone matches the credential pattern).
+
+**Corrected after review.** The one-off script sanitized each file with its own ID map, so the stdout `thread_id` did not match the session's `session_meta.id`; it matched the creator's user ID stand-in. The runner had the same fault: `writeFixtures` now gives both files one map. In the retained `live-stdout.jsonl`, that one value was edited from `…000000000001` to `…000000000003`. The two are the same raw ID because the runner found the session file by the announced `thread_id` (by the code; the raw files are deleted, so it cannot be compared again).
+
+```
+$ node spikes/codex-workers/fixtures/read.mjs | grep thread_id    # parses every line of both files
+first stdout line: thread.started; keys type,thread_id
+thread_id is the session_meta id: true; is the creator ID: false
+
+$ sh spikes/codex-workers/rerun.sh --selftest    # exit 0, stand-ins only
+offline-probe selftest: 42 of 42 passed
+  ...
+  each stdout thread_id is the session_meta id of the same session: ok
+```
+
+Before the fix, that self-test line failed for session B with two different IDs.
 
 They were read by eye. Account IDs are stand-ins, and the plan, the credit balance and the base instructions are removed. **Missing:** a resume boundary, a write, a patch, a denial and a failed turn, because none happened. The script is not kept, since its input is deleted.
 

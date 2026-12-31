@@ -1,4 +1,4 @@
-{"session":"A","prompt":1,"record":{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000001"}}
+{"session":"A","prompt":1,"record":{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000003"}}
 {"session":"A","prompt":1,"record":{"type":"turn.started"}}
 {"session":"A","prompt":1,"record":{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll read the trial brief and check what it asks me to deliver.","phase":"commentary"}}}
 {"session":"A","prompt":1,"record":{"type":"item.started","item":{"id":"<removed>","type":"tool_call","tool":"<removed>"}}}

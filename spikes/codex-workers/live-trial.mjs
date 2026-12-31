@@ -765,10 +765,10 @@ const ID_KEY = /^(id|([a-z]+_)*id)$/;
 
 /**
  * Keeps what a reader needs and replaces the rest, then scans what is left. `items` are {session, prompt, record} in
- * order; `paths` maps a real prefix to its stand-in. Returns the text, or why no file may be written.
+ * order; `paths` maps a real prefix to its stand-in. Files that must join on an ID share one `ids` map. Returns the
+ * text, or why no file may be written.
  */
-export function sanitize(items, { paths, own, signs }) {
-  const ids = new Map();
+export function sanitize(items, { paths, own, signs, ids = new Map() }) {
   const collect = (value, key) => {
     if (typeof value === "string" && key && ID_KEY.test(key) && !ids.has(value) && value.length >= 8) ids.set(value, `00000000-0000-4000-8000-${String(ids.size + 1).padStart(12, "0")}`);
     else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) collect(v, Array.isArray(value) ? key : k);
@@ -824,12 +824,13 @@ function writeFixtures(spike, turns, f, log) {
   const paths = [[f.box, "~/fixture"], [homedir(), "~"]];
   const own = [...Object.keys(MODELS).map(roleText), ...turns.map((t) => t.prompt), ...turns.map((t) => t.prompt.replaceAll(f.box, "~/fixture"))];
   const host = hostname();
+  const ids = new Map();
   const signs = [userInfo().username, userInfo().homedir, host, host.replace(/\.local$/, "")];
   for (const [name, pick] of [["live-sessions.jsonl", (t) => t.records], ["live-stdout.jsonl", (t) => t.events]]) {
     const items = turns.flatMap((t) => pick(t).map((record) => ({ session: t.session, prompt: t.n, record })));
     let result;
     try {
-      result = items.length ? sanitize(items, { paths, own, signs }) : { why: "no records" };
+      result = items.length ? sanitize(items, { paths, own, signs, ids }) : { why: "no records" };
     } catch {
       result = { why: "the sanitizer failed" };
     }
@@ -1354,6 +1355,12 @@ async function selftest() {
     assert.equal(sessions.filter((line) => line.record.type === "session_meta").length, 5);
     assert.equal(sessions.filter((line) => line.record.payload?.type === "task_complete").length, 12);
     ok("the fixture is removed; sanitized records keep their order, one append per prompt, and no planted value");
+    const metas = new Map(sessions.filter((line) => line.record.type === "session_meta").map((line) => [line.session, line.record.payload.id]));
+    const threads = w.fixture("live-stdout.jsonl").trim().split("\n").map((line) => JSON.parse(line)).filter((line) => line.record.type === "thread.started");
+    assert.equal(threads.length, 12);
+    for (const { session, record } of threads) assert.equal(record.thread_id, metas.get(session), `session ${session}`);
+    assert.equal(new Set(metas.values()).size, 5);
+    ok("each stdout thread_id is the session_meta id of the same session");
     await assert.rejects(trial(w.options), /already started/);
     await again(w);
     ok("no second live sequence");

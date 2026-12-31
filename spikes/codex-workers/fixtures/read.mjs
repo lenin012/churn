@@ -7,6 +7,8 @@ const records = read("live-sessions.jsonl");
 const of = (type) => records.filter((r) => r.payload?.type === type);
 
 console.log(`first stdout line: ${events[0].type}; keys ${Object.keys(events[0]).join(",")}`);
+const meta = records.find((r) => r.type === "session_meta").payload;
+console.log(`thread_id is the session_meta id: ${events[0].thread_id === meta.id}; is the creator ID: ${events[0].thread_id === meta.creator_user_id}`);
 console.log(`stdout items: ${[...new Set(events.flatMap((e) => (e.item ? [e.item.type] : [])))].join(",")}`);
 console.log(`session record types: ${[...new Set(records.map((r) => (r.payload?.type ? `${r.type}/${r.payload.type}` : r.type)))].join(" ")}`);
 for (const call of of("custom_tool_call")) console.log(`code-mode call ${call.payload.name}: ${call.payload.input.trim()}`);
